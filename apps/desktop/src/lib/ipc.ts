@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AllApiKeyStatus, ApiKeyProvider, Audit, Session, SessionId } from "./types";
+import type {
+  AllApiKeyStatus,
+  ApiKeyProvider,
+  Audit,
+  Session,
+  SessionDetail,
+  SessionId,
+  SessionSummary,
+} from "./types";
 
 export async function startSession(params: {
   title?: string;
@@ -11,12 +19,16 @@ export async function stopSession(id: SessionId): Promise<Session> {
   return invoke<Session>("stop_session", { id });
 }
 
-export async function getSession(id: SessionId): Promise<Session> {
-  return invoke<Session>("get_session", { id });
+export async function getSession(id: SessionId): Promise<SessionDetail> {
+  return invoke<SessionDetail>("get_session", { id });
 }
 
-export async function listSessions(): Promise<Session[]> {
-  return invoke<Session[]>("list_sessions");
+export async function listSessions(): Promise<SessionSummary[]> {
+  return invoke<SessionSummary[]>("list_sessions");
+}
+
+export async function deleteSession(id: SessionId): Promise<void> {
+  await invoke("delete_session", { id });
 }
 
 export async function exportSession(

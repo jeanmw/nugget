@@ -12,6 +12,7 @@ use tokio::sync::{watch, Mutex};
 use crate::audio::file_source;
 use crate::audio::{AudioSource, PlatformAudioSource};
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
+use crate::store::{self, Store};
 use crate::transcribe::deepgram::{self, DeepgramStream};
 use crate::transcribe::SpeakerId;
 
@@ -88,6 +89,7 @@ struct SpeakerStatsEvent {
 
 struct ActiveSession {
     cancel_tx: watch::Sender<bool>,
+    started_at: chrono::DateTime<chrono::Utc>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
@@ -187,6 +189,19 @@ pub async fn start_file_session(
     file_path: String,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+
+    // Persist session to SQLite
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let sid_for_db = session_id.clone();
+    let started_str = now.to_rfc3339();
+    tokio::task::spawn_blocking(move || {
+        db_ref.create_session(&sid_for_db, &started_str)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
 
     let dg_key = read_api_key(&app, "deepgram")?;
     let anthropic_key = read_api_key(&app, "anthropic")?;
@@ -220,7 +235,13 @@ pub async fn start_file_session(
     let session_map = get_session_map(&app);
     {
         let mut map = session_map.lock().await;
-        map.insert(session_id.clone(), ActiveSession { cancel_tx });
+        map.insert(
+            session_id.clone(),
+            ActiveSession {
+                cancel_tx,
+                started_at: now,
+            },
+        );
     }
 
     // Shared transcript buffer for the coach
@@ -259,18 +280,20 @@ pub async fn start_file_session(
         tracing::info!("audio file streaming complete");
     });
 
-    // Spawn utterance forwarding → frontend events + coach buffer
+    // Spawn utterance forwarding -> frontend events + coach buffer + SQLite
     let app_for_utterances = app.clone();
     let buffer_for_utterances = Arc::clone(&buffer);
     let sid_for_utterances = session_id.clone();
+    let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
         while let Some(u) = utterance_rx.recv().await {
+            let speaker_str = match u.speaker {
+                SpeakerId::Founder => "founder",
+                SpeakerId::Prospect => "prospect",
+                SpeakerId::Unknown => "unknown",
+            };
             let event = UtteranceEvent {
-                speaker: match u.speaker {
-                    SpeakerId::Founder => "founder".into(),
-                    SpeakerId::Prospect => "prospect".into(),
-                    SpeakerId::Unknown => "unknown".into(),
-                },
+                speaker: speaker_str.to_string(),
                 text: u.text.clone(),
                 t_start: u.t_start,
                 t_end: u.t_end,
@@ -279,8 +302,20 @@ pub async fn start_file_session(
 
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
-            // Only buffer finalized utterances for the coach
             if u.is_final {
+                // Write to SQLite
+                let db = Arc::clone(&db_for_utterances);
+                let sid = sid_for_utterances.clone();
+                let speaker = speaker_str.to_string();
+                let text = u.text.clone();
+                let t_start = u.t_start;
+                let t_end = u.t_end;
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                        tracing::error!("failed to persist utterance: {e}");
+                    }
+                });
+
                 let mut buf = buffer_for_utterances.lock().await;
                 buf.push(u);
             }
@@ -290,22 +325,41 @@ pub async fn start_file_session(
         tracing::info!("session complete");
     });
 
-    // Spawn nudge forwarding → frontend events
+    // Spawn nudge forwarding -> frontend events + SQLite
     let app_for_nudges = app.clone();
+    let db_for_nudges = Arc::clone(&db);
+    let sid_for_nudges = session_id.clone();
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
             let event = NudgeEvent {
-                emoji: nudge.emoji,
-                text: nudge.text,
-                severity: nudge.severity,
-                rule: nudge.rule,
-                evidence_quote: nudge.evidence_quote,
+                emoji: nudge.emoji.clone(),
+                text: nudge.text.clone(),
+                severity: nudge.severity.clone(),
+                rule: nudge.rule.clone(),
+                evidence_quote: nudge.evidence_quote.clone(),
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
+
+            // Write to SQLite
+            let db = Arc::clone(&db_for_nudges);
+            let sid = sid_for_nudges.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = db.insert_nudge(
+                    &sid,
+                    &nudge.emoji,
+                    &nudge.text,
+                    &nudge.severity,
+                    &nudge.rule,
+                    &nudge.evidence_quote,
+                    0.0,
+                ) {
+                    tracing::error!("failed to persist nudge: {e}");
+                }
+            });
         }
     });
 
-    // Spawn stats forwarding → frontend events
+    // Spawn stats forwarding -> frontend events
     let app_for_stats = app.clone();
     tokio::spawn(async move {
         while let Some(stats) = stats_rx.recv().await {
@@ -326,7 +380,21 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
     let mut map = session_map.lock().await;
     if let Some(session) = map.remove(&session_id) {
         let _ = session.cancel_tx.send(true);
+        let duration_sec = chrono::Utc::now()
+            .signed_duration_since(session.started_at)
+            .num_seconds();
         tracing::info!(session_id, "file session stopped");
+
+        let db = app.state::<Arc<Store>>();
+        let db = Arc::clone(&db);
+        let sid = session_id.clone();
+        let ended = chrono::Utc::now().to_rfc3339();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
+                tracing::error!("failed to finish session in db: {e}");
+            }
+        });
+
         Ok(())
     } else {
         Err(format!("session {session_id} not found"))
@@ -338,6 +406,19 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 #[tauri::command]
 pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+
+    // Persist session to SQLite
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let sid_for_db = session_id.clone();
+    let started_str = now.to_rfc3339();
+    tokio::task::spawn_blocking(move || {
+        db_ref.create_session(&sid_for_db, &started_str)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
 
     let dg_key = read_api_key(&app, "deepgram")?;
     let anthropic_key = read_api_key(&app, "anthropic")?;
@@ -367,7 +448,13 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     let session_map = get_session_map(&app);
     {
         let mut map = session_map.lock().await;
-        map.insert(session_id.clone(), ActiveSession { cancel_tx });
+        map.insert(
+            session_id.clone(),
+            ActiveSession {
+                cancel_tx,
+                started_at: now,
+            },
+        );
     }
 
     // Shared transcript buffer for the coach
@@ -387,7 +474,7 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
         cancel_rx,
     ));
 
-    // Spawn audio forwarder: live audio chunks → Deepgram (f32 → i16)
+    // Spawn audio forwarder: live audio chunks -> Deepgram (f32 -> i16)
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
         loop {
@@ -416,18 +503,20 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
         tracing::info!("live audio streaming stopped");
     });
 
-    // Spawn utterance forwarding → frontend events + coach buffer
+    // Spawn utterance forwarding -> frontend events + coach buffer + SQLite
     let app_for_utterances = app.clone();
     let buffer_for_utterances = Arc::clone(&buffer);
     let sid_for_utterances = session_id.clone();
+    let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
         while let Some(u) = utterance_rx.recv().await {
+            let speaker_str = match u.speaker {
+                SpeakerId::Founder => "founder",
+                SpeakerId::Prospect => "prospect",
+                SpeakerId::Unknown => "unknown",
+            };
             let event = UtteranceEvent {
-                speaker: match u.speaker {
-                    SpeakerId::Founder => "founder".into(),
-                    SpeakerId::Prospect => "prospect".into(),
-                    SpeakerId::Unknown => "unknown".into(),
-                },
+                speaker: speaker_str.to_string(),
                 text: u.text.clone(),
                 t_start: u.t_start,
                 t_end: u.t_end,
@@ -437,6 +526,19 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
+                // Write to SQLite
+                let db = Arc::clone(&db_for_utterances);
+                let sid = sid_for_utterances.clone();
+                let speaker = speaker_str.to_string();
+                let text = u.text.clone();
+                let t_start = u.t_start;
+                let t_end = u.t_end;
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                        tracing::error!("failed to persist utterance: {e}");
+                    }
+                });
+
                 let mut buf = buffer_for_utterances.lock().await;
                 buf.push(u);
             }
@@ -445,22 +547,41 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
         tracing::info!("live session complete");
     });
 
-    // Spawn nudge forwarding → frontend events
+    // Spawn nudge forwarding -> frontend events + SQLite
     let app_for_nudges = app.clone();
+    let db_for_nudges = Arc::clone(&db);
+    let sid_for_nudges = session_id.clone();
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
             let event = NudgeEvent {
-                emoji: nudge.emoji,
-                text: nudge.text,
-                severity: nudge.severity,
-                rule: nudge.rule,
-                evidence_quote: nudge.evidence_quote,
+                emoji: nudge.emoji.clone(),
+                text: nudge.text.clone(),
+                severity: nudge.severity.clone(),
+                rule: nudge.rule.clone(),
+                evidence_quote: nudge.evidence_quote.clone(),
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
+
+            // Write to SQLite
+            let db = Arc::clone(&db_for_nudges);
+            let sid = sid_for_nudges.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = db.insert_nudge(
+                    &sid,
+                    &nudge.emoji,
+                    &nudge.text,
+                    &nudge.severity,
+                    &nudge.rule,
+                    &nudge.evidence_quote,
+                    0.0,
+                ) {
+                    tracing::error!("failed to persist nudge: {e}");
+                }
+            });
         }
     });
 
-    // Spawn stats forwarding → frontend events
+    // Spawn stats forwarding -> frontend events
     let app_for_stats = app.clone();
     tokio::spawn(async move {
         while let Some(stats) = stats_rx.recv().await {
@@ -481,11 +602,57 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
     let mut map = session_map.lock().await;
     if let Some(session) = map.remove(&session_id) {
         let _ = session.cancel_tx.send(true);
+        let duration_sec = chrono::Utc::now()
+            .signed_duration_since(session.started_at)
+            .num_seconds();
         tracing::info!(session_id, "live session stopped");
+
+        let db = app.state::<Arc<Store>>();
+        let db = Arc::clone(&db);
+        let sid = session_id.clone();
+        let ended = chrono::Utc::now().to_rfc3339();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
+                tracing::error!("failed to finish session in db: {e}");
+            }
+        });
+
         Ok(())
     } else {
         Err(format!("session {session_id} not found"))
     }
+}
+
+// ── Session query commands ───────────────────────────────────────────
+
+#[tauri::command]
+pub async fn list_sessions(app: tauri::AppHandle) -> Result<Vec<store::SessionSummary>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.list_sessions())
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_session(app: tauri::AppHandle, id: String) -> Result<store::SessionDetail, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.get_session_with_data(&id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.delete_session(&id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
 }
 
 // ── Existing stub commands ────────────────────────────────────────────
@@ -498,16 +665,6 @@ pub async fn start_session(_params: StartSessionParams) -> Result<SessionDto, St
 #[tauri::command]
 pub async fn stop_session(_id: String) -> Result<SessionDto, String> {
     todo!()
-}
-
-#[tauri::command]
-pub async fn get_session(_id: String) -> Result<SessionDto, String> {
-    todo!()
-}
-
-#[tauri::command]
-pub async fn list_sessions() -> Result<Vec<SessionDto>, String> {
-    Ok(vec![])
 }
 
 #[tauri::command]

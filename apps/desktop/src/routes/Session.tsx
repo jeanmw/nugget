@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { startFileSession, stopFileSession, stopLiveSession } from "@/lib/ipc";
+import { getSession, startFileSession, stopFileSession, stopLiveSession } from "@/lib/ipc";
+import type { SessionDetail } from "@/lib/types";
 import Button from "@/components/Button";
 
 interface UtteranceEvent {
@@ -35,6 +36,15 @@ interface TranscriptLine {
   nudged: boolean;
 }
 
+interface ReviewNudge {
+  emoji: string;
+  text: string;
+  severity: string;
+  rule: string;
+  evidenceQuote: string;
+  tAnchor: number;
+}
+
 export default function Session(): JSX.Element {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
@@ -43,23 +53,63 @@ export default function Session(): JSX.Element {
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
 
+  // Review mode: navigated to /session/:id with no query params
+  const isReview = !filePath && !isLive && id !== "demo";
+
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [activeNudge, setActiveNudge] = useState<NudgeEvent | null>(null);
+  const [reviewNudges, setReviewNudges] = useState<ReviewNudge[]>([]);
   const [stats, setStats] = useState<SpeakerStatsEvent | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [currentInterim, setCurrentInterim] = useState<UtteranceEvent | null>(null);
   const [sessionComplete, setSessionComplete] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reviewData, setReviewData] = useState<SessionDetail | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<ReturnType<typeof setInterval>>();
   const nudgeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
+  // Review mode: load session data from SQLite
+  useEffect(() => {
+    if (!isReview || !id) return;
+
+    getSession(id)
+      .then((data) => {
+        setReviewData(data);
+        setLines(
+          data.utterances.map((u) => ({
+            speaker: u.speaker,
+            text: u.text,
+            t_start: u.tStart,
+            t_end: u.tEnd,
+            is_final: u.isFinal,
+            nudged: false,
+          })),
+        );
+        setReviewNudges(
+          data.nudges.map((n) => ({
+            emoji: n.emoji,
+            text: n.text,
+            severity: n.severity,
+            rule: n.rule,
+            evidenceQuote: n.evidenceQuote,
+            tAnchor: n.tAnchor,
+          })),
+        );
+        setElapsed(data.durationSec);
+        setSessionComplete(true);
+      })
+      .catch((e) => {
+        setError(String(e));
+      });
+  }, [isReview, id]);
+
   // Start the file session on mount (live sessions are already started by Home)
   useEffect(() => {
+    if (isReview) return;
     if (isLive) {
-      // Live session was already started by Home.tsx — just store the sid
       setSessionId(liveSid);
       return;
     }
@@ -79,35 +129,36 @@ export default function Session(): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [filePath, isLive, liveSid]);
+  }, [filePath, isLive, liveSid, isReview]);
 
   // Elapsed timer
   useEffect(() => {
-    if (sessionComplete) return;
+    if (sessionComplete || isReview) return;
     timerRef.current = setInterval(() => {
       setElapsed((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timerRef.current);
-  }, [sessionComplete]);
+  }, [sessionComplete, isReview]);
 
-  // Listen for Tauri events
+  // Listen for Tauri events (only in live/file mode)
   useEffect(() => {
+    if (isReview) return;
+
     const unlisteners: UnlistenFn[] = [];
 
     listen<UtteranceEvent>("transcript:utterance", (event) => {
       const u = event.payload;
       if (u.is_final && u.text.trim()) {
         setLines((prev) => {
-          // Deduplicate: skip if this text is the same as or a substring of the last line
           if (prev.length > 0) {
-            const lastText = prev[prev.length - 1].text.trim();
+            const last = prev[prev.length - 1]!;
+            const lastText = last.text.trim();
             const newText = u.text.trim();
             if (lastText === newText) return prev;
             if (lastText.includes(newText)) return prev;
-            // If new text contains the last line, replace it (longer version)
             if (newText.includes(lastText)) {
               const updated = [...prev];
-              updated[updated.length - 1] = { ...u, nudged: prev[prev.length - 1].nudged };
+              updated[updated.length - 1] = { ...u, nudged: last.nudged };
               return updated;
             }
           }
@@ -123,7 +174,6 @@ export default function Session(): JSX.Element {
       const nudge = event.payload;
       setActiveNudge(nudge);
 
-      // Find the line whose text best matches the evidence quote and mark it
       setLines((prev) => {
         if (prev.length === 0) return prev;
         const updated = [...prev];
@@ -131,17 +181,16 @@ export default function Session(): JSX.Element {
         let bestIdx = updated.length - 1;
         if (quote) {
           for (let i = updated.length - 1; i >= Math.max(0, updated.length - 15); i--) {
-            if (updated[i].text.toLowerCase().includes(quote.slice(0, 30))) {
+            if (updated[i]!.text.toLowerCase().includes(quote.slice(0, 30))) {
               bestIdx = i;
               break;
             }
           }
         }
-        updated[bestIdx] = { ...updated[bestIdx], nudged: true };
+        updated[bestIdx] = { ...updated[bestIdx]!, nudged: true };
         return updated;
       });
 
-      // Auto-dismiss after 10 seconds
       if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
       nudgeTimeoutRef.current = setTimeout(() => setActiveNudge(null), 10000);
     }).then((u) => unlisteners.push(u));
@@ -159,14 +208,14 @@ export default function Session(): JSX.Element {
       unlisteners.forEach((u) => u());
       if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
     };
-  }, []);
+  }, [isReview]);
 
   // Auto-scroll on new lines, interim updates, and nudges
   useEffect(() => {
-    if (scrollRef.current) {
+    if (scrollRef.current && !isReview) {
       scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
     }
-  }, [lines, currentInterim, activeNudge]);
+  }, [lines, currentInterim, activeNudge, isReview]);
 
   const handleStop = useCallback(() => {
     if (sessionId) {
@@ -197,7 +246,16 @@ export default function Session(): JSX.Element {
     );
   }
 
-  if (!filePath && !isLive && id !== "demo") {
+  // Review mode: show stored session data statically
+  if (isReview && !reviewData && !error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface-0">
+        <p className="text-sm text-text-faint">Loading session...</p>
+      </div>
+    );
+  }
+
+  if (!isReview && !filePath && !isLive && id !== "demo") {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
         <div className="max-w-md text-center">
@@ -215,7 +273,11 @@ export default function Session(): JSX.Element {
     <div className="flex min-h-screen flex-col bg-surface-0">
       <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
         <div className="flex items-center gap-3">
-          {!sessionComplete ? (
+          {isReview ? (
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-text-faint" />
+            </span>
+          ) : !sessionComplete ? (
             <span className="relative flex h-2.5 w-2.5">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
@@ -226,7 +288,7 @@ export default function Session(): JSX.Element {
             </span>
           )}
           <span className="text-xs font-medium text-text-primary">
-            {sessionComplete ? "Complete" : "Transcribing"}
+            {isReview ? "Review" : sessionComplete ? "Complete" : "Transcribing"}
           </span>
           <span className="font-mono text-xs text-text-faint">
             {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
@@ -239,7 +301,11 @@ export default function Session(): JSX.Element {
             </span>
           )}
           <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
-          {!sessionComplete ? (
+          {isReview ? (
+            <Button size="sm" variant="secondary" onClick={() => navigate("/")}>
+              Back to home
+            </Button>
+          ) : !sessionComplete ? (
             <Button size="sm" variant="danger" onClick={handleStop}>
               Stop session
             </Button>
@@ -253,7 +319,7 @@ export default function Session(): JSX.Element {
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-8 py-6">
         <div className="mx-auto max-w-2xl space-y-4">
-          {lines.length === 0 && !sessionComplete && (
+          {lines.length === 0 && !sessionComplete && !isReview && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -262,12 +328,17 @@ export default function Session(): JSX.Element {
               Connecting to Deepgram... transcript will appear as audio streams.
             </motion.div>
           )}
+          {lines.length === 0 && isReview && (
+            <div className="py-20 text-center text-sm text-text-faint">
+              No transcript data for this session.
+            </div>
+          )}
           {lines.map((line, i) => (
             <motion.div
               key={i}
-              initial={{ opacity: 0, y: 6 }}
+              initial={isReview ? { opacity: 1 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25 }}
+              transition={{ duration: isReview ? 0 : 0.25 }}
               className={`flex gap-3 rounded-lg px-3 py-2 transition-colors ${
                 line.nudged
                   ? "border-l-2 border-signal-warn bg-signal-warn/10"
@@ -309,7 +380,7 @@ export default function Session(): JSX.Element {
               </p>
             </div>
           )}
-          {sessionComplete && lines.length > 0 && (
+          {sessionComplete && lines.length > 0 && !isReview && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -319,10 +390,50 @@ export default function Session(): JSX.Element {
             </motion.div>
           )}
         </div>
+
+        {/* Review mode: show all nudges below transcript */}
+        {isReview && reviewNudges.length > 0 && (
+          <div className="mx-auto mt-10 max-w-2xl">
+            <h3 className="mb-4 text-xs uppercase tracking-[0.12em] text-text-faint">
+              Coaching nudges ({reviewNudges.length})
+            </h3>
+            <div className="space-y-3">
+              {reviewNudges.map((nudge, i) => (
+                <div
+                  key={i}
+                  className={`flex items-start gap-3 rounded-xl border px-5 py-4 ${
+                    nudge.severity === "suggestion" || nudge.severity === "info"
+                      ? "border-accent/20 bg-accent/5"
+                      : "border-signal-warn/20 bg-signal-warn/5"
+                  }`}
+                >
+                  <span className="text-2xl leading-none">{nudge.emoji}</span>
+                  <div className="flex-1">
+                    <div
+                      className={`text-sm font-medium ${
+                        nudge.severity === "suggestion" || nudge.severity === "info"
+                          ? "text-accent"
+                          : "text-signal-warn"
+                      }`}
+                    >
+                      {nudge.text}
+                    </div>
+                    {nudge.evidenceQuote && (
+                      <p className="mt-1 text-xs italic text-text-muted">
+                        &ldquo;{nudge.evidenceQuote}&rdquo;
+                      </p>
+                    )}
+                    <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <AnimatePresence>
-        {activeNudge && (
+        {activeNudge && !isReview && (
           <motion.div
             initial={{ opacity: 0, y: 20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}

@@ -6,6 +6,8 @@ pub mod share;
 pub mod store;
 pub mod transcribe;
 
+use std::sync::Arc;
+
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
@@ -26,6 +28,14 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
 
+            // ── SQLite store ─────────────────────────────────────────
+            let data_dir = handle.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db_store = store::Store::new(data_dir.join("discovery.db"))?;
+            db_store.init_schema()?;
+            app.manage(Arc::new(db_store));
+
+            // ── Tray ─────────────────────────────────────────────────
             let start = MenuItem::with_id(handle, "start", "Start session", true, None::<&str>)?;
             let stop = MenuItem::with_id(handle, "stop", "Stop session", true, None::<&str>)?;
             let open = MenuItem::with_id(handle, "open", "Open Discovery", true, None::<&str>)?;
@@ -62,6 +72,7 @@ pub fn run() {
             commands::stop_session,
             commands::get_session,
             commands::list_sessions,
+            commands::delete_session,
             commands::export_session,
             commands::share_session,
             commands::get_audit,

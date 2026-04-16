@@ -15,6 +15,40 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
+export interface SessionSummary {
+  id: SessionId;
+  title: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationSec: number;
+  status: string;
+  nudgeCount: number;
+}
+
+export interface UtteranceRow {
+  id: number;
+  speaker: Speaker;
+  text: string;
+  tStart: number;
+  tEnd: number;
+  isFinal: boolean;
+}
+
+export interface NudgeRow {
+  id: number;
+  emoji: string;
+  text: string;
+  severity: string;
+  rule: string;
+  evidenceQuote: string;
+  tAnchor: number;
+}
+
+export interface SessionDetail extends SessionSummary {
+  utterances: UtteranceRow[];
+  nudges: NudgeRow[];
+}
+
 export interface Utterance {
   id: UtteranceId;
   sessionId: SessionId;
