@@ -1,0 +1,99 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { HTTPException } from 'hono/http-exception';
+import type { Config } from './config.js';
+import type { Logger } from './logger.js';
+import type { DB } from './db/index.js';
+import type { Mailer } from './lib/mailer.js';
+import { requireAuth, type AuthVariables } from './lib/auth.js';
+import { createAuthService } from './services/auth.service.js';
+import { createWorkspaceService } from './services/workspace.service.js';
+import { createArtifactService } from './services/artifact.service.js';
+import { createAuthRoutes } from './routes/auth.js';
+import { createWorkspaceRoutes } from './routes/workspaces.js';
+import { createArtifactRoutes } from './routes/artifacts.js';
+import { createHealthRoutes } from './routes/health.js';
+import { loadMasterKey } from './lib/crypto.js';
+
+export interface AppDeps {
+  db: DB;
+  mailer: Mailer;
+  config: Config;
+  log: Logger;
+  version: string;
+}
+
+export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
+  const { db, mailer, config, log, version } = deps;
+
+  const authService = createAuthService({
+    db,
+    sessionSecret: config.SESSION_SECRET,
+    magicLinkTtlMinutes: config.MAGIC_LINK_TTL_MINUTES,
+    webBaseUrl: config.WEB_BASE_URL,
+  });
+  const workspaceService = createWorkspaceService({
+    db,
+    inviteTokenTtlHours: config.INVITE_TOKEN_TTL_HOURS,
+    webBaseUrl: config.WEB_BASE_URL,
+  });
+  const artifactService = createArtifactService({
+    db,
+    masterKey: loadMasterKey(config.ARTIFACT_ENCRYPTION_KEY),
+  });
+
+  const app = new Hono<{ Variables: AuthVariables }>();
+
+  app.use(
+    '*',
+    cors({
+      origin: [config.APP_BASE_URL],
+      allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization'],
+      credentials: true,
+    }),
+  );
+
+  app.use('*', async (c, next) => {
+    const start = Date.now();
+    await next();
+    const ms = Date.now() - start;
+    log.info(
+      {
+        method: c.req.method,
+        path: c.req.path,
+        status: c.res.status,
+        ms,
+      },
+      'request',
+    );
+  });
+
+  app.onError((err, c) => {
+    if (err instanceof HTTPException) {
+      return err.getResponse();
+    }
+    log.error({ err }, 'unhandled error');
+    return c.json({ error: 'internal_error' }, 500);
+  });
+
+  app.notFound((c) => c.json({ error: 'not_found' }, 404));
+
+  app.route('/health', createHealthRoutes(version));
+  app.route('/auth', createAuthRoutes({ authService, mailer, log }));
+
+  const authed = new Hono<{ Variables: AuthVariables }>();
+  authed.use(
+    '*',
+    requireAuth({
+      secret: config.SESSION_SECRET,
+      isSessionRevoked: authService.isSessionRevoked,
+    }),
+  );
+  authed.route('/workspaces', createWorkspaceRoutes({ workspaceService, authService, mailer, log }));
+  authed.route('/artifacts', createArtifactRoutes({ artifactService, workspaceService }));
+
+  app.route('/', authed);
+
+  return app;
+}

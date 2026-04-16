@@ -1,0 +1,82 @@
+export type SessionId = string;
+export type UtteranceId = string;
+export type NudgeId = string;
+export type AuditId = string;
+
+export type Speaker = "founder" | "prospect" | "unknown";
+
+export interface Session {
+  id: SessionId;
+  title: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationSec: number;
+  counterpartLabel: string | null;
+  status: "recording" | "processing" | "complete" | "error";
+}
+
+export interface Utterance {
+  id: UtteranceId;
+  sessionId: SessionId;
+  speaker: Speaker;
+  text: string;
+  tStart: number;
+  tEnd: number;
+  isFinal: boolean;
+}
+
+export type NudgeKind =
+  | "hypothetical_accepted"
+  | "leading_question"
+  | "missing_evidence"
+  | "compliment_trap"
+  | "fluff_answer"
+  | "unasked_followup"
+  | "good_specific";
+
+export interface Nudge {
+  id: NudgeId;
+  sessionId: SessionId;
+  kind: NudgeKind;
+  severity: "critical" | "warn" | "info";
+  headline: string;
+  detail: string;
+  quote: string | null;
+  suggestedFollowup: string | null;
+  tAnchor: number;
+  shownAt: string | null;
+}
+
+export interface Scorecard {
+  specificityScore: number;
+  pastEvidenceScore: number;
+  founderTalkRatio: number;
+  leadingQuestionRate: number;
+  hypotheticalAcceptanceRate: number;
+}
+
+export interface AuditHighlight {
+  kind: "win" | "miss";
+  headline: string;
+  quote: string;
+  commentary: string;
+}
+
+export interface Audit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  headline: string;
+  summary: string;
+  scorecard: Scorecard;
+  highlights: AuditHighlight[];
+  missedFollowups: { prompt: string; rationale: string }[];
+  recommendedNextQuestions: string[];
+}
+
+export interface ApiKeyStatus {
+  deepgram: boolean;
+  anthropic: boolean;
+  openai: boolean;
+  google: boolean;
+}

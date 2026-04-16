@@ -1,0 +1,74 @@
+pub mod audio;
+pub mod audit;
+pub mod coach;
+pub mod commands;
+pub mod share;
+pub mod store;
+pub mod transcribe;
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::Manager;
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,discovery_lib=debug".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let handle = app.handle();
+
+            let start = MenuItem::with_id(handle, "start", "Start session", true, None::<&str>)?;
+            let stop = MenuItem::with_id(handle, "stop", "Stop session", true, None::<&str>)?;
+            let open = MenuItem::with_id(handle, "open", "Open Discovery", true, None::<&str>)?;
+            let quit = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)?;
+
+            let menu = Menu::with_items(handle, &[&start, &stop, &open, &quit])?;
+
+            let _tray = TrayIconBuilder::with_id("main")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "start" => {
+                        tracing::info!("tray: start session");
+                    }
+                    "stop" => {
+                        tracing::info!("tray: stop session");
+                    }
+                    "open" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::start_session,
+            commands::stop_session,
+            commands::get_session,
+            commands::list_sessions,
+            commands::export_session,
+            commands::share_session,
+            commands::get_audit,
+            commands::get_settings,
+            commands::update_settings,
+            commands::save_api_key,
+            commands::get_api_key_status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

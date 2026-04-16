@@ -1,0 +1,32 @@
+use anyhow::Result;
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+
+use crate::audio::AudioChunk;
+
+pub mod deepgram;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SpeakerId {
+    Founder,
+    Prospect,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Utterance {
+    pub speaker: SpeakerId,
+    pub text: String,
+    pub t_start: f64,
+    pub t_end: f64,
+    pub is_final: bool,
+}
+
+#[async_trait]
+pub trait Transcriber: Send + Sync {
+    async fn connect(&mut self) -> Result<()>;
+    async fn send_audio(&self, chunk: AudioChunk) -> Result<()>;
+    fn utterance_stream(&mut self) -> BoxStream<'static, Utterance>;
+    async fn close(self) -> Result<()>;
+}

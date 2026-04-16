@@ -1,0 +1,59 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { ApiKeyStatus, Audit, Session, SessionId } from "./types";
+
+export async function startSession(params: {
+  title?: string;
+}): Promise<Session> {
+  return invoke<Session>("start_session", { params });
+}
+
+export async function stopSession(id: SessionId): Promise<Session> {
+  return invoke<Session>("stop_session", { id });
+}
+
+export async function getSession(id: SessionId): Promise<Session> {
+  return invoke<Session>("get_session", { id });
+}
+
+export async function listSessions(): Promise<Session[]> {
+  return invoke<Session[]>("list_sessions");
+}
+
+export async function exportSession(
+  id: SessionId,
+  format: "markdown" | "json",
+): Promise<string> {
+  return invoke<string>("export_session", { id, format });
+}
+
+export async function shareSession(
+  id: SessionId,
+  audience: "anyone_with_link" | "workspace",
+): Promise<{ url: string }> {
+  return invoke<{ url: string }>("share_session", { id, audience });
+}
+
+export async function getSettings(): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>("get_settings");
+}
+
+export async function updateSettings(
+  patch: Record<string, unknown>,
+): Promise<void> {
+  await invoke("update_settings", { patch });
+}
+
+export async function saveApiKey(
+  provider: keyof ApiKeyStatus,
+  key: string,
+): Promise<void> {
+  await invoke("save_api_key", { provider, key });
+}
+
+export async function getApiKeyStatus(): Promise<ApiKeyStatus> {
+  return invoke<ApiKeyStatus>("get_api_key_status");
+}
+
+export async function getAudit(id: SessionId): Promise<Audit> {
+  return invoke<Audit>("get_audit", { id });
+}
