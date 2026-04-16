@@ -58,6 +58,7 @@ const mockAudit: Audit = {
 
 export default function Audit(): JSX.Element {
   const { id: _id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const audit = mockAudit;
 
   return (
