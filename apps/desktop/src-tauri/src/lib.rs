@@ -71,6 +71,8 @@ pub fn run() {
             commands::get_api_key_status,
             commands::start_file_session,
             commands::stop_file_session,
+            commands::start_live_session,
+            commands::stop_live_session,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

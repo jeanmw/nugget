@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { open } from "@tauri-apps/plugin-dialog";
-import { getApiKeyStatus } from "@/lib/ipc";
+import { getApiKeyStatus, startLiveSession } from "@/lib/ipc";
 import Button from "@/components/Button";
 
 export default function Home(): JSX.Element {
@@ -20,20 +19,17 @@ export default function Home(): JSX.Element {
       .catch(() => {});
   }, []);
 
-  async function handleLoadFile(): Promise<void> {
-    const selected = await open({
-      multiple: false,
-      filters: [
-        {
-          name: "Audio",
-          extensions: ["mp3", "wav"],
-        },
-      ],
-    });
+  const [starting, setStarting] = useState(false);
 
-    if (selected) {
-      const filePath = typeof selected === "string" ? selected : selected;
-      navigate(`/session/file?file=${encodeURIComponent(filePath as string)}`);
+  async function handleStartSession(): Promise<void> {
+    setStarting(true);
+    try {
+      const sid = await startLiveSession();
+      navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
+    } catch (e) {
+      setStarting(false);
+      // Surface the error so the user sees it
+      console.error("Failed to start live session:", e);
     }
   }
 
@@ -78,18 +74,10 @@ export default function Home(): JSX.Element {
           <Button
             size="lg"
             variant="primary"
-            disabled={missingKeys.length > 0}
-            onClick={() => navigate("/session/demo")}
+            disabled={missingKeys.length > 0 || starting}
+            onClick={handleStartSession}
           >
-            Start session
-          </Button>
-          <Button
-            size="lg"
-            variant="secondary"
-            disabled={missingKeys.length > 0}
-            onClick={handleLoadFile}
-          >
-            Load audio file
+            {starting ? "Starting..." : "Start session"}
           </Button>
         </div>
         {missingKeys.length > 0 && (

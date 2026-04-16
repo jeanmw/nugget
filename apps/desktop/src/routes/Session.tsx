@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { startFileSession, stopFileSession } from "@/lib/ipc";
+import { startFileSession, stopFileSession, stopLiveSession } from "@/lib/ipc";
 import Button from "@/components/Button";
 
 interface UtteranceEvent {
@@ -40,6 +40,8 @@ export default function Session(): JSX.Element {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const filePath = searchParams.get("file");
+  const liveSid = searchParams.get("sid");
+  const isLive = Boolean(liveSid);
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [activeNudge, setActiveNudge] = useState<NudgeEvent | null>(null);
@@ -53,8 +55,14 @@ export default function Session(): JSX.Element {
   const timerRef = useRef<ReturnType<typeof setInterval>>();
   const nudgeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
-  // Start the file session on mount
+  // Start the file session on mount (live sessions are already started by Home)
   useEffect(() => {
+    if (isLive) {
+      // Live session was already started by Home.tsx — just store the sid
+      setSessionId(liveSid);
+      return;
+    }
+
     if (!filePath) return;
 
     let cancelled = false;
@@ -70,7 +78,7 @@ export default function Session(): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [filePath]);
+  }, [filePath, isLive, liveSid]);
 
   // Elapsed timer
   useEffect(() => {
@@ -142,11 +150,15 @@ export default function Session(): JSX.Element {
 
   const handleStop = useCallback(() => {
     if (sessionId) {
-      stopFileSession(sessionId).catch(() => {});
+      if (isLive) {
+        stopLiveSession(sessionId).catch(() => {});
+      } else {
+        stopFileSession(sessionId).catch(() => {});
+      }
     }
     setSessionComplete(true);
     clearInterval(timerRef.current);
-  }, [sessionId]);
+  }, [sessionId, isLive]);
 
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
@@ -165,7 +177,7 @@ export default function Session(): JSX.Element {
     );
   }
 
-  if (!filePath && id !== "demo") {
+  if (!filePath && !isLive && id !== "demo") {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
         <div className="max-w-md text-center">

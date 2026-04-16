@@ -10,9 +10,10 @@ use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
 use crate::audio::file_source;
+use crate::audio::{AudioSource, PlatformAudioSource};
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
 use crate::transcribe::deepgram::{self, DeepgramStream};
-use crate::transcribe::{SpeakerId, Utterance};
+use crate::transcribe::SpeakerId;
 
 const API_KEYS_STORE: &str = "api_keys.json";
 
@@ -242,7 +243,7 @@ pub async fn start_file_session(
     // Spawn audio sender — streams at real-time pace
     let chunk_size = deepgram::chunk_size();
     tokio::spawn(async move {
-        let mut cancel = cancel_rx_audio;
+        let cancel = cancel_rx_audio;
         for chunk in pcm_i16.chunks(chunk_size) {
             if *cancel.borrow() {
                 break;
@@ -326,6 +327,161 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
     if let Some(session) = map.remove(&session_id) {
         let _ = session.cancel_tx.send(true);
         tracing::info!(session_id, "file session stopped");
+        Ok(())
+    } else {
+        Err(format!("session {session_id} not found"))
+    }
+}
+
+// ── Live session pipeline ────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String> {
+    let session_id = uuid::Uuid::new_v4().to_string();
+
+    let dg_key = read_api_key(&app, "deepgram")?;
+    let anthropic_key = read_api_key(&app, "anthropic")?;
+
+    // Start system audio capture via ScreenCaptureKit
+    let mut audio_source = PlatformAudioSource::new();
+    let mut audio_rx = audio_source
+        .start()
+        .await
+        .map_err(|e| format!("audio capture failed: {e}"))?;
+
+    // Connect to Deepgram
+    let mut dg = DeepgramStream::connect(&dg_key, "nova-3")
+        .await
+        .map_err(|e| format!("deepgram connect failed: {e}"))?;
+
+    let audio_tx = dg.audio_tx.clone();
+    let mut utterance_rx = dg
+        .take_utterance_rx()
+        .ok_or_else(|| "utterance receiver already taken".to_string())?;
+
+    // Cancellation
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let cancel_rx_audio = cancel_tx.subscribe();
+
+    // Track this session
+    let session_map = get_session_map(&app);
+    {
+        let mut map = session_map.lock().await;
+        map.insert(session_id.clone(), ActiveSession { cancel_tx });
+    }
+
+    // Shared transcript buffer for the coach
+    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+    let buffer_for_coach = Arc::clone(&buffer);
+
+    // Coach output channels
+    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+    let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+
+    // Spawn coach loop
+    tokio::spawn(coach_loop::run_coach_loop(
+        anthropic_key,
+        buffer_for_coach,
+        nudge_tx,
+        stats_tx,
+        cancel_rx,
+    ));
+
+    // Spawn audio forwarder: live audio chunks → Deepgram (f32 → i16)
+    tokio::spawn(async move {
+        let mut cancel = cancel_rx_audio;
+        loop {
+            tokio::select! {
+                chunk = audio_rx.recv() => {
+                    match chunk {
+                        Some(chunk) => {
+                            let pcm_i16 = deepgram::f32_to_i16(&chunk.pcm);
+                            if audio_tx.send(pcm_i16).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                _ = cancel.changed() => {
+                    if *cancel.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+        drop(audio_tx);
+        // Stop the audio source when we're done
+        audio_source.stop().await;
+        tracing::info!("live audio streaming stopped");
+    });
+
+    // Spawn utterance forwarding → frontend events + coach buffer
+    let app_for_utterances = app.clone();
+    let buffer_for_utterances = Arc::clone(&buffer);
+    let sid_for_utterances = session_id.clone();
+    tokio::spawn(async move {
+        while let Some(u) = utterance_rx.recv().await {
+            let event = UtteranceEvent {
+                speaker: match u.speaker {
+                    SpeakerId::Founder => "founder".into(),
+                    SpeakerId::Prospect => "prospect".into(),
+                    SpeakerId::Unknown => "unknown".into(),
+                },
+                text: u.text.clone(),
+                t_start: u.t_start,
+                t_end: u.t_end,
+                is_final: u.is_final,
+            };
+
+            let _ = app_for_utterances.emit("transcript:utterance", &event);
+
+            if u.is_final {
+                let mut buf = buffer_for_utterances.lock().await;
+                buf.push(u);
+            }
+        }
+        let _ = app_for_utterances.emit("session:complete", &sid_for_utterances);
+        tracing::info!("live session complete");
+    });
+
+    // Spawn nudge forwarding → frontend events
+    let app_for_nudges = app.clone();
+    tokio::spawn(async move {
+        while let Some(nudge) = nudge_rx.recv().await {
+            let event = NudgeEvent {
+                emoji: nudge.emoji,
+                text: nudge.text,
+                severity: nudge.severity,
+                rule: nudge.rule,
+                evidence_quote: nudge.evidence_quote,
+            };
+            let _ = app_for_nudges.emit("coach:nudge", &event);
+        }
+    });
+
+    // Spawn stats forwarding → frontend events
+    let app_for_stats = app.clone();
+    tokio::spawn(async move {
+        while let Some(stats) = stats_rx.recv().await {
+            let event = SpeakerStatsEvent {
+                founder_ratio: stats.founder_ratio,
+                total_seconds: stats.total_seconds,
+            };
+            let _ = app_for_stats.emit("transcript:speaker_stats", &event);
+        }
+    });
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
+    let session_map = get_session_map(&app);
+    let mut map = session_map.lock().await;
+    if let Some(session) = map.remove(&session_id) {
+        let _ = session.cancel_tx.send(true);
+        tracing::info!(session_id, "live session stopped");
         Ok(())
     } else {
         Err(format!("session {session_id} not found"))
