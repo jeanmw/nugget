@@ -43,33 +43,31 @@ impl AudioSource for MacOSAudioSource {
 
             tracing::info!("using input device: {:?}", device.name());
 
-            let supported = match device.supported_input_configs() {
-                Ok(mut configs) => configs.find(|c| c.sample_format() == cpal::SampleFormat::F32),
+            let default_config = match device.default_input_config() {
+                Ok(c) => c,
                 Err(e) => {
-                    let _ = err_tx.send(format!("failed to query input configs: {e}"));
+                    let _ = err_tx.send(format!("failed to get default input config: {e}"));
                     return;
                 }
             };
 
-            let supported = match supported {
-                Some(c) => c,
-                None => {
-                    let _ = err_tx.send("no f32 input config found".into());
-                    return;
-                }
+            let native_rate = default_config.sample_rate().0;
+            let channels = default_config.channels() as usize;
+
+            let config = cpal::StreamConfig {
+                channels: default_config.channels(),
+                sample_rate: default_config.sample_rate(),
+                buffer_size: cpal::BufferSize::Default,
             };
 
-            let config = supported
-                .with_sample_rate(cpal::SampleRate(16_000))
-                .config();
-            let channels = config.channels as usize;
-
-            tracing::info!("input: {}Hz, {} ch", config.sample_rate.0, channels);
+            tracing::info!("input: {}Hz, {} ch (will resample to 16kHz)", native_rate, channels);
 
             let tx = chunk_tx;
+            let ratio = native_rate as f64 / 16_000.0;
             let stream = match device.build_input_stream(
                 &config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    // Downmix to mono
                     let mono: Vec<f32> = if channels == 1 {
                         data.to_vec()
                     } else {
@@ -77,13 +75,30 @@ impl AudioSource for MacOSAudioSource {
                             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
                             .collect()
                     };
-                    if !mono.is_empty() {
-                        let _ = tx.try_send(AudioChunk {
-                            pcm: mono,
-                            sample_rate: 16_000,
-                            channel: AudioChannel::SystemOutput,
-                        });
+                    if mono.is_empty() {
+                        return;
                     }
+                    // Resample from native rate to 16kHz via linear interpolation
+                    let out_len = (mono.len() as f64 / ratio).ceil() as usize;
+                    let mut resampled = Vec::with_capacity(out_len);
+                    for i in 0..out_len {
+                        let src_idx = i as f64 * ratio;
+                        let idx = src_idx as usize;
+                        let frac = src_idx - idx as f64;
+                        let s = if idx + 1 < mono.len() {
+                            mono[idx] * (1.0 - frac as f32) + mono[idx + 1] * frac as f32
+                        } else if idx < mono.len() {
+                            mono[idx]
+                        } else {
+                            0.0
+                        };
+                        resampled.push(s);
+                    }
+                    let _ = tx.try_send(AudioChunk {
+                        pcm: resampled,
+                        sample_rate: 16_000,
+                        channel: AudioChannel::SystemOutput,
+                    });
                 },
                 |err| tracing::error!("cpal stream error: {err}"),
                 None,
