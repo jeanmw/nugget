@@ -201,6 +201,8 @@ pnpm eval:live    # eval the live nudge prompt against labeled fixtures
 pnpm eval:audit   # eval the post-call audit prompt against labeled fixtures
 ```
 
+> **TODO:** Evals currently run against a `MockProvider` that returns canned responses from each fixture's `mock_response` field. This validates the pipeline (load → prompt → parse → score) but does **not** test real model quality. To run real evals against Anthropic/OpenAI/Google, a `RealProvider` implementation needs to be wired into `packages/prompts/src/eval/run-live.ts` and `run-audit.ts`. The `Provider` interface and a reference skeleton are documented in `packages/prompts/src/eval/runner.ts`. This is a ~20-line edit per provider.
+
 Prompts that regress precision/recall don't ship. See [`docs/PROMPTS.md`](docs/PROMPTS.md) for the full editing workflow.
 
 ## Contributing
