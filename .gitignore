@@ -17,6 +17,9 @@ target/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 
+# Swift helper build artifacts
+apps/desktop/src-tauri/helpers/audio-capture/.build/
+
 # Env and secrets
 .env
 .env.local
