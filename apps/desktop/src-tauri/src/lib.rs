@@ -22,6 +22,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle();
 
@@ -68,6 +69,8 @@ pub fn run() {
             commands::update_settings,
             commands::save_api_key,
             commands::get_api_key_status,
+            commands::start_file_session,
+            commands::stop_file_session,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

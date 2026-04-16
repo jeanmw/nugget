@@ -1,8 +1,22 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
+use tokio::sync::{watch, Mutex};
+
+use crate::audio::file_source;
+use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
+use crate::transcribe::deepgram::{self, DeepgramStream};
+use crate::transcribe::{SpeakerId, Utterance};
 
 const API_KEYS_STORE: &str = "api_keys.json";
+
+// ── DTOs ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SessionDto {
@@ -43,9 +57,58 @@ pub struct ShareResult {
     pub url: String,
 }
 
+// ── Event payloads emitted to the frontend ────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+struct UtteranceEvent {
+    speaker: String,
+    text: String,
+    t_start: f64,
+    t_end: f64,
+    is_final: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct NudgeEvent {
+    emoji: String,
+    text: String,
+    severity: String,
+    rule: String,
+    evidence_quote: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SpeakerStatsEvent {
+    founder_ratio: f64,
+    total_seconds: f64,
+}
+
+// ── State for tracking active sessions ────────────────────────────────
+
+struct ActiveSession {
+    cancel_tx: watch::Sender<bool>,
+}
+
+type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
+
+fn get_session_map(app: &tauri::AppHandle) -> SessionMap {
+    if let Some(map) = app.try_state::<SessionMap>() {
+        Arc::clone(&map)
+    } else {
+        let map: SessionMap = Arc::new(Mutex::new(HashMap::new()));
+        app.manage(map.clone());
+        map
+    }
+}
+
+// ── API key helpers ───────────────────────────────────────────────────
+
 const VALID_PROVIDERS: [&str; 4] = ["deepgram", "anthropic", "openai", "google"];
 
-fn key_status_from_store(store: &tauri_plugin_store::Store<tauri::Wry>, provider: &str) -> ApiKeyStatus {
+fn key_status_from_store(
+    store: &tauri_plugin_store::Store<tauri::Wry>,
+    provider: &str,
+) -> ApiKeyStatus {
     let store_key = format!("api_key_{provider}");
     match store.get(&store_key) {
         Some(serde_json::Value::String(key)) if !key.is_empty() => {
@@ -55,18 +118,43 @@ fn key_status_from_store(store: &tauri_plugin_store::Store<tauri::Wry>, provider
             } else {
                 "****".to_string()
             };
-            ApiKeyStatus { set: true, hint: Some(hint) }
+            ApiKeyStatus {
+                set: true,
+                hint: Some(hint),
+            }
         }
-        _ => ApiKeyStatus { set: false, hint: None },
+        _ => ApiKeyStatus {
+            set: false,
+            hint: None,
+        },
     }
 }
 
+fn read_api_key(app: &tauri::AppHandle, provider: &str) -> Result<SecretString, String> {
+    let store = app
+        .store(API_KEYS_STORE)
+        .map_err(|e| format!("store error: {e}"))?;
+    let store_key = format!("api_key_{provider}");
+    store
+        .get(&store_key)
+        .and_then(|v| v.as_str().map(|s| SecretString::from(s.to_string())))
+        .ok_or_else(|| format!("{provider} API key not set"))
+}
+
+// ── API key commands ──────────────────────────────────────────────────
+
 #[tauri::command]
-pub async fn save_api_key(app: tauri::AppHandle, provider: String, key: String) -> Result<(), String> {
+pub async fn save_api_key(
+    app: tauri::AppHandle,
+    provider: String,
+    key: String,
+) -> Result<(), String> {
     if !VALID_PROVIDERS.contains(&provider.as_str()) {
         return Err(format!("unknown provider: {provider}"));
     }
-    let store = app.store(API_KEYS_STORE).map_err(|e| format!("store error: {e}"))?;
+    let store = app
+        .store(API_KEYS_STORE)
+        .map_err(|e| format!("store error: {e}"))?;
     let store_key = format!("api_key_{provider}");
     if key.trim().is_empty() {
         store.delete(&store_key);
@@ -79,7 +167,9 @@ pub async fn save_api_key(app: tauri::AppHandle, provider: String, key: String) 
 
 #[tauri::command]
 pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus, String> {
-    let store = app.store(API_KEYS_STORE).map_err(|e| format!("store error: {e}"))?;
+    let store = app
+        .store(API_KEYS_STORE)
+        .map_err(|e| format!("store error: {e}"))?;
     Ok(AllApiKeyStatus {
         deepgram: key_status_from_store(&store, "deepgram"),
         anthropic: key_status_from_store(&store, "anthropic"),
@@ -87,6 +177,162 @@ pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus
         google: key_status_from_store(&store, "google"),
     })
 }
+
+// ── File session pipeline ─────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn start_file_session(
+    app: tauri::AppHandle,
+    file_path: String,
+) -> Result<String, String> {
+    let session_id = uuid::Uuid::new_v4().to_string();
+
+    let dg_key = read_api_key(&app, "deepgram")?;
+    let anthropic_key = read_api_key(&app, "anthropic")?;
+
+    // Decode the audio file on a blocking thread (symphonia is sync)
+    let path = PathBuf::from(&file_path);
+    let (pcm_f32, _sample_rate) = tokio::task::spawn_blocking(move || {
+        file_source::decode_mp3(&path)
+    })
+    .await
+    .map_err(|e| format!("decode task panicked: {e}"))?
+    .map_err(|e| format!("failed to decode audio: {e}"))?;
+
+    // Convert to i16 for Deepgram
+    let pcm_i16 = deepgram::f32_to_i16(&pcm_f32);
+
+    // Connect to Deepgram
+    let mut dg = DeepgramStream::connect(&dg_key, "nova-3")
+        .await
+        .map_err(|e| format!("deepgram connect failed: {e}"))?;
+
+    let audio_tx = dg.audio_tx.clone();
+    let mut utterance_rx = dg
+        .take_utterance_rx()
+        .ok_or_else(|| "utterance receiver already taken".to_string())?;
+
+    // Cancellation
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    // Track this session
+    let session_map = get_session_map(&app);
+    {
+        let mut map = session_map.lock().await;
+        map.insert(session_id.clone(), ActiveSession { cancel_tx });
+    }
+
+    // Shared transcript buffer for the coach
+    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+    let buffer_for_coach = Arc::clone(&buffer);
+
+    // Coach output channels
+    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+    let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+
+    // Spawn coach loop
+    tokio::spawn(coach_loop::run_coach_loop(
+        anthropic_key,
+        buffer_for_coach,
+        nudge_tx,
+        stats_tx,
+        cancel_rx,
+    ));
+
+    // Spawn audio sender — streams at real-time pace
+    let chunk_size = deepgram::chunk_size();
+    let cancel_rx_audio = cancel_tx.subscribe();
+    tokio::spawn(async move {
+        let mut cancel = cancel_rx_audio;
+        for chunk in pcm_i16.chunks(chunk_size) {
+            if *cancel.borrow() {
+                break;
+            }
+            if audio_tx.send(chunk.to_vec()).await.is_err() {
+                break;
+            }
+            // ~100ms per chunk to simulate real-time playback
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // Drop the sender to signal end-of-stream
+        drop(audio_tx);
+        tracing::info!("audio file streaming complete");
+    });
+
+    // Spawn utterance forwarding → frontend events + coach buffer
+    let app_for_utterances = app.clone();
+    let buffer_for_utterances = Arc::clone(&buffer);
+    let sid_for_utterances = session_id.clone();
+    tokio::spawn(async move {
+        while let Some(u) = utterance_rx.recv().await {
+            let event = UtteranceEvent {
+                speaker: match u.speaker {
+                    SpeakerId::Founder => "founder".into(),
+                    SpeakerId::Prospect => "prospect".into(),
+                    SpeakerId::Unknown => "unknown".into(),
+                },
+                text: u.text.clone(),
+                t_start: u.t_start,
+                t_end: u.t_end,
+                is_final: u.is_final,
+            };
+
+            let _ = app_for_utterances.emit("transcript:utterance", &event);
+
+            // Only buffer finalized utterances for the coach
+            if u.is_final {
+                let mut buf = buffer_for_utterances.lock().await;
+                buf.push(u);
+            }
+        }
+        // Deepgram stream ended
+        let _ = app_for_utterances.emit("session:complete", &sid_for_utterances);
+        tracing::info!("session complete");
+    });
+
+    // Spawn nudge forwarding → frontend events
+    let app_for_nudges = app.clone();
+    tokio::spawn(async move {
+        while let Some(nudge) = nudge_rx.recv().await {
+            let event = NudgeEvent {
+                emoji: nudge.emoji,
+                text: nudge.text,
+                severity: nudge.severity,
+                rule: nudge.rule,
+                evidence_quote: nudge.evidence_quote,
+            };
+            let _ = app_for_nudges.emit("coach:nudge", &event);
+        }
+    });
+
+    // Spawn stats forwarding → frontend events
+    let app_for_stats = app.clone();
+    tokio::spawn(async move {
+        while let Some(stats) = stats_rx.recv().await {
+            let event = SpeakerStatsEvent {
+                founder_ratio: stats.founder_ratio,
+                total_seconds: stats.total_seconds,
+            };
+            let _ = app_for_stats.emit("transcript:speaker_stats", &event);
+        }
+    });
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
+    let session_map = get_session_map(&app);
+    let mut map = session_map.lock().await;
+    if let Some(session) = map.remove(&session_id) {
+        let _ = session.cancel_tx.send(true);
+        tracing::info!(session_id, "file session stopped");
+        Ok(())
+    } else {
+        Err(format!("session {session_id} not found"))
+    }
+}
+
+// ── Existing stub commands ────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn start_session(_params: StartSessionParams) -> Result<SessionDto, String> {

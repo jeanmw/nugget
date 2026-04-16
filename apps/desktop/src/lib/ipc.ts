@@ -57,3 +57,11 @@ export async function getApiKeyStatus(): Promise<AllApiKeyStatus> {
 export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }
+
+export async function startFileSession(filePath: string): Promise<string> {
+  return invoke<string>("start_file_session", { filePath });
+}
+
+export async function stopFileSession(sessionId: string): Promise<void> {
+  await invoke("stop_file_session", { sessionId });
+}

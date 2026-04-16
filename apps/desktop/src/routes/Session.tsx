@@ -1,46 +1,299 @@
-import { useParams } from "react-router-dom";
-import TranscriptLine from "@/components/TranscriptLine";
-import { useSessionStore } from "@/state/sessionStore";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { motion, AnimatePresence } from "framer-motion";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { startFileSession, stopFileSession } from "@/lib/ipc";
+import Button from "@/components/Button";
+
+interface UtteranceEvent {
+  speaker: "founder" | "prospect" | "unknown";
+  text: string;
+  t_start: number;
+  t_end: number;
+  is_final: boolean;
+}
+
+interface NudgeEvent {
+  emoji: string;
+  text: string;
+  severity: string;
+  rule: string;
+  evidence_quote: string;
+}
+
+interface SpeakerStatsEvent {
+  founder_ratio: number;
+  total_seconds: number;
+}
+
+interface TranscriptLine {
+  speaker: "founder" | "prospect" | "unknown";
+  text: string;
+  t_start: number;
+  t_end: number;
+  is_final: boolean;
+  nudged: boolean;
+}
 
 export default function Session(): JSX.Element {
+  const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
-  const utterances = useSessionStore((s) => s.utterances);
-  const elapsedSec = useSessionStore((s) => s.elapsedSec);
+  const [searchParams] = useSearchParams();
+  const filePath = searchParams.get("file");
+
+  const [lines, setLines] = useState<TranscriptLine[]>([]);
+  const [activeNudge, setActiveNudge] = useState<NudgeEvent | null>(null);
+  const [stats, setStats] = useState<SpeakerStatsEvent | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [sessionComplete, setSessionComplete] = useState(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval>>();
+  const nudgeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
+
+  // Start the file session on mount
+  useEffect(() => {
+    if (!filePath) return;
+
+    let cancelled = false;
+
+    startFileSession(filePath)
+      .then((sid) => {
+        if (!cancelled) setSessionId(sid);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath]);
+
+  // Elapsed timer
+  useEffect(() => {
+    if (sessionComplete) return;
+    timerRef.current = setInterval(() => {
+      setElapsed((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timerRef.current);
+  }, [sessionComplete]);
+
+  // Listen for Tauri events
+  useEffect(() => {
+    const unlisteners: UnlistenFn[] = [];
+
+    listen<UtteranceEvent>("transcript:utterance", (event) => {
+      const u = event.payload;
+      setLines((prev) => {
+        // For interim results, replace the last non-final line from the same speaker
+        if (!u.is_final) {
+          const lastIdx = prev.length - 1;
+          if (lastIdx >= 0 && !prev[lastIdx].is_final && prev[lastIdx].speaker === u.speaker) {
+            const updated = [...prev];
+            updated[lastIdx] = { ...u, nudged: false };
+            return updated;
+          }
+        }
+        return [...prev, { ...u, nudged: false }];
+      });
+    }).then((u) => unlisteners.push(u));
+
+    listen<NudgeEvent>("coach:nudge", (event) => {
+      const nudge = event.payload;
+      setActiveNudge(nudge);
+
+      // Mark the most recent line as nudged
+      setLines((prev) => {
+        if (prev.length === 0) return prev;
+        const updated = [...prev];
+        updated[updated.length - 1] = { ...updated[updated.length - 1], nudged: true };
+        return updated;
+      });
+
+      // Auto-dismiss after 4 seconds
+      if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
+      nudgeTimeoutRef.current = setTimeout(() => setActiveNudge(null), 4000);
+    }).then((u) => unlisteners.push(u));
+
+    listen<SpeakerStatsEvent>("transcript:speaker_stats", (event) => {
+      setStats(event.payload);
+    }).then((u) => unlisteners.push(u));
+
+    listen<string>("session:complete", () => {
+      setSessionComplete(true);
+      clearInterval(timerRef.current);
+    }).then((u) => unlisteners.push(u));
+
+    return () => {
+      unlisteners.forEach((u) => u());
+      if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
+    };
+  }, []);
+
+  // Auto-scroll
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [lines]);
+
+  const handleStop = useCallback(() => {
+    if (sessionId) {
+      stopFileSession(sessionId).catch(() => {});
+    }
+    setSessionComplete(true);
+    clearInterval(timerRef.current);
+  }, [sessionId]);
+
+  const minutes = Math.floor(elapsed / 60);
+  const seconds = elapsed % 60;
+
+  if (error) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
+        <div className="max-w-md text-center">
+          <h2 className="text-lg font-medium text-text-primary">Session error</h2>
+          <p className="mt-2 text-sm text-signal-error">{error}</p>
+          <Button size="sm" variant="secondary" className="mt-6" onClick={() => navigate("/")}>
+            Back to home
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!filePath && id !== "demo") {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
+        <div className="max-w-md text-center">
+          <h2 className="text-lg font-medium text-text-primary">No audio file selected</h2>
+          <p className="mt-2 text-sm text-text-muted">Go back and pick an audio file to analyze.</p>
+          <Button size="sm" variant="secondary" className="mt-6" onClick={() => navigate("/")}>
+            Back to home
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-surface-0">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-surface-0/80 px-8 py-4 backdrop-blur">
+    <div className="flex min-h-screen flex-col bg-surface-0">
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
         <div className="flex items-center gap-3">
-          <span className="rec-dot h-2 w-2 rounded-full bg-signal-critical" />
-          <span className="text-sm text-text-primary">Recording</span>
-          <span className="font-mono text-xs text-text-muted tabular-nums">
-            {Math.floor(elapsedSec / 60)}:
-            {(elapsedSec % 60).toString().padStart(2, "0")}
+          {!sessionComplete ? (
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+            </span>
+          ) : (
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500" />
+            </span>
+          )}
+          <span className="text-xs font-medium text-text-primary">
+            {sessionComplete ? "Complete" : "Transcribing"}
+          </span>
+          <span className="font-mono text-xs text-text-faint">
+            {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
           </span>
         </div>
-        <div className="text-xs uppercase tracking-[0.12em] text-text-faint">
-          Session {id}
+        <div className="flex items-center gap-3">
+          {stats && (
+            <span className="text-xs text-text-faint">
+              You: {Math.round(stats.founder_ratio * 100)}%
+            </span>
+          )}
+          <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
+          {!sessionComplete ? (
+            <Button size="sm" variant="danger" onClick={handleStop}>
+              Stop session
+            </Button>
+          ) : (
+            <Button size="sm" variant="secondary" onClick={() => navigate("/")}>
+              Done
+            </Button>
+          )}
         </div>
       </header>
-      <main className="mx-auto max-w-3xl px-8 py-10">
-        {utterances.length === 0 ? (
-          <p className="text-sm text-text-faint">
-            Waiting for the first utterance…
-          </p>
-        ) : (
-          <div className="flex flex-col divide-y divide-border-subtle">
-            {utterances.map((u) => (
-              <TranscriptLine
-                key={u.id}
-                speaker={u.speaker}
-                text={u.text}
-                tStart={u.tStart}
-                isFinal={u.isFinal}
-              />
-            ))}
-          </div>
+
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-8 py-6">
+        <div className="mx-auto max-w-2xl space-y-4">
+          {lines.length === 0 && !sessionComplete && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className="py-20 text-center text-sm text-text-faint"
+            >
+              Connecting to Deepgram... transcript will appear as audio streams.
+            </motion.div>
+          )}
+          {lines.map((line, i) => (
+            <motion.div
+              key={i}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25 }}
+              className={`flex gap-3 ${
+                line.nudged ? "border-l-2 border-signal-warn/60 pl-3" : ""
+              }`}
+            >
+              <div
+                className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
+                  line.speaker === "founder"
+                    ? "bg-accent/20 text-accent"
+                    : line.speaker === "prospect"
+                      ? "bg-surface-2 text-text-faint"
+                      : "bg-surface-1 text-text-faint"
+                }`}
+              >
+                {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
+              </div>
+              <div>
+                <div className="text-[10px] uppercase tracking-widest text-text-faint">
+                  {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+                </div>
+                <p
+                  className={`mt-0.5 text-sm leading-relaxed ${
+                    line.is_final ? "text-text-primary" : "text-text-muted italic"
+                  }`}
+                >
+                  {line.text}
+                </p>
+              </div>
+            </motion.div>
+          ))}
+          {sessionComplete && lines.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className="py-8 text-center text-sm text-text-faint"
+            >
+              Session complete.
+            </motion.div>
+          )}
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {activeNudge && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.95 }}
+            transition={{ type: "spring", stiffness: 400, damping: 30 }}
+            className="fixed bottom-6 right-6 z-50 flex items-center gap-3 rounded-xl border border-signal-warn/30 bg-surface-1 px-5 py-3 shadow-lg shadow-black/30"
+          >
+            <span className="text-xl">{activeNudge.emoji}</span>
+            <div>
+              <div className="text-sm font-medium text-signal-warn">{activeNudge.text}</div>
+              <div className="text-[10px] text-text-faint">Mom Test coaching nudge</div>
+            </div>
+          </motion.div>
         )}
-      </main>
+      </AnimatePresence>
     </div>
   );
 }

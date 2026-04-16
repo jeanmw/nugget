@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
+import { open } from "@tauri-apps/plugin-dialog";
 import { getApiKeyStatus } from "@/lib/ipc";
 import Button from "@/components/Button";
 
 export default function Home(): JSX.Element {
+  const navigate = useNavigate();
   const [missingKeys, setMissingKeys] = useState<string[]>([]);
 
   useEffect(() => {
@@ -17,6 +19,23 @@ export default function Home(): JSX.Element {
       })
       .catch(() => {});
   }, []);
+
+  async function handleLoadFile(): Promise<void> {
+    const selected = await open({
+      multiple: false,
+      filters: [
+        {
+          name: "Audio",
+          extensions: ["mp3", "wav"],
+        },
+      ],
+    });
+
+    if (selected) {
+      const filePath = typeof selected === "string" ? selected : selected;
+      navigate(`/session/file?file=${encodeURIComponent(filePath as string)}`);
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
@@ -46,7 +65,7 @@ export default function Home(): JSX.Element {
             to="/settings"
             className="mt-8 flex items-center gap-3 rounded-lg border border-signal-warn/30 bg-signal-warn/10 px-5 py-3 text-sm text-signal-warn transition-colors hover:bg-signal-warn/20"
           >
-            <span className="text-lg">⚠</span>
+            <span className="text-lg">&#x26A0;</span>
             <span>
               {missingKeys.join(" and ")} API{" "}
               {missingKeys.length === 1 ? "key" : "keys"} not set.{" "}
@@ -55,18 +74,24 @@ export default function Home(): JSX.Element {
           </Link>
         )}
 
-        <Button
-          size="lg"
-          variant="primary"
-          className="mt-8"
-          disabled={missingKeys.length > 0}
-          onClick={() => {
-            // TODO: wire to startSession() IPC call once the Rust pipeline is implemented
-            console.log("[Home] Start session clicked — not yet wired");
-          }}
-        >
-          Start session
-        </Button>
+        <div className="mt-8 flex items-center gap-3">
+          <Button
+            size="lg"
+            variant="primary"
+            disabled={missingKeys.length > 0}
+            onClick={() => navigate("/session/demo")}
+          >
+            Start session
+          </Button>
+          <Button
+            size="lg"
+            variant="secondary"
+            disabled={missingKeys.length > 0}
+            onClick={handleLoadFile}
+          >
+            Load audio file
+          </Button>
+        </div>
         {missingKeys.length > 0 && (
           <p className="mt-2 text-xs text-text-faint">
             Add API keys above to enable sessions

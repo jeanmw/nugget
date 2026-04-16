@@ -41,3 +41,5 @@ secrecy = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 futures = "0.3"
+symphonia = { version = "0.5", features = ["mp3"] }
+tauri-plugin-dialog = "2"

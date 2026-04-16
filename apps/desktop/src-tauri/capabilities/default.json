@@ -16,6 +16,7 @@
     "global-shortcut:allow-is-registered",
     "store:default",
     "notification:default",
-    "notification:allow-notify"
+    "notification:allow-notify",
+    "dialog:allow-open"
   ]
 }
