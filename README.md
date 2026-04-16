@@ -54,21 +54,139 @@ discovery/
     └── PROMPTS.md      # Prompt-editing workflow
 ```
 
-## Quick start (dev)
+## Getting started
 
-**Full setup with platform-specific prerequisites, first-run permissions, and troubleshooting is in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).** Read that doc end-to-end before your first run — especially the macOS Screen Recording permission and the Windows MSVC Build Tools requirement.
+> For deeper troubleshooting, editor setup, first-run permission dialogs, and platform-specific gotchas, see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md). The instructions below are the happy path.
 
-The short version:
+### 1. Install prerequisites
+
+#### macOS (13 Ventura or later)
+
+```bash
+# Xcode Command Line Tools (needed by Rust and Tauri for linking)
+xcode-select --install
+
+# Rust stable
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# Node 20+ and pnpm (via Homebrew; if you prefer nvm/fnm, use that instead)
+brew install node@20
+corepack enable && corepack prepare pnpm@9 --activate
+```
+
+macOS **13 or later is required** — earlier versions don't have ScreenCaptureKit, which Discovery uses for system-audio capture.
+
+#### Windows (10 20H2+ or 11)
+
+1. **Visual Studio 2022 Build Tools** — [download here](https://visualstudio.microsoft.com/visual-cpp-build-tools/). During install, check the **"Desktop development with C++"** workload. Required for Rust + Tauri to link on Windows.
+2. **WebView2 Runtime** — pre-installed on Windows 10 21H2+ and Windows 11. If you're on an older build, [install it here](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
+3. **Rust, Node, pnpm** — run these in PowerShell or Windows Terminal (not WSL):
+
+   ```powershell
+   # Rust stable — download and run rustup-init.exe from https://rustup.rs/
+   # Pick the default `stable-msvc` toolchain when prompted.
+
+   # Node 20+ via winget
+   winget install OpenJS.NodeJS.LTS
+
+   # pnpm via Corepack (ships with Node)
+   corepack enable
+   corepack prepare pnpm@9 --activate
+   ```
+
+**Don't use WSL.** Tauri needs to build a native Windows binary; WSL will build a Linux binary and the result won't run on Windows.
+
+Verify your toolchain:
+
+```bash
+node -v        # should print v20.11.0 or later
+pnpm -v        # should print 9.x
+rustc -V       # should print rustc 1.80.0 or later
+```
+
+### 2. Clone the repo
+
+```bash
+git clone <repo-url> discovery
+cd discovery
+```
+
+### 3. Install dependencies
 
 ```bash
 pnpm install
-cp services/backend/.env.example services/backend/.env
-# edit .env: set SESSION_SECRET and ARTIFACT_ENCRYPTION_KEY (both base64 32-byte)
-pnpm backend:dev   # terminal 1
-pnpm dev           # terminal 2
 ```
 
-On first run, the app walks you through granting screen-recording + microphone permissions and pasting your API keys (stored in OS keychain, never touches the webview).
+This installs all three workspace packages (`apps/desktop`, `services/backend`, `packages/prompts`) in one shot. First install takes a few minutes — pnpm is fetching the Tauri CLI and all the Node dependencies. Rust crates are fetched lazily on the first `pnpm dev` or `cargo build`.
+
+> **Windows `better-sqlite3` build failure?** The MSVC Build Tools from step 1 are what compile native Node modules. If install fails here, the "Desktop development with C++" workload wasn't selected — re-run the VS installer, then restart your terminal and try again.
+
+### 4. Configure environment secrets
+
+Two example files document every key the project uses:
+
+- **`services/backend/.env.example`** — read at runtime; copy and fill in.
+- **`apps/desktop/.env.example`** — reference card for desktop API keys (Deepgram, Anthropic). Not read at runtime — the desktop app stores these in your OS keychain — but worth reading for the sign-up URLs and cost estimates.
+
+Create the backend env file and generate the two required secrets:
+
+```bash
+cp services/backend/.env.example services/backend/.env
+```
+
+Then edit `services/backend/.env` and set:
+
+```bash
+# macOS / Linux
+SESSION_SECRET=$(openssl rand -base64 48)
+ARTIFACT_ENCRYPTION_KEY=$(openssl rand -base64 32)
+```
+
+```powershell
+# Windows PowerShell — run each line, paste the output into .env
+node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"  # SESSION_SECRET
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"  # ARTIFACT_ENCRYPTION_KEY
+```
+
+`RESEND_API_KEY` is **optional in dev** — if you leave it blank, the backend prints magic-link URLs to the terminal instead of emailing them. Plenty for local iteration.
+
+### 5. Get the API keys you'll need
+
+Two cloud services power the real product. The desktop app will prompt you for these on first run (they're stored in your OS keychain, never in a file):
+
+| Service | What it does | Sign up | Cost at typical use |
+|---|---|---|---|
+| **Deepgram** | Real-time streaming transcription + speaker diarization | [deepgram.com](https://deepgram.com/) — free tier ships $200 credit (~46,000 min) | ~$5/mo |
+| **Anthropic** | Live Haiku nudges + post-call Sonnet audit | [console.anthropic.com](https://console.anthropic.com/) — no free tier, pay-as-you-go | ~$5/mo |
+
+You can boot the app without them — it'll show a "keys missing" state and let you add them from Settings later. Full rationale for both picks is in [`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+### 6. Run the app
+
+Open **two terminals** in the repo root.
+
+**Terminal 1 — backend** (only needed if you want to test the share flow):
+
+```bash
+pnpm backend:dev
+```
+
+You should see `Discovery backend listening on http://localhost:8787`.
+
+**Terminal 2 — desktop app:**
+
+```bash
+pnpm dev
+```
+
+First launch is slow — Rust has to compile ~200 crates. Subsequent launches are seconds.
+
+### 7. First-run permissions
+
+- **macOS:** the first time you start a session, grant **Screen Recording** and **Microphone** permissions in System Settings → Privacy & Security, then restart the app. Screen Recording is required because ScreenCaptureKit (the modern system-audio API) is gated behind it — we never capture video.
+- **Windows:** approve the one-time microphone prompt. System audio (WASAPI loopback) doesn't need a permission dialog.
+
+Full details on the permission dance, common gotchas, and what to do when things break are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Distribution
 
