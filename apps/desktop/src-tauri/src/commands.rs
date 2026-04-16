@@ -9,6 +9,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
+use crate::audit::{self, MethodologyAudit};
 use crate::audio::file_source;
 use crate::audio::{AudioSource, PlatformAudioSource};
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
@@ -83,6 +84,100 @@ struct NudgeEvent {
 struct SpeakerStatsEvent {
     founder_ratio: f64,
     total_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AuditReadyEvent {
+    session_id: String,
+    audit: MethodologyAudit,
+}
+
+/// Spawn background audit generation after a session stops.
+fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
+    let anthropic_key = match read_api_key(app, "anthropic") {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::warn!("skipping audit generation: {e}");
+            return;
+        }
+    };
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let app_handle = app.clone();
+
+    tokio::spawn(async move {
+        // Load utterances and nudges from SQLite
+        let db_for_load = Arc::clone(&db);
+        let sid_for_load = session_id.clone();
+        let session_data = tokio::task::spawn_blocking(move || {
+            db_for_load.get_session_with_data(&sid_for_load)
+        })
+        .await;
+
+        let session_data = match session_data {
+            Ok(Ok(data)) => data,
+            Ok(Err(e)) => {
+                tracing::error!(session_id, "failed to load session data for audit: {e}");
+                return;
+            }
+            Err(e) => {
+                tracing::error!(session_id, "spawn_blocking panicked loading session: {e}");
+                return;
+            }
+        };
+
+        if session_data.utterances.is_empty() {
+            tracing::info!(session_id, "no utterances, skipping audit generation");
+            return;
+        }
+
+        let client = reqwest::Client::new();
+        let audit = audit::generate_audit(
+            &anthropic_key,
+            &client,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+        )
+        .await;
+
+        match audit {
+            Ok(audit) => {
+                // Store in SQLite
+                let audit_json = match serde_json::to_string(&audit) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        tracing::error!(session_id, "failed to serialize audit: {e}");
+                        return;
+                    }
+                };
+
+                let db_for_insert = Arc::clone(&db);
+                let sid_for_insert = session_id.clone();
+                let json_for_insert = audit_json.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    db_for_insert.insert_audit(&sid_for_insert, &json_for_insert)
+                })
+                .await
+                {
+                    tracing::error!(session_id, "failed to persist audit: {e}");
+                    return;
+                }
+
+                // Emit event to frontend
+                let event = AuditReadyEvent {
+                    session_id: session_id.clone(),
+                    audit,
+                };
+                let _ = app_handle.emit("session:audit_ready", &event);
+                tracing::info!(session_id, "audit generated and stored");
+            }
+            Err(e) => {
+                tracing::error!(session_id, "audit generation failed: {e}");
+            }
+        }
+    });
 }
 
 // ── State for tracking active sessions ────────────────────────────────
@@ -393,7 +488,11 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
             if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
                 tracing::error!("failed to finish session in db: {e}");
             }
-        });
+        })
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
+
+        spawn_audit_generation(&app, session_id);
 
         Ok(())
     } else {
@@ -615,7 +714,11 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
             if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
                 tracing::error!("failed to finish session in db: {e}");
             }
-        });
+        })
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
+
+        spawn_audit_generation(&app, session_id);
 
         Ok(())
     } else {
@@ -678,8 +781,18 @@ pub async fn share_session(_id: String, _audience: String) -> Result<ShareResult
 }
 
 #[tauri::command]
-pub async fn get_audit(_id: String) -> Result<serde_json::Value, String> {
-    todo!()
+pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyAudit, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let audit_json = tokio::task::spawn_blocking(move || db.get_audit(&id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?
+        .ok_or_else(|| "audit not found".to_string())?;
+
+    let audit: MethodologyAudit =
+        serde_json::from_str(&audit_json).map_err(|e| format!("failed to parse audit: {e}"))?;
+    Ok(audit)
 }
 
 #[tauri::command]

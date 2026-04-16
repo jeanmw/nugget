@@ -1,10 +1,13 @@
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
-import type { Audit } from "@/lib/types";
+import type { Audit as AuditType } from "@/lib/types";
 
-const mockAudit: Audit = {
+const mockAudit: AuditType = {
   id: "aud_01",
   sessionId: "ses_01",
   createdAt: "2026-04-12T19:05:00Z",
@@ -56,10 +59,126 @@ const mockAudit: Audit = {
   ],
 };
 
+type LoadState = "loading" | "ready" | "generating" | "error";
+
 export default function Audit(): JSX.Element {
-  const { id: _id } = useParams<{ id: string }>();
+  const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const audit = mockAudit;
+  const [audit, setAudit] = useState<AuditType | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+
+  const isDemo = id === "demo";
+
+  useEffect(() => {
+    if (isDemo) {
+      setAudit(mockAudit);
+      setLoadState("ready");
+      return;
+    }
+
+    if (!id) return;
+
+    getAudit(id)
+      .then((data) => {
+        setAudit(data);
+        setLoadState("ready");
+      })
+      .catch(() => {
+        setLoadState("generating");
+      });
+  }, [id, isDemo]);
+
+  // Listen for audit_ready in case the audit finishes while we're on this page
+  useEffect(() => {
+    if (isDemo || loadState === "ready") return;
+
+    let unlisten: UnlistenFn | undefined;
+
+    listen<{ session_id: string; audit: AuditType }>(
+      "session:audit_ready",
+      (event) => {
+        if (event.payload.session_id === id) {
+          setAudit(event.payload.audit);
+          setLoadState("ready");
+        }
+      },
+    ).then((u) => {
+      unlisten = u;
+    });
+
+    // Poll every 3 seconds in case we missed the event
+    const interval = setInterval(() => {
+      if (!id) return;
+      getAudit(id)
+        .then((data) => {
+          setAudit(data);
+          setLoadState("ready");
+          clearInterval(interval);
+        })
+        .catch(() => {});
+    }, 3000);
+
+    return () => {
+      unlisten?.();
+      clearInterval(interval);
+    };
+  }, [id, isDemo, loadState]);
+
+  if (loadState === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface-0">
+        <p className="text-sm text-text-faint">Loading audit...</p>
+      </div>
+    );
+  }
+
+  if (loadState === "generating") {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
+        <div className="max-w-md text-center">
+          <div className="mx-auto mb-6 h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <h2 className="text-lg font-medium text-text-primary">
+            Generating Methodology Audit
+          </h2>
+          <p className="mt-2 text-sm text-text-muted">
+            Claude is analyzing the full transcript. This typically takes 10-20
+            seconds.
+          </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="mt-6"
+            onClick={() => navigate(-1)}
+          >
+            Go back
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadState === "error" || !audit) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
+        <div className="max-w-md text-center">
+          <h2 className="text-lg font-medium text-text-primary">
+            Audit not available
+          </h2>
+          <p className="mt-2 text-sm text-text-muted">
+            Could not load the methodology audit for this session.
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="mt-6"
+            onClick={() => navigate(-1)}
+          >
+            Go back
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-surface-0">
@@ -86,7 +205,11 @@ export default function Audit(): JSX.Element {
 
       <article className="mx-auto max-w-3xl px-10 pb-24 pt-16">
         <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
-          April 12, 2026 · 32 min call
+          {new Date(audit.createdAt).toLocaleDateString("en-US", {
+            year: "numeric",
+            month: "long",
+            day: "numeric",
+          })}
         </div>
         <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
           {audit.headline}

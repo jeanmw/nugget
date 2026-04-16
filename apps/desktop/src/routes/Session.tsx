@@ -302,9 +302,14 @@ export default function Session(): JSX.Element {
           )}
           <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
           {isReview ? (
-            <Button size="sm" variant="secondary" onClick={() => navigate("/")}>
-              Back to home
-            </Button>
+            <>
+              <Button size="sm" variant="primary" onClick={() => navigate(`/audit/${id}`)}>
+                View Audit
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => navigate("/")}>
+                Back to home
+              </Button>
+            </>
           ) : !sessionComplete ? (
             <Button size="sm" variant="danger" onClick={handleStop}>
               Stop session

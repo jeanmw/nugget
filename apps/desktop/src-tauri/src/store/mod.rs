@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -281,5 +282,27 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute("DELETE FROM sessions", [])?;
         Ok(())
+    }
+
+    pub fn insert_audit(&self, session_id: &str, audit_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let id = format!("aud_{}", uuid::Uuid::new_v4());
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO audits (id, session_id, created_at, audit_json) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![id, session_id, now, audit_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_audit(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT audit_json FROM audits WHERE session_id = ?1 ORDER BY created_at DESC LIMIT 1",
+        )?;
+        let result = stmt
+            .query_row(rusqlite::params![session_id], |row| row.get::<_, String>(0))
+            .optional()?;
+        Ok(result)
     }
 }
