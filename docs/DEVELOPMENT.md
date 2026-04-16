@@ -61,13 +61,18 @@ If `pnpm install` fails on Windows with a native-module error, confirm `better-s
 
 ## Environment setup
 
+Two example files document every key the project uses:
+
+- **`services/backend/.env.example`** — backend secrets (session signing, artifact encryption, Resend API key, URLs). This one IS read at runtime — copy it to `services/backend/.env` and fill it in.
+- **`apps/desktop/.env.example`** — reference card for the desktop API keys (Deepgram, Anthropic). This one is **NOT read at runtime** — the desktop app stores keys in your OS keychain, not in an env file. The example is a checklist of which keys you'll need and where to sign up for each.
+
 ### 1. Backend `.env`
 
 ```bash
 cp services/backend/.env.example services/backend/.env
 ```
 
-Then open `services/backend/.env` and set the two required secrets:
+Open `services/backend/.env.example` first and read the commented instructions — every variable has a "where to get it" section. Then open your new `.env` and fill in the two required secrets:
 
 ```bash
 # macOS / Linux
@@ -85,10 +90,12 @@ openssl rand -base64 32   # paste as ARTIFACT_ENCRYPTION_KEY
 
 ### 2. Desktop API keys
 
-The desktop app will prompt you for API keys on first run (stored in your OS keychain, never in a file). You'll need:
+The desktop app will prompt you for two API keys on first run (stored in your OS keychain, never in a file — see `apps/desktop/.env.example` for the full reference card with costs and rationale):
 
-- **Deepgram** — [sign up](https://deepgram.com/), grab an API key. Free tier has enough credits to test streaming.
-- **Anthropic** — [console.anthropic.com](https://console.anthropic.com/), grab an API key. Haiku and Sonnet are both cheap enough to dogfood on.
+| Key | What it's for | Where to get it | Est. cost at typical use |
+|---|---|---|---|
+| **Deepgram** | Real-time streaming transcription + diarization | [deepgram.com](https://deepgram.com/) — free tier includes $200 credit (~46,000 min) | ~$5/mo |
+| **Anthropic** | Live Haiku nudges + post-call Sonnet audit (+ optional Opus power mode) | [console.anthropic.com](https://console.anthropic.com/) — no free tier, pay-as-you-go | ~$5/mo |
 
 Skip the onboarding prompt and the app will still boot — it'll just show a "keys missing" state until you add them in Settings.
 
