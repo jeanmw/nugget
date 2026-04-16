@@ -74,5 +74,6 @@ export function requireAuth(deps: RequireAuthDeps): MiddlewareHandler<{
     }
     c.set('auth', payload);
     await next();
+    return;
   };
 }
