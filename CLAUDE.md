@@ -24,6 +24,8 @@ discovery/
 ├── packages/prompts/          # Mom Test prompts + eval fixtures
 └── docs/
     ├── DECISIONS.md           # Full decision log — read this before big changes
+    ├── DEVELOPMENT.md         # macOS + Windows local setup, permissions, gotchas
+    ├── DISTRIBUTION.md        # Signing, notarization, auto-update, release pipeline
     └── PROMPTS.md             # Prompt-editing workflow
 ```
 

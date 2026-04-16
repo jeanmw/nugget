@@ -1,0 +1,269 @@
+# Distribution plan
+
+How we ship Discovery to users on macOS and Windows. This doc covers code signing, notarization, auto-update, release infrastructure, and the rollout sequence. Read this before the first external release.
+
+## The TL;DR
+
+- **Both platforms ship as signed, notarized/reputation-built installers hosted on our own site** (not the Mac App Store or Microsoft Store).
+- **Auto-update via Tauri's updater plugin**, backed by a signed JSON manifest on a CDN (Cloudflare R2 or S3).
+- **Release builds run in GitHub Actions** on tagged commits, one job per platform, signed with secrets from the CI vault.
+- **Rollout is phased**: dogfood → private beta → public beta → GA, each gate has explicit criteria.
+
+Estimated one-time setup cost: **~$300–700** (Apple Developer membership + Windows code-signing cert). Annual recurring: **~$300–500**.
+
+---
+
+## Why not the Mac App Store or Microsoft Store?
+
+- **App Store sandboxing on macOS breaks ScreenCaptureKit system audio** in ways that would require entitlements Apple doesn't reliably grant for third-party apps. Granola ships outside the App Store for the same reason.
+- **Microsoft Store submission is possible** but adds review latency and forces MSIX packaging, which Tauri supports but isn't as mature as MSI/NSIS. Not worth the complexity for a pre-PMF app.
+- **Direct distribution gives us faster iteration**, our own auto-updater (no store review wait), and full control over what the user sees. The cost is we have to handle signing and trust ourselves — covered below.
+
+We can revisit Microsoft Store distribution in v2 if a distribution partner asks for it. Mac App Store is probably a hard no for the foreseeable future.
+
+---
+
+## macOS distribution
+
+### Signing
+
+- **Requirement:** Apple Developer Program membership ($99/year) → [developer.apple.com](https://developer.apple.com/programs/).
+- **Certificate type:** "Developer ID Application" — for apps distributed outside the App Store. Generated once, stored in CI secrets.
+- **Signing identity** is passed to Tauri via `tauri build` with `APPLE_SIGNING_IDENTITY` env var.
+- **Hardened runtime is required** for notarization. Tauri enables it by default. We declare the entitlements in `apps/desktop/src-tauri/entitlements.plist`:
+  - `com.apple.security.device.audio-input` — microphone
+  - `com.apple.security.device.camera` — leave disabled (we never use the camera, rejection risk if enabled without justification)
+  - `com.apple.security.cs.allow-unsigned-executable-memory` — **disabled**, unless a specific dep requires JIT
+  - `com.apple.security.automation.apple-events` — **disabled**
+
+### Notarization
+
+Every signed macOS build must be **notarized by Apple** before Gatekeeper will let it launch cleanly. The flow:
+
+1. Tauri `tauri build` produces a signed `.app` and `.dmg`.
+2. We upload to Apple's notary service via `notarytool` (part of Xcode). This takes 1–15 minutes.
+3. Apple either approves (we proceed) or rejects with a log. Common rejection causes: unsigned binaries inside the bundle, hardened runtime missing, entitlements mismatched.
+4. We **staple** the notarization ticket into the `.dmg` with `xcrun stapler staple`, so Gatekeeper can verify offline.
+
+CI setup:
+
+- `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD` stored as GitHub Actions secrets (app-specific password, not the main Apple account password).
+- Tauri's `tauri build` has built-in notarization support via the `APPLE_*` env vars — see [Tauri 2 macOS signing docs](https://v2.tauri.app/distribute/sign/macos/).
+
+### Packaging
+
+- **Format:** DMG (default Tauri bundle target for macOS). We ship a single universal binary (arm64 + x86_64) via `cargo build --target universal-apple-darwin` if Tauri supports it; otherwise two DMGs.
+- **Icon:** `apps/desktop/src-tauri/icons/icon.icns` — real icon required before first release.
+- **DMG background:** a clean Discovery background PNG with an Applications drag target. Design task.
+
+### Auto-update
+
+- **Mechanism:** Tauri Updater plugin ([`@tauri-apps/plugin-updater`](https://v2.tauri.app/plugin/updater/)).
+- **Update manifest:** JSON file hosted on a stable URL (our CDN). Manifest shape:
+  ```json
+  {
+    "version": "0.2.0",
+    "notes": "...",
+    "pub_date": "2026-05-01T00:00:00Z",
+    "platforms": {
+      "darwin-aarch64": { "signature": "<minisign>", "url": "https://releases.discovery.app/0.2.0/Discovery_0.2.0_aarch64.dmg" },
+      "darwin-x86_64": { "signature": "...", "url": "..." }
+    }
+  }
+  ```
+- **Signature:** Tauri uses minisign (ed25519) for update-bundle signing, separate from the macOS codesign. We generate the keypair once, put the public key in `tauri.conf.json`, and keep the private key in CI secrets.
+- **Check cadence:** on app launch + once every 6 hours while running. User is prompted before install.
+
+### First-run trust
+
+- Signed + notarized DMGs open without Gatekeeper warnings on first launch.
+- macOS will still show a one-time "Downloaded from the internet" dialog — normal and expected.
+- Permissions (Screen Recording, Microphone) still need to be granted manually — no workaround.
+
+### macOS costs
+
+- Apple Developer Program: **$99/year**
+- Everything else (notarization, hosting, minisign): free or covered by existing infra
+
+---
+
+## Windows distribution
+
+### Signing
+
+- **Requirement:** a code-signing certificate from a trusted CA.
+- **Two tiers:**
+  - **Standard (OV) certificate** — ~$200–400/year. SmartScreen treats the app as untrusted initially; reputation builds over time as users download and run the app without flagging it.
+  - **Extended Validation (EV) certificate** — ~$400–700/year. SmartScreen trusts the binary immediately. Requires a hardware token (USB HSM) that the CA ships you, which complicates CI because the token has to be plugged into a signing machine.
+- **Recommended for v1:** **OV cert via SSL.com, DigiCert, or Sectigo.** Cheaper, easier to use in CI, and reputation builds in a few weeks for a normal-volume app. Upgrade to EV if SmartScreen warnings become a real user-reported problem.
+- **Alternative: cloud-based signing services** like [Azure Trusted Signing](https://learn.microsoft.com/en-us/azure/trusted-signing/) (~$9.99/month) or [SignPath.io](https://signpath.io/) — these remove the HSM-in-CI problem and let you sign from GitHub Actions without exporting private keys. **This is the path I'd recommend** if the price holds; it's the same trust level as an OV cert without the annual renewal pain.
+
+### Packaging
+
+- **Format:** Tauri supports MSI (via WiX) and NSIS. We ship **MSI** by default — cleaner for enterprise IT teams and supports per-machine + per-user installs. NSIS is a lighter alternative if MSI complexity becomes a blocker.
+- **Icon:** `apps/desktop/src-tauri/icons/icon.ico` — real icon required before first release.
+- **Installer copy:** name, publisher, version, and a short description go in `tauri.conf.json`. Windows installers show these in Add/Remove Programs.
+
+### Auto-update
+
+- **Same Tauri Updater plugin** as macOS. Manifest includes Windows targets:
+  ```json
+  "platforms": {
+    "windows-x86_64": { "signature": "...", "url": "https://releases.discovery.app/0.2.0/Discovery_0.2.0_x64-setup.msi" }
+  }
+  ```
+- **Signature:** same minisign key as macOS.
+- **Check cadence:** same as macOS.
+- Windows updater handles the MSI upgrade dance automatically via Tauri's updater logic.
+
+### SmartScreen
+
+- **First-release reputation is zero.** Users downloading an OV-signed unsigned-publisher build will see SmartScreen's "Windows protected your PC" dialog with an obscure "More info" link users don't always find. This is the main UX gotcha.
+- **Reputation builds automatically** as downloads accumulate from the same publisher certificate. It typically takes a few hundred downloads over a few weeks.
+- **Mitigations during ramp:**
+  - Explicit download-page copy: "If you see a SmartScreen warning, click **More info** → **Run anyway**. This goes away as the app builds reputation."
+  - Screenshots of the exact dialog with arrows pointing at the "More info" link.
+  - A short video walkthrough of the first-run flow on the landing page.
+- **If SmartScreen friction kills trials**, upgrade to EV certificate — instant trust, no reputation ramp.
+
+### Windows costs
+
+- Code-signing cert: **~$200–400/year** (OV) or **~$120/year** (Azure Trusted Signing) or **~$400–700/year** (EV)
+- Everything else: free
+
+---
+
+## Auto-update infrastructure
+
+Shared between both platforms. Design:
+
+- **Updater manifest** at `https://releases.discovery.app/updater.json` — the single JSON file Tauri polls.
+- **Binary hosting** at `https://releases.discovery.app/<version>/<filename>` — Cloudflare R2 or AWS S3 behind a CDN. Immutable — once a version is published, we never overwrite.
+- **Manifest generator** — a small script run at release time that:
+  1. Reads the release artifacts (DMG, MSI) from the GitHub Actions run
+  2. Computes minisign signatures for each
+  3. Writes a new `updater.json` with the new version + previous versions preserved
+  4. Uploads to R2/S3
+  5. Purges the CDN cache for `updater.json` (and only `updater.json` — binaries are immutable, don't need purging)
+- **Rollback:** publish a new manifest that points the "latest" version back to an older DMG/MSI. Users on the broken version get the rollback on next check.
+- **Staged rollout:** initially we don't need it; when we do, we can shard users by a hash of their installation ID and only serve the new version to the first 10%, then 50%, then 100%.
+
+---
+
+## Release pipeline (GitHub Actions)
+
+One workflow, two platform jobs, triggered on `v*` tags.
+
+```
+.github/workflows/release.yml
+├── build-macos (runs-on: macos-14)
+│   ├── checkout, install Node + Rust + pnpm
+│   ├── pnpm install
+│   ├── tauri build (with APPLE_* secrets for signing + notarization)
+│   ├── upload .dmg as artifact
+│   └── post-build: staple + verify with spctl
+├── build-windows (runs-on: windows-2022)
+│   ├── checkout, install Node + Rust + pnpm
+│   ├── pnpm install
+│   ├── tauri build (with signing key from Azure Trusted Signing)
+│   ├── upload .msi as artifact
+│   └── post-build: verify with signtool
+└── publish (runs-on: ubuntu-latest, needs: [build-macos, build-windows])
+    ├── download artifacts
+    ├── generate minisign signatures for updater.json
+    ├── upload artifacts to R2
+    ├── update updater.json
+    ├── create GitHub Release with changelog
+    └── purge CDN cache for updater.json
+```
+
+Secrets needed:
+
+| Secret | Used by |
+|---|---|
+| `APPLE_ID` | macOS notarization |
+| `APPLE_TEAM_ID` | macOS signing |
+| `APPLE_APP_SPECIFIC_PASSWORD` | macOS notarization |
+| `APPLE_SIGNING_IDENTITY` | macOS codesign |
+| `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` | macOS cert import to keychain |
+| `WINDOWS_SIGNING_KEY` or `AZURE_TRUSTED_SIGNING_*` | Windows codesign |
+| `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater minisign |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | minisign key passphrase |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | artifact upload |
+| `CLOUDFLARE_API_TOKEN` | CDN cache purge |
+
+---
+
+## Release checklist
+
+Before tagging a release, confirm:
+
+- [ ] `pnpm lint && pnpm typecheck && pnpm test` all pass on main
+- [ ] `pnpm eval:live && pnpm eval:audit` show no regressions on the Mom Test fixtures
+- [ ] Manual QA on macOS: full call end-to-end, stealth check (pill not in screen share), transcription check, audit generation, share flow
+- [ ] Manual QA on Windows: same as macOS
+- [ ] Version bumped in `apps/desktop/src-tauri/tauri.conf.json` and `apps/desktop/package.json`
+- [ ] Release notes written (short: what's new, what's fixed, anything users need to know)
+- [ ] `CLAUDE.md` reflects any new commands, conventions, or gotchas from this release
+- [ ] Tag pushed: `git tag v0.2.0 && git push origin v0.2.0`
+- [ ] CI run green
+- [ ] Updater manifest updated and CDN purged
+- [ ] Smoke test: install the fresh build from the download page on a clean VM/machine, run through first-run, start a session
+
+---
+
+## Rollout plan
+
+We don't go from zero to "public download page" in one step.
+
+### Phase 1 — Dogfood (now)
+
+- Two people (you + your colleague), BYO API keys, unsigned local dev builds.
+- Goal: catch the obvious bugs, validate the Mom Test prompts against real calls, iterate on the floating pill UX.
+- Ends when: both dogfooders run 10+ real discovery calls through the tool without a crash and the Methodology Audit produces outputs you'd actually share with someone.
+
+### Phase 2 — Private beta (~5–15 users)
+
+- Signed, notarized/reputation-building builds distributed via a hidden download link shared in DMs (not the public site).
+- Small feedback loop, fast iteration, no commercial tier yet — all BYO keys.
+- Goal: validate the product with founders who don't know us personally. Catch the bugs that only show up when you're NOT the one who built it.
+- Ends when: retention over 2 weeks is >50% (meaning people use it more than once) and qualitative feedback points at a clear core value.
+
+### Phase 3 — Public beta (~50–200 users)
+
+- Public download page, signed builds, auto-update wired up.
+- Optional managed tier available (Stripe + backend key proxy).
+- Goal: stress-test infrastructure, build SmartScreen reputation on Windows, gather COGS data from real usage.
+- Ends when: infra is stable, commercial conversion pattern is visible, and we're ready to call it GA.
+
+### Phase 4 — GA
+
+- Landing page polish, pricing page, the whole commercial surface.
+- SOC 2 Type I prep starts (not ships) if an enterprise prospect is asking.
+- Everything we deferred from v1 — public share links, team dashboards, CRM integrations — becomes fair game for v2 scoping.
+
+---
+
+## Costs summary
+
+| Item | One-time | Annual | Notes |
+|---|---|---|---|
+| Apple Developer Program | — | $99 | Required for macOS signing + notarization |
+| Windows code-signing (Azure Trusted Signing) | — | ~$120 | Cloud-based, no HSM hassle |
+| Cloudflare R2 storage | — | ~$0–10 | At small scale, effectively free |
+| Domain + DNS | ~$10 | ~$10 | discovery.app or similar |
+| GitHub Actions minutes | — | $0 | Free tier covers this easily |
+| **Total** | **~$10** | **~$240** | Before the first commercial dollar |
+
+If we upgrade to an EV cert for Windows later, add ~$400–500/year.
+
+---
+
+## Open questions
+
+- **Domain:** `discovery.app` is almost certainly taken. We need a real domain before the first public build — the `tauri.conf.json` identifier and the updater URL bake in the domain.
+- **Windows certificate provider:** Azure Trusted Signing vs SSL.com OV cert vs SignPath. Decide before the first Windows build.
+- **Updater host:** Cloudflare R2 (recommended — zero egress fees) vs S3 + CloudFront vs our own VPS. R2 is the right answer at our scale.
+- **Release cadence:** weekly, biweekly, or on-demand? Recommendation: on-demand during dogfood, biweekly during private beta, weekly once auto-update is proven.
+
+Decide these before the private beta starts, not before the first dogfood build.

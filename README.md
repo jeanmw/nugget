@@ -49,24 +49,30 @@ discovery/
 ├── packages/prompts/   # Mom Test prompts + eval fixtures
 └── docs/
     ├── DECISIONS.md    # Decision log with full rationale
+    ├── DEVELOPMENT.md  # Local setup for macOS and Windows
+    ├── DISTRIBUTION.md # Signing, notarization, auto-update, releases
     └── PROMPTS.md      # Prompt-editing workflow
 ```
 
 ## Quick start (dev)
 
-Requirements:
-- Node 20+
-- pnpm 9+
-- Rust stable + Tauri 2 prerequisites ([macOS](https://v2.tauri.app/start/prerequisites/#macos) | [Windows](https://v2.tauri.app/start/prerequisites/#windows))
-- A Deepgram API key and an Anthropic API key
+**Full setup with platform-specific prerequisites, first-run permissions, and troubleshooting is in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).** Read that doc end-to-end before your first run — especially the macOS Screen Recording permission and the Windows MSVC Build Tools requirement.
+
+The short version:
 
 ```bash
 pnpm install
-pnpm backend:dev   # start the thin backend locally (separate terminal)
-pnpm dev           # run the Tauri desktop app
+cp services/backend/.env.example services/backend/.env
+# edit .env: set SESSION_SECRET and ARTIFACT_ENCRYPTION_KEY (both base64 32-byte)
+pnpm backend:dev   # terminal 1
+pnpm dev           # terminal 2
 ```
 
-On first run the app walks you through granting screen-recording + microphone permissions and pasting your API keys (stored in OS keychain, never touches the webview).
+On first run, the app walks you through granting screen-recording + microphone permissions and pasting your API keys (stored in OS keychain, never touches the webview).
+
+## Distribution
+
+See [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) for the full signing + notarization + auto-update plan for macOS and Windows, release pipeline, and rollout phases. Short version: signed/notarized DMG and MSI hosted on our own CDN, Tauri updater plugin with a minisign-signed manifest, GitHub Actions for CI, phased rollout from dogfood → private beta → public beta → GA.
 
 ## Running evals
 
