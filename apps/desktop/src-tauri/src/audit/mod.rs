@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::{NudgeRow, UtteranceRow};
 
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
-const AUDIT_MODEL: &str = "claude-sonnet-4-6-20250514";
+const AUDIT_MODEL: &str = "claude-sonnet-4-6";
 
 const SYSTEM_PROMPT: &str = r#"You are a post-call methodology auditor for customer discovery calls. You analyze the FULL transcript of a discovery call and produce a structured assessment based on The Mom Test by Rob Fitzpatrick.
 
