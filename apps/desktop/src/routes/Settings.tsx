@@ -12,7 +12,7 @@ const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; sig
   { id: "google", label: "Google Gemini", required: false, signUpUrl: "https://aistudio.google.com/" },
 ];
 
-type ModelProvider = "anthropic" | "openai" | "google" | "groq";
+type ModelProvider = "anthropic" | "openai" | "google";
 
 const MODEL_OPTIONS: Record<ModelProvider, { id: string; label: string }[]> = {
   anthropic: [
@@ -28,9 +28,6 @@ const MODEL_OPTIONS: Record<ModelProvider, { id: string; label: string }[]> = {
   google: [
     { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
     { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-  ],
-  groq: [
-    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)" },
   ],
 };
 
