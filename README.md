@@ -8,7 +8,7 @@ Think "Granola, but it enforces discovery methodology."
 
 ## Status
 
-Pre-PMF, pre-commercial. Currently in the dogfooding phase. Not yet distributed.
+Pre-PMF, pre-commercial. Dogfooding phase — the core live-session pipeline works end-to-end (mic → Deepgram → transcript → Haiku coaching → nudge popups). See [What's done](#whats-done) and [What remains](#what-remains) below.
 
 ## Who this is for
 
@@ -206,6 +206,53 @@ pnpm eval:audit   # eval the post-call audit prompt against labeled fixtures
 > **TODO:** Evals currently run against a `MockProvider` that returns canned responses from each fixture's `mock_response` field. This validates the pipeline (load → prompt → parse → score) but does **not** test real model quality. To run real evals against Anthropic/OpenAI/Google, a `RealProvider` implementation needs to be wired into `packages/prompts/src/eval/run-live.ts` and `run-audit.ts`. The `Provider` interface and a reference skeleton are documented in `packages/prompts/src/eval/runner.ts`. This is a ~20-line edit per provider.
 
 Prompts that regress precision/recall don't ship. See [`docs/PROMPTS.md`](docs/PROMPTS.md) for the full editing workflow.
+
+## What's done
+
+Built in one session (2026-04-15). The core loop works end-to-end:
+
+- **Repo scaffold** — Tauri 2 monorepo (Rust + React + TypeScript + Tailwind), thin Hono backend, Mom Test prompts package. CLAUDE.md, README.md, full decision log, dev/distribution/testing/prompts docs.
+- **Desktop app runs on macOS** — `pnpm dev` boots the Tauri app with dark/light theme, settings, API key management (tauri-plugin-store), and custom dark-themed UI components.
+- **Live mic capture** — cpal captures from the default input device, resamples to 16kHz, streams to Deepgram. Works for testing by playing audio through speakers.
+- **Real-time transcription** — Deepgram Nova-3 streaming WebSocket with speaker diarization and zero-retention. Finalized utterances appear in the session view; interim results show as faded live preview.
+- **Live coaching nudges** — Claude Haiku 4.5 runs every 12 seconds on a 90-second rolling transcript window. Flags Mom Test violations (pitching, hypotheticals, leading questions, compliment traps) AND proactively suggests follow-ups ("dig deeper", "ask about cost", "ask for a specific example"). 45-second debounce per rule prevents repeat warnings.
+- **Session UI** — live transcript with speaker labels, auto-scroll, flagged lines highlighted in amber, nudge popups (critical in amber, suggestions in accent) with evidence quotes, 10-second persistence.
+- **Backend scaffold** — Hono service with magic-link auth, workspace invites, shared-artifact storage (AES-GCM encrypted), SQLite, Resend mailer with ConsoleMailer dev fallback. Fully typed, Zod-validated.
+- **Prompts package** — production-quality Mom Test system prompts for live nudge and post-call audit layers, Zod output schemas, eval runner with scorer, 4 labeled fixtures.
+- **Demo audio file** — 5.7-minute fake discovery call (ElevenLabs, two voices) about AI maintenance for food manufacturing, with intentional Mom Test violations baked in. Lives at `~/discovery-test-data/demo_discovery_call.mp3`.
+- **Docs** — DEVELOPMENT.md (Mac + Windows setup), DISTRIBUTION.md (signing, notarization, auto-update, release pipeline), TESTING.md (four testing levels), PROMPTS.md (prompt editing workflow), DECISIONS.md (full rationale for every architectural choice).
+
+## What remains
+
+### High priority (needed for real dogfooding)
+
+- [ ] **Session persistence (SQLite)** — Store sessions, utterances, and nudges in the local SQLite database so they survive app restarts. Schema exists in `store/mod.rs`; CRUD commands need to be wired. ~1-2 hours.
+- [ ] **Session history view** — List past sessions on the Home screen (date, duration, nudge count). Click to review transcript + nudges in read-only mode. Delete sessions.
+- [ ] **ScreenCaptureKit system audio capture** — Replace cpal mic capture with ScreenCaptureKit (macOS) for proper system audio. Captures both sides of Zoom/Meet/Teams calls directly without needing speakers. The `screencapturekit` Rust crate had output-handler issues; revisit with `objc2-screen-capture-kit` or direct ObjC bridging. ~2-3 hours.
+- [ ] **WASAPI loopback (Windows)** — Same as above but for Windows. `audio/windows.rs` is stubbed. Needed before Windows dogfooding.
+- [ ] **Post-call Methodology Audit** — Run Claude Sonnet 4.6 on the full transcript after session ends. Generate the structured audit (per-rule scores, flagged quotes, missed questions, Validation Scorecard). UI exists with mock data (`/audit/:id`); needs real data pipeline. ~2-3 hours.
+- [ ] **Global hotkey** — `Cmd+Shift+M` / `Ctrl+Shift+M` to start/stop sessions without switching to the app. Plugin is registered, just needs binding. ~30 min.
+
+### Medium priority (needed before private beta)
+
+- [ ] **Prompt caching on the coaching loop** — The system prompt is ~2-4K tokens sent every 12 seconds. Anthropic prompt caching (`cache_control: ephemeral`) should be enabled to reduce COGS 4-5×. Currently not set.
+- [ ] **Move live prompt out of inline Rust** — The Mom Test system prompt is inlined in `coach/loop.rs`. Should import from `@discovery/prompts` package with version tracking per CLAUDE.md conventions.
+- [ ] **Real eval provider** — Wire Anthropic/OpenAI/Google into the eval runner so `pnpm eval:live` tests real model quality, not just the mock pipeline.
+- [ ] **Floating pill window** — The pill window is defined in `tauri.conf.json` but not shown during sessions. Should display the current nudge in a small always-on-top overlay with screen-capture-exclusion flags (`NSWindowSharingNone`).
+- [ ] **Onboarding flow** — The `/onboarding` route exists but isn't wired as a first-run experience. Should walk users through permissions + API keys before the first session.
+- [ ] **Back navigation everywhere** — Settings and Audit have back buttons. Session view needs a "back to home" after stopping. Home needs session history.
+- [ ] **Export transcripts** — Markdown/JSON export of session transcripts + nudges. `ArtifactExporter` trait exists, needs impl.
+- [ ] **Settings persistence** — Model choices, theme, nudge style are in React state only. Should persist to tauri-plugin-store.
+
+### Lower priority (before commercial launch)
+
+- [ ] **Team sharing** — Share scorecards with workspace teammates via the thin backend. Auth, invites, and artifact APIs are built; desktop client stubs need wiring.
+- [ ] **Managed API key tier** — Backend proxies Deepgram + Anthropic calls with usage metering. Stripe billing integration.
+- [ ] **Code signing + notarization** — Apple Developer cert + Windows code-signing cert. See `docs/DISTRIBUTION.md`.
+- [ ] **Auto-update** — Tauri updater plugin with minisign-signed manifest on CDN.
+- [ ] **CI/CD** — GitHub Actions for typecheck, test, eval, and release builds on both platforms.
+- [ ] **Emoji-only nudge mode** — Settings toggle to show just the emoji (no text) for minimal distraction.
+- [ ] **Local whisper.cpp mode** — Privacy-first offline transcription option. `Transcriber` trait is ready; just needs the impl.
 
 ## Contributing
 
