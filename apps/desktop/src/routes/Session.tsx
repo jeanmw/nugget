@@ -123,17 +123,27 @@ export default function Session(): JSX.Element {
       const nudge = event.payload;
       setActiveNudge(nudge);
 
-      // Mark the most recent line as nudged
+      // Find the line whose text best matches the evidence quote and mark it
       setLines((prev) => {
         if (prev.length === 0) return prev;
         const updated = [...prev];
-        updated[updated.length - 1] = { ...updated[updated.length - 1], nudged: true };
+        const quote = nudge.evidence_quote?.toLowerCase() ?? "";
+        let bestIdx = updated.length - 1;
+        if (quote) {
+          for (let i = updated.length - 1; i >= Math.max(0, updated.length - 15); i--) {
+            if (updated[i].text.toLowerCase().includes(quote.slice(0, 30))) {
+              bestIdx = i;
+              break;
+            }
+          }
+        }
+        updated[bestIdx] = { ...updated[bestIdx], nudged: true };
         return updated;
       });
 
-      // Auto-dismiss after 4 seconds
+      // Auto-dismiss after 10 seconds
       if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
-      nudgeTimeoutRef.current = setTimeout(() => setActiveNudge(null), 4000);
+      nudgeTimeoutRef.current = setTimeout(() => setActiveNudge(null), 10000);
     }).then((u) => unlisteners.push(u));
 
     listen<SpeakerStatsEvent>("transcript:speaker_stats", (event) => {
@@ -151,12 +161,12 @@ export default function Session(): JSX.Element {
     };
   }, []);
 
-  // Auto-scroll
+  // Auto-scroll on new lines, interim updates, and nudges
   useEffect(() => {
     if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
     }
-  }, [lines]);
+  }, [lines, currentInterim, activeNudge]);
 
   const handleStop = useCallback(() => {
     if (sessionId) {
@@ -258,8 +268,10 @@ export default function Session(): JSX.Element {
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.25 }}
-              className={`flex gap-3 ${
-                line.nudged ? "border-l-2 border-signal-warn/60 pl-3" : ""
+              className={`flex gap-3 rounded-lg px-3 py-2 transition-colors ${
+                line.nudged
+                  ? "border-l-2 border-signal-warn bg-signal-warn/10"
+                  : ""
               }`}
             >
               <div
@@ -316,12 +328,22 @@ export default function Session(): JSX.Element {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.95 }}
             transition={{ type: "spring", stiffness: 400, damping: 30 }}
-            className="fixed bottom-6 right-6 z-50 flex items-center gap-3 rounded-xl border border-signal-warn/30 bg-surface-1 px-5 py-3 shadow-lg shadow-black/30"
+            className="fixed bottom-8 right-8 z-50 flex max-w-sm items-start gap-4 rounded-2xl border border-signal-warn/30 bg-surface-1 px-6 py-5 shadow-2xl shadow-black/40"
           >
-            <span className="text-xl">{activeNudge.emoji}</span>
-            <div>
-              <div className="text-sm font-medium text-signal-warn">{activeNudge.text}</div>
-              <div className="text-[10px] text-text-faint">Mom Test coaching nudge</div>
+            <span className="text-3xl leading-none">{activeNudge.emoji}</span>
+            <div className="flex-1">
+              <div className="text-base font-semibold leading-snug text-signal-warn">
+                {activeNudge.text}
+              </div>
+              {activeNudge.evidence_quote && (
+                <div className="mt-2 text-sm italic leading-relaxed text-text-muted">
+                  &ldquo;{activeNudge.evidence_quote.slice(0, 120)}
+                  {activeNudge.evidence_quote.length > 120 ? "..." : ""}&rdquo;
+                </div>
+              )}
+              <div className="mt-2 text-xs text-text-faint">
+                Mom Test coaching nudge
+              </div>
             </div>
           </motion.div>
         )}
