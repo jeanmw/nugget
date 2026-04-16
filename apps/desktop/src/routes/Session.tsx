@@ -97,7 +97,22 @@ export default function Session(): JSX.Element {
     listen<UtteranceEvent>("transcript:utterance", (event) => {
       const u = event.payload;
       if (u.is_final && u.text.trim()) {
-        setLines((prev) => [...prev, { ...u, nudged: false }]);
+        setLines((prev) => {
+          // Deduplicate: skip if this text is the same as or a substring of the last line
+          if (prev.length > 0) {
+            const lastText = prev[prev.length - 1].text.trim();
+            const newText = u.text.trim();
+            if (lastText === newText) return prev;
+            if (lastText.includes(newText)) return prev;
+            // If new text contains the last line, replace it (longer version)
+            if (newText.includes(lastText)) {
+              const updated = [...prev];
+              updated[updated.length - 1] = { ...u, nudged: prev[prev.length - 1].nudged };
+              return updated;
+            }
+          }
+          return [...prev, { ...u, nudged: false }];
+        });
         setCurrentInterim(null);
       } else if (!u.is_final) {
         setCurrentInterim(u);
