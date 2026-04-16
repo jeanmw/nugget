@@ -55,10 +55,7 @@ export default function Home(): JSX.Element {
         )}
 
         <div className="mt-8 flex items-center gap-3 rounded-full border border-border-subtle bg-surface-1 px-5 py-3 text-sm text-text-muted">
-          <kbd className="rounded bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-text-primary">
-            ⌘⇧M
-          </kbd>
-          <span>to start a session</span>
+          <span>Click <strong>Start</strong> in the menu bar to begin a session</span>
         </div>
 
         <div className="mt-10 flex items-center gap-6">

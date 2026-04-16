@@ -22,7 +22,7 @@ Discovery combines Granola-style invisible recording with *The Mom Test* framewo
 
 ## How it works
 
-1. **Start a session.** Click **Start** in the menu bar icon, or press the hotkey (`Cmd+Shift+M` / `Ctrl+Shift+M`). A tiny floating pill appears in the corner — invisible to your screen share, invisible to the other party. Start it before or during any call on Zoom, Meet, Teams, or anything else.
+1. **Start a session.** Click **Start** in the menu bar icon (macOS) or system tray (Windows). A tiny floating pill appears in the corner — invisible to your screen share, invisible to the other party. Start it before or during any call on Zoom, Meet, Teams, or anything else. *(Global hotkey `Cmd+Shift+M` / `Ctrl+Shift+M` is planned but not yet wired.)*
 2. **Discovery listens.** It captures system audio (both sides of the call) locally on your machine. Nothing joins the call.
 3. **You get subtle nudges.** A fast coaching model runs on a rolling transcript window every few seconds. When it detects a catastrophic Mom Test violation — e.g. you just accepted a hypothetical as signal — a single emoji + short nudge appears on the pill. Rare by design. No Clippy.
 4. **After the call, you get a Methodology Audit.** A stronger model analyzes the full transcript and produces a scorecard: speaker-time %, compliments accepted without probing, hypotheticals accepted, missed concrete next steps, and a Validation Scorecard quantifying what real signal you gathered.
