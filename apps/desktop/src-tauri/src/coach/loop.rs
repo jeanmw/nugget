@@ -277,13 +277,23 @@ async fn call_anthropic(
         .and_then(|t| t.as_str())
         .unwrap_or("null");
 
+    // Strip markdown code fences if present (Haiku sometimes wraps JSON in ```json ... ```)
     let trimmed = content_text.trim();
+    let cleaned = if trimmed.starts_with("```") {
+        trimmed
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+    } else {
+        trimmed
+    };
 
-    if trimmed == "null" || trimmed.is_empty() {
+    if cleaned == "null" || cleaned.is_empty() {
         return Ok(None);
     }
 
-    match serde_json::from_str::<Nudge>(trimmed) {
+    match serde_json::from_str::<Nudge>(cleaned) {
         Ok(nudge) => Ok(Some(nudge)),
         Err(e) => {
             tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
