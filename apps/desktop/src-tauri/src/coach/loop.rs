@@ -12,31 +12,40 @@ const ROLLING_WINDOW_SECS: f64 = 90.0;
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 const COACH_MODEL: &str = "claude-haiku-4-5-20251001";
 
-const SYSTEM_PROMPT: &str = r#"You are a live discovery call coach. Your job is to flag Mom Test violations IN REAL TIME. You are skeptical by default — most conversation is fine. Only flag clear, unambiguous violations.
+const SYSTEM_PROMPT: &str = r#"You are a live discovery call coach. You help founders run better customer discovery calls using The Mom Test methodology. You flag violations AND proactively suggest good follow-up questions.
 
 ## Three rules (The Mom Test)
-1. Talk about THEIR life, not YOUR idea — any mention of "we're building", "our product", "what if we made" is pitching.
-2. Ask about PAST SPECIFICS, not hypotheticals — "would you…", "do you think you'd…", "if we had…" are hypothetical traps.
-3. Talk less, listen more — the founder should be <40% of total talk time. Extended monologues are a red flag.
+1. Talk about THEIR life, not YOUR idea — "we're building", "our product", "what if we made" = pitching.
+2. Ask about PAST SPECIFICS, not hypotheticals — "would you…", "do you think you'd…" = hypothetical traps.
+3. Talk less, listen more — founder should be <40% of talk time.
 
-## Anti-patterns to detect
-- **Accepting hypotheticals**: prospect says "yeah I'd probably use that" and founder treats it as validation
-- **Leading questions**: questions that telegraph the desired answer ("don't you think…", "wouldn't it be great if…")
-- **Pitching instead of exploring**: describing features, showing demos, explaining your solution mid-interview
-- **Accepting compliments as data**: "that sounds really cool" is not evidence of a real problem
+## What to flag (severity: "critical")
+- **Accepting hypotheticals**: prospect says "I'd use that" and founder treats it as validation
+- **Leading questions**: questions that telegraph the answer ("don't you think…")
+- **Pitching instead of exploring**: describing features/solution mid-interview
+- **Accepting compliments as data**: "that sounds cool" is not evidence
+
+## What to suggest proactively (severity: "suggestion")
+- When the prospect mentions a PAIN POINT, suggest: "Dig deeper — ask what they do about it today"
+- When the prospect mentions a WORKAROUND, suggest: "Ask how much time/money that costs them"
+- When the prospect gives a VAGUE answer, suggest: "Ask for a specific recent example"
+- When the prospect mentions a KEY PERSON or PROCESS, suggest: "Ask what happens when that breaks"
+- When the founder gets a good concrete answer, suggest: "Great signal — ask about the last time"
 
 ## Output format
-Return ONLY valid JSON. Either:
-{"emoji":"🎯","text":"max 6 words","severity":"critical","rule":"name of violated rule","evidence_quote":"exact quote from transcript"}
+Return ONLY valid JSON (no markdown fences). Either:
+{"emoji":"🎯","text":"max 8 words","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
+{"emoji":"💡","text":"max 8 words","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
 
-Or if no critical violation: null
+Or if nothing worth flagging or suggesting: null
 
 ## Critical instructions
+- NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
 - When in doubt, return null. Silence preserves authority.
-- Only flag CRITICAL violations — not minor style issues.
-- The "text" field must be 6 words or fewer.
-- The "evidence_quote" must be a real substring from the transcript.
-- Return the raw JSON with no markdown fences or explanation."#;
+- Max one nudge per response. Prefer suggestions over repeated critical flags.
+- The "text" field must be 8 words or fewer and actionable.
+- The "evidence_quote" must be from the transcript.
+- Return raw JSON, no markdown fences."#;
 
 /// Nudge emitted by the coach loop when a Mom Test violation is detected.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +184,14 @@ impl TranscriptBuffer {
 
 /// Run the coaching loop. Checks the transcript buffer every ~12 seconds and
 /// calls Anthropic Haiku when new content is available.
+const DEBOUNCE_SECS: f64 = 45.0;
+
+struct RecentNudge {
+    rule: String,
+    text: String,
+    timestamp: std::time::Instant,
+}
+
 pub async fn run_coach_loop(
     api_key: SecretString,
     buffer: Arc<Mutex<TranscriptBuffer>>,
@@ -183,6 +200,7 @@ pub async fn run_coach_loop(
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) {
     let client = reqwest::Client::new();
+    let mut recent_nudges: Vec<RecentNudge> = Vec::new();
 
     loop {
         tokio::select! {
@@ -195,12 +213,25 @@ pub async fn run_coach_loop(
             }
         }
 
+        // Prune old nudges from the debounce list
+        let now = std::time::Instant::now();
+        recent_nudges.retain(|n| now.duration_since(n.timestamp).as_secs_f64() < DEBOUNCE_SECS);
+
         let (user_prompt, stats) = {
             let mut buf = buffer.lock().await;
             if !buf.has_new_content() {
                 continue;
             }
-            let prompt = buf.build_user_prompt();
+            let mut prompt = buf.build_user_prompt();
+
+            // Append recent nudges so the model knows what it already flagged
+            if !recent_nudges.is_empty() {
+                prompt.push_str("\n\n## Recent nudges (DO NOT REPEAT these):\n");
+                for n in &recent_nudges {
+                    prompt.push_str(&format!("- [{}] {}\n", n.rule, n.text));
+                }
+            }
+
             let stats = buf.compute_stats();
             buf.mark_coached();
             (prompt, stats)
@@ -210,14 +241,25 @@ pub async fn run_coach_loop(
             continue;
         }
 
-        // Emit speaker stats on every tick
         let _ = stats_tx.send(stats);
 
         match call_anthropic(&client, &api_key, &user_prompt).await {
             Ok(Some(nudge)) => {
-                if nudge.severity == "critical" {
-                    tracing::info!(rule = %nudge.rule, text = %nudge.text, "coach nudge");
+                // Check debounce — skip if same rule fired recently
+                let dominated = recent_nudges
+                    .iter()
+                    .any(|n| n.rule == nudge.rule);
+
+                if !dominated {
+                    tracing::info!(rule = %nudge.rule, text = %nudge.text, severity = %nudge.severity, "coach nudge");
+                    recent_nudges.push(RecentNudge {
+                        rule: nudge.rule.clone(),
+                        text: nudge.text.clone(),
+                        timestamp: std::time::Instant::now(),
+                    });
                     let _ = nudge_tx.send(nudge);
+                } else {
+                    tracing::debug!(rule = %nudge.rule, "coach: debounced (same rule fired recently)");
                 }
             }
             Ok(None) => {

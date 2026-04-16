@@ -328,11 +328,17 @@ export default function Session(): JSX.Element {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.95 }}
             transition={{ type: "spring", stiffness: 400, damping: 30 }}
-            className="fixed bottom-8 right-8 z-50 flex max-w-sm items-start gap-4 rounded-2xl border border-signal-warn/30 bg-surface-1 px-6 py-5 shadow-2xl shadow-black/40"
+            className={`fixed bottom-8 right-8 z-50 flex max-w-sm items-start gap-4 rounded-2xl border px-6 py-5 shadow-2xl shadow-black/40 ${
+              activeNudge.severity === "suggestion"
+                ? "border-accent/30 bg-surface-1"
+                : "border-signal-warn/30 bg-surface-1"
+            }`}
           >
             <span className="text-3xl leading-none">{activeNudge.emoji}</span>
             <div className="flex-1">
-              <div className="text-base font-semibold leading-snug text-signal-warn">
+              <div className={`text-base font-semibold leading-snug ${
+                activeNudge.severity === "suggestion" ? "text-accent" : "text-signal-warn"
+              }`}>
                 {activeNudge.text}
               </div>
               {activeNudge.evidence_quote && (
@@ -342,7 +348,7 @@ export default function Session(): JSX.Element {
                 </div>
               )}
               <div className="mt-2 text-xs text-text-faint">
-                Mom Test coaching nudge
+                {activeNudge.severity === "suggestion" ? "Discovery suggestion" : "Mom Test violation"}
               </div>
             </div>
           </motion.div>
