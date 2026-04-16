@@ -1,0 +1,21 @@
+{
+  "name": "discovery",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stealth AI coaching for founder discovery calls, grounded in The Mom Test",
+  "packageManager": "pnpm@9.12.0",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @discovery/desktop dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "backend:dev": "pnpm --filter @discovery/backend dev",
+    "eval:live": "pnpm --filter @discovery/prompts eval:live",
+    "eval:audit": "pnpm --filter @discovery/prompts eval:audit",
+    "prompts:build": "pnpm --filter @discovery/prompts build"
+  }
+}

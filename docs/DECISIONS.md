@@ -1,0 +1,196 @@
+# Discovery — Decision Log
+
+This is the "why" behind every major architectural choice. Intended audience: your future self, your colleagues, and anyone who joins the project and asks "why did they do it *this* way?"
+
+Every future architectural change should append a dated entry at the bottom so the history stays legible.
+
+---
+
+## Why a native desktop app (not a browser extension or web app)
+
+- **Stealth recording requires OS-level system audio access.** Browsers can only capture tabs or explicitly-shared audio streams; they can't pull the mixed system output the way Granola does. That alone kills the web-app option for a "bot-free recording" wedge.
+- **Screen-capture invisibility requires native window flags.** `NSWindowSharingNone` (macOS) and `WDA_EXCLUDEFROMCAPTURE` (Windows) are OS primitives; browsers don't expose them. This matters because the floating pill needs to be invisible to the user's *own* screen-share — otherwise the pill becomes a live demo of "I'm being coached right now" to every prospect they share their screen with.
+- **Global hotkeys and menu-bar/tray presence** are native-only.
+- **Trust.** Users running sensitive discovery calls trust local-first apps more than "another tab in the browser."
+- **Trade-off:** We pay in install friction, auto-update complexity (code signing, notarization on both platforms), and a bigger build matrix. Worth it — the product is impossible to make as a web app.
+
+## Why Tauri 2 (not Electron, Flutter, native-per-platform)
+
+| Option | Binary size | Memory | Native audio access | Mac/Windows parity | Dev velocity |
+|---|---|---|---|---|---|
+| **Tauri 2** ⭐ | ~10 MB | Low | Rust has great `cpal`, `screencapturekit-rs`, `wasapi-rs` crates | Excellent | High once Rust is bootstrapped |
+| Electron | ~150 MB | High | Possible via native node addons — you write or adopt platform-specific C++ | Good | Highest (everyone knows Node) |
+| Flutter desktop | ~40 MB | Medium | Platform channels required per OS — meaningful extra work | OK | Medium |
+| Native per-platform | Smallest per-binary | Lowest | Best possible | 2× UI work | Slow |
+
+**Why Tauri won:**
+- Rust backend is a great fit for the performance-sensitive parts (audio ring buffers, WebSocket transcription streaming, SQLite with encryption) *and* it's a clean boundary for secrets — API keys can live exclusively in the Rust layer and never touch the webview.
+- Tauri 2's plugin ecosystem covers global shortcuts, tray icons, auto-updater, notifications, and secure storage — all the boring glue.
+- The smaller binary matters for a stealth-oriented product. A 150 MB Electron install is a commitment; a 10 MB Tauri install disappears into your menu bar.
+- One codebase, two targets. Native-per-platform was never realistic for a pre-PMF app.
+
+**Trade-offs we're accepting:**
+- Rust learning curve for JS-first contributors. Mitigated by keeping business logic in TypeScript where possible and using Rust only for audio + secrets + DB.
+- Smaller ecosystem than Electron. For our surface (audio, SQLite, HTTP, WebSocket) everything we need exists.
+- Tauri 2 is newer than Electron. Pin versions aggressively.
+
+**If we ever need to migrate:** The Rust backend is plain Rust and could be wrapped by an Electron app via N-API. The React frontend is portable. No lock-in beyond the Tauri IPC bridge.
+
+## Why Rust for the desktop backend crate
+
+- **Audio ring buffers + real-time streaming** benefit from predictable performance and no GC pauses.
+- **Secret handling** is easier in a language where secrets never accidentally cross an IPC boundary into a JS runtime that could log them.
+- **SQLite ecosystem** (`rusqlite`, `sqlx`) is mature.
+- **WebSocket streaming** (`tokio-tungstenite`) is battle-tested.
+- **Cross-platform audio crates** (`cpal`, OS-specific bindings) are the cleanest option.
+- **Tauri requires it.** We'd use Rust whether we wanted to or not once we picked Tauri.
+
+**Alternative considered:** Go backend with Wails. Wails is fine but its Mac audio story is weaker and the ecosystem is smaller. Rust won on audio-crate depth.
+
+## Why TypeScript + React for the frontend
+
+- Tauri's webview runs web tech natively.
+- React is the most-hired-for, best-documented UI runtime; easy to onboard collaborators.
+- TypeScript catches wiring errors in the IPC layer between Rust and frontend.
+- Framer Motion, Tailwind, and the rest of the design tooling are all first-class in React.
+
+**Alternative considered:** Svelte. Lighter and faster, would produce a smaller bundle. React won on ecosystem maturity and collaborator availability. Revisit for v2 if bundle size becomes a real constraint.
+
+## Why Deepgram Nova-3 for transcription
+
+| Option | Streaming latency | Diarization | Price | Retention | Fit |
+|---|---|---|---|---|---|
+| **Deepgram Nova-3** ⭐ | ~300 ms | Strong, built-in | $0.0043/min | Zero-retention flag available | Best overall |
+| AssemblyAI Universal Streaming | ~400 ms | Strong | Similar | ZDR available | Solid alternative |
+| OpenAI Whisper API | Batch-only | None (external required) | $0.006/min | 30 days default | Wrong tool — no streaming |
+| whisper.cpp (local) | ~1–2 s | Weak (needs pyannote bolt-on) | Free | Local | Privacy-mode fallback |
+| Apple Speech framework | Real-time | None | Free | Local | macOS-only — can't be default |
+| WhisperX | Offline | Strong (pyannote) | Free | Local | Batch-only — can't be default |
+
+**Why Deepgram:**
+- Lowest latency of the cloud options. The live nudge loop is gated on transcript freshness — a slow transcriber means stale nudges.
+- Diarization is first-party and reliable. Diarization is the *specific* signal the Mom Test uses — "how much is the founder talking vs the prospect." Without it, half our analysis collapses.
+- Zero-retention header makes the privacy story defensible.
+- What Granola uses in production.
+
+**Trade-offs:**
+- Cloud dependency — users need internet, and sensitive audio does leave the device (mitigated by ZDR).
+- Vendor risk — if Deepgram changes pricing or terms, we swap to AssemblyAI. The `Transcriber` trait makes this a one-file change.
+
+**When we'd swap:**
+- If pricing doubles → evaluate AssemblyAI.
+- If a credible user asks for local-only → ship whisper.cpp mode.
+- Never to OpenAI's Whisper API — no streaming, wrong tool.
+
+## Why Claude (Haiku/Sonnet/Opus) as default models
+
+- **Structured output is best-in-class.** Anthropic's JSON mode + tool use produce fewer schema violations than the alternatives on our kind of prompt (evidence-citation + counter-interpretation). This matters a lot for the strict nudge schema.
+- **Prompt caching is mature and cheap.** 90% discount on cached system prompts, and our use case (one big Mom Test system prompt reused every 12 seconds) is exactly what prompt caching was designed for. Anthropic's cache semantics are the most predictable of the three.
+- **Agreeability bias mitigation.** It's a problem everywhere, but Claude's explicit skepticism framing + evidence-citation pattern + `<thinking>` tags make it the easiest to steer away from false positives.
+
+**Why Haiku 4.5 for live nudges:**
+- TTFT under a second, fast enough that a nudge can land while the conversational moment is still current.
+- ~10× cheaper than Sonnet, which matters because live nudges dominate per-call API volume (hundreds of calls vs one for the audit).
+- Strong enough for pattern-matching the Mom Test genre ("did the founder just accept a hypothetical?").
+
+**Why Sonnet 4.6 for post-call audit:**
+- Strong long-context reasoning (30-min transcripts ≈ 6K tokens).
+- Best structured Methodology Audits in early testing.
+- ~1/5th the cost of Opus for ~80% of the quality on this task.
+
+**Why Opus 4.6 as optional power mode:**
+- For users who care more about quality than cost or latency.
+- Gated behind a setting, not the default, because per-call cost on Opus is meaningful.
+
+**What would make us swap:**
+- Gemini 2.5 Flash beats Haiku on the eval set → flip live layer to Gemini.
+- GPT-5 beats Sonnet on Methodology Audit eval → flip post-call layer.
+- A credible local model (Llama 4 or similar) beats Haiku → add a local-nudge option for the privacy tier.
+
+## Why multi-provider model abstraction from day one
+
+We ship a `ModelProvider` trait with Anthropic/OpenAI/Google impls so flipping a layer to a different provider is a config change, not a rebuild. Once the Mom Test eval set exists, we measure precision/recall across providers per layer and the defaults follow the data. This also means:
+
+- No provider lock-in.
+- Users on the managed tier can be auto-routed to the best-performing provider per layer without a client update.
+- Commercial customers with provider preferences (e.g. "we already have an Azure OpenAI contract") can be accommodated with a config change.
+
+## Why the thin backend (not pure-client or full-cloud)
+
+- **Pure-client** (BYO keys, no server) is what we ship for dogfooding. Fastest to ship, zero ops cost, strongest privacy. But: no sharing, no managed tier, no metered billing.
+- **Full-cloud** (accounts, cloud sessions, team dashboards) is what we'd ship if we were already commercial. But it means storing sensitive call content from day one, which balloons the compliance surface.
+- **Thin backend** splits the difference: it handles *only* auth, license/usage metering, shared-artifact storage, and (in managed tier) API key proxying. Raw transcripts and audits still live on-device.
+
+**What the thin backend actually does:**
+1. Magic-link auth (email → token → signed session)
+2. Workspace membership + invites
+3. Shared-artifact storage (encrypted artifact bodies, access checks, revocation)
+4. Static share viewer (web page for anyone-with-link mode in v1.5)
+5. API key proxy for managed tier (Stripe-gated, usage-capped)
+6. License check for the desktop app
+
+**What the thin backend does NOT do:**
+- Store raw audio
+- Store unshared transcripts or audits
+- Store user prompts
+- Hold any content that didn't come through an explicit "share" action
+
+## Why Hono + TypeScript for the backend
+
+- Modern, lightweight, first-class TypeScript.
+- Small surface area — no bloat, no heavy ORM, fast cold starts.
+- Edge-runtime-compatible if we ever want to deploy to Cloudflare Workers.
+- Excellent Zod integration for request validation.
+- Much better DX than Express; much lighter than NestJS.
+
+**Alternative considered:** Rust with Axum. Language parity with the desktop app would be nice, and Axum is wonderful, but the iteration speed on backend features (Stripe, Resend, Postmark, Zod validators) is meaningfully faster in TS. We keep the option open to rewrite in Rust if a specific subsystem (e.g. the API proxy hot path) needs it.
+
+## Why magic-link auth (not passwords, OAuth, SSO)
+
+- **Passwords** are a compliance and UX tax. Reset flows, hashing, breach risk. Not worth it.
+- **Google/Microsoft OAuth** is nice UX but forces us to pick providers, and adds OAuth consent screens, scope requests, and a refresh-token layer we don't need.
+- **SSO** (Okta, etc.) is enterprise-tier. Overkill for pre-PMF.
+- **Magic links** are what Linear, Notion, and Granola all use. One backend flow serves sign-up, sign-in, and invite acceptance. Minimal surface area. Revocable. Works for any email domain (including gmail+gmail early teams).
+
+**Trade-off:** dependency on email delivery. Mitigate by using a deliverability-focused provider (Resend or Postmark), not raw SMTP.
+
+## Why Resend for email
+
+- Deliverability-focused transactional email provider.
+- Generous free tier (3K emails/mo) and modern DX.
+- If invites start landing in spam, we upgrade to Postmark (famous for inbox placement).
+- Not SES / Mailgun / SendGrid — all workable but Resend's DX is notably better for a small team.
+
+## Why local SQLite + field-level encryption (not SQLCipher, not cloud-first)
+
+- **Cloud-first** means storing sensitive content from day one → compliance burden.
+- **SQLCipher** encrypts the whole DB file but adds a native C dep that complicates Tauri's code signing and notarization on both OSes. Each new native dep is another thing that can break signing on macOS release.
+- **Field-level AES-GCM** encrypts only the sensitive columns (transcript bodies, nudges, audit text) with a key held in OS keychain. Metadata (timestamps, session IDs, speaker-time stats) stays plaintext for queryability. No native deps beyond the `aes-gcm` Rust crate.
+- **Threat model:** stolen laptop, curious roommate, unencrypted backup. Field-level covers all three. SQLCipher would also cover "attacker with DB-file access plus shell access plus attached debugger" but that's not a threat model we're prioritizing for v1.
+
+**When we'd upgrade to SQLCipher:** if a commercial customer requires it in a contract. Not a day-one decision.
+
+## Why manual start (not auto-detect, not calendar)
+
+- **Auto-detect** (watching for Zoom/Meet/Teams processes) creates false positives on personal calls and requires cross-platform process-enumeration code that's a constant maintenance tax.
+- **Calendar integration** requires OAuth to Google + Microsoft, a backend to handle the dance, and calendars are wrong ~30% of the time for founders (rescheduled, overrun, intro-chain calls).
+- **Manual start** is what Granola does, and Granola's users don't complain about it. One hotkey or one click.
+- Manual gives the user a clean moment to run the consent disclosure line, which matters both legally and ethically.
+
+## Why BYO keys for dogfooding, managed for commercial
+
+- **Dogfooding (now):** BYO API keys (Deepgram + Anthropic). Zero COGS risk, zero metered billing infra, strongest privacy story. Users paste keys once, stored in OS keychain.
+- **Commercial (later):** Managed tier at ~$29/mo flat with a 1,500 min/mo transcription cap. Backend proxies all API calls, applies cap, handles billing via Stripe. Free tier with BYO keys stays around as a growth channel.
+- **Per-user COGS estimate:** ~$9/mo typical, ~$22/mo heavy user (40–80 calls/mo, 30 min avg).
+
+---
+
+## Change log
+
+Append dated entries below whenever you make a decision that reverses, amends, or meaningfully extends any of the above.
+
+<!-- Example:
+### 2026-05-12 — swapped Haiku → Gemini 2.5 Flash for live nudges
+On the eval set, Gemini 2.5 Flash hit 94% precision vs Haiku's 91% at half the per-call cost.
+Prompt caching behavior verified. Config default updated in `apps/desktop/src-tauri/src/coach/defaults.rs`.
+-->
