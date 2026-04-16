@@ -6,6 +6,11 @@ use tokio::sync::mpsc::{self, Receiver};
 
 use super::{AudioChannel, AudioChunk, AudioSource};
 
+extern "C" {
+    fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
 /// Captures system audio via ScreenCaptureKit on macOS 13+.
 pub struct MacOSAudioSource {
     stream: Option<SCStream>,
@@ -28,10 +33,26 @@ impl AudioSource for MacOSAudioSource {
     async fn start(&mut self) -> Result<Receiver<AudioChunk>> {
         let (tx, rx) = mpsc::channel::<AudioChunk>(256);
 
+        // Check / request Screen Recording permission
+        let has_permission = unsafe { CGPreflightScreenCaptureAccess() };
+        tracing::info!("Screen Recording permission preflight: {has_permission}");
+        if !has_permission {
+            let granted = unsafe { CGRequestScreenCaptureAccess() };
+            tracing::info!("Screen Recording permission requested, granted: {granted}");
+            if !granted {
+                anyhow::bail!(
+                    "Screen Recording permission is required. Grant it in System Settings → \
+                     Privacy & Security → Screen Recording, then restart the app."
+                );
+            }
+        }
+
+        tracing::info!("requesting ScreenCaptureKit shareable content...");
         let content = SCShareableContent::get()
             .context("failed to get shareable content (is Screen Recording permission granted?)")?;
-        let display = content
-            .displays()
+        let displays = content.displays();
+        tracing::info!("found {} displays", displays.len());
+        let display = displays
             .into_iter()
             .next()
             .context("no displays found for ScreenCaptureKit")?;
@@ -100,14 +121,32 @@ impl AudioSource for MacOSAudioSource {
         // Forwarder task: reads from std::sync channel, writes to tokio channel
         let tx_for_forwarder = tx;
         tokio::task::spawn_blocking(move || {
-            while let Ok(samples) = sync_rx.recv() {
-                let chunk = AudioChunk {
-                    pcm: samples,
-                    sample_rate: 16_000,
-                    channel: AudioChannel::SystemOutput,
-                };
-                if tx_for_forwarder.blocking_send(chunk).is_err() {
-                    break;
+            tracing::info!("audio forwarder task started, waiting for samples...");
+            match sync_rx.recv() {
+                Ok(first_samples) => {
+                    tracing::info!("received first audio chunk: {} samples", first_samples.len());
+                    let chunk = AudioChunk {
+                        pcm: first_samples,
+                        sample_rate: 16_000,
+                        channel: AudioChannel::SystemOutput,
+                    };
+                    if tx_for_forwarder.blocking_send(chunk).is_err() {
+                        tracing::warn!("forwarder: tokio receiver dropped on first chunk");
+                        return;
+                    }
+                    while let Ok(samples) = sync_rx.recv() {
+                        let chunk = AudioChunk {
+                            pcm: samples,
+                            sample_rate: 16_000,
+                            channel: AudioChannel::SystemOutput,
+                        };
+                        if tx_for_forwarder.blocking_send(chunk).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("audio forwarder: sync channel closed immediately: {e} — ScreenCaptureKit likely has no permission or the stream handler was dropped");
                 }
             }
             tracing::debug!("audio forwarder task exiting");
