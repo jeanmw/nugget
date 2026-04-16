@@ -153,6 +153,64 @@ function KeyRow({
   );
 }
 
+function Dropdown<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { id: T; label: string }[];
+  onChange: (v: T) => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const selected = options.find((o) => o.id === value);
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="flex h-8 min-w-[140px] items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary transition-colors hover:border-text-faint focus:border-accent focus:outline-none"
+      >
+        <span>{selected?.label ?? value}</span>
+        <span className="text-[10px] text-text-faint">{open ? "▲" : "▼"}</span>
+      </button>
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-20"
+            onClick={() => setOpen(false)}
+          />
+          <div className="absolute left-0 top-full z-30 mt-1 min-w-[160px] overflow-hidden rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-lg shadow-black/40">
+            {options.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  onChange(opt.id);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-surface-2 ${
+                  opt.id === value
+                    ? "text-accent"
+                    : "text-text-primary"
+                }`}
+              >
+                {opt.id === value && (
+                  <span className="text-[10px]">✓</span>
+                )}
+                <span className={opt.id === value ? "" : "pl-4"}>
+                  {opt.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ModelLayerRow({
   label,
   description,
@@ -165,9 +223,13 @@ function ModelLayerRow({
   onChange: (c: LayerConfig) => void;
 }): JSX.Element {
   const models = MODEL_OPTIONS[config.provider];
+  const providerOptions = (Object.keys(MODEL_OPTIONS) as ModelProvider[]).map(
+    (p) => ({ id: p, label: p.charAt(0).toUpperCase() + p.slice(1) }),
+  );
+
   return (
     <div className="px-6 py-4">
-      <div className="mb-2">
+      <div className="mb-3">
         <div className="text-sm text-text-primary">{label}</div>
         <div className="text-xs text-text-faint">{description}</div>
       </div>
@@ -176,37 +238,24 @@ function ModelLayerRow({
           <label className="text-[10px] uppercase tracking-widest text-text-faint">
             Provider
           </label>
-          <select
+          <Dropdown
             value={config.provider}
-            onChange={(e) => {
-              const provider = e.target.value as ModelProvider;
+            options={providerOptions}
+            onChange={(provider) => {
               const firstModel = MODEL_OPTIONS[provider][0].id;
               onChange({ provider, model: firstModel });
             }}
-            className="h-8 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary focus:border-accent focus:outline-none"
-          >
-            {(Object.keys(MODEL_OPTIONS) as ModelProvider[]).map((p) => (
-              <option key={p} value={p}>
-                {p.charAt(0).toUpperCase() + p.slice(1)}
-              </option>
-            ))}
-          </select>
+          />
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-[10px] uppercase tracking-widest text-text-faint">
             Model
           </label>
-          <select
+          <Dropdown
             value={config.model}
-            onChange={(e) => onChange({ ...config, model: e.target.value })}
-            className="h-8 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary focus:border-accent focus:outline-none"
-          >
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+            options={models}
+            onChange={(model) => onChange({ ...config, model })}
+          />
         </div>
       </div>
     </div>
