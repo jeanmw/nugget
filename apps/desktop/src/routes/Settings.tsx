@@ -262,7 +262,15 @@ function ModelLayerRow({
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
   const [keyStatus, setKeyStatus] = useState<AllApiKeyStatus | null>(null);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setThemeState] = useState<"dark" | "light">(() => {
+    return (localStorage.getItem("discovery-theme") as "dark" | "light") ?? "dark";
+  });
+
+  function setTheme(t: "dark" | "light"): void {
+    setThemeState(t);
+    document.documentElement.setAttribute("data-theme", t);
+    localStorage.setItem("discovery-theme", t);
+  }
   const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
   const [liveConfig, setLiveConfig] = useState<LayerConfig>({
     provider: "anthropic",

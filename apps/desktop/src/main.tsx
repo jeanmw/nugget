@@ -4,6 +4,9 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import "./styles.css";
 
+const savedTheme = localStorage.getItem("discovery-theme") ?? "dark";
+document.documentElement.setAttribute("data-theme", savedTheme);
+
 const rootElement = document.getElementById("root");
 if (!rootElement) {
   throw new Error("root element not found");
