@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
@@ -214,6 +214,7 @@ pub async fn start_file_session(
 
     // Cancellation
     let (cancel_tx, cancel_rx) = watch::channel(false);
+    let cancel_rx_audio = cancel_tx.subscribe();
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -240,7 +241,6 @@ pub async fn start_file_session(
 
     // Spawn audio sender — streams at real-time pace
     let chunk_size = deepgram::chunk_size();
-    let cancel_rx_audio = cancel_tx.subscribe();
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
         for chunk in pcm_i16.chunks(chunk_size) {
