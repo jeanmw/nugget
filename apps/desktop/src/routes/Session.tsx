@@ -47,6 +47,7 @@ export default function Session(): JSX.Element {
   const [activeNudge, setActiveNudge] = useState<NudgeEvent | null>(null);
   const [stats, setStats] = useState<SpeakerStatsEvent | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  const [currentInterim, setCurrentInterim] = useState<UtteranceEvent | null>(null);
   const [sessionComplete, setSessionComplete] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,18 +96,12 @@ export default function Session(): JSX.Element {
 
     listen<UtteranceEvent>("transcript:utterance", (event) => {
       const u = event.payload;
-      setLines((prev) => {
-        // For interim results, replace the last non-final line from the same speaker
-        if (!u.is_final) {
-          const lastIdx = prev.length - 1;
-          if (lastIdx >= 0 && !prev[lastIdx].is_final && prev[lastIdx].speaker === u.speaker) {
-            const updated = [...prev];
-            updated[lastIdx] = { ...u, nudged: false };
-            return updated;
-          }
-        }
-        return [...prev, { ...u, nudged: false }];
-      });
+      if (u.is_final && u.text.trim()) {
+        setLines((prev) => [...prev, { ...u, nudged: false }]);
+        setCurrentInterim(null);
+      } else if (!u.is_final) {
+        setCurrentInterim(u);
+      }
     }).then((u) => unlisteners.push(u));
 
     listen<NudgeEvent>("coach:nudge", (event) => {
@@ -277,6 +272,16 @@ export default function Session(): JSX.Element {
               </div>
             </motion.div>
           ))}
+          {currentInterim && !sessionComplete && (
+            <div className="flex gap-3 opacity-50">
+              <div className="mt-1 h-6 w-6 flex-shrink-0 rounded-full bg-surface-1 text-center text-[10px] font-bold leading-6 text-text-faint">
+                {currentInterim.speaker === "founder" ? "Y" : "T"}
+              </div>
+              <p className="mt-1 text-sm italic leading-relaxed text-text-muted">
+                {currentInterim.text}
+              </p>
+            </div>
+          )}
           {sessionComplete && lines.length > 0 && (
             <motion.div
               initial={{ opacity: 0 }}

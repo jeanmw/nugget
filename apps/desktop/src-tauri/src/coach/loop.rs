@@ -10,7 +10,7 @@ use crate::transcribe::{SpeakerId, Utterance};
 const COACH_TICK: Duration = Duration::from_secs(12);
 const ROLLING_WINDOW_SECS: f64 = 90.0;
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
-const COACH_MODEL: &str = "claude-haiku-4-5-20250710";
+const COACH_MODEL: &str = "claude-haiku-4-5-20241022";
 
 const SYSTEM_PROMPT: &str = r#"You are a live discovery call coach. Your job is to flag Mom Test violations IN REAL TIME. You are skeptical by default — most conversation is fine. Only flag clear, unambiguous violations.
 
