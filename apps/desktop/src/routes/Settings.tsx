@@ -239,7 +239,7 @@ function ModelLayerRow({
             value={config.provider}
             options={providerOptions}
             onChange={(provider) => {
-              const firstModel = MODEL_OPTIONS[provider][0].id;
+              const firstModel = MODEL_OPTIONS[provider]?.[0]?.id ?? "";
               onChange({ provider, model: firstModel });
             }}
           />
