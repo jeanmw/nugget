@@ -212,4 +212,4 @@ Prompts that regress precision/recall don't ship. See [`docs/PROMPTS.md`](docs/P
 
 ## License
 
-UNLICENSED — private project.
+UNLICENSED — private project. If we open-source, we'll add a proper license (likely MIT or Apache 2.0).
