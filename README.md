@@ -31,10 +31,12 @@ Discovery combines Granola-style invisible recording with *The Mom Test* framewo
 ## Architecture at a glance
 
 - **Desktop:** Tauri 2 (Rust backend + React/TypeScript frontend)
-- **Transcription:** Deepgram Nova-3 streaming (zero-retention)
-- **Live coach:** Claude Haiku 4.5 (fast, prompt-cached)
-- **Post-call audit:** Claude Sonnet 4.6 (strong reasoning)
-- **Storage:** local SQLite, AES-GCM encrypted columns, key in OS keychain
+- **Audio capture (production):** ScreenCaptureKit (macOS) / WASAPI loopback (Windows) for system audio + mic — captures both sides of any Zoom/Meet/Teams call without joining as a bot, exactly like Granola. *(Stubbed, not yet wired.)*
+- **Audio capture (testing):** Load an MP3/WAV file and stream it through the same pipeline at real-time pace. *(Implemented.)*
+- **Transcription:** Deepgram Nova-3 streaming with speaker diarization (zero-retention)
+- **Live coach:** Claude Haiku 4.5 (fast, prompt-cached) — flags Mom Test violations every ~12 seconds
+- **Post-call audit:** Claude Sonnet 4.6 (strong reasoning) — full Methodology Audit + Validation Scorecard
+- **Storage:** local SQLite, AES-GCM encrypted columns
 - **Backend (thin):** Hono service for magic-link auth, workspace invites, shared artifacts
 - **Pricing (planned):** BYO keys during dogfooding, managed tier at ~$29/mo when commercial
 

@@ -47,7 +47,7 @@ cargo test -p discovery  # Rust-only tests
 
 - **Rust:** `anyhow` for app-level errors, `thiserror` for library errors, `tokio` for async, `tracing` for logs. Never `println!` in library code.
 - **TypeScript:** strict mode on. No `any`. Framer Motion for animation. Tailwind for styles. Prefer explicit return types on exported functions.
-- **Secrets:** never in the React layer. API keys live in OS keychain, accessed only from Rust. All model/transcription calls originate in the Rust backend, not the webview.
+- **Secrets:** never in the React layer. API keys live in tauri-plugin-store (file-based, app data dir), accessed only from Rust. All model/transcription calls originate in the Rust backend, not the webview.
 - **Prompts:** never inline in code. Always import from `@discovery/prompts`. Any edit bumps `version.json` and runs the eval set before merging.
 - **Commit messages:** conventional commits (`feat:`, `fix:`, `chore:`, `docs:`). One logical change per commit.
 - **Files:** no new `*.md` files outside `docs/` unless the user explicitly asks. No comments that describe WHAT the code does — only non-obvious WHY.
@@ -66,13 +66,22 @@ cargo test -p discovery  # Rust-only tests
 - **Raw audio must not persist** past the transcription session. If you add a debug flag to keep it, gate it behind `privacy.persist_raw_audio: true` in settings and make sure it defaults false.
 - **The floating pill** must be a separate Tauri window, not a component inside the main window. Only separate windows can have the screen-capture-exclusion flags applied cleanly.
 
+## Audio capture — two modes
+
+Discovery has two audio input modes, both feeding the same `Transcriber` trait:
+
+1. **Live system audio (production)** — captures both sides of any call (Zoom, Meet, Teams, etc.) using ScreenCaptureKit (macOS 13+) + mic via AVAudioEngine, or WASAPI loopback + WASAPI capture (Windows). No bot joins the call. This is the Granola approach. **Implementation status:** stubbed in `audio/macos.rs` and `audio/windows.rs`, not yet wired.
+2. **Audio file replay (testing)** — loads an MP3/WAV, decodes via symphonia, streams to Deepgram at real-time pace. For validating the transcription→coaching pipeline without a real call. **Implementation status:** implemented in `audio/file_source.rs`.
+
+Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket. The coach loop, transcript rendering, and nudge display are identical regardless of the audio source.
+
 ## Security posture
 
 - **Local DB:** AES-GCM on sensitive columns (transcript bodies, nudges, audit text), key in macOS Keychain / Windows Credential Manager via the `keyring` crate.
 - **Raw audio:** not persisted after transcription.
 - **Backend** stores ONLY explicitly-shared artifacts, never raw transcripts.
 - **TLS everywhere.** No insecure HTTP anywhere in the codebase.
-- **API keys** live in OS keychain on-device, accessed only from the Rust backend, never serialized to the webview.
+- **API keys** live in tauri-plugin-store (file-based, app data dir), accessed only from the Rust backend, never serialized to the webview. We switched from OS keychain because macOS keychain ACLs break across debug recompiles (see `docs/DECISIONS.md`). Can optionally upgrade to keychain for signed release builds.
 
 ## When adding a new model provider
 
