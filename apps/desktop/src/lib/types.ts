@@ -74,9 +74,16 @@ export interface Audit {
   recommendedNextQuestions: string[];
 }
 
-export interface ApiKeyStatus {
-  deepgram: boolean;
-  anthropic: boolean;
-  openai: boolean;
-  google: boolean;
+export interface SingleKeyStatus {
+  set: boolean;
+  hint: string | null;
 }
+
+export interface AllApiKeyStatus {
+  deepgram: SingleKeyStatus;
+  anthropic: SingleKeyStatus;
+  openai: SingleKeyStatus;
+  google: SingleKeyStatus;
+}
+
+export type ApiKeyProvider = keyof AllApiKeyStatus;

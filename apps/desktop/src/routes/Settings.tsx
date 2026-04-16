@@ -1,51 +1,259 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
+import { getApiKeyStatus, saveApiKey } from "@/lib/ipc";
+import type { AllApiKeyStatus, ApiKeyProvider, SingleKeyStatus } from "@/lib/types";
 
-type Layer = "live" | "audit";
-type Provider = "anthropic" | "openai" | "google" | "groq";
+const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; signUpUrl: string }[] = [
+  { id: "deepgram", label: "Deepgram", required: true, signUpUrl: "https://deepgram.com/" },
+  { id: "anthropic", label: "Anthropic", required: true, signUpUrl: "https://console.anthropic.com/" },
+  { id: "openai", label: "OpenAI", required: false, signUpUrl: "https://platform.openai.com/" },
+  { id: "google", label: "Google Gemini", required: false, signUpUrl: "https://aistudio.google.com/" },
+];
 
-const providerLabel: Record<Provider, string> = {
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  google: "Google",
-  groq: "Groq",
+type ModelProvider = "anthropic" | "openai" | "google" | "groq";
+
+const MODEL_OPTIONS: Record<ModelProvider, { id: string; label: string }[]> = {
+  anthropic: [
+    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+    { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+  ],
+  openai: [
+    { id: "gpt-5-mini", label: "GPT-5 mini" },
+    { id: "gpt-5", label: "GPT-5" },
+    { id: "o3", label: "o3" },
+  ],
+  google: [
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+  ],
+  groq: [
+    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)" },
+  ],
 };
 
-export default function Settings(): JSX.Element {
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [nudgeStyle, setNudgeStyle] = useState<"gentle" | "direct">("direct");
-  const [liveModel, setLiveModel] = useState<Provider>("anthropic");
-  const [auditModel, setAuditModel] = useState<Provider>("anthropic");
+interface LayerConfig {
+  provider: ModelProvider;
+  model: string;
+}
+
+function KeyRow({
+  provider,
+  status,
+  onSaved,
+}: {
+  provider: (typeof KEY_PROVIDERS)[number];
+  status: SingleKeyStatus;
+  onSaved: () => void;
+}): JSX.Element {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function handleSave(): Promise<void> {
+    setSaving(true);
+    try {
+      await saveApiKey(provider.id, value);
+      setValue("");
+      setEditing(false);
+      onSaved();
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
-    <div className="min-h-screen bg-surface-0 px-10 py-14">
+    <div className="px-6 py-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-text-primary">{provider.label}</span>
+            {provider.required && (
+              <span className="rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                Required
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 text-xs text-text-faint">
+            {status.set ? (
+              <span className="text-green-400">Set ({status.hint})</span>
+            ) : (
+              <span className="text-text-faint">Not set</span>
+            )}
+          </div>
+        </div>
+        {!editing && (
+          <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+            {status.set ? "Update" : "Set key"}
+          </Button>
+        )}
+      </div>
+
+      {editing && (
+        <div className="mt-3 flex gap-2">
+          <input
+            type="password"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={`Paste your ${provider.label} API key`}
+            autoFocus
+            className="h-9 flex-1 rounded-md border border-border-subtle bg-surface-2 px-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && value.trim()) handleSave();
+              if (e.key === "Escape") { setEditing(false); setValue(""); }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={handleSave}
+            disabled={!value.trim() || saving}
+          >
+            {saving ? "Saving..." : "Save"}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => { setEditing(false); setValue(""); }}
+          >
+            Cancel
+          </Button>
+        </div>
+      )}
+
+      {editing && (
+        <div className="mt-2 text-xs text-text-faint">
+          Get a key at{" "}
+          <a
+            href={provider.signUpUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent underline"
+          >
+            {provider.signUpUrl.replace("https://", "")}
+          </a>
+          . Stored in your OS keychain, never in a file.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ModelLayerRow({
+  label,
+  description,
+  config,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  config: LayerConfig;
+  onChange: (c: LayerConfig) => void;
+}): JSX.Element {
+  const models = MODEL_OPTIONS[config.provider];
+  return (
+    <div className="px-6 py-4">
+      <div className="mb-2">
+        <div className="text-sm text-text-primary">{label}</div>
+        <div className="text-xs text-text-faint">{description}</div>
+      </div>
+      <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-1">
+          <label className="text-[10px] uppercase tracking-widest text-text-faint">
+            Provider
+          </label>
+          <select
+            value={config.provider}
+            onChange={(e) => {
+              const provider = e.target.value as ModelProvider;
+              const firstModel = MODEL_OPTIONS[provider][0].id;
+              onChange({ provider, model: firstModel });
+            }}
+            className="h-8 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary focus:border-accent focus:outline-none"
+          >
+            {(Object.keys(MODEL_OPTIONS) as ModelProvider[]).map((p) => (
+              <option key={p} value={p}>
+                {p.charAt(0).toUpperCase() + p.slice(1)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-[10px] uppercase tracking-widest text-text-faint">
+            Model
+          </label>
+          <select
+            value={config.model}
+            onChange={(e) => onChange({ ...config, model: e.target.value })}
+            className="h-8 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary focus:border-accent focus:outline-none"
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function Settings(): JSX.Element {
+  const navigate = useNavigate();
+  const [keyStatus, setKeyStatus] = useState<AllApiKeyStatus | null>(null);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
+  const [liveConfig, setLiveConfig] = useState<LayerConfig>({
+    provider: "anthropic",
+    model: "claude-haiku-4-5",
+  });
+  const [auditConfig, setAuditConfig] = useState<LayerConfig>({
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+  });
+
+  function refreshKeys(): void {
+    getApiKeyStatus().then(setKeyStatus).catch(console.error);
+  }
+
+  useEffect(() => {
+    refreshKeys();
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-surface-0 px-10 py-8">
       <div className="mx-auto max-w-3xl">
+        <button
+          onClick={() => navigate(-1)}
+          className="mb-4 flex items-center gap-1 text-sm text-text-faint transition-colors hover:text-text-primary"
+        >
+          <span className="text-lg leading-none">&larr;</span> Back
+        </button>
+
         <h1 className="font-serif text-4xl text-text-primary">Settings</h1>
 
-        <section className="mt-10">
+        <section className="mt-8">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
             API keys
           </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Keys are stored in your OS keychain (macOS Keychain / Windows Credential Manager).
+            They never leave your device except when making API calls from the Rust backend.
+          </p>
           <Card className="mt-3 divide-y divide-border-subtle">
-            {(["Deepgram", "Anthropic", "OpenAI", "Google"] as const).map(
-              (name) => (
-                <div
-                  key={name}
-                  className="flex items-center justify-between px-6 py-4"
-                >
-                  <div>
-                    <div className="text-sm text-text-primary">{name}</div>
-                    <div className="text-xs text-text-faint">
-                      Stored in OS keychain
-                    </div>
-                  </div>
-                  <Button size="sm" variant="outline">
-                    Update
-                  </Button>
-                </div>
-              ),
-            )}
+            {KEY_PROVIDERS.map((provider) => (
+              <KeyRow
+                key={provider.id}
+                provider={provider}
+                status={
+                  keyStatus?.[provider.id] ?? { set: false, hint: null }
+                }
+                onSaved={refreshKeys}
+              />
+            ))}
           </Card>
         </section>
 
@@ -53,35 +261,23 @@ export default function Settings(): JSX.Element {
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
             Models
           </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Choose the provider and specific model for each layer.
+            Live nudges need a fast model; the audit needs a strong reasoner.
+          </p>
           <Card className="mt-3 divide-y divide-border-subtle">
-            {(
-              [
-                { id: "live" as Layer, label: "Live nudges" },
-                { id: "audit" as Layer, label: "Methodology Audit" },
-              ] as const
-            ).map((row) => {
-              const value = row.id === "live" ? liveModel : auditModel;
-              const set = row.id === "live" ? setLiveModel : setAuditModel;
-              return (
-                <div
-                  key={row.id}
-                  className="flex items-center justify-between px-6 py-4"
-                >
-                  <div className="text-sm text-text-primary">{row.label}</div>
-                  <select
-                    value={value}
-                    onChange={(e) => set(e.target.value as Provider)}
-                    className="h-8 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary focus:border-accent focus:outline-none"
-                  >
-                    {(Object.keys(providerLabel) as Provider[]).map((p) => (
-                      <option key={p} value={p}>
-                        {providerLabel[p]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              );
-            })}
+            <ModelLayerRow
+              label="Live nudges"
+              description="Runs every ~12 seconds during calls. Needs to be fast and cheap."
+              config={liveConfig}
+              onChange={setLiveConfig}
+            />
+            <ModelLayerRow
+              label="Methodology Audit"
+              description="Runs once after the call on the full transcript. Quality matters most."
+              config={auditConfig}
+              onChange={setAuditConfig}
+            />
           </Card>
         </section>
 
@@ -110,21 +306,26 @@ export default function Settings(): JSX.Element {
               </div>
             </div>
             <div className="flex items-center justify-between px-6 py-4">
-              <div className="text-sm text-text-primary">Nudge style</div>
+              <div>
+                <div className="text-sm text-text-primary">Nudge style</div>
+                <div className="text-xs text-text-faint">
+                  {nudgeStyle === "emoji_and_text" ? "Emoji + short text" : "Emoji only (minimal)"}
+                </div>
+              </div>
               <div className="flex gap-2">
                 <Button
                   size="sm"
-                  variant={nudgeStyle === "gentle" ? "primary" : "ghost"}
-                  onClick={() => setNudgeStyle("gentle")}
+                  variant={nudgeStyle === "emoji_and_text" ? "primary" : "ghost"}
+                  onClick={() => setNudgeStyle("emoji_and_text")}
                 >
-                  Gentle
+                  Text + Emoji
                 </Button>
                 <Button
                   size="sm"
-                  variant={nudgeStyle === "direct" ? "primary" : "ghost"}
-                  onClick={() => setNudgeStyle("direct")}
+                  variant={nudgeStyle === "emoji_only" ? "primary" : "ghost"}
+                  onClick={() => setNudgeStyle("emoji_only")}
                 >
-                  Direct
+                  Emoji only
                 </Button>
               </div>
             </div>

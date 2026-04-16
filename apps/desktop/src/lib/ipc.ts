@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ApiKeyStatus, Audit, Session, SessionId } from "./types";
+import type { AllApiKeyStatus, ApiKeyProvider, Audit, Session, SessionId } from "./types";
 
 export async function startSession(params: {
   title?: string;
@@ -44,14 +44,14 @@ export async function updateSettings(
 }
 
 export async function saveApiKey(
-  provider: keyof ApiKeyStatus,
+  provider: ApiKeyProvider,
   key: string,
 ): Promise<void> {
   await invoke("save_api_key", { provider, key });
 }
 
-export async function getApiKeyStatus(): Promise<ApiKeyStatus> {
-  return invoke<ApiKeyStatus>("get_api_key_status");
+export async function getApiKeyStatus(): Promise<AllApiKeyStatus> {
+  return invoke<AllApiKeyStatus>("get_api_key_status");
 }
 
 export async function getAudit(id: SessionId): Promise<Audit> {

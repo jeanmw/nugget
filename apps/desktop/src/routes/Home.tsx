@@ -1,7 +1,22 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
+import { getApiKeyStatus } from "@/lib/ipc";
 
 export default function Home(): JSX.Element {
+  const [missingKeys, setMissingKeys] = useState<string[]>([]);
+
+  useEffect(() => {
+    getApiKeyStatus()
+      .then((status) => {
+        const missing: string[] = [];
+        if (!status.deepgram.set) missing.push("Deepgram");
+        if (!status.anthropic.set) missing.push("Anthropic");
+        setMissingKeys(missing);
+      })
+      .catch(() => {});
+  }, []);
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
       <motion.div
@@ -25,19 +40,41 @@ export default function Home(): JSX.Element {
           Audit when you hang up.
         </p>
 
-        <div className="mt-10 flex items-center gap-3 rounded-full border border-border-subtle bg-surface-1 px-5 py-3 text-sm text-text-muted">
+        {missingKeys.length > 0 && (
+          <Link
+            to="/settings"
+            className="mt-8 flex items-center gap-3 rounded-lg border border-signal-warn/30 bg-signal-warn/10 px-5 py-3 text-sm text-signal-warn transition-colors hover:bg-signal-warn/20"
+          >
+            <span className="text-lg">⚠</span>
+            <span>
+              {missingKeys.join(" and ")} API{" "}
+              {missingKeys.length === 1 ? "key" : "keys"} not set.{" "}
+              <span className="underline">Add in Settings</span>
+            </span>
+          </Link>
+        )}
+
+        <div className="mt-8 flex items-center gap-3 rounded-full border border-border-subtle bg-surface-1 px-5 py-3 text-sm text-text-muted">
           <kbd className="rounded bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-text-primary">
             ⌘⇧M
           </kbd>
           <span>to start a session</span>
         </div>
 
-        <Link
-          to="/settings"
-          className="mt-10 text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
-        >
-          Settings
-        </Link>
+        <div className="mt-10 flex items-center gap-6">
+          <Link
+            to="/settings"
+            className="text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
+          >
+            Settings
+          </Link>
+          <Link
+            to="/audit/demo"
+            className="text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
+          >
+            Demo audit
+          </Link>
+        </div>
       </motion.div>
     </div>
   );
