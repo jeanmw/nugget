@@ -51,14 +51,20 @@ function KeyRow({
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function handleSave(): Promise<void> {
     setSaving(true);
+    setError(null);
     try {
       await saveApiKey(provider.id, value);
       setValue("");
       setEditing(false);
       onSaved();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      console.error("[Settings] save_api_key failed:", msg);
     } finally {
       setSaving(false);
     }
@@ -120,6 +126,12 @@ function KeyRow({
           >
             Cancel
           </Button>
+        </div>
+      )}
+
+      {error && (
+        <div className="mt-2 text-xs text-red-400">
+          Error: {error}
         </div>
       )}
 

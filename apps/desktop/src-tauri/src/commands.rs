@@ -1,7 +1,8 @@
-use keyring::Entry;
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
+use tauri_plugin_store::StoreExt;
 
-const KEYRING_SERVICE: &str = "com.discovery.app";
+const API_KEYS_STORE: &str = "api_keys.json";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SessionDto {
@@ -42,18 +43,12 @@ pub struct ShareResult {
     pub url: String,
 }
 
-fn get_key_entry(provider: &str) -> Result<Entry, String> {
-    Entry::new(KEYRING_SERVICE, &format!("api_key_{provider}"))
-        .map_err(|e| format!("keyring error: {e}"))
-}
+const VALID_PROVIDERS: [&str; 4] = ["deepgram", "anthropic", "openai", "google"];
 
-fn key_status(provider: &str) -> ApiKeyStatus {
-    let entry = match get_key_entry(provider) {
-        Ok(e) => e,
-        Err(_) => return ApiKeyStatus { set: false, hint: None },
-    };
-    match entry.get_password() {
-        Ok(key) if !key.is_empty() => {
+fn key_status_from_store(store: &tauri_plugin_store::Store<tauri::Wry>, provider: &str) -> ApiKeyStatus {
+    let store_key = format!("api_key_{provider}");
+    match store.get(&store_key) {
+        Some(serde_json::Value::String(key)) if !key.is_empty() => {
             let len = key.len();
             let hint = if len >= 8 {
                 format!("{}...{}", &key[..4], &key[len - 4..])
@@ -67,28 +62,29 @@ fn key_status(provider: &str) -> ApiKeyStatus {
 }
 
 #[tauri::command]
-pub async fn save_api_key(provider: String, key: String) -> Result<(), String> {
-    let valid_providers = ["deepgram", "anthropic", "openai", "google"];
-    if !valid_providers.contains(&provider.as_str()) {
+pub async fn save_api_key(app: tauri::AppHandle, provider: String, key: String) -> Result<(), String> {
+    if !VALID_PROVIDERS.contains(&provider.as_str()) {
         return Err(format!("unknown provider: {provider}"));
     }
+    let store = app.store(API_KEYS_STORE).map_err(|e| format!("store error: {e}"))?;
+    let store_key = format!("api_key_{provider}");
     if key.trim().is_empty() {
-        let entry = get_key_entry(&provider)?;
-        entry.delete_credential().map_err(|e| format!("delete failed: {e}"))?;
-        return Ok(());
+        store.delete(&store_key);
+    } else {
+        store.set(&store_key, serde_json::Value::String(key.trim().to_string()));
     }
-    let entry = get_key_entry(&provider)?;
-    entry.set_password(key.trim()).map_err(|e| format!("save failed: {e}"))?;
+    store.save().map_err(|e| format!("save error: {e}"))?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn get_api_key_status() -> Result<AllApiKeyStatus, String> {
+pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus, String> {
+    let store = app.store(API_KEYS_STORE).map_err(|e| format!("store error: {e}"))?;
     Ok(AllApiKeyStatus {
-        deepgram: key_status("deepgram"),
-        anthropic: key_status("anthropic"),
-        openai: key_status("openai"),
-        google: key_status("google"),
+        deepgram: key_status_from_store(&store, "deepgram"),
+        anthropic: key_status_from_store(&store, "anthropic"),
+        openai: key_status_from_store(&store, "openai"),
+        google: key_status_from_store(&store, "google"),
     })
 }
 
