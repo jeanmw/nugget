@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { getApiKeyStatus } from "@/lib/ipc";
+import Button from "@/components/Button";
 
 export default function Home(): JSX.Element {
   const [missingKeys, setMissingKeys] = useState<string[]>([]);
@@ -54,9 +55,23 @@ export default function Home(): JSX.Element {
           </Link>
         )}
 
-        <div className="mt-8 flex items-center gap-3 rounded-full border border-border-subtle bg-surface-1 px-5 py-3 text-sm text-text-muted">
-          <span>Click <strong>Start</strong> in the menu bar to begin a session</span>
-        </div>
+        <Button
+          size="lg"
+          variant="primary"
+          className="mt-8"
+          disabled={missingKeys.length > 0}
+          onClick={() => {
+            // TODO: wire to startSession() IPC call once the Rust pipeline is implemented
+            console.log("[Home] Start session clicked — not yet wired");
+          }}
+        >
+          Start session
+        </Button>
+        {missingKeys.length > 0 && (
+          <p className="mt-2 text-xs text-text-faint">
+            Add API keys above to enable sessions
+          </p>
+        )}
 
         <div className="mt-10 flex items-center gap-6">
           <Link
