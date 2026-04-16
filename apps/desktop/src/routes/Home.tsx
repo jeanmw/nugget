@@ -51,9 +51,9 @@ export default function Home(): JSX.Element {
           Ready when you are.
         </h1>
         <p className="mt-4 text-sm leading-relaxed text-text-muted">
-          Start a session before your call. Discovery listens silently, nudges
-          you when you slip into leading questions, and produces a Methodology
-          Audit when you hang up.
+          Start a session before your call. Discovery listens silently, coaches
+          you on discovery best practices in real time, and produces a
+          Methodology Audit when you hang up.
         </p>
 
         {missingKeys.length > 0 && (
