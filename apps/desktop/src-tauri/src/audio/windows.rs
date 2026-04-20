@@ -238,7 +238,7 @@ impl AudioSource for WindowsAudioSource {
         // TODO: replace with Windows AEC on the eCommunications endpoint for
         // clean channel-based attribution without the echo path.
         let sys_ok = self.start_loopback_into(chunk_tx.clone()).is_ok();
-        let mic_ok = self.start_mic_into(chunk_tx).is_ok();
+        let mic_ok = self.start_mic_into(chunk_tx.clone()).is_ok();
         drop(chunk_tx);
 
         if !sys_ok && !mic_ok {
