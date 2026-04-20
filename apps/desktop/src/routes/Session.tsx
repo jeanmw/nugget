@@ -124,6 +124,11 @@ export default function Session(): JSX.Element {
   useEffect(() => {
     if (!isReview || !id) return;
 
+    // Review routes don't carry `?sid=` in the URL, but we still need
+    // the session id for mutations like renaming the title, so mirror
+    // the route param into sessionId.
+    setSessionId(id);
+
     getSession(id)
       .then((data) => {
         setReviewData(data);

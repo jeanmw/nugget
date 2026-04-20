@@ -272,7 +272,7 @@ export default function GuidancePanel({
                         setAskProvider(e.target.value as AskProvider)
                       }
                       className="cursor-pointer rounded bg-surface-1 px-1.5 py-0.5 text-[10px] text-text-muted outline-none hover:bg-surface-2"
-                      disabled={readOnly || isAsking}
+                      disabled={isAsking}
                       aria-label="Ask provider"
                     >
                       {(Object.keys(ASK_PROVIDER_LABEL) as AskProvider[]).map(
@@ -287,7 +287,7 @@ export default function GuidancePanel({
                       value={askModel}
                       onChange={(e) => setAskModel(e.target.value)}
                       className="cursor-pointer rounded bg-surface-1 px-1.5 py-0.5 text-[10px] text-text-muted outline-none hover:bg-surface-2"
-                      disabled={readOnly || isAsking}
+                      disabled={isAsking}
                       aria-label="Ask model"
                     >
                       {modelOptions.map((m) => (
@@ -333,11 +333,13 @@ export default function GuidancePanel({
                   )}
                 </div>
 
-                {!readOnly && (
-                  <form
-                    onSubmit={handleSubmit}
-                    className="flex items-end gap-2 border-t border-border-subtle px-5 py-3"
-                  >
+                {/* Ask form renders in both live and review modes — one of the
+                    key use cases is asking questions of past sessions, which
+                    wasn't possible while this was gated on !readOnly. */}
+                <form
+                  onSubmit={handleSubmit}
+                  className="flex items-end gap-2 border-t border-border-subtle px-5 py-3"
+                >
                     <textarea
                       value={question}
                       onChange={(e) => setQuestion(e.target.value)}
@@ -378,8 +380,7 @@ export default function GuidancePanel({
                         />
                       </svg>
                     </button>
-                  </form>
-                )}
+                </form>
               </div>
             </div>
           </motion.aside>
