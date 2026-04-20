@@ -2,9 +2,17 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getSession, startFileSession, stopFileSession, stopLiveSession } from "@/lib/ipc";
+import {
+  getSession,
+  startFileSession,
+  stopFileSession,
+  stopLiveSession,
+  updateSessionTitle,
+} from "@/lib/ipc";
 import type { SessionDetail } from "@/lib/types";
 import Button from "@/components/Button";
+
+const DEFAULT_SESSION_TITLE = "Untitled session";
 
 interface UtteranceEvent {
   speaker: "founder" | "prospect" | "unknown";
@@ -67,7 +75,16 @@ export default function Session(): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [reviewData, setReviewData] = useState<SessionDetail | null>(null);
 
+  const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState<string>(DEFAULT_SESSION_TITLE);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
   const scrollRef = useRef<HTMLDivElement>(null);
+  // "Stick to bottom" flag: stays true while the user is scrolled near the
+  // bottom, so new transcript lines auto-scroll; flips false if they scroll up
+  // to read earlier context so we don't yank them back down.
+  const stickToBottomRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setInterval>>();
   const nudgeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
@@ -78,6 +95,7 @@ export default function Session(): JSX.Element {
     getSession(id)
       .then((data) => {
         setReviewData(data);
+        setTitle(data.title || DEFAULT_SESSION_TITLE);
         setLines(
           data.utterances.map((u) => ({
             speaker: u.speaker,
@@ -210,12 +228,76 @@ export default function Session(): JSX.Element {
     };
   }, [isReview]);
 
-  // Auto-scroll on new lines, interim updates, and nudges
+  // Load the persisted title for live/file sessions once we have an id (review
+  // mode hydrates it from getSession above).
   useEffect(() => {
-    if (scrollRef.current && !isReview) {
-      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    if (isReview || !sessionId) return;
+    let cancelled = false;
+    getSession(sessionId)
+      .then((data) => {
+        if (!cancelled && data.title) {
+          setTitle(data.title);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: the default title is already displayed.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, isReview]);
+
+  // Auto-scroll to the bottom when new content arrives, but only while the
+  // user is already near the bottom. Direct scrollTop assignment is more
+  // reliable than { behavior: "smooth" } for a fast-moving live transcript —
+  // smooth animations get preempted by subsequent content and fall behind.
+  useEffect(() => {
+    if (!scrollRef.current || isReview) return;
+    if (stickToBottomRef.current) {
+      const el = scrollRef.current;
+      el.scrollTop = el.scrollHeight;
     }
-  }, [lines, currentInterim, activeNudge, isReview]);
+  }, [lines, currentInterim, isReview]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 80;
+  }, []);
+
+  const beginEditTitle = useCallback(() => {
+    setTitleDraft(title);
+    setIsEditingTitle(true);
+    // Focus + select once the input mounts.
+    requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    });
+  }, [title]);
+
+  const commitTitle = useCallback(async () => {
+    const next = titleDraft.trim();
+    setIsEditingTitle(false);
+    if (!next || next === title || !sessionId) {
+      setTitleDraft(title);
+      return;
+    }
+    const previous = title;
+    setTitle(next);
+    try {
+      await updateSessionTitle(sessionId, next);
+    } catch (e) {
+      // Revert on failure — the Home list would otherwise disagree with the header.
+      setTitle(previous);
+      console.error("failed to update session title", e);
+    }
+  }, [titleDraft, title, sessionId]);
+
+  const cancelEditTitle = useCallback(() => {
+    setTitleDraft(title);
+    setIsEditingTitle(false);
+  }, [title]);
 
   const handleStop = useCallback(() => {
     if (sessionId) {
@@ -270,31 +352,60 @@ export default function Session(): JSX.Element {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface-0">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
-        <div className="flex items-center gap-3">
+    <div className="flex h-screen flex-col bg-surface-0">
+      <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           {isReview ? (
-            <span className="relative flex h-2.5 w-2.5">
+            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-text-faint" />
             </span>
           ) : !sessionComplete ? (
-            <span className="relative flex h-2.5 w-2.5">
+            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
             </span>
           ) : (
-            <span className="relative flex h-2.5 w-2.5">
+            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500" />
             </span>
           )}
-          <span className="text-xs font-medium text-text-primary">
+          <span className="flex-shrink-0 text-xs font-medium text-text-primary">
             {isReview ? "Review" : sessionComplete ? "Complete" : "Transcribing"}
           </span>
-          <span className="font-mono text-xs text-text-faint">
+          <span className="flex-shrink-0 font-mono text-xs text-text-faint">
             {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
           </span>
+          {isEditingTitle ? (
+            <input
+              ref={titleInputRef}
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => void commitTitle()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitTitle();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelEditTitle();
+                }
+              }}
+              maxLength={200}
+              className="min-w-0 flex-1 truncate rounded bg-surface-1 px-2 py-1 text-sm font-medium text-text-primary outline-none ring-1 ring-accent/40 focus:ring-accent"
+              aria-label="Session title"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={beginEditTitle}
+              title="Click to rename"
+              className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-sm font-medium text-text-primary transition-colors hover:bg-surface-1"
+            >
+              {title}
+            </button>
+          )}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-shrink-0 items-center gap-3">
           {stats && (
             <span className="text-xs text-text-faint">
               You: {Math.round(stats.founder_ratio * 100)}%
@@ -322,7 +433,11 @@ export default function Session(): JSX.Element {
         </div>
       </header>
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-8 py-6">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
+      >
         <div className="mx-auto max-w-2xl space-y-4">
           {lines.length === 0 && !sessionComplete && !isReview && (
             <motion.div

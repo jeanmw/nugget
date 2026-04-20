@@ -31,6 +31,13 @@ export async function deleteSession(id: SessionId): Promise<void> {
   await invoke("delete_session", { id });
 }
 
+export async function updateSessionTitle(
+  id: SessionId,
+  title: string,
+): Promise<void> {
+  await invoke("update_session_title", { id, title });
+}
+
 export async function exportSession(
   id: SessionId,
   format: "markdown" | "json",

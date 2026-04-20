@@ -272,6 +272,18 @@ impl Store {
         })
     }
 
+    pub fn update_session_title(&self, id: &str, title: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1",
+            rusqlite::params![id, title],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("session {id} not found");
+        }
+        Ok(())
+    }
+
     pub fn delete_session(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![id])?;

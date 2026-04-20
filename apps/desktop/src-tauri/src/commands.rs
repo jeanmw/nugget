@@ -810,6 +810,29 @@ pub async fn get_session(app: tauri::AppHandle, id: String) -> Result<store::Ses
 }
 
 #[tauri::command]
+pub async fn update_session_title(
+    app: tauri::AppHandle,
+    id: String,
+    title: String,
+) -> Result<(), String> {
+    // Trim and cap to keep junk out of the DB; an empty title is rejected so
+    // the UI never has to render a blank header.
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err("title cannot be empty".to_string());
+    }
+    const MAX_LEN: usize = 200;
+    let normalized: String = trimmed.chars().take(MAX_LEN).collect();
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.update_session_title(&id, &normalized))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
 pub async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
