@@ -229,46 +229,23 @@ impl AudioSource for WindowsAudioSource {
     async fn start(&mut self) -> Result<StartedAudio> {
         let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
 
-        let sys_ok = match self.start_loopback_into(chunk_tx.clone()) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("WASAPI loopback capture failed: {e}");
-                false
+        // Windows-only: use loopback-only (no mic) to avoid echo duplication.
+        // Chrome/Meet outputs the local mic back into the Windows audio system,
+        // so capturing mic + loopback simultaneously sends the founder's voice
+        // to Deepgram on both channels. Loopback alone captures both sides of
+        // the call; Deepgram diarization separates speakers.
+        // TODO: replace with Windows AEC (IAudioCaptureClient on the
+        // eCommunications endpoint) to get clean L/R stereo attribution.
+        match self.start_loopback_into(chunk_tx) {
+            Ok(()) => {
+                tracing::info!("audio layout: mono (loopback only, Windows AEC pending)");
+                Ok(StartedAudio {
+                    rx: chunk_rx,
+                    layout: AudioLayout::Mono,
+                })
             }
-        };
-
-        let mic_ok = match self.start_mic_into(chunk_tx.clone()) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("mic capture failed: {e}");
-                false
-            }
-        };
-
-        drop(chunk_tx);
-
-        let layout = match (sys_ok, mic_ok) {
-            (true, true) => {
-                tracing::info!("audio layout: stereo (mic + loopback)");
-                AudioLayout::StereoMicSystem
-            }
-            (true, false) => {
-                tracing::info!("audio layout: mono (loopback only)");
-                AudioLayout::Mono
-            }
-            (false, true) => {
-                tracing::info!("audio layout: mono (mic only)");
-                AudioLayout::Mono
-            }
-            (false, false) => {
-                anyhow::bail!("both WASAPI loopback and microphone capture failed");
-            }
-        };
-
-        Ok(StartedAudio {
-            rx: chunk_rx,
-            layout,
-        })
+            Err(e) => anyhow::bail!("WASAPI loopback capture failed: {e}"),
+        }
     }
 
     async fn stop(&mut self) {
