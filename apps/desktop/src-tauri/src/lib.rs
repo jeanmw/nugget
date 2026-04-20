@@ -2,6 +2,7 @@ pub mod audio;
 pub mod audit;
 pub mod coach;
 pub mod commands;
+pub mod meeting_detector;
 pub mod share;
 pub mod store;
 pub mod transcribe;
@@ -65,6 +66,24 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
+
+            // ── Meeting detector ─────────────────────────────────────
+            // Watches for Zoom / Teams and emits `meeting:detected` so
+            // the frontend can surface the "want to record this call?"
+            // prompt. Gated on settings.meeting_detection.enabled.
+            let settings = store::settings::load_or_default(data_dir.clone())
+                .unwrap_or_default();
+            if settings.meeting_detection.enabled {
+                let app_handle = handle.clone();
+                // One-shot scan so "opened Discovery mid-call" works.
+                meeting_detector::cold_start_scan(&app_handle);
+                // Long-running poll for the "joined a call after opening
+                // Discovery" case.
+                let app_for_loop = Arc::new(app_handle);
+                tauri::async_runtime::spawn(async move {
+                    meeting_detector::run_meeting_detector(app_for_loop).await;
+                });
+            }
 
             Ok(())
         })

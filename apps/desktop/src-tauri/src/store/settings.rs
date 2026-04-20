@@ -96,6 +96,17 @@ impl Default for PrivacyConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeetingDetectionConfig {
+    pub enabled: bool,
+}
+
+impl Default for MeetingDetectionConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     pub models: ModelsConfig,
@@ -103,6 +114,8 @@ pub struct Settings {
     pub coach: CoachConfig,
     pub ui: UiConfig,
     pub privacy: PrivacyConfig,
+    #[serde(default)]
+    pub meeting_detection: MeetingDetectionConfig,
 }
 
 pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {
