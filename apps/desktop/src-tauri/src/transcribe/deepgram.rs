@@ -3,6 +3,7 @@ use futures::stream::BoxStream;
 use futures::{SinkExt, StreamExt};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use std::collections::VecDeque;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, http::Request, Message};
 
@@ -10,8 +11,21 @@ use super::{SpeakerId, Utterance};
 
 const DEEPGRAM_WS_BASE: &str = "wss://api.deepgram.com/v1/listen";
 
-/// Chunk size in bytes sent per WebSocket frame (~100ms at 16 kHz mono 16-bit).
-const CHUNK_FRAMES: usize = 1_600; // 100ms at 16 kHz
+/// Chunk size in f32 mono samples per ~100ms frame at 16 kHz.
+const CHUNK_FRAMES: usize = 1_600;
+
+/// How the PCM bytes we send to Deepgram are laid out. Determines both the URL
+/// query params and how per-utterance speaker attribution is derived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelLayout {
+    /// Single mono stream. Deepgram diarizes by voice; we keep the legacy
+    /// first-speaker-is-founder mapping as a best-effort.
+    Mono,
+    /// Interleaved L/R stereo. L = microphone (founder), R = system output
+    /// (prospect). Deepgram returns per-channel results that map directly
+    /// to speaker with no voice clustering.
+    Stereo,
+}
 
 // ── Deepgram JSON response types ──────────────────────────────────────
 
@@ -19,6 +33,8 @@ const CHUNK_FRAMES: usize = 1_600; // 100ms at 16 kHz
 struct DgResponse {
     #[serde(rename = "type")]
     response_type: Option<String>,
+    /// `[channel_index, total_channels]` — only present in multichannel mode.
+    channel_index: Option<Vec<u32>>,
     channel: Option<DgChannel>,
     is_final: Option<bool>,
 }
@@ -36,6 +52,7 @@ struct DgAlternative {
 
 #[derive(Debug, Deserialize)]
 struct DgWord {
+    #[allow(dead_code)]
     word: String,
     start: f64,
     end: f64,
@@ -46,19 +63,31 @@ struct DgWord {
 
 pub struct DeepgramStream {
     /// Send PCM i16 frames here; they'll be forwarded over the WebSocket.
+    /// In `Stereo` layout the samples must already be L/R interleaved.
     pub audio_tx: mpsc::Sender<Vec<i16>>,
     /// Receive parsed utterances from Deepgram.
     utterance_rx: Option<mpsc::UnboundedReceiver<Utterance>>,
 }
 
 impl DeepgramStream {
-    /// Open a streaming connection to Deepgram Nova-3 with diarization.
-    pub async fn connect(api_key: &SecretString, model: &str) -> Result<Self> {
-        let url = format!(
-            "{}?model={}&diarize=true&interim_results=true&punctuate=true\
-             &encoding=linear16&sample_rate=16000&channels=1",
-            DEEPGRAM_WS_BASE, model
-        );
+    /// Open a streaming connection to Deepgram with the given channel layout.
+    pub async fn connect(
+        api_key: &SecretString,
+        model: &str,
+        layout: ChannelLayout,
+    ) -> Result<Self> {
+        let url = match layout {
+            ChannelLayout::Mono => format!(
+                "{}?model={}&diarize=true&interim_results=true&punctuate=true\
+                 &encoding=linear16&sample_rate=16000&channels=1",
+                DEEPGRAM_WS_BASE, model
+            ),
+            ChannelLayout::Stereo => format!(
+                "{}?model={}&multichannel=true&interim_results=true&punctuate=true\
+                 &encoding=linear16&sample_rate=16000&channels=2",
+                DEEPGRAM_WS_BASE, model
+            ),
+        };
 
         let request = Request::builder()
             .uri(&url)
@@ -130,6 +159,11 @@ impl DeepgramStream {
                     continue;
                 }
 
+                let channel_index = resp
+                    .channel_index
+                    .as_ref()
+                    .and_then(|v| v.first().copied());
+
                 let channel = match resp.channel {
                     Some(c) => c,
                     None => continue,
@@ -142,14 +176,28 @@ impl DeepgramStream {
 
                 let is_final = resp.is_final.unwrap_or(false);
 
-                // Derive speaker from the majority speaker tag in the word list
-                let (speaker, t_start, t_end) = if let Some(ref words) = alt.words {
-                    let speaker = majority_speaker(words);
+                let (t_start, t_end) = if let Some(ref words) = alt.words {
                     let start = words.first().map(|w| w.start).unwrap_or(0.0);
                     let end = words.last().map(|w| w.end).unwrap_or(0.0);
-                    (speaker, start, end)
+                    (start, end)
                 } else {
-                    (SpeakerId::Unknown, 0.0, 0.0)
+                    (0.0, 0.0)
+                };
+
+                // Speaker attribution: stereo uses the channel index directly
+                // (no voice clustering); mono falls back to Deepgram's word-level
+                // speaker tags from diarize=true.
+                let speaker = match layout {
+                    ChannelLayout::Stereo => match channel_index {
+                        Some(0) => SpeakerId::Founder,
+                        Some(1) => SpeakerId::Prospect,
+                        _ => SpeakerId::Unknown,
+                    },
+                    ChannelLayout::Mono => alt
+                        .words
+                        .as_deref()
+                        .map(majority_speaker)
+                        .unwrap_or(SpeakerId::Unknown),
                 };
 
                 let utterance = Utterance {
@@ -180,6 +228,8 @@ impl DeepgramStream {
 }
 
 /// Convert f32 PCM samples to i16 for Deepgram's linear16 encoding.
+/// Works on either mono or L/R-interleaved stereo slices — the codec is
+/// sample-order agnostic.
 pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
     samples
         .iter()
@@ -190,13 +240,39 @@ pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
         .collect()
 }
 
-/// Return the chunk size in f32 samples (~100ms at 16 kHz).
+/// Return the chunk size in f32 samples (~100ms at 16 kHz, single channel).
 pub fn chunk_size() -> usize {
     CHUNK_FRAMES
 }
 
-/// Determine the majority speaker from a word list.
-/// Maps speaker 0 → Founder, speaker 1 → Prospect.
+/// Drain up to `target` samples from the front of `buf`; if fewer are
+/// available, right-pad the returned frame with silence so the output is
+/// always exactly `target` long. Used by the stereo forwarder to emit a
+/// fixed-cadence frame even when one side is temporarily quiet.
+pub fn pop_frame(buf: &mut VecDeque<f32>, target: usize) -> Vec<f32> {
+    let take = buf.len().min(target);
+    let mut out: Vec<f32> = buf.drain(..take).collect();
+    out.resize(target, 0.0);
+    out
+}
+
+/// Interleave two equal-length mono frames into L/R stereo. Missing samples
+/// on either side (if the slices are uneven) are filled with silence so the
+/// result is always `max(left.len(), right.len()) * 2` long.
+pub fn interleave_lr(left: &[f32], right: &[f32]) -> Vec<f32> {
+    let n = left.len().max(right.len());
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        out.push(*left.get(i).unwrap_or(&0.0));
+        out.push(*right.get(i).unwrap_or(&0.0));
+    }
+    out
+}
+
+/// Deepgram mono+diarize: take the word list for an utterance and pick the
+/// dominant speaker tag. Speaker 0 maps to Founder, 1 to Prospect — this is
+/// a best-effort guess (it's arbitrary which voice Deepgram numbers first);
+/// prefer stereo layout whenever both mic and system audio are available.
 fn majority_speaker(words: &[DgWord]) -> SpeakerId {
     let mut counts = [0u32; 2];
     for w in words {
@@ -248,5 +324,64 @@ impl super::Transcriber for DeepgramTranscriber {
 
     async fn close(self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleave_lr_basic() {
+        let l = [0.1_f32, 0.2, 0.3];
+        let r = [0.4_f32, 0.5, 0.6];
+        assert_eq!(
+            interleave_lr(&l, &r),
+            vec![0.1, 0.4, 0.2, 0.5, 0.3, 0.6]
+        );
+    }
+
+    #[test]
+    fn interleave_lr_pads_shorter_side_with_silence() {
+        let l = [0.1_f32, 0.2, 0.3];
+        let r = [0.4_f32];
+        assert_eq!(
+            interleave_lr(&l, &r),
+            vec![0.1, 0.4, 0.2, 0.0, 0.3, 0.0]
+        );
+    }
+
+    #[test]
+    fn interleave_lr_handles_empty_inputs() {
+        let empty: [f32; 0] = [];
+        assert_eq!(interleave_lr(&empty, &empty), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn pop_frame_drains_available_and_pads() {
+        let mut buf = VecDeque::from(vec![0.1_f32, 0.2]);
+        let f = pop_frame(&mut buf, 4);
+        assert_eq!(f, vec![0.1, 0.2, 0.0, 0.0]);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn pop_frame_takes_exact_target_leaving_remainder() {
+        let mut buf = VecDeque::from(vec![0.1_f32, 0.2, 0.3, 0.4, 0.5]);
+        let f = pop_frame(&mut buf, 3);
+        assert_eq!(f, vec![0.1, 0.2, 0.3]);
+        assert_eq!(buf.into_iter().collect::<Vec<_>>(), vec![0.4, 0.5]);
+    }
+
+    #[test]
+    fn pop_frame_returns_all_silence_when_buffer_empty() {
+        let mut buf: VecDeque<f32> = VecDeque::new();
+        assert_eq!(pop_frame(&mut buf, 3), vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn f32_to_i16_clamps_out_of_range() {
+        let out = f32_to_i16(&[-2.0, -1.0, 0.0, 1.0, 2.0]);
+        assert_eq!(out, vec![i16::MIN + 1, i16::MIN + 1, 0, i16::MAX, i16::MAX]);
     }
 }

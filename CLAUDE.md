@@ -70,7 +70,7 @@ cargo test -p discovery  # Rust-only tests
 
 Discovery has two audio input modes, both feeding the same `Transcriber` trait:
 
-1. **Live system audio (production)** — captures both sides of any call (Zoom, Meet, Teams, etc.) using ScreenCaptureKit (macOS 13+) + mic via AVAudioEngine, or WASAPI loopback + WASAPI capture (Windows). No bot joins the call. This is the Granola approach. **Implementation status:** stubbed in `audio/macos.rs` and `audio/windows.rs`, not yet wired.
+1. **Live system audio (production)** — captures both sides of any call (Zoom, Meet, Teams, etc.) using ScreenCaptureKit (macOS 13+) + cpal mic on macOS, or cpal WASAPI loopback + cpal mic on Windows. Both platforms run the two sources in parallel and interleave them as L=mic/R=system before handing the stream to Deepgram with `multichannel=true`; channel index maps directly to founder/prospect with no voice clustering. No bot joins the call. **Implementation status:** live on both macOS and Windows; falls back to mono + Deepgram voice diarization when only one side starts.
 2. **Audio file replay (testing)** — loads an MP3/WAV, decodes via symphonia, streams to Deepgram at real-time pace. For validating the transcription→coaching pipeline without a real call. **Implementation status:** implemented in `audio/file_source.rs`.
 
 Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket. The coach loop, transcript rendering, and nudge display are identical regardless of the audio source.

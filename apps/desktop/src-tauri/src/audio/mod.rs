@@ -16,9 +16,27 @@ pub struct AudioChunk {
     pub channel: AudioChannel,
 }
 
+/// Describes how many physical streams the source produces, which in turn
+/// decides the Deepgram URL (multichannel vs mono+diarize) and how utterances
+/// get attributed to founder vs prospect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioLayout {
+    /// Single mixed mono stream — rely on Deepgram voice diarization.
+    Mono,
+    /// Two independent streams: microphone (founder) + system output (prospect).
+    /// The forwarder interleaves them into L/R for Deepgram; channel index
+    /// maps directly to speaker with no voice clustering needed.
+    StereoMicSystem,
+}
+
+pub struct StartedAudio {
+    pub rx: Receiver<AudioChunk>,
+    pub layout: AudioLayout,
+}
+
 #[async_trait]
 pub trait AudioSource: Send + Sync {
-    async fn start(&mut self) -> Result<Receiver<AudioChunk>>;
+    async fn start(&mut self) -> Result<StartedAudio>;
     async fn stop(&mut self);
 }
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,10 +11,10 @@ use tokio::sync::{watch, Mutex};
 
 use crate::audit::{self, MethodologyAudit};
 use crate::audio::file_source;
-use crate::audio::{AudioSource, PlatformAudioSource};
+use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
 use crate::store::{self, Store};
-use crate::transcribe::deepgram::{self, DeepgramStream};
+use crate::transcribe::deepgram::{self, ChannelLayout, DeepgramStream};
 use crate::transcribe::SpeakerId;
 
 const API_KEYS_STORE: &str = "api_keys.json";
@@ -313,8 +313,8 @@ pub async fn start_file_session(
     // Convert to i16 for Deepgram
     let pcm_i16 = deepgram::f32_to_i16(&pcm_f32);
 
-    // Connect to Deepgram
-    let mut dg = DeepgramStream::connect(&dg_key, "nova-3")
+    // Connect to Deepgram (file playback is always mono)
+    let mut dg = DeepgramStream::connect(&dg_key, "nova-3", ChannelLayout::Mono)
         .await
         .map_err(|e| format!("deepgram connect failed: {e}"))?;
 
@@ -522,15 +522,24 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     let dg_key = read_api_key(&app, "deepgram")?;
     let anthropic_key = read_api_key(&app, "anthropic")?;
 
-    // Start system audio capture via ScreenCaptureKit
+    // Start audio capture. On macOS this runs mic + system audio simultaneously
+    // when both are available so we can feed Deepgram a stereo stream with
+    // per-channel speaker attribution.
     let mut audio_source = PlatformAudioSource::new();
-    let mut audio_rx = audio_source
+    let started = audio_source
         .start()
         .await
         .map_err(|e| format!("audio capture failed: {e}"))?;
+    let mut audio_rx = started.rx;
+    let audio_layout = started.layout;
+
+    let dg_layout = match audio_layout {
+        AudioLayout::StereoMicSystem => ChannelLayout::Stereo,
+        AudioLayout::Mono => ChannelLayout::Mono,
+    };
 
     // Connect to Deepgram
-    let mut dg = DeepgramStream::connect(&dg_key, "nova-3")
+    let mut dg = DeepgramStream::connect(&dg_key, "nova-3", dg_layout)
         .await
         .map_err(|e| format!("deepgram connect failed: {e}"))?;
 
@@ -573,25 +582,77 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
         cancel_rx,
     ));
 
-    // Spawn audio forwarder: live audio chunks -> Deepgram (f32 -> i16)
+    // Spawn audio forwarder.
+    // Stereo: buffer per-channel f32 samples, emit L/R-interleaved frames on a
+    //         fixed 100ms cadence so Deepgram stays fed even when one side is
+    //         momentarily quiet. L = mic (founder), R = system (prospect).
+    // Mono:   pass chunks straight through as before.
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
-        loop {
-            tokio::select! {
-                chunk = audio_rx.recv() => {
-                    match chunk {
-                        Some(chunk) => {
-                            let pcm_i16 = deepgram::f32_to_i16(&chunk.pcm);
+        match audio_layout {
+            AudioLayout::StereoMicSystem => {
+                const FRAME_SAMPLES: usize = 1_600; // 100ms @ 16 kHz
+                const EMIT_MS: u64 = 100;
+
+                let mut mic_buf: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
+                let mut sys_buf: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
+
+                let mut tick = tokio::time::interval(Duration::from_millis(EMIT_MS));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Burn the immediate-fire first tick so we don't send pure silence
+                // before any audio has arrived.
+                tick.tick().await;
+
+                loop {
+                    tokio::select! {
+                        chunk = audio_rx.recv() => {
+                            match chunk {
+                                Some(c) => match c.channel {
+                                    AudioChannel::Microphone => mic_buf.extend(c.pcm),
+                                    AudioChannel::SystemOutput => sys_buf.extend(c.pcm),
+                                },
+                                None => break,
+                            }
+                        }
+                        _ = tick.tick() => {
+                            if mic_buf.is_empty() && sys_buf.is_empty() {
+                                continue;
+                            }
+                            let mic = deepgram::pop_frame(&mut mic_buf, FRAME_SAMPLES);
+                            let sys = deepgram::pop_frame(&mut sys_buf, FRAME_SAMPLES);
+                            let interleaved = deepgram::interleave_lr(&mic, &sys);
+                            let pcm_i16 = deepgram::f32_to_i16(&interleaved);
                             if audio_tx.send(pcm_i16).await.is_err() {
                                 break;
                             }
                         }
-                        None => break,
+                        _ = cancel.changed() => {
+                            if *cancel.borrow() {
+                                break;
+                            }
+                        }
                     }
                 }
-                _ = cancel.changed() => {
-                    if *cancel.borrow() {
-                        break;
+            }
+            AudioLayout::Mono => {
+                loop {
+                    tokio::select! {
+                        chunk = audio_rx.recv() => {
+                            match chunk {
+                                Some(chunk) => {
+                                    let pcm_i16 = deepgram::f32_to_i16(&chunk.pcm);
+                                    if audio_tx.send(pcm_i16).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+                        _ = cancel.changed() => {
+                            if *cancel.borrow() {
+                                break;
+                            }
+                        }
                     }
                 }
             }

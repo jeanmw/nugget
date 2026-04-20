@@ -3,20 +3,20 @@ use async_trait::async_trait;
 use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc as std_mpsc;
-use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::mpsc::{self, Sender};
 
-use super::{AudioChannel, AudioChunk, AudioSource};
+use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, StartedAudio};
 
 pub struct MacOSAudioSource {
     child: Option<Child>,
-    stop_tx: Option<std_mpsc::Sender<()>>,
+    mic_stop_tx: Option<std_mpsc::Sender<()>>,
 }
 
 impl Default for MacOSAudioSource {
     fn default() -> Self {
         Self {
             child: None,
-            stop_tx: None,
+            mic_stop_tx: None,
         }
     }
 }
@@ -44,8 +44,8 @@ impl MacOSAudioSource {
         None
     }
 
-    /// Start system audio capture via the Swift helper subprocess.
-    async fn start_system_audio(&mut self) -> Result<Receiver<AudioChunk>> {
+    /// Spawn the Swift helper and pipe its PCM into `chunk_tx` tagged as SystemOutput.
+    async fn start_system_audio_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
         let binary = Self::find_helper_binary()
             .context("discovery-audio-capture binary not found")?;
 
@@ -61,7 +61,6 @@ impl MacOSAudioSource {
         let stdout = child.stdout.take().context("no stdout from helper")?;
         let stderr = child.stderr.take().context("no stderr from helper")?;
 
-        let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
         let (ready_tx, ready_rx) = std_mpsc::channel::<Result<u32>>();
 
         // Read stderr in a thread — parse SAMPLE_RATE and log everything else
@@ -88,7 +87,9 @@ impl MacOSAudioSource {
                 tracing::info!("[audio-helper] {}", line);
             }
             if !sent_ready {
-                let _ = ready_tx.send(Err(anyhow::anyhow!("audio helper exited without reporting status")));
+                let _ = ready_tx.send(Err(anyhow::anyhow!(
+                    "audio helper exited without reporting status"
+                )));
             }
         });
 
@@ -152,12 +153,11 @@ impl MacOSAudioSource {
         });
 
         self.child = Some(child);
-        Ok(chunk_rx)
+        Ok(())
     }
 
-    /// Fallback: capture mic via cpal (the previous implementation).
-    async fn start_mic_fallback(&mut self) -> Result<Receiver<AudioChunk>> {
-        let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
+    /// Spawn cpal microphone capture into `chunk_tx` tagged as Microphone.
+    fn start_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
         let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
         let (err_tx, err_rx) = std_mpsc::channel::<String>();
 
@@ -173,7 +173,7 @@ impl MacOSAudioSource {
                 }
             };
 
-            tracing::info!("fallback mic: {:?}", device.name());
+            tracing::info!("mic device: {:?}", device.name());
 
             let default_config = match device.default_input_config() {
                 Ok(c) => c,
@@ -192,7 +192,11 @@ impl MacOSAudioSource {
                 buffer_size: cpal::BufferSize::Default,
             };
 
-            tracing::info!("mic input: {}Hz, {} ch (will resample to 16kHz)", native_rate, channels);
+            tracing::info!(
+                "mic input: {}Hz, {} ch (will resample to 16kHz)",
+                native_rate,
+                channels
+            );
 
             let tx = chunk_tx;
             let ratio = native_rate as f64 / 16_000.0;
@@ -231,12 +235,12 @@ impl MacOSAudioSource {
                 return;
             }
 
-            tracing::info!("mic fallback capture started");
+            tracing::info!("mic capture started");
             let _ = err_tx.send(String::new());
 
             let _ = stop_rx.recv();
             drop(stream);
-            tracing::info!("mic fallback capture stopped");
+            tracing::info!("mic capture stopped");
         });
 
         let msg = err_rx
@@ -247,8 +251,8 @@ impl MacOSAudioSource {
             anyhow::bail!(msg);
         }
 
-        self.stop_tx = Some(stop_tx);
-        Ok(chunk_rx)
+        self.mic_stop_tx = Some(stop_tx);
+        Ok(())
     }
 }
 
@@ -277,14 +281,55 @@ fn resample(samples: &[f32], ratio: f64) -> Vec<f32> {
 
 #[async_trait]
 impl AudioSource for MacOSAudioSource {
-    async fn start(&mut self) -> Result<Receiver<AudioChunk>> {
-        match self.start_system_audio().await {
-            Ok(rx) => Ok(rx),
+    async fn start(&mut self) -> Result<StartedAudio> {
+        let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
+
+        // System audio via ScreenCaptureKit (Swift helper). Required for "both sides
+        // of the call" capture; when it fails (unsigned binary, missing permission,
+        // etc.) we still try mic-only as a degraded mono fallback.
+        let system_ok = match self.start_system_audio_into(chunk_tx.clone()).await {
+            Ok(()) => true,
             Err(e) => {
-                tracing::warn!("system audio capture failed ({e}), falling back to mic");
-                self.start_mic_fallback().await
+                tracing::warn!("system audio capture failed: {e}");
+                false
             }
-        }
+        };
+
+        // Microphone via cpal. Runs alongside system audio so that Deepgram receives
+        // L=mic (founder) / R=system (prospect) with clean per-channel attribution.
+        let mic_ok = match self.start_mic_into(chunk_tx.clone()) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("mic capture failed: {e}");
+                false
+            }
+        };
+
+        // Drop our extra sender clone so the receiver closes when both tasks exit.
+        drop(chunk_tx);
+
+        let layout = match (system_ok, mic_ok) {
+            (true, true) => {
+                tracing::info!("audio layout: stereo (mic + system)");
+                AudioLayout::StereoMicSystem
+            }
+            (true, false) => {
+                tracing::info!("audio layout: mono (system audio only)");
+                AudioLayout::Mono
+            }
+            (false, true) => {
+                tracing::info!("audio layout: mono (mic only)");
+                AudioLayout::Mono
+            }
+            (false, false) => {
+                anyhow::bail!("both system audio and microphone capture failed");
+            }
+        };
+
+        Ok(StartedAudio {
+            rx: chunk_rx,
+            layout,
+        })
     }
 
     async fn stop(&mut self) {
@@ -303,8 +348,8 @@ impl AudioSource for MacOSAudioSource {
             tracing::info!("audio helper process stopped");
         }
 
-        // Stop cpal fallback if active
-        if let Some(tx) = self.stop_tx.take() {
+        // Stop cpal mic if active
+        if let Some(tx) = self.mic_stop_tx.take() {
             let _ = tx.send(());
         }
     }

@@ -1,8 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use tokio::sync::mpsc::Receiver;
 
-use super::{AudioChunk, AudioSource};
+use super::{AudioSource, StartedAudio};
 
 #[derive(Default)]
 pub struct StubAudioSource;
@@ -15,7 +14,7 @@ impl StubAudioSource {
 
 #[async_trait]
 impl AudioSource for StubAudioSource {
-    async fn start(&mut self) -> Result<Receiver<AudioChunk>> {
+    async fn start(&mut self) -> Result<StartedAudio> {
         unimplemented!("no audio capture on this platform")
     }
 
