@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -404,15 +404,48 @@ export default function Session(): JSX.Element {
     setIsEditingTitle(false);
   }, [title]);
 
+  /** Display-side merged transcript: consecutive finalized utterances
+   *  from the same speaker collapse into one bubble so a single continuous
+   *  sentence doesn't get chopped into 4–5 separate cards. Raw `lines`
+   *  stays granular for coach windowing, nudge anchoring, and DB writes —
+   *  the merge is purely a rendering concern. A merged bubble carries the
+   *  earliest t_start, the latest t_end, OR-joined nudged flag, and the
+   *  concatenated text. A small inter-utterance gap cap prevents merging
+   *  across long pauses (where the speaker picked up an unrelated thread). */
+  const mergedLines = useMemo<TranscriptLine[]>(() => {
+    const GAP_MERGE_LIMIT_SEC = 4.0;
+    const out: TranscriptLine[] = [];
+    for (const l of lines) {
+      const prev = out[out.length - 1];
+      if (
+        prev &&
+        prev.is_final &&
+        l.is_final &&
+        prev.speaker === l.speaker &&
+        l.t_start - prev.t_end <= GAP_MERGE_LIMIT_SEC
+      ) {
+        const joined = `${prev.text.trim()} ${l.text.trim()}`.replace(/\s+/g, " ");
+        out[out.length - 1] = {
+          ...prev,
+          text: joined,
+          t_end: l.t_end,
+          nudged: prev.nudged || l.nudged,
+        };
+      } else {
+        out.push({ ...l });
+      }
+    }
+    return out;
+  }, [lines]);
+
   /** Given a nudge's anchor timestamp and/or evidence quote, find the
-   *  transcript line most likely to be the one it's about. Same logic the
-   *  live nudge handler uses, factored out so the review-nudge click can
-   *  reuse it. Returns the line index in `lines` or -1 if no match. */
+   *  merged-bubble index most likely to be the one it's about. Used by
+   *  the review click-to-jump and (indirectly) by the nudged ring styling. */
   const findLineForNudge = useCallback(
     (tAnchor: number, evidenceQuote: string): number => {
-      if (lines.length === 0) return -1;
+      if (mergedLines.length === 0) return -1;
       if (tAnchor > 0) {
-        const containing = lines.findIndex(
+        const containing = mergedLines.findIndex(
           (l) =>
             l.is_final &&
             l.t_start <= tAnchor &&
@@ -421,7 +454,7 @@ export default function Session(): JSX.Element {
         if (containing >= 0) return containing;
         let bestIdx = -1;
         let bestDelta = Infinity;
-        lines.forEach((l, i) => {
+        mergedLines.forEach((l, i) => {
           if (!l.is_final) return;
           const d = Math.abs(l.t_end - tAnchor);
           if (d < bestDelta) {
@@ -434,12 +467,12 @@ export default function Session(): JSX.Element {
       const quote = evidenceQuote?.toLowerCase() ?? "";
       if (!quote) return -1;
       const needle = quote.slice(0, 30);
-      for (let i = lines.length - 1; i >= 0; i--) {
-        if (lines[i]!.text.toLowerCase().includes(needle)) return i;
+      for (let i = mergedLines.length - 1; i >= 0; i--) {
+        if (mergedLines[i]!.text.toLowerCase().includes(needle)) return i;
       }
       return -1;
     },
-    [lines],
+    [mergedLines],
   );
 
   const scrollToLine = useCallback((idx: number) => {
@@ -631,7 +664,7 @@ export default function Session(): JSX.Element {
               No transcript data for this session.
             </div>
           )}
-          {lines.map((line, i) => (
+          {mergedLines.map((line, i) => (
             <motion.div
               key={i}
               id={`transcript-line-${i}`}
