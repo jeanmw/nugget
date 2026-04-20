@@ -32,23 +32,20 @@ fn load_settings_sync(app: &tauri::AppHandle) -> settings_mod::Settings {
     settings_mod::load_or_default(data_dir).unwrap_or_default()
 }
 
-/// Short-window text dedup to suppress mic-pickup echoes of the
-/// prospect's voice on Windows stereo sessions.
+/// Bidirectional text dedup for Windows stereo sessions where laptop
+/// speakers create two echo paths:
 ///
-/// Symptom being fixed: when the user doesn't wear headphones on
-/// Windows, the mic picks up the audio playing out of the speakers,
-/// so Deepgram transcribes the prospect's line twice — once as Prospect
-/// (direct loopback) and once as Founder (the mic's echo). Both land
-/// in the utterance stream with similar timestamps and near-identical
-/// text. The guard drops the echoed Founder copy.
+/// 1. Prospect → speakers → mic picks up acoustic echo → appears as Founder.
+///    Fix: drop Founder utterances that overlap recent Prospect text.
+/// 2. Founder's voice leaks into the WASAPI loopback (via Chrome's audio
+///    processing pipeline) → appears as Prospect.
+///    Fix: drop Prospect utterances that overlap recent Founder text.
 ///
-/// Heuristic (word-set containment >= 0.7 inside a 10s window) — not a
-/// real AEC. It can false-positive when the founder genuinely repeats
-/// something the prospect just said, which we accept for now. Proper
-/// fix is acoustic echo cancellation on the mic signal; tracked in
-/// ROADMAP.md.
+/// Heuristic: word-set containment >= 0.7 within a 10s window. Proper
+/// fix is Windows AEC on the eCommunications endpoint; tracked in ROADMAP.md.
 struct EchoGuard {
     recent_prospect: std::collections::VecDeque<(f64, String)>,
+    recent_founder: std::collections::VecDeque<(f64, String)>,
 }
 
 const ECHO_WINDOW_SECS: f64 = 10.0;
@@ -59,27 +56,46 @@ impl EchoGuard {
     fn new() -> Self {
         Self {
             recent_prospect: std::collections::VecDeque::new(),
+            recent_founder: std::collections::VecDeque::new(),
         }
     }
 
     fn remember_prospect(&mut self, t_end: f64, text: &str) {
-        self.recent_prospect.push_back((t_end, text.to_string()));
-        while let Some(&(front_t, _)) = self.recent_prospect.front() {
+        Self::push_and_expire(&mut self.recent_prospect, t_end, text);
+    }
+
+    fn remember_founder(&mut self, t_end: f64, text: &str) {
+        Self::push_and_expire(&mut self.recent_founder, t_end, text);
+    }
+
+    fn push_and_expire(buf: &mut std::collections::VecDeque<(f64, String)>, t_end: f64, text: &str) {
+        buf.push_back((t_end, text.to_string()));
+        while let Some(&(front_t, _)) = buf.front() {
             if t_end - front_t > ECHO_WINDOW_SECS {
-                self.recent_prospect.pop_front();
+                buf.pop_front();
             } else {
                 break;
             }
         }
     }
 
-    fn is_echo(&self, text: &str) -> bool {
+    /// Is this text an echo of a recent Prospect utterance? (drop as Founder)
+    fn is_prospect_echo(&self, text: &str) -> bool {
+        Self::overlaps(text, &self.recent_prospect)
+    }
+
+    /// Is this text an echo of a recent Founder utterance? (drop as Prospect)
+    fn is_founder_echo(&self, text: &str) -> bool {
+        Self::overlaps(text, &self.recent_founder)
+    }
+
+    fn overlaps(text: &str, buf: &std::collections::VecDeque<(f64, String)>) -> bool {
         let words_a = Self::word_set(text);
         if words_a.len() < ECHO_MIN_WORDS {
             return false;
         }
-        for (_, prospect_text) in &self.recent_prospect {
-            let words_b = Self::word_set(prospect_text);
+        for (_, other) in buf {
+            let words_b = Self::word_set(other);
             if words_b.len() < ECHO_MIN_WORDS {
                 continue;
             }
@@ -898,14 +914,18 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
+                        if echo_guard.is_founder_echo(&u.text) {
+                            tracing::debug!(text = %u.text, "echo dedup: dropping prospect utterance that matches recent founder");
+                            continue;
+                        }
                         echo_guard.remember_prospect(u.t_end, &u.text);
                     }
-                    SpeakerId::Founder if echo_guard.is_echo(&u.text) => {
-                        tracing::debug!(
-                            text = %u.text,
-                            "echo dedup: dropping founder utterance that matches recent prospect"
-                        );
-                        continue;
+                    SpeakerId::Founder => {
+                        if echo_guard.is_prospect_echo(&u.text) {
+                            tracing::debug!(text = %u.text, "echo dedup: dropping founder utterance that matches recent prospect");
+                            continue;
+                        }
+                        echo_guard.remember_founder(u.t_end, &u.text);
                     }
                     _ => {}
                 }
