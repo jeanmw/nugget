@@ -32,6 +32,74 @@ fn load_settings_sync(app: &tauri::AppHandle) -> settings_mod::Settings {
     settings_mod::load_or_default(data_dir).unwrap_or_default()
 }
 
+/// Short-window text dedup to suppress mic-pickup echoes of the
+/// prospect's voice on Windows stereo sessions.
+///
+/// Symptom being fixed: when the user doesn't wear headphones on
+/// Windows, the mic picks up the audio playing out of the speakers,
+/// so Deepgram transcribes the prospect's line twice — once as Prospect
+/// (direct loopback) and once as Founder (the mic's echo). Both land
+/// in the utterance stream with similar timestamps and near-identical
+/// text. The guard drops the echoed Founder copy.
+///
+/// Heuristic (word-set containment >= 0.7 inside a 10s window) — not a
+/// real AEC. It can false-positive when the founder genuinely repeats
+/// something the prospect just said, which we accept for now. Proper
+/// fix is acoustic echo cancellation on the mic signal; tracked in
+/// ROADMAP.md.
+struct EchoGuard {
+    recent_prospect: std::collections::VecDeque<(f64, String)>,
+}
+
+const ECHO_WINDOW_SECS: f64 = 10.0;
+const ECHO_MIN_WORDS: usize = 3;
+const ECHO_OVERLAP_THRESHOLD: f64 = 0.7;
+
+impl EchoGuard {
+    fn new() -> Self {
+        Self {
+            recent_prospect: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn remember_prospect(&mut self, t_end: f64, text: &str) {
+        self.recent_prospect.push_back((t_end, text.to_string()));
+        while let Some(&(front_t, _)) = self.recent_prospect.front() {
+            if t_end - front_t > ECHO_WINDOW_SECS {
+                self.recent_prospect.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn is_echo(&self, text: &str) -> bool {
+        let words_a = Self::word_set(text);
+        if words_a.len() < ECHO_MIN_WORDS {
+            return false;
+        }
+        for (_, prospect_text) in &self.recent_prospect {
+            let words_b = Self::word_set(prospect_text);
+            if words_b.len() < ECHO_MIN_WORDS {
+                continue;
+            }
+            let shared = words_a.intersection(&words_b).count() as f64;
+            let min_len = words_a.len().min(words_b.len()) as f64;
+            if min_len > 0.0 && shared / min_len >= ECHO_OVERLAP_THRESHOLD {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn word_set(text: &str) -> std::collections::HashSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_lowercase())
+            .collect()
+    }
+}
+
 const API_KEYS_STORE: &str = "api_keys.json";
 
 // ── DTOs ──────────────────────────────────────────────────────────────
@@ -820,7 +888,29 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     let sid_for_utterances = session_id.clone();
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
+        let mut echo_guard = EchoGuard::new();
         while let Some(u) = utterance_rx.recv().await {
+            // Echo dedup: on Windows sessions where the user runs
+            // speakers (not headphones), the mic picks up the prospect's
+            // voice and Deepgram transcribes it twice — once per channel.
+            // Drop the Founder copy if its text overlaps substantially
+            // with a recent Prospect utterance.
+            if u.is_final {
+                match u.speaker {
+                    SpeakerId::Prospect => {
+                        echo_guard.remember_prospect(u.t_end, &u.text);
+                    }
+                    SpeakerId::Founder if echo_guard.is_echo(&u.text) => {
+                        tracing::debug!(
+                            text = %u.text,
+                            "echo dedup: dropping founder utterance that matches recent prospect"
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
             let speaker_str = match u.speaker {
                 SpeakerId::Founder => "founder",
                 SpeakerId::Prospect => "prospect",
