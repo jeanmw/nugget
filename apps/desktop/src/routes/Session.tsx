@@ -108,6 +108,12 @@ export default function Session(): JSX.Element {
 
   const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
   const [asks, setAsks] = useState<SessionAskRow[]>([]);
+  /** Transcript-line index currently highlighted because the user clicked
+   *  a nudge in review. Cleared by a timeout so the pulse is brief. */
+  const [highlightedLineIdx, setHighlightedLineIdx] = useState<number | null>(
+    null,
+  );
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   // Panel starts closed on live/file; in review we keep it closed by default
   // too — the count badge on the tab signals "there's stuff in here".
   const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
@@ -323,6 +329,7 @@ export default function Session(): JSX.Element {
     return () => {
       unlisteners.forEach((u) => u());
       if (nudgeTimeoutRef.current) clearTimeout(nudgeTimeoutRef.current);
+      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
     };
   }, [isReview]);
 
@@ -396,6 +403,60 @@ export default function Session(): JSX.Element {
     setTitleDraft(title);
     setIsEditingTitle(false);
   }, [title]);
+
+  /** Given a nudge's anchor timestamp and/or evidence quote, find the
+   *  transcript line most likely to be the one it's about. Same logic the
+   *  live nudge handler uses, factored out so the review-nudge click can
+   *  reuse it. Returns the line index in `lines` or -1 if no match. */
+  const findLineForNudge = useCallback(
+    (tAnchor: number, evidenceQuote: string): number => {
+      if (lines.length === 0) return -1;
+      if (tAnchor > 0) {
+        const containing = lines.findIndex(
+          (l) =>
+            l.is_final &&
+            l.t_start <= tAnchor &&
+            tAnchor <= l.t_end + 0.05,
+        );
+        if (containing >= 0) return containing;
+        let bestIdx = -1;
+        let bestDelta = Infinity;
+        lines.forEach((l, i) => {
+          if (!l.is_final) return;
+          const d = Math.abs(l.t_end - tAnchor);
+          if (d < bestDelta) {
+            bestDelta = d;
+            bestIdx = i;
+          }
+        });
+        return bestIdx;
+      }
+      const quote = evidenceQuote?.toLowerCase() ?? "";
+      if (!quote) return -1;
+      const needle = quote.slice(0, 30);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i]!.text.toLowerCase().includes(needle)) return i;
+      }
+      return -1;
+    },
+    [lines],
+  );
+
+  const scrollToLine = useCallback((idx: number) => {
+    if (idx < 0) return;
+    // IDs are set on each transcript line. scrollIntoView is simpler
+    // than tracking element refs, and the container's own scroll
+    // behavior (inside flex-1 min-h-0 overflow-y-auto) handles it.
+    const el = document.getElementById(`transcript-line-${idx}`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    setHighlightedLineIdx(idx);
+    if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    highlightTimeoutRef.current = setTimeout(
+      () => setHighlightedLineIdx(null),
+      2400,
+    );
+  }, []);
 
   const handleAsk = useCallback(
     async (question: string, provider: AskProvider, model: string) => {
@@ -573,13 +634,16 @@ export default function Session(): JSX.Element {
           {lines.map((line, i) => (
             <motion.div
               key={i}
+              id={`transcript-line-${i}`}
               initial={isReview ? { opacity: 1 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: isReview ? 0 : 0.25 }}
-              className={`flex gap-3 rounded-lg px-3 py-2 transition-colors ${
-                line.nudged
-                  ? "border-l-2 border-signal-warn bg-signal-warn/10"
-                  : ""
+              className={`flex gap-3 rounded-lg px-3 py-2 transition-all ${
+                highlightedLineIdx === i
+                  ? "bg-accent/15 ring-1 ring-accent/50"
+                  : line.nudged
+                    ? "border-l-2 border-signal-warn bg-signal-warn/10"
+                    : ""
               }`}
             >
               <div
@@ -636,13 +700,19 @@ export default function Session(): JSX.Element {
             </h3>
             <div className="space-y-3">
               {reviewNudges.map((nudge, i) => (
-                <div
+                <button
                   key={i}
-                  className={`flex items-start gap-3 rounded-xl border px-5 py-4 ${
+                  type="button"
+                  onClick={() => {
+                    const idx = findLineForNudge(nudge.tAnchor, nudge.evidenceQuote);
+                    scrollToLine(idx);
+                  }}
+                  className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
                     nudge.severity === "suggestion" || nudge.severity === "info"
-                      ? "border-accent/20 bg-accent/5"
-                      : "border-signal-warn/20 bg-signal-warn/5"
+                      ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
+                      : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
                   }`}
+                  title="Jump to the moment in the transcript"
                 >
                   <span className="text-2xl leading-none">{nudge.emoji}</span>
                   <div className="flex-1">
@@ -662,7 +732,7 @@ export default function Session(): JSX.Element {
                     )}
                     <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
