@@ -31,8 +31,9 @@ Discovery combines Granola-style invisible recording with *The Mom Test* framewo
 ## Architecture at a glance
 
 - **Desktop:** Tauri 2 (Rust backend + React/TypeScript frontend)
-- **Audio capture (production):** ScreenCaptureKit (macOS) / WASAPI loopback (Windows) for system audio + mic — captures both sides of any Zoom/Meet/Teams call without joining as a bot, exactly like Granola. *(Stubbed, not yet wired.)*
-- **Audio capture (testing):** Load an MP3/WAV file and stream it through the same pipeline at real-time pace. *(Implemented.)*
+- **Audio capture (macOS):** cpal mic capture + Deepgram diarization. ScreenCaptureKit for system audio not yet wired.
+- **Audio capture (Windows):** AEC mic via Windows `eCommunications` WASAPI endpoint (driver-level echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback. Stereo L/R → Deepgram `multichannel=true` for clean channel-based speaker attribution.
+- **Audio capture (testing):** Load an MP3/WAV file and stream it through the same pipeline at real-time pace.
 - **Transcription:** Deepgram Nova-3 streaming with speaker diarization (zero-retention)
 - **Live coach:** Claude Haiku 4.5 (fast, prompt-cached) — flags Mom Test violations every ~12 seconds
 - **Post-call audit:** Claude Sonnet 4.6 (strong reasoning) — full Methodology Audit + Validation Scorecard
@@ -88,20 +89,25 @@ macOS **13 or later is required** — earlier versions don't have ScreenCaptureK
    # Rust stable — download and run rustup-init.exe from https://rustup.rs/
    # Pick the default `stable-msvc` toolchain when prompted.
 
-   # Node 20+ via winget
-   winget install OpenJS.NodeJS.LTS
+   # Node 22 LTS via nvm-windows (recommended — see note below)
+   winget install CoreyButler.NVMforWindows
+   # Then in a NEW terminal:
+   nvm install 22
+   nvm use 22
 
    # pnpm via Corepack (ships with Node)
    corepack enable
    corepack prepare pnpm@9 --activate
    ```
 
+> **Node 22 LTS is required on Windows.** `better-sqlite3` ships prebuilt binaries for Node LTS versions only. Node 24 (the current default winget install) forces a C++ compile that fails with VS 2026 Insiders. Use nvm-windows to pin to Node 22.
+
 **Don't use WSL.** Tauri needs to build a native Windows binary; WSL will build a Linux binary and the result won't run on Windows.
 
 Verify your toolchain:
 
 ```bash
-node -v        # should print v20.11.0 or later
+node -v        # should print v22.x.x
 pnpm -v        # should print 9.x
 rustc -V       # should print rustc 1.80.0 or later
 ```
@@ -209,29 +215,29 @@ Prompts that regress precision/recall don't ship. See [`docs/PROMPTS.md`](docs/P
 
 ## What's done
 
-Built in one session (2026-04-15). The core loop works end-to-end:
+The core loop works end-to-end on both macOS and Windows:
 
 - **Repo scaffold** — Tauri 2 monorepo (Rust + React + TypeScript + Tailwind), thin Hono backend, Mom Test prompts package. CLAUDE.md, README.md, full decision log, dev/distribution/testing/prompts docs.
-- **Desktop app runs on macOS** — `pnpm dev` boots the Tauri app with dark/light theme, settings, API key management (tauri-plugin-store), and custom dark-themed UI components.
-- **Live mic capture** — cpal captures from the default input device, resamples to 16kHz, streams to Deepgram. Works for testing by playing audio through speakers.
+- **Desktop app runs on macOS and Windows** — `pnpm dev` boots the Tauri app with dark/light theme, settings, API key management (tauri-plugin-store), and custom dark-themed UI components.
+- **Windows audio capture (live)** — AEC mic via `eCommunications` WASAPI endpoint (driver-level echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback. Stereo L/R → Deepgram `multichannel=true` for deterministic speaker attribution. Falls back to mono + diarization if either source fails.
+- **macOS audio capture** — cpal mic capture with Deepgram diarization for speaker attribution.
 - **Real-time transcription** — Deepgram Nova-3 streaming WebSocket with speaker diarization and zero-retention. Finalized utterances appear in the session view; interim results show as faded live preview.
-- **Live coaching nudges** — Claude Haiku 4.5 runs every 12 seconds on a 90-second rolling transcript window. Flags Mom Test violations (pitching, hypotheticals, leading questions, compliment traps) AND proactively suggests follow-ups ("dig deeper", "ask about cost", "ask for a specific example"). 45-second debounce per rule prevents repeat warnings.
-- **Session UI** — live transcript with speaker labels, auto-scroll, flagged lines highlighted in amber, nudge popups (critical in amber, suggestions in accent) with evidence quotes, 10-second persistence.
+- **Live coaching nudges** — Claude Haiku 4.5 runs every 12 seconds on a 90-second rolling transcript window. Flags Mom Test violations (pitching, hypotheticals, leading questions, compliment traps) AND proactively suggests follow-ups. 45-second debounce per rule prevents repeat warnings.
+- **Session persistence (SQLite)** — sessions, utterances, and nudges written to local encrypted SQLite. Survive app restarts.
+- **Session history** — Home screen lists past sessions (date, duration, nudge count). Click to review transcript + nudges in read-only mode.
+- **Post-call Methodology Audit** — Claude Sonnet 4.6 runs on the full transcript after a session ends. Produces per-rule scores, flagged quotes, missed questions, and a Validation Scorecard. Viewable and shareable from the Audit screen.
+- **Session UI** — live transcript with speaker labels, auto-scroll, flagged lines highlighted in amber, nudge popups with evidence quotes, 10-second persistence.
 - **Backend scaffold** — Hono service with magic-link auth, workspace invites, shared-artifact storage (AES-GCM encrypted), SQLite, Resend mailer with ConsoleMailer dev fallback. Fully typed, Zod-validated.
 - **Prompts package** — production-quality Mom Test system prompts for live nudge and post-call audit layers, Zod output schemas, eval runner with scorer, 4 labeled fixtures.
-- **Demo audio file** — 5.7-minute fake discovery call (ElevenLabs, two voices) about AI maintenance for food manufacturing, with intentional Mom Test violations baked in. Lives at `~/discovery-test-data/demo_discovery_call.mp3`.
 - **Docs** — DEVELOPMENT.md (Mac + Windows setup), DISTRIBUTION.md (signing, notarization, auto-update, release pipeline), TESTING.md (four testing levels), PROMPTS.md (prompt editing workflow), DECISIONS.md (full rationale for every architectural choice).
 
 ## What remains
 
-### High priority (needed for real dogfooding)
+### High priority (needed before private beta)
 
-- [ ] **Session persistence (SQLite)** — Store sessions, utterances, and nudges in the local SQLite database so they survive app restarts. Schema exists in `store/mod.rs`; CRUD commands need to be wired. ~1-2 hours.
-- [ ] **Session history view** — List past sessions on the Home screen (date, duration, nudge count). Click to review transcript + nudges in read-only mode. Delete sessions.
-- [ ] **ScreenCaptureKit system audio capture** — Replace cpal mic capture with ScreenCaptureKit (macOS) for proper system audio. Captures both sides of Zoom/Meet/Teams calls directly without needing speakers. The `screencapturekit` Rust crate had output-handler issues; revisit with `objc2-screen-capture-kit` or direct ObjC bridging. ~2-3 hours.
-- [ ] **WASAPI loopback (Windows)** — Same as above but for Windows. `audio/windows.rs` is stubbed. Needed before Windows dogfooding.
-- [ ] **Post-call Methodology Audit** — Run Claude Sonnet 4.6 on the full transcript after session ends. Generate the structured audit (per-rule scores, flagged quotes, missed questions, Validation Scorecard). UI exists with mock data (`/audit/:id`); needs real data pipeline. ~2-3 hours.
+- [ ] **ScreenCaptureKit system audio capture (macOS)** — Replace cpal mic-only with ScreenCaptureKit for proper system audio. Captures both sides of Zoom/Meet/Teams calls without needing speakers, and enables stereo L/R attribution on Mac (same as Windows). The `screencapturekit` Rust crate had output-handler issues; revisit with `objc2-screen-capture-kit` or direct ObjC bridging. ~2-3 hours.
 - [ ] **Global hotkey** — `Cmd+Shift+M` / `Ctrl+Shift+M` to start/stop sessions without switching to the app. Plugin is registered, just needs binding. ~30 min.
+- [ ] **Delete sessions** — Home screen session history is read-only; delete button not yet wired.
 
 ### Medium priority (needed before private beta)
 

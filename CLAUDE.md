@@ -65,13 +65,19 @@ cargo test -p discovery  # Rust-only tests
 - **Every prompt change** needs a version bump in `packages/prompts/<layer>/version.json` AND a pass on the eval set before merging.
 - **Raw audio must not persist** past the transcription session. If you add a debug flag to keep it, gate it behind `privacy.persist_raw_audio: true` in settings and make sure it defaults false.
 - **The floating pill** must be a separate Tauri window, not a component inside the main window. Only separate windows can have the screen-capture-exclusion flags applied cleanly.
+- **Windows Node version must be 22 LTS.** `better-sqlite3` ships prebuilt binaries for Node LTS versions only. Node 24 has no prebuilt and falls back to compiling from source, which fails if VS 2026 Insiders is installed (node-gyp reports `unknown version "undefined"`). Use nvm-windows and `nvm install 22 && nvm use 22`.
+- **Windows audio echo on stereo mode** is solved via the `eCommunications` WASAPI endpoint (AEC). Do not revert to cpal default input for the mic — it has no AEC and causes the founder's voice to appear on the prospect's channel when using laptop speakers.
 
 ## Audio capture — two modes
 
 Discovery has two audio input modes, both feeding the same `Transcriber` trait:
 
-1. **Live system audio (production)** — captures both sides of any call (Zoom, Meet, Teams, etc.) using ScreenCaptureKit (macOS 13+) + cpal mic on macOS, or cpal WASAPI loopback + cpal mic on Windows. Both platforms run the two sources in parallel and interleave them as L=mic/R=system before handing the stream to Deepgram with `multichannel=true`; channel index maps directly to founder/prospect with no voice clustering. No bot joins the call. **Implementation status:** live on both macOS and Windows; falls back to mono + Deepgram voice diarization when only one side starts.
-2. **Audio file replay (testing)** — loads an MP3/WAV, decodes via symphonia, streams to Deepgram at real-time pace. For validating the transcription→coaching pipeline without a real call. **Implementation status:** implemented in `audio/file_source.rs`.
+1. **Live system audio (production)** — captures both sides of any call without joining as a bot.
+   - **macOS:** cpal mic only (ScreenCaptureKit for system audio is not yet wired). Uses Deepgram diarization for speaker attribution.
+   - **Windows:** AEC mic via `IMMDeviceEnumerator → eCapture/eCommunications` (driver-level acoustic echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback on the default render device. Interleaved as L=mic (founder) / R=loopback (prospect) → Deepgram `multichannel=true` for deterministic channel-based speaker attribution. Falls back to mono + diarization if either source fails.
+   - **Windows AEC detail:** The `eCommunications` WASAPI endpoint has Windows-native AEC applied automatically by the audio driver. This eliminates echo from laptop speakers without any application-layer signal processing. Implemented via the `windows` crate (`Win32_Media_Audio`, `Win32_System_Com`).
+
+2. **Audio file replay (testing)** — loads an MP3/WAV, decodes via symphonia, streams to Deepgram at real-time pace. Implemented in `audio/file_source.rs`.
 
 Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket. The coach loop, transcript rendering, and nudge display are identical regardless of the audio source.
 
