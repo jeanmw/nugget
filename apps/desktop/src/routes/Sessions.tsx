@@ -1,0 +1,280 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { motion, AnimatePresence } from "framer-motion";
+import { deleteSession, listSessions } from "@/lib/ipc";
+import type { SessionSummary } from "@/lib/types";
+import Button from "@/components/Button";
+
+type SortMode =
+  | "date_desc"
+  | "date_asc"
+  | "duration_desc"
+  | "duration_asc"
+  | "nudges_desc"
+  | "nudges_asc"
+  | "title_asc";
+
+const SORT_OPTIONS: { id: SortMode; label: string }[] = [
+  { id: "date_desc", label: "Newest first" },
+  { id: "date_asc", label: "Oldest first" },
+  { id: "duration_desc", label: "Longest first" },
+  { id: "duration_asc", label: "Shortest first" },
+  { id: "nudges_desc", label: "Most nudges" },
+  { id: "nudges_asc", label: "Fewest nudges" },
+  { id: "title_asc", label: "Title A → Z" },
+];
+
+function formatDuration(sec: number): string {
+  if (sec <= 0) return "—";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function formatDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export default function Sessions(): JSX.Element {
+  const navigate = useNavigate();
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<SortMode>("date_desc");
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+
+  const loadSessions = useCallback(() => {
+    listSessions()
+      .then((s) => {
+        setSessions(s);
+        setLoaded(true);
+      })
+      .catch(() => setLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    loadSessions();
+  }, [loadSessions]);
+
+  useEffect(() => {
+    const onFocus = (): void => loadSessions();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [loadSessions]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const base = q
+      ? sessions.filter((s) => s.title.toLowerCase().includes(q))
+      : sessions;
+
+    const sorted = [...base];
+    switch (sort) {
+      case "date_desc":
+        sorted.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        break;
+      case "date_asc":
+        sorted.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+        break;
+      case "duration_desc":
+        sorted.sort((a, b) => b.durationSec - a.durationSec);
+        break;
+      case "duration_asc":
+        sorted.sort((a, b) => a.durationSec - b.durationSec);
+        break;
+      case "nudges_desc":
+        sorted.sort((a, b) => b.nudgeCount - a.nudgeCount);
+        break;
+      case "nudges_asc":
+        sorted.sort((a, b) => a.nudgeCount - b.nudgeCount);
+        break;
+      case "title_asc":
+        sorted.sort((a, b) =>
+          a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
+        );
+        break;
+    }
+    return sorted;
+  }, [sessions, query, sort]);
+
+  async function handleDelete(id: string): Promise<void> {
+    try {
+      await deleteSession(id);
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+    } catch (e) {
+      console.error("Failed to delete session:", e);
+    } finally {
+      setConfirmDelete(null);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-surface-0 px-8 py-10">
+      <div className="mx-auto max-w-3xl">
+        <div className="flex items-center justify-between gap-4">
+          <button
+            onClick={() => navigate("/")}
+            className="flex items-center gap-1 text-sm text-text-faint transition-colors hover:text-text-primary"
+          >
+            <span className="text-lg leading-none">&larr;</span> Home
+          </button>
+        </div>
+
+        <div className="mt-4 flex items-baseline gap-3">
+          <h1 className="font-serif text-3xl text-text-primary">Sessions</h1>
+          <span className="text-sm text-text-faint">
+            {loaded ? `${sessions.length} total` : "loading…"}
+          </span>
+        </div>
+
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-faint"
+            >
+              <path
+                fillRule="evenodd"
+                d="M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-.54 4.52a5.5 5.5 0 1 1 1.06-1.06l3.26 3.26a.75.75 0 1 1-1.06 1.06l-3.26-3.26Z"
+                clipRule="evenodd"
+              />
+            </svg>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by title…"
+              className="h-10 w-full rounded-lg border border-border-subtle bg-surface-1 pl-9 pr-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent/50 focus:outline-none focus:ring-1 focus:ring-accent/40"
+            />
+          </div>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value as SortMode)}
+            className="h-10 cursor-pointer rounded-lg border border-border-subtle bg-surface-1 px-3 text-sm text-text-primary outline-none hover:bg-surface-2"
+            aria-label="Sort sessions"
+          >
+            {SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="mt-6">
+          {!loaded ? (
+            <p className="py-12 text-center text-sm text-text-faint">Loading…</p>
+          ) : sessions.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 py-16 text-center">
+              <p className="text-sm text-text-faint">No sessions yet.</p>
+              <Button size="sm" variant="primary" onClick={() => navigate("/")}>
+                Start a session
+              </Button>
+            </div>
+          ) : filtered.length === 0 ? (
+            <p className="py-12 text-center text-sm text-text-faint">
+              No sessions match &ldquo;{query}&rdquo;.
+            </p>
+          ) : (
+            <div className="overflow-hidden rounded-lg border border-border-subtle">
+              <AnimatePresence initial={false}>
+                {filtered.map((s, i) => (
+                  <motion.div
+                    key={s.id}
+                    layout
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, x: -40 }}
+                    transition={{ duration: 0.18 }}
+                    className={`group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-surface-1 ${
+                      i > 0 ? "border-t border-border-subtle" : ""
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-4 text-left"
+                      onClick={() => navigate(`/session/${s.id}`)}
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-sm text-text-primary">
+                          {s.title}
+                        </span>
+                        <span className="text-xs text-text-faint">
+                          {formatDate(s.startedAt)} ·{" "}
+                          {formatDuration(s.durationSec)}
+                        </span>
+                      </div>
+                    </button>
+                    {s.nudgeCount > 0 && (
+                      <span
+                        className="flex-shrink-0 rounded-full bg-signal-warn/15 px-2 py-0.5 text-[10px] font-medium text-signal-warn"
+                        title={`${s.nudgeCount} nudge${
+                          s.nudgeCount !== 1 ? "s" : ""
+                        }`}
+                      >
+                        {s.nudgeCount}
+                      </span>
+                    )}
+                    {confirmDelete === s.id ? (
+                      <div className="flex flex-shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          className="rounded px-2 py-1 text-[10px] font-medium text-signal-error hover:bg-signal-error/10"
+                          onClick={() => handleDelete(s.id)}
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded px-2 py-1 text-[10px] text-text-faint hover:bg-surface-2"
+                          onClick={() => setConfirmDelete(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="flex-shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity hover:bg-surface-2 hover:text-signal-error group-hover:opacity-100"
+                        onClick={() => setConfirmDelete(s.id)}
+                        title="Delete session"
+                        aria-label="Delete session"
+                      >
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 16 16"
+                          fill="currentColor"
+                          className="h-3.5 w-3.5"
+                        >
+                          <path
+                            fillRule="evenodd"
+                            d="M5 3.25V4H2.75a.75.75 0 0 0 0 1.5h.3l.815 8.15A1.5 1.5 0 0 0 5.357 15h5.285a1.5 1.5 0 0 0 1.493-1.35l.815-8.15h.3a.75.75 0 0 0 0-1.5H11v-.75A2.25 2.25 0 0 0 8.75 1h-1.5A2.25 2.25 0 0 0 5 3.25Zm2.25-.75a.75.75 0 0 0-.75.75V4h3v-.75a.75.75 0 0 0-.75-.75h-1.5ZM6.05 6a.75.75 0 0 1 .787.713l.275 5.5a.75.75 0 0 1-1.498.075l-.275-5.5A.75.75 0 0 1 6.05 6Zm3.9 0a.75.75 0 0 1 .712.787l-.275 5.5a.75.75 0 0 1-1.498-.075l.275-5.5A.75.75 0 0 1 9.95 6Z"
+                            clipRule="evenodd"
+                          />
+                        </svg>
+                      </button>
+                    )}
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

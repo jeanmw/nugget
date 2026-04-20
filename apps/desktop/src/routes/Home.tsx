@@ -153,12 +153,22 @@ export default function Home(): JSX.Element {
           </p>
         ) : (
           <>
-            <h2 className="mb-3 text-xs uppercase tracking-[0.12em] text-text-faint">
-              Past sessions
-            </h2>
+            <div className="mb-3 flex items-baseline justify-between">
+              <h2 className="text-xs uppercase tracking-[0.12em] text-text-faint">
+                Recent sessions
+              </h2>
+              {sessions.length > 5 && (
+                <Link
+                  to="/sessions"
+                  className="text-xs text-text-faint transition-colors hover:text-text-muted"
+                >
+                  See all {sessions.length} &rarr;
+                </Link>
+              )}
+            </div>
             <div className="space-y-1">
               <AnimatePresence>
-                {sessions.map((s) => (
+                {sessions.slice(0, 5).map((s) => (
                   <motion.div
                     key={s.id}
                     layout
