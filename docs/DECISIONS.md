@@ -323,3 +323,41 @@ and `render_audit_pdf`; new `copy_session_export` tauri command; new
 `components/ExportMenu.tsx`; Audit and Session review both render
 the shared menu; `printpdf` + `tauri-plugin-clipboard-manager` added
 to the Tauri Cargo.toml + capabilities.
+
+### 2026-04-20 — removed packages/prompts (dead code cleanup)
+
+The original workspace had a `packages/prompts/` TypeScript package
+holding the Mom Test system prompts, Zod output schemas, four labeled
+fixtures, and a mock-backed eval runner (`pnpm eval:live` / `pnpm
+eval:audit`). Intended flow: prompts imported from the TS package at
+build time, edits bumped `version.json`, evals gated merges.
+
+That never landed. The coach, guidance, ask, and audit surfaces all
+inline their system prompts directly in the Rust module that owns
+them (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`,
+`audit/mod.rs`) — importing a TS package into Rust isn't free, and no
+one wired the build-step bridge. The eval runner never got a real
+provider wired either, so it was only ever exercising a mock. The net
+effect was a ~15-file package that:
+
+1. Shipped prompt text that diverged from what actually ran.
+2. Told CI it was running evals when it was running a canned pass.
+3. Anchored a rule in `CLAUDE.md` ("never inline prompts, always
+   import from `@discovery/prompts`") that every single runtime
+   surface ignored.
+
+Cleaned up: deleted the package, dropped the workspace glob, removed
+the `eval:live` / `eval:audit` / `prompts:build` scripts, and rewrote
+`CLAUDE.md`'s prompt conventions to match what the code actually does
+— inline prompts, commit messages explaining meaningful shifts, no
+eval harness. Also dropped `docs/PROMPTS.md` (documented the dead
+workflow) and updated `docs/TESTING.md` to collapse the former
+"transcript replay via fixtures" level into the real "audio file
+replay via `file_source.rs`" path.
+
+**If we ever want an eval harness again**, the right shape is
+probably a Rust-native test that loads labeled transcript JSON,
+feeds it through `coach::coach_loop` + `audit::generate_audit` with
+a recording HTTP provider, and asserts on the emitted nudges /
+audit shape. One test file in `apps/desktop/src-tauri/src/coach/` is
+cheaper than a second workspace.

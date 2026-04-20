@@ -48,13 +48,12 @@ See [`docs/DECISIONS.md`](docs/DECISIONS.md) for the full rationale behind every
 ```
 discovery/
 ├── apps/desktop/       # Tauri app (Rust + React)
-├── services/backend/   # Hono backend (auth, invites, sharing)
-├── packages/prompts/   # Mom Test prompts + eval fixtures
+├── services/backend/   # Hono backend scaffolding (not deployed; see DECISIONS.md)
 └── docs/
     ├── DECISIONS.md    # Decision log with full rationale
     ├── DEVELOPMENT.md  # Local setup for macOS and Windows
     ├── DISTRIBUTION.md # Signing, notarization, auto-update, releases
-    └── PROMPTS.md      # Prompt-editing workflow
+    └── ROADMAP.md      # Parked ideas / future work
 ```
 
 ## Getting started
@@ -125,7 +124,7 @@ cd discovery
 pnpm install
 ```
 
-This installs all three workspace packages (`apps/desktop`, `services/backend`, `packages/prompts`) in one shot. First install takes a few minutes — pnpm is fetching the Tauri CLI and all the Node dependencies. Rust crates are fetched lazily on the first `pnpm dev` or `cargo build`.
+This installs both workspace packages (`apps/desktop`, `services/backend`) in one shot. First install takes a few minutes — pnpm is fetching the Tauri CLI and all the Node dependencies. Rust crates are fetched lazily on the first `pnpm dev` or `cargo build`.
 
 > **Windows `better-sqlite3` build failure?** The MSVC Build Tools from step 1 are what compile native Node modules. If install fails here, the "Desktop development with C++" workload wasn't selected — re-run the VS installer, then restart your terminal and try again.
 
@@ -200,24 +199,11 @@ Full details on the permission dance, common gotchas, and what to do when things
 
 See [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) for the full signing + notarization + auto-update plan for macOS and Windows, release pipeline, and rollout phases. Short version: signed/notarized DMG and MSI hosted on our own CDN, Tauri updater plugin with a minisign-signed manifest, GitHub Actions for CI, phased rollout from dogfood → private beta → public beta → GA.
 
-## Running evals
-
-The Mom Test prompt layer has an eval set under `packages/prompts/fixtures/`. Run it any time you change a prompt:
-
-```bash
-pnpm eval:live    # eval the live nudge prompt against labeled fixtures
-pnpm eval:audit   # eval the post-call audit prompt against labeled fixtures
-```
-
-> **TODO:** Evals currently run against a `MockProvider` that returns canned responses from each fixture's `mock_response` field. This validates the pipeline (load → prompt → parse → score) but does **not** test real model quality. To run real evals against Anthropic/OpenAI/Google, a `RealProvider` implementation needs to be wired into `packages/prompts/src/eval/run-live.ts` and `run-audit.ts`. The `Provider` interface and a reference skeleton are documented in `packages/prompts/src/eval/runner.ts`. This is a ~20-line edit per provider.
-
-Prompts that regress precision/recall don't ship. See [`docs/PROMPTS.md`](docs/PROMPTS.md) for the full editing workflow.
-
 ## What's done
 
 The core loop works end-to-end on both macOS and Windows:
 
-- **Repo scaffold** — Tauri 2 monorepo (Rust + React + TypeScript + Tailwind), thin Hono backend, Mom Test prompts package. CLAUDE.md, README.md, full decision log, dev/distribution/testing/prompts docs.
+- **Repo scaffold** — Tauri 2 monorepo (Rust + React + TypeScript + Tailwind), thin Hono backend scaffolding. CLAUDE.md, README.md, full decision log, dev/distribution/testing docs.
 - **Desktop app runs on macOS and Windows** — `pnpm dev` boots the Tauri app with dark/light theme, settings, API key management (tauri-plugin-store), and custom dark-themed UI components.
 - **Windows audio capture (live)** — AEC mic via `eCommunications` WASAPI endpoint (driver-level echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback. Stereo L/R → Deepgram `multichannel=true` for deterministic speaker attribution. Falls back to mono + diarization if either source fails.
 - **macOS audio capture** — cpal mic capture with Deepgram diarization for speaker attribution.
@@ -228,8 +214,8 @@ The core loop works end-to-end on both macOS and Windows:
 - **Post-call Methodology Audit** — Claude Sonnet 4.6 runs on the full transcript after a session ends. Produces per-rule scores, flagged quotes, missed questions, and a Validation Scorecard. Viewable and shareable from the Audit screen.
 - **Session UI** — live transcript with speaker labels, auto-scroll, flagged lines highlighted in amber, nudge popups with evidence quotes, 10-second persistence.
 - **Backend scaffold** — Hono service with magic-link auth, workspace invites, shared-artifact storage (AES-GCM encrypted), SQLite, Resend mailer with ConsoleMailer dev fallback. Fully typed, Zod-validated.
-- **Prompts package** — production-quality Mom Test system prompts for live nudge and post-call audit layers, Zod output schemas, eval runner with scorer, 4 labeled fixtures.
-- **Docs** — DEVELOPMENT.md (Mac + Windows setup), DISTRIBUTION.md (signing, notarization, auto-update, release pipeline), TESTING.md (four testing levels), PROMPTS.md (prompt editing workflow), DECISIONS.md (full rationale for every architectural choice).
+- **Mom Test prompts** — live-violation coach, guidance-card generator, user-driven Q&A, and post-call audit each carry a tuned system prompt inline in the Rust module that owns them.
+- **Docs** — DEVELOPMENT.md (Mac + Windows setup), DISTRIBUTION.md (signing, notarization, auto-update, release pipeline), TESTING.md (testing levels), ROADMAP.md (parked ideas / future work), DECISIONS.md (full rationale for every architectural choice).
 
 ## What remains
 
@@ -242,8 +228,6 @@ The core loop works end-to-end on both macOS and Windows:
 ### Medium priority (needed before private beta)
 
 - [ ] **Prompt caching on the coaching loop** — The system prompt is ~2-4K tokens sent every 12 seconds. Anthropic prompt caching (`cache_control: ephemeral`) should be enabled to reduce COGS 4-5×. Currently not set.
-- [ ] **Move live prompt out of inline Rust** — The Mom Test system prompt is inlined in `coach/loop.rs`. Should import from `@discovery/prompts` package with version tracking per CLAUDE.md conventions.
-- [ ] **Real eval provider** — Wire Anthropic/OpenAI/Google into the eval runner so `pnpm eval:live` tests real model quality, not just the mock pipeline.
 - [ ] **Floating pill window** — The pill window is defined in `tauri.conf.json` but not shown during sessions. Should display the current nudge in a small always-on-top overlay with screen-capture-exclusion flags (`NSWindowSharingNone`).
 - [ ] **Onboarding flow** — The `/onboarding` route exists but isn't wired as a first-run experience. Should walk users through permissions + API keys before the first session.
 - [ ] **Back navigation everywhere** — Settings and Audit have back buttons. Session view needs a "back to home" after stopping. Home needs session history.

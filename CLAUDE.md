@@ -20,13 +20,12 @@ discovery/
 │           ├── audit/         # Post-call Methodology Audit pipeline
 │           ├── store/         # SQLite + field-level encryption
 │           └── share/         # Backend client for sharing artifacts
-├── services/backend/          # Hono backend (auth, invites, shared artifacts)
-├── packages/prompts/          # Mom Test prompts + eval fixtures
+├── services/backend/          # Hono backend scaffolding (not deployed; see DECISIONS.md)
 └── docs/
     ├── DECISIONS.md           # Full decision log — read this before big changes
     ├── DEVELOPMENT.md         # macOS + Windows local setup, permissions, gotchas
     ├── DISTRIBUTION.md        # Signing, notarization, auto-update, release pipeline
-    └── PROMPTS.md             # Prompt-editing workflow
+    └── ROADMAP.md             # Parked ideas / future work
 ```
 
 ## Commands
@@ -37,9 +36,7 @@ pnpm build               # build signed desktop binaries
 pnpm test                # unit tests (frontend + Rust)
 pnpm typecheck           # TS typecheck across workspaces
 pnpm lint                # lint across workspaces
-pnpm eval:live           # run live-nudge eval set
-pnpm eval:audit          # run post-call audit eval set
-pnpm backend:dev         # run thin backend locally
+pnpm backend:dev         # run thin backend locally (scaffolding, not deployed)
 cargo test -p discovery  # Rust-only tests
 ```
 
@@ -48,7 +45,7 @@ cargo test -p discovery  # Rust-only tests
 - **Rust:** `anyhow` for app-level errors, `thiserror` for library errors, `tokio` for async, `tracing` for logs. Never `println!` in library code.
 - **TypeScript:** strict mode on. No `any`. Framer Motion for animation. Tailwind for styles. Prefer explicit return types on exported functions.
 - **Secrets:** never in the React layer. API keys live in tauri-plugin-store (file-based, app data dir), accessed only from Rust. All model/transcription calls originate in the Rust backend, not the webview.
-- **Prompts:** never inline in code. Always import from `@discovery/prompts`. Any edit bumps `version.json` and runs the eval set before merging.
+- **Prompts:** live inline as `SYSTEM_PROMPT` constants in the Rust module that owns the surface — `coach/loop.rs` (live violations), `coach/guidance.rs` (guidance cards), `coach/ask.rs` (user-driven Q&A), `audit/mod.rs` (post-call audit). Note meaningful changes in the commit message (what rule shifted, why). There's no eval harness today; see `docs/DECISIONS.md` on why the earlier `packages/prompts/` package was removed.
 - **Commit messages:** conventional commits (`feat:`, `fix:`, `chore:`, `docs:`). One logical change per commit.
 - **Files:** no new `*.md` files outside `docs/` unless the user explicitly asks. No comments that describe WHAT the code does — only non-obvious WHY.
 
@@ -62,7 +59,6 @@ cargo test -p discovery  # Rust-only tests
 - **Deepgram zero-retention is a HEADER**, not a plan upgrade. Make sure `dg-retention: none` is set on every stream.
 - **Live nudge prompt is ~2–4K tokens.** Prompt caching is NOT optional — without it, live-layer COGS balloons 4–5×. Any provider we add must support prompt caching.
 - **Mom Test prompts rely on explicit skepticism framing + evidence requirement + counter-interpretation requirement** to fight LLM agreeability bias. Don't remove these in "simplification" refactors.
-- **Every prompt change** needs a version bump in `packages/prompts/<layer>/version.json` AND a pass on the eval set before merging.
 - **Raw audio must not persist** past the transcription session. If you add a debug flag to keep it, gate it behind `privacy.persist_raw_audio: true` in settings and make sure it defaults false.
 - **The floating pill** must be a separate Tauri window, not a component inside the main window. Only separate windows can have the screen-capture-exclusion flags applied cleanly.
 - **Windows Node version must be 22 LTS.** `better-sqlite3` ships prebuilt binaries for Node LTS versions only. Node 24 has no prebuilt and falls back to compiling from source, which fails if VS 2026 Insiders is installed (node-gyp reports `unknown version "undefined"`). Use nvm-windows and `nvm install 22 && nvm use 22`.
@@ -91,19 +87,16 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 
 ## When adding a new model provider
 
-1. Implement `trait ModelProvider` in `apps/desktop/src-tauri/src/coach/providers/`
-2. Add settings schema entry for the provider in `apps/desktop/src-tauri/src/store/settings.rs`
-3. Verify prompt caching behavior on the provider (this is a hard requirement, not optional)
-4. Run eval set (`pnpm eval:live` / `pnpm eval:audit`) to baseline quality
-5. Document the provider in `docs/DECISIONS.md` with a dated entry explaining why it was added
+1. Add a `complete_text` (or streaming) function in `apps/desktop/src-tauri/src/coach/providers/<name>.rs`
+2. If the provider is on the hot live-coach path, verify its prompt-caching behavior before wiring it there — caching is NOT optional for the live surfaces (COGS balloons 4–5× without it)
+3. Add settings schema entry in `apps/desktop/src-tauri/src/store/settings.rs` if the user picks per layer
+4. Document the provider in `docs/DECISIONS.md` with a dated entry explaining why it was added and which surface uses it
 
-## When changing the Mom Test prompt
+## When changing a Mom Test prompt
 
-1. Edit `packages/prompts/<layer>/system.md.ts`
-2. Bump `packages/prompts/<layer>/version.json`
-3. Run `pnpm eval:live` or `pnpm eval:audit`
-4. Check precision/recall didn't regress against the labeled fixtures
-5. Commit the prompt change + version bump + any eval-result update in the same commit
+1. Edit the relevant `SYSTEM_PROMPT` inline in the Rust module that owns the surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`)
+2. Run the app and dogfood against a real call or an `audio/file_source.rs` replay — there's no eval harness right now
+3. Commit with a message that names which rule shifted and why. If behavior around a Mom Test flag changes meaningfully, mirror the reasoning in `docs/DECISIONS.md`
 
 ## When changing repo layout or adding a new convention
 

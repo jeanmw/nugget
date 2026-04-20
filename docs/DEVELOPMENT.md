@@ -4,11 +4,12 @@ How to run Discovery locally on macOS and Windows. If you're new to the repo, st
 
 ## What you'll run
 
-Discovery has three pieces that run side-by-side in development:
+Discovery has two pieces in development:
 
 1. **Desktop app** (`apps/desktop`) — Tauri 2 app, Rust backend + React frontend. This is the thing you actually use.
-2. **Thin backend** (`services/backend`) — Hono service on port 8787 handling magic-link auth, workspace invites, and shared-artifact storage. You only need this running if you want to test the share flow.
-3. **Prompts package** (`packages/prompts`) — no daemon, just TypeScript you import from the desktop app at build time. You run it directly when editing prompts or running evals.
+2. **Thin backend** (`services/backend`) — Hono service on port 8787 scaffolding magic-link auth, workspace invites, and shared-artifact storage. Not deployed today (see `docs/DECISIONS.md` — sharing is local-only for now); you only need it running if you're actively working on the cloud-share path.
+
+The Mom Test prompts live inline in the Rust modules that own each surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`) — no separate prompts package or build step.
 
 ---
 
@@ -121,17 +122,6 @@ pnpm dev
 
 This runs `tauri dev` under the hood. First run is slow — Rust has to compile ~200 crates. Subsequent runs are fast incremental rebuilds. When the window appears, you're good.
 
-### Running the evals
-
-The prompt eval runners don't need anything else running:
-
-```bash
-pnpm eval:live     # live-nudge prompt eval
-pnpm eval:audit    # post-call audit eval
-```
-
-These run against a `MockProvider` by default (pipeline check only, not a real quality eval). Wire up a real provider in `packages/prompts/src/eval/run-*.ts` when you want real scores. See [`PROMPTS.md`](PROMPTS.md) for the editing workflow.
-
 ---
 
 ## First-run permissions
@@ -179,7 +169,6 @@ SmartScreen may warn you the first time you run an unsigned dev build. Click "Mo
 
 - **`cargo check` passes but `pnpm dev` fails at startup** — usually means the Tauri capability file (`apps/desktop/src-tauri/capabilities/default.json`) is missing a permission the Rust code uses. Check the Tauri console output for the missing permission identifier.
 - **Rust rebuilds take forever.** That's Rust. First build is 3–5 minutes, subsequent builds are seconds. `cargo clean` should be a last resort.
-- **Prompt eval fails with "Cannot find module"** — run `pnpm install` at the repo root, not in `packages/prompts`. The workspace links need to be intact.
 
 ---
 

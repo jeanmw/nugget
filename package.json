@@ -13,9 +13,6 @@
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
-    "backend:dev": "pnpm --filter @discovery/backend dev",
-    "eval:live": "pnpm --filter @discovery/prompts eval:live",
-    "eval:audit": "pnpm --filter @discovery/prompts eval:audit",
-    "prompts:build": "pnpm --filter @discovery/prompts build"
+    "backend:dev": "pnpm --filter @discovery/backend dev"
   }
 }

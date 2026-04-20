@@ -198,8 +198,8 @@ Secrets needed:
 
 Before tagging a release, confirm:
 
-- [ ] `pnpm lint && pnpm typecheck && pnpm test` all pass on main
-- [ ] `pnpm eval:live && pnpm eval:audit` show no regressions on the Mom Test fixtures
+- [ ] `pnpm lint && pnpm typecheck && pnpm test && cargo test -p discovery` all pass on main
+- [ ] Smoke-run a file-replay session end-to-end and spot-check the coach, guidance, and audit outputs against a known-good transcript (no automated eval harness today)
 - [ ] Manual QA on macOS: full call end-to-end, stealth check (pill not in screen share), transcription check, audit generation, share flow
 - [ ] Manual QA on Windows: same as macOS
 - [ ] Version bumped in `apps/desktop/src-tauri/tauri.conf.json` and `apps/desktop/package.json`
