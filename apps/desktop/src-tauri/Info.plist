@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Discovery captures your microphone to transcribe your voice during customer discovery calls.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Discovery captures system audio to record both sides of your customer discovery calls.</string>
+</dict>
+</plist>

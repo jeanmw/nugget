@@ -62,10 +62,7 @@
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist",
-      "infoPlistContent": {
-        "NSMicrophoneUsageDescription": "Discovery captures your microphone to transcribe your voice during customer discovery calls.",
-        "NSScreenCaptureUsageDescription": "Discovery captures system audio to record both sides of your customer discovery calls."
-      }
+      "infoPlist": "Info.plist"
     }
   }
 }
