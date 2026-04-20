@@ -297,6 +297,7 @@ export default function Settings(): JSX.Element {
     provider: "anthropic",
     model: "claude-sonnet-4-6",
   });
+  const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
   const settingsLoadedRef = useRef(false);
 
   function refreshKeys(): void {
@@ -331,6 +332,11 @@ export default function Settings(): JSX.Element {
             });
           }
         }
+        const md = (raw as { meeting_detection?: { enabled?: boolean } })
+          .meeting_detection;
+        if (md && typeof md.enabled === "boolean") {
+          setMeetingDetectionEnabled(md.enabled);
+        }
       })
       .catch(console.error)
       .finally(() => {
@@ -338,7 +344,8 @@ export default function Settings(): JSX.Element {
       });
   }, []);
 
-  // Persist model picks whenever they change — after initial hydration.
+  // Persist settings changes after initial hydration. Model picks and
+  // the meeting-detection toggle go through the same save endpoint.
   useEffect(() => {
     if (!settingsLoadedRef.current) return;
     updateSettings({
@@ -350,8 +357,9 @@ export default function Settings(): JSX.Element {
         audit_provider: auditConfig.provider,
         audit_model: auditConfig.model,
       },
+      meeting_detection: { enabled: meetingDetectionEnabled },
     }).catch((e) => console.error("failed to save settings", e));
-  }, [liveConfig, guidanceConfig, auditConfig]);
+  }, [liveConfig, guidanceConfig, auditConfig, meetingDetectionEnabled]);
 
   return (
     <div className="min-h-screen bg-surface-0 px-10 py-8">
@@ -417,6 +425,47 @@ export default function Settings(): JSX.Element {
               config={auditConfig}
               onChange={setAuditConfig}
             />
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Meeting detection
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            When you open Zoom or Microsoft Teams, Discovery can offer
+            to start a session in one click. Detection is purely local —
+            only the process list is checked, nothing leaves your device.
+            A session never starts without your explicit click.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Prompt when a meeting app is running
+                </div>
+                <div className="text-xs text-text-faint">
+                  Zoom and Microsoft Teams. Google Meet is not supported
+                  here yet (tracked in ROADMAP.md).
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={meetingDetectionEnabled ? "primary" : "ghost"}
+                  onClick={() => setMeetingDetectionEnabled(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!meetingDetectionEnabled ? "primary" : "ghost"}
+                  onClick={() => setMeetingDetectionEnabled(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
           </Card>
         </section>
 
