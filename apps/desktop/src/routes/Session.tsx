@@ -24,6 +24,47 @@ import GuidancePanel from "@/components/GuidancePanel";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
+/** Map persisted session data into TranscriptLine[] with the `nudged`
+ *  flag derived from each nudge's `tAnchor`. Mirrors the live handler's
+ *  anchor-matching logic (line whose [t_start, t_end] contains the
+ *  anchor wins; else nearest by |t_end - anchor|) so review-entry
+ *  preserves the inline highlights that flashed during the live call. */
+function annotateNudgedLines(data: SessionDetail): TranscriptLine[] {
+  const finals = data.utterances
+    .map((u, i) => ({ i, u }))
+    .filter((x) => x.u.isFinal);
+
+  const nudgedIdx = new Set<number>();
+  for (const n of data.nudges) {
+    if (n.tAnchor <= 0) continue;
+    // containing match
+    let hit = finals.find(
+      (x) => x.u.tStart <= n.tAnchor && n.tAnchor <= x.u.tEnd + 0.05,
+    );
+    if (!hit) {
+      // nearest final by |t_end - t_anchor|
+      let bestDelta = Infinity;
+      for (const x of finals) {
+        const d = Math.abs(x.u.tEnd - n.tAnchor);
+        if (d < bestDelta) {
+          bestDelta = d;
+          hit = x;
+        }
+      }
+    }
+    if (hit) nudgedIdx.add(hit.i);
+  }
+
+  return data.utterances.map((u, i) => ({
+    speaker: u.speaker,
+    text: u.text,
+    t_start: u.tStart,
+    t_end: u.tEnd,
+    is_final: u.isFinal,
+    nudged: nudgedIdx.has(i),
+  }));
+}
+
 interface UtteranceEvent {
   speaker: "founder" | "prospect" | "unknown";
   text: string;
@@ -153,16 +194,7 @@ export default function Session(): JSX.Element {
       .then((data) => {
         setReviewData(data);
         setTitle(data.title || DEFAULT_SESSION_TITLE);
-        setLines(
-          data.utterances.map((u) => ({
-            speaker: u.speaker,
-            text: u.text,
-            t_start: u.tStart,
-            t_end: u.tEnd,
-            is_final: u.isFinal,
-            nudged: false,
-          })),
-        );
+        setLines(annotateNudgedLines(data));
         setReviewNudges(
           data.nudges.map((n) => ({
             emoji: n.emoji,
@@ -335,9 +367,41 @@ export default function Session(): JSX.Element {
       ]);
     }).then((u) => unlisteners.push(u));
 
-    listen<string>("session:complete", () => {
+    listen<string>("session:complete", (event) => {
       setSessionComplete(true);
       clearInterval(timerRef.current);
+      // Hydrate the post-session view in-place so the user doesn't have
+      // to go back to Home and re-enter the session just to see the
+      // "Coaching nudges" list. We keep the live-set `lines[].nudged`
+      // flags intact — only the nudge-list / guidance / asks hydrate
+      // from the DB, and we probe for the audit so ExportMenu enables
+      // its audit-dependent options as soon as it lands.
+      const sid = event.payload || sessionId;
+      if (!sid) return;
+      getSession(sid)
+        .then((data) => {
+          setReviewData(data);
+          setReviewNudges(
+            data.nudges.map((n) => ({
+              emoji: n.emoji,
+              text: n.text,
+              severity: n.severity,
+              rule: n.rule,
+              evidenceQuote: n.evidenceQuote,
+              tAnchor: n.tAnchor,
+            })),
+          );
+          setGuidanceCards(data.guidance ?? []);
+          setAsks(data.asks ?? []);
+        })
+        .catch(() => {
+          // Non-fatal — the live state is already on screen.
+        });
+      getAudit(sid)
+        .then(() => setHasAudit(true))
+        .catch(() => {
+          /* audit not ready yet; Audit.tsx's poll will pick it up */
+        });
     }).then((u) => unlisteners.push(u));
 
     return () => {
@@ -746,7 +810,7 @@ export default function Session(): JSX.Element {
         </div>
 
         {/* Review mode: show all nudges below transcript */}
-        {isReview && reviewNudges.length > 0 && (
+        {(isReview || sessionComplete) && reviewNudges.length > 0 && (
           <div className="mx-auto mt-10 max-w-2xl">
             <h3 className="mb-4 text-xs uppercase tracking-[0.12em] text-text-faint">
               Coaching nudges ({reviewNudges.length})
