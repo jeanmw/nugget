@@ -38,6 +38,10 @@ export async function updateSessionTitle(
   await invoke("update_session_title", { id, title });
 }
 
+export async function dismissGuidanceCard(cardId: number): Promise<void> {
+  await invoke("dismiss_guidance_card", { cardId });
+}
+
 export async function exportSession(
   id: SessionId,
   format: "markdown" | "json",

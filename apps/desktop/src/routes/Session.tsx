@@ -3,14 +3,16 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  dismissGuidanceCard,
   getSession,
   startFileSession,
   stopFileSession,
   stopLiveSession,
   updateSessionTitle,
 } from "@/lib/ipc";
-import type { SessionDetail } from "@/lib/types";
+import type { GuidanceCardRow, SessionDetail } from "@/lib/types";
 import Button from "@/components/Button";
+import GuidancePanel from "@/components/GuidancePanel";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
@@ -53,6 +55,16 @@ interface ReviewNudge {
   tAnchor: number;
 }
 
+interface GuidanceCardEvent {
+  id: number;
+  kind: "follow_up" | "might_be_missing" | "verify";
+  emoji: string;
+  text: string;
+  evidenceQuote: string;
+  tAnchor: number;
+  createdAt: string;
+}
+
 export default function Session(): JSX.Element {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
@@ -79,6 +91,11 @@ export default function Session(): JSX.Element {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState<string>(DEFAULT_SESSION_TITLE);
   const titleInputRef = useRef<HTMLInputElement>(null);
+
+  const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
+  // Panel starts closed on live/file; in review we keep it closed by default
+  // too — the count badge on the tab signals "there's stuff in here".
+  const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // "Stick to bottom" flag: stays true while the user is scrolled near the
@@ -116,6 +133,7 @@ export default function Session(): JSX.Element {
             tAnchor: n.tAnchor,
           })),
         );
+        setGuidanceCards(data.guidance ?? []);
         setElapsed(data.durationSec);
         setSessionComplete(true);
       })
@@ -217,6 +235,23 @@ export default function Session(): JSX.Element {
       setStats(event.payload);
     }).then((u) => unlisteners.push(u));
 
+    listen<GuidanceCardEvent>("coach:guidance", (event) => {
+      const c = event.payload;
+      setGuidanceCards((prev) => [
+        ...prev,
+        {
+          id: c.id,
+          kind: c.kind,
+          emoji: c.emoji,
+          text: c.text,
+          evidenceQuote: c.evidenceQuote,
+          tAnchor: c.tAnchor,
+          createdAt: c.createdAt,
+          dismissed: false,
+        },
+      ]);
+    }).then((u) => unlisteners.push(u));
+
     listen<string>("session:complete", () => {
       setSessionComplete(true);
       clearInterval(timerRef.current);
@@ -298,6 +333,25 @@ export default function Session(): JSX.Element {
     setTitleDraft(title);
     setIsEditingTitle(false);
   }, [title]);
+
+  const handleDismissGuidance = useCallback(
+    async (cardId: number) => {
+      // Optimistic: hide immediately so the animation runs even if the IPC is slow.
+      setGuidanceCards((prev) =>
+        prev.map((c) => (c.id === cardId ? { ...c, dismissed: true } : c)),
+      );
+      try {
+        await dismissGuidanceCard(cardId);
+      } catch (e) {
+        // Revert on failure so the card isn't lost.
+        setGuidanceCards((prev) =>
+          prev.map((c) => (c.id === cardId ? { ...c, dismissed: false } : c)),
+        );
+        console.error("failed to dismiss guidance card", e);
+      }
+    },
+    [],
+  );
 
   const handleStop = useCallback(() => {
     if (sessionId) {
@@ -571,6 +625,14 @@ export default function Session(): JSX.Element {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <GuidancePanel
+        cards={guidanceCards}
+        isOpen={isGuidanceOpen}
+        onToggle={() => setIsGuidanceOpen((v) => !v)}
+        onDismiss={handleDismissGuidance}
+        readOnly={isReview}
+      />
     </div>
   );
 }

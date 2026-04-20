@@ -44,9 +44,23 @@ export interface NudgeRow {
   tAnchor: number;
 }
 
+export type GuidanceKind = "follow_up" | "might_be_missing" | "verify";
+
+export interface GuidanceCardRow {
+  id: number;
+  kind: GuidanceKind;
+  emoji: string;
+  text: string;
+  evidenceQuote: string;
+  tAnchor: number;
+  createdAt: string;
+  dismissed: boolean;
+}
+
 export interface SessionDetail extends SessionSummary {
   utterances: UtteranceRow[];
   nudges: NudgeRow[];
+  guidance: GuidanceCardRow[];
 }
 
 export interface Utterance {

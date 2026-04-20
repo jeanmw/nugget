@@ -180,6 +180,27 @@ impl TranscriptBuffer {
     fn mark_coached(&mut self) {
         self.last_coached_len = self.utterances.len();
     }
+
+    /// Non-mutating read used by the side-panel guidance loop. Returns the
+    /// same rolling-window prompt block the coach sees, plus the current
+    /// utterance count (for the caller's own "new content since last tick"
+    /// tracking) and the anchor timestamp (t_end of the most recent
+    /// utterance) so guidance cards can be pinned to the right transcript
+    /// position even when API latency delays their arrival.
+    pub fn snapshot_for_guidance(&self) -> GuidanceSnapshot {
+        let anchor = self.utterances.last().map(|u| u.t_end).unwrap_or(0.0);
+        GuidanceSnapshot {
+            transcript_block: self.build_user_prompt(),
+            utterance_count: self.utterances.len(),
+            anchor_t_end: anchor,
+        }
+    }
+}
+
+pub struct GuidanceSnapshot {
+    pub transcript_block: String,
+    pub utterance_count: usize,
+    pub anchor_t_end: f64,
 }
 
 /// Run the coaching loop. Checks the transcript buffer every ~12 seconds and

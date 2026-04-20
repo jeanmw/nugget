@@ -13,6 +13,7 @@ use crate::audit::{self, MethodologyAudit};
 use crate::audio::file_source;
 use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
+use crate::coach::guidance::{self, GuidanceCard};
 use crate::store::{self, Store};
 use crate::transcribe::deepgram::{self, ChannelLayout, DeepgramStream};
 use crate::transcribe::SpeakerId;
@@ -87,9 +88,97 @@ struct SpeakerStatsEvent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct GuidanceCardEvent {
+    id: i64,
+    kind: String,
+    emoji: String,
+    text: String,
+    #[serde(rename = "evidenceQuote")]
+    evidence_quote: String,
+    #[serde(rename = "tAnchor")]
+    t_anchor: f64,
+    #[serde(rename = "createdAt")]
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct AuditReadyEvent {
     session_id: String,
     audit: MethodologyAudit,
+}
+
+/// Shared plumbing: spawn the guidance loop + a forwarder that persists each
+/// card to the DB and emits it to the frontend. Used by both live and file
+/// sessions — the side panel works the same way in either mode.
+fn spawn_guidance_pipeline(
+    app: &tauri::AppHandle,
+    anthropic_key: SecretString,
+    buffer_for_guidance: Arc<Mutex<TranscriptBuffer>>,
+    cancel_rx_guidance: watch::Receiver<bool>,
+    session_id: String,
+    db: Arc<Store>,
+) {
+    let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
+
+    tokio::spawn(guidance::run_guidance_loop(
+        anthropic_key,
+        buffer_for_guidance,
+        card_tx,
+        cancel_rx_guidance,
+    ));
+
+    let app_for_cards = app.clone();
+    tokio::spawn(async move {
+        while let Some(card) = card_rx.recv().await {
+            let created_at = chrono::Utc::now().to_rfc3339();
+            // Persist first so the emitted event can carry the real DB id
+            // (the frontend needs it to dismiss the card later).
+            let db_for_insert = Arc::clone(&db);
+            let sid = session_id.clone();
+            let kind = card.kind.clone();
+            let emoji = card.emoji.clone();
+            let text = card.text.clone();
+            let quote = card.evidence_quote.clone();
+            let t_anchor = card.t_anchor;
+            let created_at_for_db = created_at.clone();
+
+            let insert_result = tokio::task::spawn_blocking(move || {
+                db_for_insert.insert_guidance_card(
+                    &sid,
+                    &kind,
+                    &emoji,
+                    &text,
+                    &quote,
+                    t_anchor,
+                    &created_at_for_db,
+                )
+            })
+            .await;
+
+            let card_id = match insert_result {
+                Ok(Ok(id)) => id,
+                Ok(Err(e)) => {
+                    tracing::error!("failed to persist guidance card: {e}");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::error!("guidance insert task panicked: {e}");
+                    continue;
+                }
+            };
+
+            let event = GuidanceCardEvent {
+                id: card_id,
+                kind: card.kind.clone(),
+                emoji: card.emoji.clone(),
+                text: card.text.clone(),
+                evidence_quote: card.evidence_quote.clone(),
+                t_anchor: card.t_anchor,
+                created_at,
+            };
+            let _ = app_for_cards.emit("coach:guidance", &event);
+        }
+    });
 }
 
 /// Spawn background audit generation after a session stops.
@@ -326,6 +415,7 @@ pub async fn start_file_session(
     // Cancellation
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
+    let cancel_rx_guidance = cancel_tx.subscribe();
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -342,6 +432,7 @@ pub async fn start_file_session(
     // Shared transcript buffer for the coach
     let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
     let buffer_for_coach = Arc::clone(&buffer);
+    let buffer_for_guidance = Arc::clone(&buffer);
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -349,12 +440,22 @@ pub async fn start_file_session(
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
-        anthropic_key,
+        anthropic_key.clone(),
         buffer_for_coach,
         nudge_tx,
         stats_tx,
         cancel_rx,
     ));
+
+    // Spawn guidance loop (slower cadence, Sonnet, side-panel cards)
+    spawn_guidance_pipeline(
+        &app,
+        anthropic_key,
+        buffer_for_guidance,
+        cancel_rx_guidance,
+        session_id.clone(),
+        Arc::clone(&db),
+    );
 
     // Spawn audio sender — streams at real-time pace
     let chunk_size = deepgram::chunk_size();
@@ -551,6 +652,7 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     // Cancellation
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
+    let cancel_rx_guidance = cancel_tx.subscribe();
 
     // Track this session
     let session_map = get_session_map(&app);
@@ -568,6 +670,7 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     // Shared transcript buffer for the coach
     let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
     let buffer_for_coach = Arc::clone(&buffer);
+    let buffer_for_guidance = Arc::clone(&buffer);
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -575,12 +678,22 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
-        anthropic_key,
+        anthropic_key.clone(),
         buffer_for_coach,
         nudge_tx,
         stats_tx,
         cancel_rx,
     ));
+
+    // Spawn guidance loop (slower cadence, Sonnet, side-panel cards)
+    spawn_guidance_pipeline(
+        &app,
+        anthropic_key,
+        buffer_for_guidance,
+        cancel_rx_guidance,
+        session_id.clone(),
+        Arc::clone(&db),
+    );
 
     // Spawn audio forwarder.
     // Stereo: buffer per-channel f32 samples, emit L/R-interleaved frames on a
@@ -804,6 +917,19 @@ pub async fn get_session(app: tauri::AppHandle, id: String) -> Result<store::Ses
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.get_session_with_data(&id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn dismiss_guidance_card(
+    app: tauri::AppHandle,
+    card_id: i64,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.dismiss_guidance_card(card_id))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))

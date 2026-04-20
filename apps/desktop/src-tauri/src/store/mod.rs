@@ -52,6 +52,19 @@ CREATE TABLE IF NOT EXISTS audits (
     audit_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audits_session ON audits(session_id);
+
+CREATE TABLE IF NOT EXISTS guidance_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    text TEXT NOT NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    t_anchor REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    dismissed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_guidance_session ON guidance_cards(session_id);
 "#;
 
 // ── DTOs returned from Store queries ─────────────────────────────────
@@ -98,11 +111,27 @@ pub struct NudgeRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuidanceCardRow {
+    pub id: i64,
+    pub kind: String,
+    pub emoji: String,
+    pub text: String,
+    #[serde(rename = "evidenceQuote")]
+    pub evidence_quote: String,
+    #[serde(rename = "tAnchor")]
+    pub t_anchor: f64,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionDetail {
     #[serde(flatten)]
     pub session: SessionSummary,
     pub utterances: Vec<UtteranceRow>,
     pub nudges: Vec<NudgeRow>,
+    pub guidance: Vec<GuidanceCardRow>,
 }
 
 // ── Store ────────────────────────────────────────────────────────────
@@ -265,11 +294,94 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
+        let mut g_stmt = conn.prepare(
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed
+             FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let guidance: Vec<GuidanceCardRow> = g_stmt
+            .query_map(rusqlite::params![id], |row| {
+                Ok(GuidanceCardRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    emoji: row.get(2)?,
+                    text: row.get(3)?,
+                    evidence_quote: row.get(4)?,
+                    t_anchor: row.get(5)?,
+                    created_at: row.get(6)?,
+                    dismissed: row.get::<_, i32>(7)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+
         Ok(SessionDetail {
             session,
             utterances,
             nudges,
+            guidance,
         })
+    }
+
+    pub fn insert_guidance_card(
+        &self,
+        session_id: &str,
+        kind: &str,
+        emoji: &str,
+        text: &str,
+        evidence_quote: &str,
+        t_anchor: f64,
+        created_at: &str,
+    ) -> Result<i64> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO guidance_cards
+                (session_id, kind, emoji, text, evidence_quote, t_anchor, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![session_id, kind, emoji, text, evidence_quote, t_anchor, created_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_guidance_cards(
+        &self,
+        session_id: &str,
+        include_dismissed: bool,
+    ) -> Result<Vec<GuidanceCardRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let sql = if include_dismissed {
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed
+             FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC"
+        } else {
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed
+             FROM guidance_cards WHERE session_id = ?1 AND dismissed = 0 ORDER BY id ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows: Vec<GuidanceCardRow> = stmt
+            .query_map(rusqlite::params![session_id], |row| {
+                Ok(GuidanceCardRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    emoji: row.get(2)?,
+                    text: row.get(3)?,
+                    evidence_quote: row.get(4)?,
+                    t_anchor: row.get(5)?,
+                    created_at: row.get(6)?,
+                    dismissed: row.get::<_, i32>(7)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn dismiss_guidance_card(&self, card_id: i64) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE guidance_cards SET dismissed = 1 WHERE id = ?1",
+            rusqlite::params![card_id],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("guidance card {card_id} not found");
+        }
+        Ok(())
     }
 
     pub fn update_session_title(&self, id: &str, title: &str) -> Result<()> {
