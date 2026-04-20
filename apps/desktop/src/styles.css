@@ -20,8 +20,12 @@
   --color-surface-1: #111317;
   --color-surface-2: #171a1f;
   --color-text-primary: #f5f6f7;
-  --color-text-muted: #9ba2ac;
-  --color-text-faint: #5c636d;
+  /* body text: bumped from #9ba2ac for better legibility on dark surfaces.
+     ~12% brighter in perceived luminance; WCAG AA comfortable for body. */
+  --color-text-muted: #bac1cb;
+  /* micro-copy (labels, faint hints): bumped from #5c636d so secondary
+     UI text isn't as close to the border colors. */
+  --color-text-faint: #7e8590;
   --color-accent: #e6f268;
   --color-accent-muted: #9ba54a;
   --color-signal-critical: #ff6a5b;

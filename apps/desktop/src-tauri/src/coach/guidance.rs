@@ -23,32 +23,40 @@ use crate::coach::coach_loop::TranscriptBuffer;
 const GUIDANCE_TICK: Duration = Duration::from_secs(15);
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
-const MAX_TOKENS: u32 = 400;
+/// Budget for up to 2 cards + some slack. Each card is ~100–150 tokens.
+const MAX_TOKENS: u32 = 700;
+/// Upper bound on cards per response. Beyond this we drop — protects
+/// against a chatty model flooding the side panel.
+const MAX_CARDS_PER_TICK: usize = 2;
 
 /// How many recent cards to show the model so it doesn't repeat itself.
-const RECENT_CARDS_REMEMBERED: usize = 6;
+const RECENT_CARDS_REMEMBERED: usize = 8;
 
-const SYSTEM_PROMPT: &str = r#"You are a live discovery-call strategist. While a founder runs a customer discovery call, you watch the running transcript and propose ONE specific, grounded follow-up move they might otherwise miss. These cards pile into a side panel the founder can glance at between prospect answers, so each card must be specific enough to paste into the call verbatim.
+const SYSTEM_PROMPT: &str = r#"You are a live discovery-call strategist. While a founder runs a customer discovery interview, you watch the running transcript and surface the specific follow-up questions they should ask next. These cards pile into a side panel the founder glances at between prospect answers — each card must read like a question the founder can paste into the call word-for-word.
+
+Think of the output like the "recommended next questions" in a post-call audit, except generated live, one prospect turn at a time.
 
 ## Card kinds
-- "follow_up" 🎯 — The prospect just surfaced something meaty (a pain, a workaround, a cost, a key person, a time estimate, a specific event). Tell the founder the exact next question to ask to go one level deeper.
-- "might_be_missing" 🔍 — There's an important dimension of this problem the founder hasn't probed yet (budget authority, frequency, prior attempts, who else is affected, what they do today). Surface it before the call moves on.
-- "verify" ✓ — The prospect made a claim that's easy to accept at face value but would be stronger if grounded in a past, observable event. Tell the founder how to pin it down.
+- "follow_up" 🎯 — The prospect just surfaced something meaty (pain, workaround, cost, key person, time estimate, specific past event). Write the exact next question that digs one level deeper.
+- "might_be_missing" 🔍 — An important angle the founder hasn't probed yet (frequency, who else is affected, what they do today, budget authority, prior attempts, consequences). Write the question that surfaces it.
+- "verify" ✓ — A claim that's easy to accept at face value but would be stronger grounded in a past, observable event. Write the question that pins it to a specific last time it happened.
 
-## Rules
-- ONE card per response. No more.
-- The "text" field must be 15–25 words. Write it as actionable guidance — "Ask her…", "Make sure to get…", "Verify…". It should be specific enough to paste verbatim.
-- "evidence_quote" MUST be copied word-for-word from the transcript — it's the exact sentence that triggered this card.
-- Do NOT repeat a card you've already emitted. Check the "Recent cards" section — if the same idea is already covered, return null.
-- Do NOT write generic coaching advice. If nothing specific jumps out from the recent transcript, return null.
-- Prefer depth over breadth: one great question is better than three mediocre ones.
+## Output rules
+- Return a JSON ARRAY of 0, 1, or 2 cards. Two only when there are two genuinely distinct threads worth surfacing — don't pad.
+- The "text" field IS THE QUESTION, written first-person as if the founder is asking it — 12–30 words. It should start with the actual interrogative word ("How", "When", "Who", "Tell me about the last time", "Can you walk me through…"), NOT with coaching-style instructions like "Ask her to…". The founder will literally read this aloud.
+- "evidence_quote" MUST be a word-for-word copy from the NEW section of the transcript — the exact line that triggered this card.
+- Do NOT repeat a question that appears in "Recent cards". If the same angle is already covered, skip it.
+- Prefer depth over breadth: one sharp question is better than two mediocre ones.
 - Return RAW JSON ONLY. No markdown fences, no commentary.
 
 ## Output schema
-{"kind":"follow_up","emoji":"🎯","text":"Ask her to walk through the last Thursday-night fix — how many hours it took and what she had to reschedule.","evidence_quote":"exact transcript sentence"}
+[
+  {"kind":"follow_up","emoji":"🎯","text":"How long did that Thursday-night fix actually take you, and what did you have to reschedule because of it?","evidence_quote":"exact transcript line"},
+  {"kind":"might_be_missing","emoji":"🔍","text":"Who else on the team got pulled into it when that happened?","evidence_quote":"exact transcript line"}
+]
 
-Or, if nothing specific is worth surfacing right now:
-null"#;
+When nothing specific is worth surfacing this tick, return:
+[]"#;
 
 /// A guidance card surfaced during a live call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,28 +126,30 @@ pub async fn run_guidance_loop(
         };
 
         match call_anthropic(&client, &api_key, &model, &user_prompt).await {
-            Ok(Some(mut card)) => {
-                card.t_anchor = anchor;
-                tracing::info!(
-                    kind = %card.kind,
-                    text = %card.text,
-                    t_anchor = card.t_anchor,
-                    "guidance card"
-                );
-                recent_cards.push(RecentCard {
-                    kind: card.kind.clone(),
-                    text: card.text.clone(),
-                });
-                if recent_cards.len() > RECENT_CARDS_REMEMBERED {
-                    recent_cards.remove(0);
-                }
-                if card_tx.send(card).is_err() {
-                    // Receiver dropped — session ended.
-                    return;
-                }
+            Ok(cards) if cards.is_empty() => {
+                tracing::debug!("guidance: no new cards");
             }
-            Ok(None) => {
-                tracing::debug!("guidance: no new card");
+            Ok(cards) => {
+                for mut card in cards.into_iter().take(MAX_CARDS_PER_TICK) {
+                    card.t_anchor = anchor;
+                    tracing::info!(
+                        kind = %card.kind,
+                        text = %card.text,
+                        t_anchor = card.t_anchor,
+                        "guidance card"
+                    );
+                    recent_cards.push(RecentCard {
+                        kind: card.kind.clone(),
+                        text: card.text.clone(),
+                    });
+                    if recent_cards.len() > RECENT_CARDS_REMEMBERED {
+                        recent_cards.remove(0);
+                    }
+                    if card_tx.send(card).is_err() {
+                        // Receiver dropped — session ended.
+                        return;
+                    }
+                }
             }
             Err(e) => {
                 tracing::warn!("guidance anthropic call failed: {e}");
@@ -153,7 +163,7 @@ async fn call_anthropic(
     api_key: &SecretString,
     model: &str,
     user_prompt: &str,
-) -> Result<Option<GuidanceCard>> {
+) -> Result<Vec<GuidanceCard>> {
     let body = serde_json::json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
@@ -209,15 +219,19 @@ async fn call_anthropic(
         trimmed
     };
 
-    if cleaned == "null" || cleaned.is_empty() {
-        return Ok(None);
+    if cleaned.is_empty() || cleaned == "null" {
+        return Ok(Vec::new());
     }
 
-    match serde_json::from_str::<GuidanceCard>(cleaned) {
-        Ok(card) => Ok(Some(card)),
-        Err(e) => {
-            tracing::warn!(raw = trimmed, "failed to parse guidance JSON: {e}");
-            Ok(None)
-        }
+    // Preferred schema is a JSON array of 0–2 cards; tolerate a single
+    // object response as well since older prompt versions returned that
+    // shape and we don't want a transient regression to lose a card.
+    if let Ok(cards) = serde_json::from_str::<Vec<GuidanceCard>>(cleaned) {
+        return Ok(cards);
     }
+    if let Ok(card) = serde_json::from_str::<GuidanceCard>(cleaned) {
+        return Ok(vec![card]);
+    }
+    tracing::warn!(raw = trimmed, "failed to parse guidance JSON");
+    Ok(Vec::new())
 }
