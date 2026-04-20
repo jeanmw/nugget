@@ -58,7 +58,6 @@
     "category": "Productivity",
     "shortDescription": "Stealth AI coaching for founder discovery calls",
     "longDescription": "Discovery records your customer-discovery calls silently, nudges you in real time when you slip into leading questions or hypotheticals, and produces a Methodology Audit when the call ends.",
-    "externalBin": ["binaries/discovery-audio-capture"],
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist",
