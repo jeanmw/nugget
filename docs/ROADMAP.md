@@ -103,6 +103,34 @@ launch-watcher alone can't.
 
 ### Status
 
-Deferred. `CLAUDE.md` lists "Calendar integration / auto-detecting meetings"
-under v1 non-goals — revisit after PMF signal on the core recording +
-coaching loop.
+**Phase 1 shipped (2026-04-20).** Process-based detection for Zoom and
+Microsoft Teams, cross-platform via `sysinfo`. 15s stability gate
+against transient launches, cold-start scan for the "opened Discovery
+mid-call" case, 15-min per-app localStorage cooldown after a dismiss.
+Consent-first: the toast never auto-starts a session, always requires a
+click. Settings toggle under "Meeting detection". See `coach_detector`
+(sic) → `meeting_detector/mod.rs`, `MeetingDetectedToast.tsx`,
+DECISIONS.md entry dated 2026-04-20.
+
+**Still parked:**
+
+- **Phase 1.5: Browser extension for reliable Google Meet detection.**
+  Meet is purely a browser tab; the "is Chrome holding the mic?" signal
+  overlaps with voice-typing tools (Otter web, Google Docs voice) and
+  other web calls (Slack Huddles, Discord web). A ~100-line Chrome /
+  Edge / Arc / Safari extension that pings Discovery over localhost
+  whenever a `meet.google.com` tab is active would be reliable. Adds a
+  second ship artifact (per-browser store listings, install UX) so it's
+  deferred until we want the Meet case clean.
+- **Phase 2: Audio-focus confirmation.** Add an "actually holding the
+  mic" check alongside the process match — macOS via CoreAudio
+  `kAudioDevicePropertyDeviceIsRunningSomewhere`, Windows via WASAPI
+  `IAudioSessionEnumerator` + `IAudioSessionControl2::GetProcessId`.
+  Cuts false positives when Teams is running but you're just chatting.
+  Not needed yet — the 15s stability gate plus dismiss cooldown handles
+  the worst of it.
+- **Phase 5: Google Calendar integration.** Covers the proactive
+  "before the call even starts" case that no local signal can hit.
+  Requires OAuth verification (4–8 week queue), keychain-backed refresh
+  token storage, a revocation UX. Worth doing once PMF is clearer; the
+  local detector covers the immediate value prop.

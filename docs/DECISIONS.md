@@ -361,3 +361,52 @@ feeds it through `coach::coach_loop` + `audit::generate_audit` with
 a recording HTTP provider, and asserts on the emitted nudges /
 audit shape. One test file in `apps/desktop/src-tauri/src/coach/` is
 cheaper than a second workspace.
+
+### 2026-04-20 — Phase 1 meeting auto-detection (Zoom, Teams)
+
+Shipped process-based detection for Zoom and Microsoft Teams in
+`apps/desktop/src-tauri/src/meeting_detector/`. When a matching
+process is observed continuously for ≥15 seconds (or is already
+running at Discovery launch — the cold-start path), the backend
+emits a `meeting:detected` event that surfaces a
+`MeetingDetectedToast` with "Start session" and "Not now" buttons.
+
+**Design choices worth pinning:**
+
+- **`sysinfo` crate for process enumeration**, not a platform-specific
+  API. Single code path across macOS and Windows, no new OS-specific
+  bindings. Tradeoff: slightly coarser signal (no PID-level audio
+  ownership info), which we accept because the process name alone is
+  enough when combined with the stability gate.
+- **No mic-active check in this phase.** The 15-second stability gate
+  plus a 15-minute per-app dismiss cooldown gives acceptable false-
+  positive behavior for v1. Audio-focus comes in Phase 2 (roadmap) if
+  Teams false positives prove annoying in practice.
+- **Consent-first UX.** The toast never auto-starts a session. A
+  deliberate click is required every time. This is the single
+  non-negotiable invariant of a stealth-recording product.
+- **Google Meet not supported in Phase 1.** Meet is browser-based and
+  the "Chrome is holding the mic" signal collides with voice-typing
+  tools and other web calls. Reliable Meet detection requires a
+  browser extension — tracked as Phase 1.5 in ROADMAP.md.
+- **Cooldown in localStorage, not DB.** Per-app dismiss timestamp
+  lives in `localStorage` so it survives app restarts without
+  touching the encrypted SQLite store. No PII in the key/value.
+- **Runs everywhere but the pill window and inside an active
+  session.** Gated via `location.pathname` in `App.tsx` — no point
+  prompting during an active recording.
+- **Settings toggle.** `meeting_detection.enabled` in the Settings
+  UI lets the user turn it off entirely; default on. The backend
+  poll loop isn't spawned when disabled (checked at app startup),
+  so there's zero background cost for opt-out users until next
+  relaunch.
+
+**What's left for Phase 2 / 1.5 / 5** (see ROADMAP.md): audio-focus
+confirmation, browser extension for Meet, Google Calendar integration.
+None are blocking this one.
+
+Touched: `meeting_detector/mod.rs` (new module, ~150 lines);
+`sysinfo` added to Cargo.toml; `lib.rs` cold-start + spawn;
+`store/settings.rs` gains `MeetingDetectionConfig`;
+`components/MeetingDetectedToast.tsx` (new); `App.tsx` mounts the
+toast at root; Settings gains a "Meeting detection" section.
