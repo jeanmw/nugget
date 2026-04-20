@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub mod providers;
 #[path = "loop.rs"]
 pub mod coach_loop;
+pub mod ask;
 pub mod guidance;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

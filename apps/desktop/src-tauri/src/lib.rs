@@ -74,6 +74,7 @@ pub fn run() {
             commands::list_sessions,
             commands::update_session_title,
             commands::dismiss_guidance_card,
+            commands::ask_session,
             commands::delete_session,
             commands::export_session,
             commands::share_session,

@@ -57,10 +57,22 @@ export interface GuidanceCardRow {
   dismissed: boolean;
 }
 
+export type AskProvider = "anthropic" | "google" | "openai";
+
+export interface SessionAskRow {
+  id: number;
+  question: string;
+  answer: string;
+  provider: AskProvider;
+  model: string;
+  createdAt: string;
+}
+
 export interface SessionDetail extends SessionSummary {
   utterances: UtteranceRow[];
   nudges: NudgeRow[];
   guidance: GuidanceCardRow[];
+  asks: SessionAskRow[];
 }
 
 export interface Utterance {

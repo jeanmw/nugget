@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS guidance_cards (
     dismissed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_guidance_session ON guidance_cards(session_id);
+
+CREATE TABLE IF NOT EXISTS session_asks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_asks_session ON session_asks(session_id);
 "#;
 
 // ── DTOs returned from Store queries ─────────────────────────────────
@@ -126,12 +137,24 @@ pub struct GuidanceCardRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionAskRow {
+    pub id: i64,
+    pub question: String,
+    pub answer: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionDetail {
     #[serde(flatten)]
     pub session: SessionSummary,
     pub utterances: Vec<UtteranceRow>,
     pub nudges: Vec<NudgeRow>,
     pub guidance: Vec<GuidanceCardRow>,
+    pub asks: Vec<SessionAskRow>,
 }
 
 // ── Store ────────────────────────────────────────────────────────────
@@ -313,11 +336,29 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
+        let mut a_stmt = conn.prepare(
+            "SELECT id, question, answer, provider, model, created_at
+             FROM session_asks WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let asks: Vec<SessionAskRow> = a_stmt
+            .query_map(rusqlite::params![id], |row| {
+                Ok(SessionAskRow {
+                    id: row.get(0)?,
+                    question: row.get(1)?,
+                    answer: row.get(2)?,
+                    provider: row.get(3)?,
+                    model: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+
         Ok(SessionDetail {
             session,
             utterances,
             nudges,
             guidance,
+            asks,
         })
     }
 
@@ -366,6 +407,67 @@ impl Store {
                     t_anchor: row.get(5)?,
                     created_at: row.get(6)?,
                     dismissed: row.get::<_, i32>(7)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_utterances(&self, session_id: &str) -> Result<Vec<UtteranceRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, speaker, text, t_start, t_end, is_final
+             FROM utterances WHERE session_id = ?1 ORDER BY t_start ASC",
+        )?;
+        let rows: Vec<UtteranceRow> = stmt
+            .query_map(rusqlite::params![session_id], |row| {
+                Ok(UtteranceRow {
+                    id: row.get(0)?,
+                    speaker: row.get(1)?,
+                    text: row.get(2)?,
+                    t_start: row.get(3)?,
+                    t_end: row.get(4)?,
+                    is_final: row.get::<_, i32>(5)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn insert_session_ask(
+        &self,
+        session_id: &str,
+        question: &str,
+        answer: &str,
+        provider: &str,
+        model: &str,
+        created_at: &str,
+    ) -> Result<i64> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO session_asks
+                (session_id, question, answer, provider, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![session_id, question, answer, provider, model, created_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_session_asks(&self, session_id: &str) -> Result<Vec<SessionAskRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, question, answer, provider, model, created_at
+             FROM session_asks WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows: Vec<SessionAskRow> = stmt
+            .query_map(rusqlite::params![session_id], |row| {
+                Ok(SessionAskRow {
+                    id: row.get(0)?,
+                    question: row.get(1)?,
+                    answer: row.get(2)?,
+                    provider: row.get(3)?,
+                    model: row.get(4)?,
+                    created_at: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  askSession,
   dismissGuidanceCard,
   getSession,
   startFileSession,
@@ -10,7 +11,12 @@ import {
   stopLiveSession,
   updateSessionTitle,
 } from "@/lib/ipc";
-import type { GuidanceCardRow, SessionDetail } from "@/lib/types";
+import type {
+  AskProvider,
+  GuidanceCardRow,
+  SessionAskRow,
+  SessionDetail,
+} from "@/lib/types";
 import Button from "@/components/Button";
 import GuidancePanel from "@/components/GuidancePanel";
 
@@ -101,6 +107,7 @@ export default function Session(): JSX.Element {
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
+  const [asks, setAsks] = useState<SessionAskRow[]>([]);
   // Panel starts closed on live/file; in review we keep it closed by default
   // too — the count badge on the tab signals "there's stuff in here".
   const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
@@ -142,6 +149,7 @@ export default function Session(): JSX.Element {
           })),
         );
         setGuidanceCards(data.guidance ?? []);
+        setAsks(data.asks ?? []);
         setElapsed(data.durationSec);
         setSessionComplete(true);
       })
@@ -383,6 +391,20 @@ export default function Session(): JSX.Element {
     setTitleDraft(title);
     setIsEditingTitle(false);
   }, [title]);
+
+  const handleAsk = useCallback(
+    async (question: string, provider: AskProvider, model: string) => {
+      if (!sessionId) throw new Error("no active session");
+      const row = await askSession({
+        sessionId,
+        question,
+        provider,
+        model,
+      });
+      setAsks((prev) => [...prev, row]);
+    },
+    [sessionId],
+  );
 
   const handleDismissGuidance = useCallback(
     async (cardId: number) => {
@@ -690,9 +712,12 @@ export default function Session(): JSX.Element {
 
       <GuidancePanel
         cards={guidanceCards}
+        asks={asks}
+        sessionId={sessionId}
         isOpen={isGuidanceOpen}
         onToggle={() => setIsGuidanceOpen((v) => !v)}
         onDismiss={handleDismissGuidance}
+        onAsk={handleAsk}
         readOnly={isReview}
       />
     </div>

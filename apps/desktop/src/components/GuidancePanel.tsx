@@ -1,5 +1,11 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import type { GuidanceCardRow, GuidanceKind } from "@/lib/types";
+import type {
+  AskProvider,
+  GuidanceCardRow,
+  GuidanceKind,
+  SessionAskRow,
+} from "@/lib/types";
 
 const KIND_LABEL: Record<GuidanceKind, string> = {
   follow_up: "Follow up on",
@@ -7,23 +13,114 @@ const KIND_LABEL: Record<GuidanceKind, string> = {
   verify: "Verify",
 };
 
+/** Provider-to-default-model table. Keep aligned with settings MODEL_OPTIONS. */
+const ASK_MODEL_OPTIONS: Record<AskProvider, { id: string; label: string }[]> = {
+  anthropic: [
+    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+    { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+  ],
+  google: [
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+  ],
+  openai: [
+    { id: "gpt-5-mini", label: "GPT-5 mini" },
+    { id: "gpt-5", label: "GPT-5" },
+    { id: "o3", label: "o3" },
+  ],
+};
+
+const ASK_PROVIDER_LABEL: Record<AskProvider, string> = {
+  anthropic: "Anthropic",
+  google: "Gemini",
+  openai: "OpenAI",
+};
+
+const DEFAULT_ASK_PROVIDER: AskProvider = "anthropic";
+const DEFAULT_ASK_MODEL = "claude-sonnet-4-6";
+const ASK_PROVIDER_STORAGE_KEY = "discovery.ask.provider";
+const ASK_MODEL_STORAGE_KEY = "discovery.ask.model";
+
 interface GuidancePanelProps {
   cards: GuidanceCardRow[];
+  asks: SessionAskRow[];
+  /** null when there's no session context (demo screens, pre-start); the
+   *  ask input stays visible but disabled in that case. */
+  sessionId: string | null;
   isOpen: boolean;
   onToggle: () => void;
   onDismiss: (id: number) => void;
+  onAsk: (question: string, provider: AskProvider, model: string) => Promise<void>;
   /** Hide the dismiss button and the empty-state hint in read-only views. */
   readOnly?: boolean;
 }
 
 export default function GuidancePanel({
   cards,
+  asks,
+  sessionId,
   isOpen,
   onToggle,
   onDismiss,
+  onAsk,
   readOnly = false,
 }: GuidancePanelProps): JSX.Element {
   const visibleCards = cards.filter((c) => !c.dismissed);
+
+  // Ask state (persisted provider/model choice in localStorage; question
+  // itself is not persisted since it's being typed).
+  const [askProvider, setAskProvider] = useState<AskProvider>(() => {
+    const stored = localStorage.getItem(ASK_PROVIDER_STORAGE_KEY);
+    return stored === "anthropic" || stored === "google" || stored === "openai"
+      ? stored
+      : DEFAULT_ASK_PROVIDER;
+  });
+  const [askModel, setAskModel] = useState<string>(() => {
+    return localStorage.getItem(ASK_MODEL_STORAGE_KEY) || DEFAULT_ASK_MODEL;
+  });
+  const [question, setQuestion] = useState("");
+  const [isAsking, setIsAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const scrollbackRef = useRef<HTMLDivElement>(null);
+
+  const modelOptions = useMemo(
+    () => ASK_MODEL_OPTIONS[askProvider],
+    [askProvider],
+  );
+
+  // If the stored model is incompatible with the current provider, fall
+  // back to that provider's first option.
+  useEffect(() => {
+    if (!modelOptions.some((m) => m.id === askModel)) {
+      const fallback = modelOptions[0]?.id;
+      if (fallback) setAskModel(fallback);
+    }
+  }, [askProvider, askModel, modelOptions]);
+
+  // Auto-scroll the scrollback when new asks land.
+  useEffect(() => {
+    const el = scrollbackRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [asks.length, isAsking]);
+
+  async function handleSubmit(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    const q = question.trim();
+    if (!q || !sessionId || isAsking) return;
+    setIsAsking(true);
+    setAskError(null);
+    localStorage.setItem(ASK_PROVIDER_STORAGE_KEY, askProvider);
+    localStorage.setItem(ASK_MODEL_STORAGE_KEY, askModel);
+    try {
+      await onAsk(q, askProvider, askModel);
+      setQuestion("");
+    } catch (err) {
+      setAskError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsAsking(false);
+    }
+  }
 
   return (
     <>
@@ -84,80 +181,206 @@ export default function GuidancePanel({
               </button>
             </header>
 
-            <div className="flex-1 overflow-y-auto px-5 py-4">
-              {visibleCards.length === 0 ? (
-                <p className="mt-10 text-center text-xs text-text-faint">
-                  {readOnly
-                    ? "No guidance was surfaced during this session."
-                    : "Guidance will appear here as the call unfolds."}
-                </p>
-              ) : (
-                <ul className="flex flex-col gap-3">
-                  <AnimatePresence initial={false}>
-                    {visibleCards.map((card) => (
-                      <motion.li
-                        key={card.id}
-                        layout
-                        initial={{ opacity: 0, y: -8, scale: 0.98 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{
-                          opacity: 0,
-                          x: 40,
-                          transition: { duration: 0.18 },
-                        }}
-                        transition={{
-                          type: "spring",
-                          stiffness: 400,
-                          damping: 30,
-                        }}
-                        className="group relative rounded-xl border border-border-subtle bg-surface-1 px-4 py-3 shadow-sm"
-                      >
-                        <div className="flex items-start gap-3">
-                          <span className="mt-0.5 text-xl leading-none">
-                            {card.emoji}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                              {KIND_LABEL[card.kind] ?? card.kind}
-                            </div>
-                            <p className="mt-1 text-sm leading-relaxed text-text-primary">
-                              {card.text}
-                            </p>
-                            {card.evidenceQuote && (
-                              <p className="mt-2 line-clamp-2 text-xs italic text-text-muted">
-                                &ldquo;{card.evidenceQuote}&rdquo;
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Top: guidance cards */}
+              <div className="flex-1 overflow-y-auto px-5 py-4">
+                {visibleCards.length === 0 ? (
+                  <p className="mt-6 text-center text-xs text-text-faint">
+                    {readOnly
+                      ? "No guidance was surfaced during this session."
+                      : "Guidance will appear here as the call unfolds."}
+                  </p>
+                ) : (
+                  <ul className="flex flex-col gap-3">
+                    <AnimatePresence initial={false}>
+                      {visibleCards.map((card) => (
+                        <motion.li
+                          key={card.id}
+                          layout
+                          initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{
+                            opacity: 0,
+                            x: 40,
+                            transition: { duration: 0.18 },
+                          }}
+                          transition={{
+                            type: "spring",
+                            stiffness: 400,
+                            damping: 30,
+                          }}
+                          className="group relative rounded-xl border border-border-subtle bg-surface-1 px-4 py-3 shadow-sm"
+                        >
+                          <div className="flex items-start gap-3">
+                            <span className="mt-0.5 text-xl leading-none">
+                              {card.emoji}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                                {KIND_LABEL[card.kind] ?? card.kind}
+                              </div>
+                              <p className="mt-1 text-sm leading-relaxed text-text-primary">
+                                {card.text}
                               </p>
+                              {card.evidenceQuote && (
+                                <p className="mt-2 line-clamp-2 text-xs italic text-text-muted">
+                                  &ldquo;{card.evidenceQuote}&rdquo;
+                                </p>
+                              )}
+                            </div>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => onDismiss(card.id)}
+                                className="flex-shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity hover:bg-surface-2 hover:text-text-primary group-hover:opacity-100"
+                                aria-label="Dismiss"
+                                title="Dismiss"
+                              >
+                                <svg
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 14 14"
+                                  fill="none"
+                                >
+                                  <path
+                                    d="M3.5 3.5l7 7M10.5 3.5l-7 7"
+                                    stroke="currentColor"
+                                    strokeWidth="1.5"
+                                    strokeLinecap="round"
+                                  />
+                                </svg>
+                              </button>
                             )}
                           </div>
-                          {!readOnly && (
-                            <button
-                              type="button"
-                              onClick={() => onDismiss(card.id)}
-                              className="flex-shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity hover:bg-surface-2 hover:text-text-primary group-hover:opacity-100"
-                              aria-label="Dismiss"
-                              title="Dismiss"
-                            >
-                              <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 14 14"
-                                fill="none"
-                              >
-                                <path
-                                  d="M3.5 3.5l7 7M10.5 3.5l-7 7"
-                                  stroke="currentColor"
-                                  strokeWidth="1.5"
-                                  strokeLinecap="round"
-                                />
-                              </svg>
-                            </button>
-                          )}
-                        </div>
-                      </motion.li>
-                    ))}
-                  </AnimatePresence>
-                </ul>
-              )}
+                        </motion.li>
+                      ))}
+                    </AnimatePresence>
+                  </ul>
+                )}
+              </div>
+
+              {/* Bottom: Ask a question */}
+              <div className="flex min-h-0 flex-col border-t border-border-subtle bg-surface-0">
+                <div className="flex items-center justify-between px-5 pt-4">
+                  <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                    Ask a question
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px] text-text-faint">
+                    <select
+                      value={askProvider}
+                      onChange={(e) =>
+                        setAskProvider(e.target.value as AskProvider)
+                      }
+                      className="cursor-pointer rounded bg-surface-1 px-1.5 py-0.5 text-[10px] text-text-muted outline-none hover:bg-surface-2"
+                      disabled={readOnly || isAsking}
+                      aria-label="Ask provider"
+                    >
+                      {(Object.keys(ASK_PROVIDER_LABEL) as AskProvider[]).map(
+                        (p) => (
+                          <option key={p} value={p}>
+                            {ASK_PROVIDER_LABEL[p]}
+                          </option>
+                        ),
+                      )}
+                    </select>
+                    <select
+                      value={askModel}
+                      onChange={(e) => setAskModel(e.target.value)}
+                      className="cursor-pointer rounded bg-surface-1 px-1.5 py-0.5 text-[10px] text-text-muted outline-none hover:bg-surface-2"
+                      disabled={readOnly || isAsking}
+                      aria-label="Ask model"
+                    >
+                      {modelOptions.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div
+                  ref={scrollbackRef}
+                  className="max-h-64 min-h-0 flex-1 overflow-y-auto px-5 py-3"
+                >
+                  {asks.length === 0 && !isAsking ? (
+                    <p className="py-2 text-xs text-text-faint">
+                      Ask anything about what was said — grounded answers with
+                      timestamps.
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col gap-3">
+                      {asks.map((a) => (
+                        <li key={a.id} className="flex flex-col gap-1.5">
+                          <div className="text-[11px] font-semibold text-text-primary">
+                            {a.question}
+                          </div>
+                          <div className="whitespace-pre-wrap rounded-lg bg-surface-1 px-3 py-2 text-xs leading-relaxed text-text-muted">
+                            {a.answer}
+                          </div>
+                        </li>
+                      ))}
+                      {isAsking && (
+                        <li className="flex items-center gap-2 text-xs text-text-faint">
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                          Thinking…
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                  {askError && (
+                    <p className="mt-2 text-xs text-signal-error">{askError}</p>
+                  )}
+                </div>
+
+                {!readOnly && (
+                  <form
+                    onSubmit={handleSubmit}
+                    className="flex items-end gap-2 border-t border-border-subtle px-5 py-3"
+                  >
+                    <textarea
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSubmit(e);
+                        }
+                      }}
+                      placeholder={
+                        sessionId
+                          ? "What did she say about pricing?"
+                          : "Start or open a session to ask…"
+                      }
+                      disabled={!sessionId || isAsking}
+                      rows={1}
+                      className="min-h-[36px] flex-1 resize-none rounded-md bg-surface-1 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:outline-none focus:ring-1 focus:ring-accent/40"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!sessionId || !question.trim() || isAsking}
+                      className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                      aria-label="Send question"
+                      title="Send (Enter)"
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                      >
+                        <path
+                          d="M1.5 7h11M7 1.5l5.5 5.5L7 12.5"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
           </motion.aside>
         )}

@@ -194,3 +194,42 @@ Append dated entries below whenever you make a decision that reverses, amends, o
 On the eval set, Gemini 2.5 Flash hit 94% precision vs Haiku's 91% at half the per-call cost.
 Prompt caching behavior verified. Config default updated in `apps/desktop/src-tauri/src/coach/defaults.rs`.
 -->
+
+### 2026-04-20 — added "Ask a question" feature with multi-provider support
+
+The guidance panel now ships a user-driven Q&A area at the bottom: the founder
+types a question, the app feeds the entire finalized transcript plus the
+question to a user-selected provider (Anthropic / Google Gemini / OpenAI),
+persists the Q&A, and renders the answer with inline `[mm:ss]` timestamp
+citations.
+
+**Why multi-provider rather than locking to one:** Ask is the first surface
+where the founder cares about the *style* of answer as much as the content
+(concise vs. exhaustive, citation-heavy vs. synthesized). Different providers
+are genuinely better at different flavors, and keeping the choice at the
+per-ask level means we can ship this without picking a winner. The provider +
+model is stored in `localStorage` (not settings.json) so the user's choice
+follows them across sessions but doesn't pollute the live-coach config.
+
+**Why no prompt caching on this path (vs. the CLAUDE.md "hard requirement"):**
+The caching rule exists for the *live-nudge* hot loop where a ~2–4K token
+prompt fires every 12s and dominates COGS. Ask is user-driven, maybe a
+handful of times per session; caching the system prompt (~300 tokens) would
+save near-zero vs. the fresh transcript text that changes every call. Revisit
+if usage patterns show heavy repeat asks.
+
+**Why full transcript, not rolling window:** The whole point of Ask is
+questions like "what did she say about pricing earlier" — a rolling window
+defeats that. Gemini 2.5 Flash's long context handles hour-long transcripts
+trivially; Claude Sonnet 4.6 also has headroom. OpenAI on a very long
+transcript may truncate, which we accept as a provider-specific caveat.
+
+**Rate limiting:** Not implemented. Marked TODO on the `ask_session` command
+and in `coach/ask.rs`. A runaway UI bug or an over-eager founder could otherwise
+chew through an API budget fast — we should cap at ~30 asks/hour/session before
+broader rollout.
+
+Touched: new `coach/ask.rs` dispatch module; `complete_text` fns added to each
+of `coach/providers/{anthropic,google,openai}.rs`; new `session_asks` table
+and `SessionAskRow` DTO in `store/mod.rs`; `ask_session` tauri command;
+bottom chat pane in `components/GuidancePanel.tsx`.

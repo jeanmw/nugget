@@ -927,6 +927,94 @@ pub async fn get_session(app: tauri::AppHandle, id: String) -> Result<store::Ses
         .map_err(|e| format!("db error: {e}"))
 }
 
+/// "Ask a question about this session" — user-driven, one-shot. Reads the
+/// full finalized transcript from SQLite, dispatches to whichever provider
+/// the UI selected, persists the Q&A, and returns the stored row so the
+/// UI can append it to the panel's scrollback.
+///
+/// TODO: add per-session rate limiting (e.g. 30 asks / hour) once real
+/// users land — UI bugs or over-eager founders could otherwise burn
+/// through an API budget fast. For now we trust the UI and the
+/// underlying provider to throttle.
+#[tauri::command]
+pub async fn ask_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    question: String,
+    provider: String,
+    model: String,
+) -> Result<store::SessionAskRow, String> {
+    let trimmed_q = question.trim().to_string();
+    if trimmed_q.is_empty() {
+        return Err("question cannot be empty".to_string());
+    }
+
+    let key_slot = crate::coach::ask::api_key_slot(&provider)
+        .ok_or_else(|| format!("unsupported provider: {provider}"))?;
+    let api_key = read_api_key(&app, key_slot)?;
+
+    // Load the transcript on a blocking thread (rusqlite is sync).
+    let db = app.state::<Arc<Store>>();
+    let db_for_load = Arc::clone(&db);
+    let sid_for_load = session_id.clone();
+    let utterances = tokio::task::spawn_blocking(move || {
+        db_for_load.list_utterances(&sid_for_load)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    if utterances.is_empty() {
+        return Err("session has no transcript yet".to_string());
+    }
+
+    let answer = crate::coach::ask::answer_question(
+        &provider,
+        &model,
+        &api_key,
+        &utterances,
+        &trimmed_q,
+    )
+    .await
+    .map_err(|e| format!("ask failed: {e}"))?;
+
+    if answer.trim().is_empty() {
+        return Err("model returned an empty answer".to_string());
+    }
+
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let db_for_insert = Arc::clone(&db);
+    let sid_for_insert = session_id.clone();
+    let q_for_insert = trimmed_q.clone();
+    let a_for_insert = answer.clone();
+    let provider_for_insert = provider.clone();
+    let model_for_insert = model.clone();
+    let created_at_for_db = created_at.clone();
+
+    let new_id = tokio::task::spawn_blocking(move || {
+        db_for_insert.insert_session_ask(
+            &sid_for_insert,
+            &q_for_insert,
+            &a_for_insert,
+            &provider_for_insert,
+            &model_for_insert,
+            &created_at_for_db,
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    Ok(store::SessionAskRow {
+        id: new_id,
+        question: trimmed_q,
+        answer,
+        provider,
+        model,
+        created_at,
+    })
+}
+
 #[tauri::command]
 pub async fn dismiss_guidance_card(
     app: tauri::AppHandle,
