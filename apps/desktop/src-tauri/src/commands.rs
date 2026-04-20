@@ -1218,27 +1218,28 @@ pub async fn stop_session(_id: String) -> Result<SessionDto, String> {
     todo!()
 }
 
-/// Export a session as a local file. Three content shapes:
-/// - `"transcript_md"` — speakers + timestamps, readable
-/// - `"audit_md"` — the Methodology Audit written up as markdown
-/// - `"both_md"` — audit first, then transcript
-/// - `"transcript_json"` — raw utterance rows for programmatic use
+/// Render a session export in the given format, returning raw bytes.
+/// All text formats are UTF-8 encoded; PDF is binary. Shared by the
+/// file-save path (`export_session`) and the clipboard path
+/// (`copy_session_export`).
 ///
-/// `dest_path` is the absolute file path picked via the save dialog on
-/// the frontend. We write from Rust so the main-thread IPC round-trip
-/// stays small and the frontend doesn't need the fs plugin.
-#[tauri::command]
-pub async fn export_session(
-    app: tauri::AppHandle,
+/// Format IDs:
+/// - `"transcript_md"` — markdown transcript, bold speaker + [mm:ss]
+/// - `"transcript_txt"` — plain text, paste-friendly, no markdown
+/// - `"audit_md"` — Methodology Audit as markdown
+/// - `"audit_pdf"` — the same audit rendered as PDF (Helvetica, Letter)
+/// - `"both_md"` — audit first, then transcript, separated by a rule
+async fn render_session_export(
+    app: &tauri::AppHandle,
     id: String,
     format: String,
-    dest_path: String,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let db = app.state::<Arc<Store>>();
+
     let db_for_load = Arc::clone(&db);
-    let sid = id.clone();
+    let sid_for_load = id.clone();
     let session_data = tokio::task::spawn_blocking(move || {
-        db_for_load.get_session_with_data(&sid)
+        db_for_load.get_session_with_data(&sid_for_load)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -1252,17 +1253,24 @@ pub async fn export_session(
             .map_err(|e| format!("spawn_blocking panicked: {e}"))?
             .map_err(|e| format!("db error: {e}"))?
     };
-
     let audit: Option<MethodologyAudit> = audit_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
 
-    let content = match format.as_str() {
-        "transcript_md" => render_transcript_md(&session_data),
+    let bytes: Vec<u8> = match format.as_str() {
+        "transcript_md" => render_transcript_md(&session_data).into_bytes(),
+        "transcript_txt" => render_transcript_txt(&session_data).into_bytes(),
         "audit_md" => audit
             .as_ref()
             .map(render_audit_md)
-            .ok_or_else(|| "no audit generated yet for this session".to_string())?,
+            .ok_or_else(|| "no audit generated yet for this session".to_string())?
+            .into_bytes(),
+        "audit_pdf" => {
+            let a = audit
+                .as_ref()
+                .ok_or_else(|| "no audit generated yet for this session".to_string())?;
+            render_audit_pdf(a).map_err(|e| format!("pdf render: {e}"))?
+        }
         "both_md" => {
             let mut out = String::new();
             if let Some(a) = audit.as_ref() {
@@ -1270,20 +1278,44 @@ pub async fn export_session(
                 out.push_str("\n\n---\n\n");
             }
             out.push_str(&render_transcript_md(&session_data));
-            out
+            out.into_bytes()
         }
-        "transcript_json" => serde_json::to_string_pretty(&session_data.utterances)
-            .map_err(|e| format!("json serialize: {e}"))?,
         other => return Err(format!("unknown export format: {other}")),
     };
+    Ok(bytes)
+}
 
+/// Save the rendered export to `dest_path`. Frontend picks the path via
+/// the dialog plugin's `save()`.
+#[tauri::command]
+pub async fn export_session(
+    app: tauri::AppHandle,
+    id: String,
+    format: String,
+    dest_path: String,
+) -> Result<(), String> {
+    let bytes = render_session_export(&app, id, format).await?;
     let path = std::path::PathBuf::from(&dest_path);
-    tokio::task::spawn_blocking(move || std::fs::write(&path, content))
+    tokio::task::spawn_blocking(move || std::fs::write(&path, bytes))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("write {dest_path}: {e}"))?;
-
     Ok(())
+}
+
+/// Return the rendered export as a UTF-8 string for the clipboard path.
+/// Rejects binary formats (PDF) — those are save-only.
+#[tauri::command]
+pub async fn copy_session_export(
+    app: tauri::AppHandle,
+    id: String,
+    format: String,
+) -> Result<String, String> {
+    if format == "audit_pdf" {
+        return Err("PDF can't be copied as text — use Save instead".to_string());
+    }
+    let bytes = render_session_export(&app, id, format).await?;
+    String::from_utf8(bytes).map_err(|e| format!("utf-8 decode: {e}"))
 }
 
 fn render_transcript_md(session: &store::SessionDetail) -> String {
@@ -1371,6 +1403,207 @@ fn render_audit_md(audit: &MethodologyAudit) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Plain-text transcript — paste-friendly, no markdown syntax. Used by
+/// `transcript_txt` exports for email-style sharing where bold/italic
+/// markup would just show up as literal asterisks.
+fn render_transcript_txt(session: &store::SessionDetail) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("{}\n", session.session.title));
+    out.push_str(&format!(
+        "Started {} · {}s · {} utterances\n\n",
+        session.session.started_at,
+        session.session.duration_sec,
+        session.utterances.len()
+    ));
+    for u in &session.utterances {
+        if !u.is_final {
+            continue;
+        }
+        let role = match u.speaker.as_str() {
+            "founder" => "FOUNDER",
+            "prospect" => "PROSPECT",
+            _ => "UNKNOWN",
+        };
+        out.push_str(&format!(
+            "[{}] {}: {}\n",
+            format_mmss(u.t_start),
+            role,
+            u.text.trim()
+        ));
+    }
+    out
+}
+
+/// Word-wrap plain text to a soft character budget. Not pixel-perfect
+/// (we'd need glyph metrics for that) but fine for the audit PDF where
+/// we're aiming for a clean, legible, single-column document.
+fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        if para.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        for word in para.split_whitespace() {
+            if current.is_empty() {
+                current = word.to_string();
+            } else if current.len() + 1 + word.len() <= max_chars {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                out.push(std::mem::take(&mut current));
+                current = word.to_string();
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    out
+}
+
+/// Render the Methodology Audit as a single-column Letter-sized PDF
+/// using built-in Helvetica (no font files shipped). Layout is
+/// intentionally plain — aiming for a clean email-attachment document,
+/// not the editorial look of the in-app Audit page.
+fn render_audit_pdf(audit: &MethodologyAudit) -> anyhow::Result<Vec<u8>> {
+    use printpdf::{BuiltinFont, Mm, PdfDocument};
+
+    // US Letter: 216×279mm. 20mm margin all around → 176×239mm usable.
+    const PW_MM: f32 = 216.0;
+    const PH_MM: f32 = 279.0;
+    const MARGIN_MM: f32 = 20.0;
+    const TOP_Y: f32 = PH_MM - MARGIN_MM;
+    const BOT_Y: f32 = MARGIN_MM;
+
+    let (doc, first_page, first_layer) = PdfDocument::new(
+        "Discovery — Methodology Audit",
+        Mm(PW_MM),
+        Mm(PH_MM),
+        "layer 1",
+    );
+    let regular = doc
+        .add_builtin_font(BuiltinFont::Helvetica)
+        .map_err(|e| anyhow::anyhow!("add helvetica: {e}"))?;
+    let bold = doc
+        .add_builtin_font(BuiltinFont::HelveticaBold)
+        .map_err(|e| anyhow::anyhow!("add helvetica-bold: {e}"))?;
+    let italic = doc
+        .add_builtin_font(BuiltinFont::HelveticaOblique)
+        .map_err(|e| anyhow::anyhow!("add helvetica-oblique: {e}"))?;
+
+    let mut cur_page = first_page;
+    let mut cur_layer = first_layer;
+    let mut y = TOP_Y;
+
+    // 1pt ≈ 0.353mm; leading factor 1.35 gives comfortable line spacing.
+    let line_height_mm = |size_pt: f32| size_pt * 0.353 * 1.35;
+
+    // Emit one line at the current cursor. Allocates a new page if we'd
+    // overflow the bottom margin.
+    macro_rules! line {
+        ($text:expr, $font:expr, $size:expr, $indent:expr) => {{
+            let h = line_height_mm($size);
+            if y - h < BOT_Y {
+                let (p, l) = doc.add_page(Mm(PW_MM), Mm(PH_MM), "layer");
+                cur_page = p;
+                cur_layer = l;
+                y = TOP_Y;
+            }
+            let layer = doc.get_page(cur_page).get_layer(cur_layer);
+            layer.use_text($text, $size, Mm(MARGIN_MM + $indent), Mm(y), $font);
+            y -= h;
+        }};
+    }
+    macro_rules! blank_mm {
+        ($mm:expr) => {
+            y -= $mm as f32;
+        };
+    }
+    macro_rules! wrapped {
+        ($text:expr, $font:expr, $size:expr, $indent:expr, $wrap:expr) => {{
+            for l in wrap_text($text, $wrap) {
+                if l.is_empty() {
+                    blank_mm!(line_height_mm($size));
+                } else {
+                    line!(&l, $font, $size, $indent);
+                }
+            }
+        }};
+    }
+
+    wrapped!(&audit.headline, &bold, 14.0, 0.0, 75);
+    blank_mm!(5);
+    wrapped!(&audit.summary, &regular, 11.0, 0.0, 90);
+    blank_mm!(7);
+
+    line!("SCORECARD", &bold, 9.0, 0.0);
+    blank_mm!(2);
+    let sc = &audit.scorecard;
+    for (label, val) in [
+        ("Specificity", sc.specificity_score),
+        ("Past evidence", sc.past_evidence_score),
+        ("Founder talk ratio", sc.founder_talk_ratio),
+        ("Leading questions", sc.leading_question_rate),
+        ("Hypothetical acceptance", sc.hypothetical_acceptance_rate),
+    ] {
+        line!(
+            &format!("{}: {:.0}%", label, (val as f32) * 100.0),
+            &regular,
+            11.0,
+            0.0
+        );
+    }
+    blank_mm!(7);
+
+    if !audit.highlights.is_empty() {
+        line!("HIGHLIGHTS", &bold, 9.0, 0.0);
+        blank_mm!(2);
+        for h in &audit.highlights {
+            let tag = match h.kind.as_str() {
+                "win" => "GOOD",
+                "miss" => "MISS",
+                other => other,
+            };
+            wrapped!(&format!("[{}] {}", tag, h.headline), &bold, 11.0, 0.0, 80);
+            blank_mm!(1);
+            wrapped!(&format!("\"{}\"", h.quote), &italic, 10.0, 5.0, 82);
+            blank_mm!(1);
+            wrapped!(&h.commentary, &regular, 10.0, 0.0, 92);
+            blank_mm!(5);
+        }
+    }
+
+    if !audit.missed_followups.is_empty() {
+        line!("MISSED FOLLOW-UPS", &bold, 9.0, 0.0);
+        blank_mm!(2);
+        for f in &audit.missed_followups {
+            wrapped!(&format!("• {}", f.prompt), &bold, 11.0, 0.0, 80);
+            wrapped!(&f.rationale, &regular, 10.0, 5.0, 88);
+            blank_mm!(4);
+        }
+    }
+
+    if !audit.recommended_next_questions.is_empty() {
+        line!("ASK NEXT TIME", &bold, 9.0, 0.0);
+        blank_mm!(2);
+        for q in &audit.recommended_next_questions {
+            let lines = wrap_text(q, 85);
+            for (i, l) in lines.iter().enumerate() {
+                let prefix = if i == 0 { "• " } else { "  " };
+                line!(&format!("{}{}", prefix, l), &regular, 11.0, 0.0);
+            }
+            blank_mm!(2);
+        }
+    }
+
+    let mut buf: Vec<u8> = Vec::new();
+    doc.save(&mut std::io::BufWriter::new(&mut buf))
+        .map_err(|e| anyhow::anyhow!("pdf save: {e}"))?;
+    Ok(buf)
 }
 
 fn format_mmss(t_seconds: f64) -> String {

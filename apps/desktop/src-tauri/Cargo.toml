@@ -43,7 +43,11 @@ chrono = { workspace = true }
 futures = "0.3"
 symphonia = { version = "0.5", features = ["mp3"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
 cpal = "0.15"
+# Audit PDF export. Built-in Helvetica = no font-file shipping; plenty
+# for a single-column A4/Letter text document.
+printpdf = "0.7"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

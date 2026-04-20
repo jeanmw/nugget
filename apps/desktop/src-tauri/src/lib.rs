@@ -25,6 +25,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let handle = app.handle();
 
@@ -77,6 +78,7 @@ pub fn run() {
             commands::ask_session,
             commands::delete_session,
             commands::export_session,
+            commands::copy_session_export,
             commands::share_session,
             commands::get_audit,
             commands::get_settings,
