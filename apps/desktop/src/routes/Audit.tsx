@@ -7,58 +7,6 @@ import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
 import type { Audit as AuditType } from "@/lib/types";
 
-const mockAudit: AuditType = {
-  id: "aud_01",
-  sessionId: "ses_01",
-  createdAt: "2026-04-12T19:05:00Z",
-  headline:
-    "The prospect hinted at a painful workaround but you moved on before hearing the cost.",
-  summary:
-    "Strong opening — you anchored the conversation in the last time she ran a payroll reconciliation, not in a hypothetical. You lost ground in the middle: two leading questions in a row, followed by a pitch that closed off the biggest unasked follow-up. The prospect gave you the raw material for a great story about Thursday nights; you left it on the table.",
-  scorecard: {
-    specificityScore: 0.72,
-    pastEvidenceScore: 0.58,
-    founderTalkRatio: 0.41,
-    leadingQuestionRate: 0.18,
-    hypotheticalAcceptanceRate: 0.25,
-  },
-  highlights: [
-    {
-      kind: "win",
-      headline: "Good: anchored in the last real occurrence",
-      quote:
-        "Can you walk me through the last time you actually had to fix a reconciliation error on a Thursday night?",
-      commentary:
-        "This is the textbook Mom Test move. A specific, past, observable event. She gave you four minutes of detail in response — that is your evidence.",
-    },
-    {
-      kind: "miss",
-      headline: "Miss: hypothetical accepted without pushback",
-      quote:
-        "I mean, if we had a tool that flagged the errors before close, I guess we'd probably use it every week.",
-      commentary:
-        "She said the magic words: if, probably, I guess. That is not evidence — that is a future-tense promise. You didn't circle back to ask whether the current workaround is painful enough to have cost her a weekend this quarter. The data for that question was sitting in the previous 90 seconds of the call.",
-    },
-  ],
-  missedFollowups: [
-    {
-      prompt: "How long did that Thursday night fix actually take?",
-      rationale:
-        "She volunteered the word 'Thursday night' twice. The cost in hours is the number that would tell you whether this is a $50/mo pain or a $5,000/mo pain.",
-    },
-    {
-      prompt: "Who else on the team got pulled in when it happened?",
-      rationale:
-        "Buyer-count is a leading indicator of whether this is a personal annoyance or a team problem. Team problems fund.",
-    },
-  ],
-  recommendedNextQuestions: [
-    "Can you show me the spreadsheet you built to work around this?",
-    "When was the last time this cost you a weekend, and what did you have to reschedule?",
-    "Who have you complained to about this in the last month?",
-  ],
-};
-
 type LoadState = "loading" | "ready" | "generating" | "error";
 
 export default function Audit(): JSX.Element {
@@ -67,15 +15,7 @@ export default function Audit(): JSX.Element {
   const [audit, setAudit] = useState<AuditType | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
 
-  const isDemo = id === "demo";
-
   useEffect(() => {
-    if (isDemo) {
-      setAudit(mockAudit);
-      setLoadState("ready");
-      return;
-    }
-
     if (!id) return;
 
     getAudit(id)
@@ -86,11 +26,11 @@ export default function Audit(): JSX.Element {
       .catch(() => {
         setLoadState("generating");
       });
-  }, [id, isDemo]);
+  }, [id]);
 
   // Listen for audit_ready in case the audit finishes while we're on this page
   useEffect(() => {
-    if (isDemo || loadState === "ready") return;
+    if (loadState === "ready") return;
 
     let unlisten: UnlistenFn | undefined;
 
@@ -122,7 +62,7 @@ export default function Audit(): JSX.Element {
       unlisten?.();
       clearInterval(interval);
     };
-  }, [id, isDemo, loadState]);
+  }, [id, loadState]);
 
   if (loadState === "loading") {
     return (

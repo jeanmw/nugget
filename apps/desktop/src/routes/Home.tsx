@@ -142,12 +142,6 @@ export default function Home(): JSX.Element {
           >
             Settings
           </Link>
-          <Link
-            to="/audit/demo"
-            className="text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
-          >
-            Demo audit
-          </Link>
         </div>
       </motion.div>
 

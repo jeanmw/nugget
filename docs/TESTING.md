@@ -21,7 +21,7 @@ The fastest feedback loop. You boot `pnpm dev`, navigate to a route, and iterate
 
 ### What's available today
 
-- **`/audit/:id`** — the Methodology Audit view is pre-populated with inline mock data (pulled from the desktop scaffold). You can navigate to any id like `/audit/demo` and see the full editorial layout, scorecard hero, pull-quotes, and flag list. Swap the inline mock for whatever you want to design against.
+- **`/audit/:id`** — the Methodology Audit view loads the real audit for a session id via `get_audit`. Generate one by running a file session end-to-end, then navigate to `/audit/<session_id>`.
 - **`/settings`** — API key state, model-picker UI, theme and nudge-style toggles.
 - **`/onboarding`** — the multi-step first-run flow.
 - **`/`** (Home) — empty-state with "Press ⌘⇧M to start."

@@ -62,7 +62,7 @@ export default function Session(): JSX.Element {
   const isLive = Boolean(liveSid);
 
   // Review mode: navigated to /session/:id with no query params
-  const isReview = !filePath && !isLive && id !== "demo";
+  const isReview = !filePath && !isLive;
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [activeNudge, setActiveNudge] = useState<NudgeEvent | null>(null);
@@ -333,20 +333,6 @@ export default function Session(): JSX.Element {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface-0">
         <p className="text-sm text-text-faint">Loading session...</p>
-      </div>
-    );
-  }
-
-  if (!isReview && !filePath && !isLive && id !== "demo") {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
-        <div className="max-w-md text-center">
-          <h2 className="text-lg font-medium text-text-primary">No audio file selected</h2>
-          <p className="mt-2 text-sm text-text-muted">Go back and pick an audio file to analyze.</p>
-          <Button size="sm" variant="secondary" className="mt-6" onClick={() => navigate("/")}>
-            Back to home
-          </Button>
-        </div>
       </div>
     );
   }
