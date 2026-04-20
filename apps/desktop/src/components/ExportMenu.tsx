@@ -7,6 +7,9 @@ import type { SessionId } from "@/lib/types";
 
 interface ExportMenuProps {
   sessionId: SessionId | null;
+  /** Session title — used to seed the save dialog's default filename so
+   *  users aren't always saving `transcript.md` into the same place. */
+  sessionTitle: string | null;
   /** Audit-dependent options are disabled when no audit has been generated. */
   hasAudit: boolean;
   /** Ghost on the Audit page, primary-ish on Session review — same menu. */
@@ -17,10 +20,30 @@ type SaveEntry = {
   label: string;
   format: ExportFormat;
   ext: "md" | "txt" | "pdf";
-  /** Suggested filename the save dialog opens with. */
-  defaultName: string;
+  /** Content kind suffix appended to the slugified session title in the
+   *  save-dialog default filename — e.g. `<title>-transcript.md`. */
+  kind: "transcript" | "audit" | "session";
   requiresAudit: boolean;
 };
+
+/** Filesystem-safe slug derived from the session title. Collapses
+ *  whitespace and punctuation to single dashes, strips leading/trailing
+ *  dashes, truncates to 60 chars so macOS/Windows filename limits are
+ *  safe. Falls back to `"session"` when the title is empty or slugifies
+ *  to nothing. */
+function slugifyTitle(title: string | null): string {
+  if (!title) return "session";
+  const slug = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "") // strip combining marks
+    .replace(/[^a-z0-9\s_-]+/g, " ") // anything non-[a-z0-9 _-] becomes a space
+    .trim()
+    .replace(/[\s_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return slug.length === 0 ? "session" : slug;
+}
 
 type CopyEntry = {
   label: string;
@@ -33,35 +56,35 @@ const SAVE_ENTRIES: SaveEntry[] = [
     label: "Transcript (markdown)",
     format: "transcript_md",
     ext: "md",
-    defaultName: "transcript.md",
+    kind: "transcript",
     requiresAudit: false,
   },
   {
     label: "Transcript (plain text)",
     format: "transcript_txt",
     ext: "txt",
-    defaultName: "transcript.txt",
+    kind: "transcript",
     requiresAudit: false,
   },
   {
     label: "Summary (markdown)",
     format: "audit_md",
     ext: "md",
-    defaultName: "audit.md",
+    kind: "audit",
     requiresAudit: true,
   },
   {
     label: "Summary (PDF)",
     format: "audit_pdf",
     ext: "pdf",
-    defaultName: "audit.pdf",
+    kind: "audit",
     requiresAudit: true,
   },
   {
     label: "Both combined (markdown)",
     format: "both_md",
     ext: "md",
-    defaultName: "session.md",
+    kind: "session",
     requiresAudit: true,
   },
 ];
@@ -80,9 +103,11 @@ const EXT_FILTER: Record<SaveEntry["ext"], { name: string; extensions: string[] 
 
 export default function ExportMenu({
   sessionId,
+  sessionTitle,
   hasAudit,
   variant = "ghost",
 }: ExportMenuProps): JSX.Element {
+  const titleSlug = slugifyTitle(sessionTitle);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,8 +119,9 @@ export default function ExportMenu({
     setOpen(false);
     setBusy(true);
     try {
+      const defaultName = `${titleSlug}-${entry.kind}.${entry.ext}`;
       const path = await save({
-        defaultPath: entry.defaultName,
+        defaultPath: defaultName,
         filters: [EXT_FILTER[entry.ext]],
       });
       if (!path) return; // user cancelled

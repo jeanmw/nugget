@@ -641,6 +641,7 @@ export default function Session(): JSX.Element {
             <>
               <ExportMenu
                 sessionId={sessionId}
+                sessionTitle={title}
                 hasAudit={hasAudit}
                 variant="ghost"
               />

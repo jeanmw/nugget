@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getAudit } from "@/lib/ipc";
+import { getAudit, getSession } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
@@ -15,6 +15,9 @@ export default function Audit(): JSX.Element {
   const navigate = useNavigate();
   const [audit, setAudit] = useState<AuditType | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
+  /** Session title, loaded independently of the audit. Feeds ExportMenu's
+   *  default-filename slug so saved files carry a meaningful name. */
+  const [sessionTitle, setSessionTitle] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -27,6 +30,10 @@ export default function Audit(): JSX.Element {
       .catch(() => {
         setLoadState("generating");
       });
+
+    getSession(id)
+      .then((data) => setSessionTitle(data.title || null))
+      .catch(() => setSessionTitle(null));
   }, [id]);
 
   // Listen for audit_ready in case the audit finishes while we're on this page
@@ -139,6 +146,7 @@ export default function Audit(): JSX.Element {
         <div className="flex items-center gap-2">
           <ExportMenu
             sessionId={id ?? null}
+            sessionTitle={sessionTitle}
             hasAudit={!!audit}
             variant="ghost"
           />

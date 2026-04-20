@@ -180,11 +180,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn create_session(&self, id: &str, started_at: &str) -> Result<()> {
+    pub fn create_session(&self, id: &str, started_at: &str, title: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
-            "INSERT INTO sessions (id, started_at) VALUES (?1, ?2)",
-            rusqlite::params![id, started_at],
+            "INSERT INTO sessions (id, started_at, title) VALUES (?1, ?2, ?3)",
+            rusqlite::params![id, started_at, title],
         )?;
         Ok(())
     }

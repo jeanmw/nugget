@@ -20,6 +20,14 @@ use crate::store::{self, Store};
 use crate::transcribe::deepgram::{self, ChannelLayout, DeepgramStream};
 use crate::transcribe::SpeakerId;
 
+/// Default title for a fresh session — dated so the Home list and
+/// export filenames aren't all "Untitled session". Local timezone so
+/// the clock-time matches what the user just saw on their wall clock.
+/// Users can rename from the Session header at any time.
+fn default_session_title(now_local: chrono::DateTime<chrono::Local>) -> String {
+    now_local.format("%b %-d, %Y · %-I:%M %p").to_string()
+}
+
 /// Synchronous helper used by session starts and audit spawns. Reads
 /// settings.json from the app data dir (falls back to defaults if the
 /// file doesn't exist yet — first-run case). Call from inside a
@@ -484,8 +492,9 @@ pub async fn start_file_session(
     let db_ref = Arc::clone(&db);
     let sid_for_db = session_id.clone();
     let started_str = now.to_rfc3339();
+    let title = default_session_title(chrono::Local::now());
     tokio::task::spawn_blocking(move || {
-        db_ref.create_session(&sid_for_db, &started_str)
+        db_ref.create_session(&sid_for_db, &started_str, &title)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -727,8 +736,9 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     let db_ref = Arc::clone(&db);
     let sid_for_db = session_id.clone();
     let started_str = now.to_rfc3339();
+    let title = default_session_title(chrono::Local::now());
     tokio::task::spawn_blocking(move || {
-        db_ref.create_session(&sid_for_db, &started_str)
+        db_ref.create_session(&sid_for_db, &started_str, &title)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
