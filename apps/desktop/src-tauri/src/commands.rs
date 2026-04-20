@@ -838,6 +838,17 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
                 // before any audio has arrived.
                 tick.tick().await;
 
+                // When the loopback RMS exceeds this, the remote party is
+                // speaking. We zero the mic for that frame to prevent acoustic
+                // echo (speaker → room → mic) from appearing on channel 0 and
+                // being misattributed to the founder. The loopback still carries
+                // the remote party cleanly on channel 1.
+                const LOOPBACK_ACTIVE_RMS: f32 = 0.01;
+                // Hold the gate open for this many extra frames after loopback
+                // goes quiet, to avoid clipping the tail of the remote speaker.
+                const GATE_HOLD_FRAMES: u32 = 3;
+                let mut gate_hold: u32 = 0;
+
                 loop {
                     tokio::select! {
                         chunk = audio_rx.recv() => {
@@ -855,7 +866,22 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
                             }
                             let mic = deepgram::pop_frame(&mut mic_buf, FRAME_SAMPLES);
                             let sys = deepgram::pop_frame(&mut sys_buf, FRAME_SAMPLES);
-                            let interleaved = deepgram::interleave_lr(&mic, &sys);
+
+                            // Echo gate: suppress mic when loopback is active.
+                            let sys_rms = (sys.iter().map(|s| s * s).sum::<f32>()
+                                / sys.len() as f32)
+                                .sqrt();
+                            if sys_rms > LOOPBACK_ACTIVE_RMS {
+                                gate_hold = GATE_HOLD_FRAMES;
+                            }
+                            let mic_out = if gate_hold > 0 {
+                                gate_hold = gate_hold.saturating_sub(1);
+                                vec![0.0f32; mic.len()]
+                            } else {
+                                mic
+                            };
+
+                            let interleaved = deepgram::interleave_lr(&mic_out, &sys);
                             let pcm_i16 = deepgram::f32_to_i16(&interleaved);
                             if audio_tx.send(pcm_i16).await.is_err() {
                                 break;
