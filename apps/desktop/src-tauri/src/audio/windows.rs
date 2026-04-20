@@ -229,23 +229,29 @@ impl AudioSource for WindowsAudioSource {
     async fn start(&mut self) -> Result<StartedAudio> {
         let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
 
-        // Windows-only: use loopback-only (no mic) to avoid echo duplication.
-        // Chrome/Meet outputs the local mic back into the Windows audio system,
-        // so capturing mic + loopback simultaneously sends the founder's voice
-        // to Deepgram on both channels. Loopback alone captures both sides of
-        // the call; Deepgram diarization separates speakers.
-        // TODO: replace with Windows AEC (IAudioCaptureClient on the
-        // eCommunications endpoint) to get clean L/R stereo attribution.
-        match self.start_loopback_into(chunk_tx) {
-            Ok(()) => {
-                tracing::info!("audio layout: mono (loopback only, Windows AEC pending)");
-                Ok(StartedAudio {
-                    rx: chunk_rx,
-                    layout: AudioLayout::Mono,
-                })
-            }
-            Err(e) => anyhow::bail!("WASAPI loopback capture failed: {e}"),
+        // Windows: capture mic + loopback together but report Mono so Deepgram
+        // diarizes by voice instead of by channel. Stereo L/R attribution
+        // causes duplication because Chrome/Meet feeds the local mic back into
+        // the Windows audio system, so the loopback picks up the founder's
+        // voice too. Mixed mono + diarization avoids that entirely.
+        // EchoGuard in commands.rs handles any residual duplicates.
+        // TODO: replace with Windows AEC on the eCommunications endpoint for
+        // clean channel-based attribution without the echo path.
+        let sys_ok = self.start_loopback_into(chunk_tx.clone()).is_ok();
+        let mic_ok = self.start_mic_into(chunk_tx).is_ok();
+        drop(chunk_tx);
+
+        if !sys_ok && !mic_ok {
+            anyhow::bail!("both WASAPI loopback and microphone capture failed");
         }
+
+        tracing::info!(
+            "audio layout: mono+diarize (loopback={sys_ok}, mic={mic_ok})"
+        );
+        Ok(StartedAudio {
+            rx: chunk_rx,
+            layout: AudioLayout::Mono,
+        })
     }
 
     async fn stop(&mut self) {
