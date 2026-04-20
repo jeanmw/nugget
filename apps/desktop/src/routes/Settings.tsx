@@ -1,8 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
-import { getApiKeyStatus, saveApiKey } from "@/lib/ipc";
+import {
+  getApiKeyStatus,
+  getSettings,
+  saveApiKey,
+  updateSettings,
+} from "@/lib/ipc";
 import type { AllApiKeyStatus, ApiKeyProvider, SingleKeyStatus } from "@/lib/types";
 
 const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; signUpUrl: string }[] = [
@@ -213,11 +218,17 @@ function ModelLayerRow({
   description,
   config,
   onChange,
+  lockProvider = true,
 }: {
   label: string;
   description: string;
   config: LayerConfig;
   onChange: (c: LayerConfig) => void;
+  /** When true (the default), render only a model dropdown — the coach,
+   *  guidance and audit loops are all Anthropic-only today because they
+   *  require prompt caching / specific response shapes. Unlock only when
+   *  multi-provider support is actually wired for the layer. */
+  lockProvider?: boolean;
 }): JSX.Element {
   const models = MODEL_OPTIONS[config.provider];
   const providerOptions = (Object.keys(MODEL_OPTIONS) as ModelProvider[]).map(
@@ -231,19 +242,21 @@ function ModelLayerRow({
         <div className="text-xs text-text-faint">{description}</div>
       </div>
       <div className="flex items-center gap-3">
-        <div className="flex flex-col gap-1">
-          <label className="text-[10px] uppercase tracking-widest text-text-faint">
-            Provider
-          </label>
-          <Dropdown
-            value={config.provider}
-            options={providerOptions}
-            onChange={(provider) => {
-              const firstModel = MODEL_OPTIONS[provider]?.[0]?.id ?? "";
-              onChange({ provider, model: firstModel });
-            }}
-          />
-        </div>
+        {!lockProvider && (
+          <div className="flex flex-col gap-1">
+            <label className="text-[10px] uppercase tracking-widest text-text-faint">
+              Provider
+            </label>
+            <Dropdown
+              value={config.provider}
+              options={providerOptions}
+              onChange={(provider) => {
+                const firstModel = MODEL_OPTIONS[provider]?.[0]?.id ?? "";
+                onChange({ provider, model: firstModel });
+              }}
+            />
+          </div>
+        )}
         <div className="flex flex-col gap-1">
           <label className="text-[10px] uppercase tracking-widest text-text-faint">
             Model
@@ -276,10 +289,15 @@ export default function Settings(): JSX.Element {
     provider: "anthropic",
     model: "claude-haiku-4-5",
   });
+  const [guidanceConfig, setGuidanceConfig] = useState<LayerConfig>({
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+  });
   const [auditConfig, setAuditConfig] = useState<LayerConfig>({
     provider: "anthropic",
     model: "claude-sonnet-4-6",
   });
+  const settingsLoadedRef = useRef(false);
 
   function refreshKeys(): void {
     getApiKeyStatus().then(setKeyStatus).catch(console.error);
@@ -287,7 +305,53 @@ export default function Settings(): JSX.Element {
 
   useEffect(() => {
     refreshKeys();
+    // Hydrate model pickers from persisted settings.json. We avoid
+    // saving back until after hydration completes, otherwise the initial
+    // render would write the defaults over whatever the user had picked.
+    getSettings()
+      .then((raw) => {
+        const models = (raw as { models?: Record<string, string> }).models;
+        if (models) {
+          if (models.live_provider && models.live_model) {
+            setLiveConfig({
+              provider: models.live_provider as ModelProvider,
+              model: models.live_model,
+            });
+          }
+          if (models.guidance_provider && models.guidance_model) {
+            setGuidanceConfig({
+              provider: models.guidance_provider as ModelProvider,
+              model: models.guidance_model,
+            });
+          }
+          if (models.audit_provider && models.audit_model) {
+            setAuditConfig({
+              provider: models.audit_provider as ModelProvider,
+              model: models.audit_model,
+            });
+          }
+        }
+      })
+      .catch(console.error)
+      .finally(() => {
+        settingsLoadedRef.current = true;
+      });
   }, []);
+
+  // Persist model picks whenever they change — after initial hydration.
+  useEffect(() => {
+    if (!settingsLoadedRef.current) return;
+    updateSettings({
+      models: {
+        live_provider: liveConfig.provider,
+        live_model: liveConfig.model,
+        guidance_provider: guidanceConfig.provider,
+        guidance_model: guidanceConfig.model,
+        audit_provider: auditConfig.provider,
+        audit_model: auditConfig.model,
+      },
+    }).catch((e) => console.error("failed to save settings", e));
+  }, [liveConfig, guidanceConfig, auditConfig]);
 
   return (
     <div className="min-h-screen bg-surface-0 px-10 py-8">
@@ -328,19 +392,28 @@ export default function Settings(): JSX.Element {
             Models
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            Choose the provider and specific model for each layer.
-            Live nudges need a fast model; the audit needs a strong reasoner.
+            Three layers, three different latency/quality tradeoffs. These
+            are Anthropic-only for now because they require prompt caching
+            to keep live-coaching cost sane — multi-provider support for
+            these layers is on the roadmap. To ask ad-hoc questions with
+            Gemini or OpenAI, use the guidance panel's provider picker.
           </p>
           <Card className="mt-3 divide-y divide-border-subtle">
             <ModelLayerRow
               label="Live nudges"
-              description="Runs every ~12 seconds during calls. Needs to be fast and cheap."
+              description="Fires every ~12s during calls and needs to land before the next utterance. Favor speed — Haiku is the right default."
               config={liveConfig}
               onChange={setLiveConfig}
             />
             <ModelLayerRow
+              label="Guidance cards"
+              description="Slower side-panel pass every ~15s. Writes full follow-up questions, so favor reasoning over speed — Sonnet is the right default."
+              config={guidanceConfig}
+              onChange={setGuidanceConfig}
+            />
+            <ModelLayerRow
               label="Methodology Audit"
-              description="Runs once after the call on the full transcript. Quality matters most."
+              description="Runs once after the call on the full transcript. Latency doesn't matter here; quality does. Sonnet or Opus."
               config={auditConfig}
               onChange={setAuditConfig}
             />

@@ -22,7 +22,7 @@ use crate::coach::coach_loop::TranscriptBuffer;
 
 const GUIDANCE_TICK: Duration = Duration::from_secs(15);
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
-const GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
+pub const DEFAULT_GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
 const MAX_TOKENS: u32 = 400;
 
 /// How many recent cards to show the model so it doesn't repeat itself.
@@ -75,6 +75,7 @@ struct RecentCard {
 /// are deduped against recent output by passing them back into the prompt.
 pub async fn run_guidance_loop(
     api_key: SecretString,
+    model: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
     card_tx: mpsc::UnboundedSender<GuidanceCard>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
@@ -116,7 +117,7 @@ pub async fn run_guidance_loop(
             (prompt, snapshot.anchor_t_end)
         };
 
-        match call_anthropic(&client, &api_key, &user_prompt).await {
+        match call_anthropic(&client, &api_key, &model, &user_prompt).await {
             Ok(Some(mut card)) => {
                 card.t_anchor = anchor;
                 tracing::info!(
@@ -150,10 +151,11 @@ pub async fn run_guidance_loop(
 async fn call_anthropic(
     client: &reqwest::Client,
     api_key: &SecretString,
+    model: &str,
     user_prompt: &str,
 ) -> Result<Option<GuidanceCard>> {
     let body = serde_json::json!({
-        "model": GUIDANCE_MODEL,
+        "model": model,
         "max_tokens": MAX_TOKENS,
         "system": [
             {

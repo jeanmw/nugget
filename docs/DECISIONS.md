@@ -233,3 +233,39 @@ Touched: new `coach/ask.rs` dispatch module; `complete_text` fns added to each
 of `coach/providers/{anthropic,google,openai}.rs`; new `session_asks` table
 and `SessionAskRow` DTO in `store/mod.rs`; `ask_session` tauri command;
 bottom chat pane in `components/GuidancePanel.tsx`.
+
+### 2026-04-20 — wired per-layer model selection + persist settings.json
+
+Live coach, guidance, and audit now each read their model from
+`settings.json` (loaded on session start / audit spawn) instead of
+hardcoded constants. Three tiers, intentional:
+
+| Layer | Default | Tick / cadence | Why this tier |
+|---|---|---|---|
+| Live coach (violations) | Haiku 4.5 | 12s | Needs to land before the next utterance. ~1–2s latency is the whole budget. |
+| Guidance cards (side panel) | Sonnet 4.6 | 15s | Persistent UI, 2–4s latency is fine. Composition task — needs reasoning to write a usable follow-up question. |
+| Methodology Audit (post-call) | Sonnet 4.6 | once at end | Latency doesn't matter. Quality does. Opus is a legitimate choice too. |
+| Ask (user-driven Q&A) | anthropic/sonnet (user-pickable) | on demand | Stylistic per question — kept multi-provider per the previous entry. |
+
+**Why not collapse to one "primary" model knob:** these envelopes differ by
+an order of magnitude on cost and latency. Haiku on the audit underthinks;
+Opus on the live coach would cost ~20× and miss the 12s tick.
+
+**Why locked to Anthropic for live/guidance/audit (UI shows no provider
+picker on those rows):** all three rely on Anthropic's ephemeral
+`cache_control` on the system block. Wiring Gemini/OpenAI for these
+layers means reimplementing the caching behavior per provider, eval-set
+baselining, and a follow-up DECISIONS entry per CLAUDE.md's "adding a
+new model provider" protocol. Not blocking; just follow-up work.
+
+**Persistence:** `settings.json` lives in the Tauri app data dir. Writes
+go through an atomic tmp+rename; reads fall back to defaults on
+missing/corrupted files (logged). Schema round-trip validates patches —
+unknown fields are dropped rather than silently persisted.
+
+Touched: `store/settings.rs` gained real load/save + `merge_json` +
+`guidance_provider/guidance_model`; `get_settings`/`update_settings`
+commands became real; `coach_loop::run_coach_loop`,
+`guidance::run_guidance_loop`, `audit::generate_audit` all take a model
+string; `Settings.tsx` gained a Guidance layer row and hydrates/saves
+from `settings.json`.

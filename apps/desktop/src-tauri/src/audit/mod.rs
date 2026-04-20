@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::{NudgeRow, UtteranceRow};
 
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
-const AUDIT_MODEL: &str = "claude-sonnet-4-6";
+pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
 
 const SYSTEM_PROMPT: &str = r#"You are a post-call methodology auditor for customer discovery calls. You analyze the FULL transcript of a discovery call and produce a structured assessment based on The Mom Test by Rob Fitzpatrick.
 
@@ -166,6 +166,7 @@ fn build_user_prompt(utterances: &[UtteranceRow], nudges: &[NudgeRow]) -> String
 pub async fn generate_audit(
     api_key: &SecretString,
     client: &reqwest::Client,
+    model: &str,
     session_id: &str,
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
@@ -173,7 +174,7 @@ pub async fn generate_audit(
     let user_prompt = build_user_prompt(utterances, nudges);
 
     let body = serde_json::json!({
-        "model": AUDIT_MODEL,
+        "model": model,
         "max_tokens": 4000,
         "system": [
             {

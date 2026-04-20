@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
@@ -14,9 +15,22 @@ use crate::audio::file_source;
 use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
 use crate::coach::guidance::{self, GuidanceCard};
+use crate::store::settings as settings_mod;
 use crate::store::{self, Store};
 use crate::transcribe::deepgram::{self, ChannelLayout, DeepgramStream};
 use crate::transcribe::SpeakerId;
+
+/// Synchronous helper used by session starts and audit spawns. Reads
+/// settings.json from the app data dir (falls back to defaults if the
+/// file doesn't exist yet — first-run case). Call from inside a
+/// `spawn_blocking` closure or on the main thread; it never blocks long.
+fn load_settings_sync(app: &tauri::AppHandle) -> settings_mod::Settings {
+    let data_dir = match app.path().app_data_dir() {
+        Ok(d) => d,
+        Err(_) => return settings_mod::Settings::default(),
+    };
+    settings_mod::load_or_default(data_dir).unwrap_or_default()
+}
 
 const API_KEYS_STORE: &str = "api_keys.json";
 
@@ -114,6 +128,7 @@ struct AuditReadyEvent {
 fn spawn_guidance_pipeline(
     app: &tauri::AppHandle,
     anthropic_key: SecretString,
+    guidance_model: String,
     buffer_for_guidance: Arc<Mutex<TranscriptBuffer>>,
     cancel_rx_guidance: watch::Receiver<bool>,
     session_id: String,
@@ -123,6 +138,7 @@ fn spawn_guidance_pipeline(
 
     tokio::spawn(guidance::run_guidance_loop(
         anthropic_key,
+        guidance_model,
         buffer_for_guidance,
         card_tx,
         cancel_rx_guidance,
@@ -192,6 +208,8 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         }
     };
 
+    let audit_model = load_settings_sync(app).models.audit_model.clone();
+
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     let app_handle = app.clone();
@@ -226,6 +244,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let audit = audit::generate_audit(
             &anthropic_key,
             &client,
+            &audit_model,
             &session_id,
             &session_data.utterances,
             &session_data.nudges,
@@ -391,6 +410,12 @@ pub async fn start_file_session(
     let dg_key = read_api_key(&app, "deepgram")?;
     let anthropic_key = read_api_key(&app, "anthropic")?;
 
+    // Per-layer model configuration (defaults apply on first run until the
+    // user opens Settings and saves).
+    let settings = load_settings_sync(&app);
+    let coach_model = settings.models.live_model.clone();
+    let guidance_model = settings.models.guidance_model.clone();
+
     // Decode the audio file on a blocking thread (symphonia is sync)
     let path = PathBuf::from(&file_path);
     let (pcm_f32, _sample_rate) = tokio::task::spawn_blocking(move || {
@@ -442,16 +467,18 @@ pub async fn start_file_session(
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
+        coach_model,
         buffer_for_coach,
         nudge_tx,
         stats_tx,
         cancel_rx,
     ));
 
-    // Spawn guidance loop (slower cadence, Sonnet, side-panel cards)
+    // Spawn guidance loop (slower cadence, side-panel cards)
     spawn_guidance_pipeline(
         &app,
         anthropic_key,
+        guidance_model,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
@@ -626,6 +653,12 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     let dg_key = read_api_key(&app, "deepgram")?;
     let anthropic_key = read_api_key(&app, "anthropic")?;
 
+    // Per-layer model configuration (defaults apply on first run until the
+    // user opens Settings and saves).
+    let settings = load_settings_sync(&app);
+    let coach_model = settings.models.live_model.clone();
+    let guidance_model = settings.models.guidance_model.clone();
+
     // Start audio capture. On macOS this runs mic + system audio simultaneously
     // when both are available so we can feed Deepgram a stereo stream with
     // per-channel speaker attribution.
@@ -682,16 +715,18 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
+        coach_model,
         buffer_for_coach,
         nudge_tx,
         stats_tx,
         cancel_rx,
     ));
 
-    // Spawn guidance loop (slower cadence, Sonnet, side-panel cards)
+    // Spawn guidance loop (slower cadence, side-panel cards)
     spawn_guidance_pipeline(
         &app,
         anthropic_key,
+        guidance_model,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
@@ -1099,11 +1134,43 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyA
 }
 
 #[tauri::command]
-pub async fn get_settings() -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({}))
+pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("no app data dir: {e}"))?;
+    let settings = tokio::task::spawn_blocking(move || {
+        crate::store::settings::load_or_default(data_dir)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("load settings: {e}"))?;
+    serde_json::to_value(settings).map_err(|e| format!("serialize settings: {e}"))
 }
 
 #[tauri::command]
-pub async fn update_settings(_patch: serde_json::Value) -> Result<(), String> {
-    Ok(())
+pub async fn update_settings(
+    app: tauri::AppHandle,
+    patch: serde_json::Value,
+) -> Result<(), String> {
+    use crate::store::settings;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("no app data dir: {e}"))?;
+
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let current = settings::load_or_default(data_dir.clone())?;
+        let mut as_json = serde_json::to_value(&current)?;
+        settings::merge_json(&mut as_json, patch);
+        // Round-trip through the typed Settings so garbage fields can't
+        // sneak into settings.json — we only persist what we understand.
+        let merged: settings::Settings = serde_json::from_value(as_json)
+            .context("merged settings failed schema validation")?;
+        settings::save(&data_dir, &merged)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("save settings: {e}"))
 }

@@ -10,7 +10,10 @@ use crate::transcribe::{SpeakerId, Utterance};
 const COACH_TICK: Duration = Duration::from_secs(12);
 const ROLLING_WINDOW_SECS: f64 = 90.0;
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
-const COACH_MODEL: &str = "claude-haiku-4-5-20251001";
+/// Fallback when no model is provided by the caller. In practice the
+/// orchestrator passes a user-configured model from settings.json, so
+/// this only fires on first run before the user opens Settings.
+pub const DEFAULT_COACH_MODEL: &str = "claude-haiku-4-5";
 
 // `r###"..."###` because the body literally contains `"## Context"` — with
 // fewer `#`s the sequence `"##` inside the string closes the raw delimiter
@@ -319,6 +322,7 @@ struct RecentNudge {
 
 pub async fn run_coach_loop(
     api_key: SecretString,
+    model: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
     nudge_tx: mpsc::UnboundedSender<Nudge>,
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
@@ -369,7 +373,7 @@ pub async fn run_coach_loop(
 
         let _ = stats_tx.send(stats);
 
-        match call_anthropic(&client, &api_key, &user_prompt).await {
+        match call_anthropic(&client, &api_key, &model, &user_prompt).await {
             Ok(Some(mut nudge)) => {
                 // Anchor the nudge to a specific transcript position. Prefer
                 // the utterance whose text contains the evidence_quote (case-
@@ -431,10 +435,11 @@ fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
 async fn call_anthropic(
     client: &reqwest::Client,
     api_key: &SecretString,
+    model: &str,
     user_prompt: &str,
 ) -> Result<Option<Nudge>> {
     let body = serde_json::json!({
-        "model": COACH_MODEL,
+        "model": model,
         "max_tokens": 300,
         "system": [
             {

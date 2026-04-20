@@ -1,11 +1,22 @@
-use anyhow::Result;
+//! User-facing configuration persisted as JSON in the app data dir.
+//!
+//! Three-tier model config intentionally: `live` is the hot-loop Haiku
+//! coach; `guidance` is the slower side-panel pass; `audit` runs once
+//! post-call. Different latency/quality/cost envelopes per tier — see
+//! docs/DECISIONS.md for the rationale.
+
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+const SETTINGS_FILENAME: &str = "settings.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelsConfig {
     pub live_provider: String,
     pub live_model: String,
+    pub guidance_provider: String,
+    pub guidance_model: String,
     pub audit_provider: String,
     pub audit_model: String,
 }
@@ -15,6 +26,8 @@ impl Default for ModelsConfig {
         Self {
             live_provider: "anthropic".into(),
             live_model: "claude-haiku-4-5".into(),
+            guidance_provider: "anthropic".into(),
+            guidance_model: "claude-sonnet-4-6".into(),
             audit_provider: "anthropic".into(),
             audit_model: "claude-sonnet-4-6".into(),
         }
@@ -92,7 +105,76 @@ pub struct Settings {
     pub privacy: PrivacyConfig,
 }
 
-pub fn load_or_default(_app_data_dir: PathBuf) -> Result<Settings> {
-    // TODO: read settings.json from app_data_dir, fall back to defaults on missing.
-    Ok(Settings::default())
+pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {
+    app_data_dir.join(SETTINGS_FILENAME)
+}
+
+/// Load settings from disk, falling back to defaults on a missing or
+/// unparseable file. Corrupted files are logged and ignored — better to
+/// start with sane defaults than refuse to launch.
+pub fn load_or_default(app_data_dir: PathBuf) -> Result<Settings> {
+    let path = settings_path(&app_data_dir);
+    if !path.exists() {
+        return Ok(Settings::default());
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("failed to read settings.json ({e}), using defaults");
+            return Ok(Settings::default());
+        }
+    };
+    match serde_json::from_slice::<Settings>(&bytes) {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            tracing::warn!(
+                "settings.json exists but couldn't parse ({e}) — using defaults. \
+                 Any previously saved values will be overwritten on the next save."
+            );
+            Ok(Settings::default())
+        }
+    }
+}
+
+/// Write settings to disk, creating parent dirs as needed. Uses an
+/// atomic swap (write to tmp, rename) so a crashed write can't leave
+/// us with a zero-byte settings.json.
+pub fn save(app_data_dir: &PathBuf, settings: &Settings) -> Result<()> {
+    std::fs::create_dir_all(app_data_dir)
+        .with_context(|| format!("creating {}", app_data_dir.display()))?;
+    let final_path = settings_path(app_data_dir);
+    let tmp_path = final_path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(settings).context("serializing settings")?;
+    std::fs::write(&tmp_path, &bytes)
+        .with_context(|| format!("writing {}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, &final_path).with_context(|| {
+        format!(
+            "renaming {} -> {}",
+            tmp_path.display(),
+            final_path.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Deep-merge the `patch` JSON object into `base` so the frontend can
+/// send "just the keys that changed" without blowing away the rest of
+/// settings.json. Scalars and arrays are replaced; objects are merged
+/// recursively.
+pub fn merge_json(base: &mut serde_json::Value, patch: serde_json::Value) {
+    use serde_json::Value;
+    match (base, patch) {
+        (Value::Object(base_map), Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                if let Some(existing) = base_map.get_mut(&k) {
+                    merge_json(existing, v);
+                } else {
+                    base_map.insert(k, v);
+                }
+            }
+        }
+        (slot, patch) => {
+            *slot = patch;
+        }
+    }
 }
