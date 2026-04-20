@@ -42,6 +42,82 @@ const DEFAULT_ASK_MODEL = "claude-sonnet-4-6";
 const ASK_PROVIDER_STORAGE_KEY = "discovery.ask.provider";
 const ASK_MODEL_STORAGE_KEY = "discovery.ask.model";
 
+/** Tiny markdown renderer for the ask-answer surface.
+ *
+ *  The models hand back standard markdown (bold, dash lists, paragraphs
+ *  separated by blank lines). We don't need full markdown — no links,
+ *  no images, no headings — so a dependency like react-markdown is
+ *  overkill. This covers the three shapes the prompts actually produce:
+ *   - Paragraphs separated by blank lines
+ *   - Dash-prefixed list items (sequential `- foo` lines become a <ul>)
+ *   - `**bold**` and `*italic*` inline
+ *  Everything else (raw text including `[mm:ss]` citations) passes
+ *  through untouched.
+ */
+function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
+  // Split on **bold** and *italic* markers, preserving the markers.
+  const parts = text.split(/(\*\*[^*]+?\*\*|\*[^*]+?\*)/g);
+  return parts
+    .filter((p) => p.length > 0)
+    .map((part, i) => {
+      const key = `${keyPrefix}-${i}`;
+      if (part.startsWith("**") && part.endsWith("**")) {
+        return (
+          <strong key={key} className="font-semibold text-text-primary">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      if (
+        part.startsWith("*") &&
+        part.endsWith("*") &&
+        part.length >= 3
+      ) {
+        return <em key={key}>{part.slice(1, -1)}</em>;
+      }
+      return <span key={key}>{part}</span>;
+    });
+}
+
+function renderMarkdown(text: string): React.ReactNode[] {
+  const blocks = text.trim().split(/\n\s*\n/);
+  const nodes: React.ReactNode[] = [];
+  blocks.forEach((block, blockIdx) => {
+    const lines = block.split("\n");
+    const isList = lines.every((l) => /^\s*[-*]\s+/.test(l));
+    if (isList && lines.length > 0) {
+      nodes.push(
+        <ul
+          key={`b-${blockIdx}`}
+          className="my-1 list-disc space-y-1 pl-4"
+        >
+          {lines.map((line, li) => (
+            <li key={li}>
+              {renderInline(
+                line.replace(/^\s*[-*]\s+/, ""),
+                `b-${blockIdx}-l-${li}`,
+              )}
+            </li>
+          ))}
+        </ul>,
+      );
+    } else {
+      // Single newlines inside a paragraph become soft breaks.
+      const withBreaks: React.ReactNode[] = [];
+      lines.forEach((line, li) => {
+        if (li > 0) withBreaks.push(<br key={`br-${blockIdx}-${li}`} />);
+        withBreaks.push(...renderInline(line, `b-${blockIdx}-l-${li}`));
+      });
+      nodes.push(
+        <p key={`b-${blockIdx}`} className="my-1 leading-relaxed">
+          {withBreaks}
+        </p>,
+      );
+    }
+  });
+  return nodes;
+}
+
 interface GuidancePanelProps {
   cards: GuidanceCardRow[];
   asks: SessionAskRow[];
@@ -315,8 +391,8 @@ export default function GuidancePanel({
                           <div className="text-[11px] font-semibold text-text-primary">
                             {a.question}
                           </div>
-                          <div className="whitespace-pre-wrap rounded-lg bg-surface-1 px-3 py-2 text-xs leading-relaxed text-text-muted">
-                            {a.answer}
+                          <div className="rounded-lg bg-surface-1 px-3 py-2 text-xs text-text-muted [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 [&>ul:first-child]:mt-0 [&>ul:last-child]:mb-0">
+                            {renderMarkdown(a.answer)}
                           </div>
                         </li>
                       ))}
@@ -361,7 +437,12 @@ export default function GuidancePanel({
                     <button
                       type="submit"
                       disabled={!sessionId || !question.trim() || isAsking}
-                      className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                      // Icon is forced dark (not text-surface-0) because the
+                      // accent background is yellow-green in dark mode and
+                      // gold in light mode — white arrow reads fine on the
+                      // latter but is hard to see on the former. Dark works
+                      // on both (~15:1 dark-mode, ~6:1 light-mode).
+                      className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-accent text-[#0a0b0d] transition-opacity hover:opacity-90 disabled:opacity-40"
                       aria-label="Send question"
                       title="Send (Enter)"
                     >
