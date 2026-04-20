@@ -69,6 +69,25 @@ Surface a native notification ("Meeting detected — start a Discovery
 session?") when both signals agree. Defer (3) until there's PMF signal
 strong enough to justify the OAuth-verification slog.
 
+### Cold-start detection (call is already in progress)
+
+The approaches above are framed as event-driven ("watch for Zoom launching"
+/ "watch for the mic becoming active"), which misses the case where the
+founder opens Discovery mid-call — the meeting app was already running
+when Discovery started, so no launch event ever fires. Fix:
+
+- On app launch, run a one-shot scan: enumerate running processes for
+  known meeting-app bundle IDs, and (on macOS) ask CoreAudio whether any
+  of those processes currently holds the default input endpoint.
+- If a match is found, surface the "Meeting detected — start a Discovery
+  session?" prompt immediately, same UX as the live-detection path.
+- Debounce with a "don't re-prompt within N minutes" cookie so quitting
+  and relaunching Discovery during the same call doesn't nag.
+
+This is cheap — no background daemon, just a ~100ms scan at startup — and
+covers the real-world "I forgot until 5 minutes in" case that the
+launch-watcher alone can't.
+
 ### Blockers before starting
 
 - The stealth-recording gate (screen-capture invisibility —
