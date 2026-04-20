@@ -419,10 +419,7 @@ export default function GuidancePanel({
                             <div className="h-2 w-[58%] animate-pulse rounded bg-surface-2 [animation-delay:240ms]" />
                             <div className="mt-1 flex items-center gap-1.5 text-[10px] text-text-faint">
                               <span className="inline-flex h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
-                              <span>
-                                {ASK_PROVIDER_LABEL[askProvider]} is reading
-                                the transcript…
-                              </span>
+                              <span>Reading the transcript…</span>
                             </div>
                           </div>
                         </li>
