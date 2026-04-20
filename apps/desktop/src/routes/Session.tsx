@@ -30,6 +30,9 @@ interface NudgeEvent {
   severity: string;
   rule: string;
   evidence_quote: string;
+  /** Transcript timestamp (seconds) the nudge is about. Used to anchor the
+   *  highlight to the correct line even when API latency delays arrival. */
+  t_anchor: number;
 }
 
 interface SpeakerStatsEvent {
@@ -78,6 +81,11 @@ export default function Session(): JSX.Element {
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [activeNudge, setActiveNudge] = useState<NudgeEvent | null>(null);
+  /** Transcript-time seconds between the nudge's anchor and the latest
+   *  utterance at the moment the nudge arrived. Shown as "Ns ago" when
+   *  the nudge is stale enough to feel disconnected from the current
+   *  conversational beat (>6s). */
+  const [activeNudgeLagSec, setActiveNudgeLagSec] = useState<number>(0);
   const [reviewNudges, setReviewNudges] = useState<ReviewNudge[]>([]);
   const [stats, setStats] = useState<SpeakerStatsEvent | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -211,18 +219,60 @@ export default function Session(): JSX.Element {
       setActiveNudge(nudge);
 
       setLines((prev) => {
-        if (prev.length === 0) return prev;
+        if (prev.length === 0) {
+          setActiveNudgeLagSec(0);
+          return prev;
+        }
         const updated = [...prev];
-        const quote = nudge.evidence_quote?.toLowerCase() ?? "";
+
+        // Anchor by transcript timestamp (t_anchor). Prefer the line whose
+        // [t_start, t_end] contains the anchor; fall back to the nearest
+        // final line by |t_end - t_anchor|. Only if t_anchor is missing
+        // (legacy nudges) do we fall back to evidence-quote substring match.
         let bestIdx = updated.length - 1;
-        if (quote) {
-          for (let i = updated.length - 1; i >= Math.max(0, updated.length - 15); i--) {
-            if (updated[i]!.text.toLowerCase().includes(quote.slice(0, 30))) {
-              bestIdx = i;
-              break;
+        if (nudge.t_anchor > 0) {
+          const containing = updated.findIndex(
+            (l) =>
+              l.is_final &&
+              l.t_start <= nudge.t_anchor &&
+              nudge.t_anchor <= l.t_end + 0.05,
+          );
+          if (containing >= 0) {
+            bestIdx = containing;
+          } else {
+            let bestDelta = Infinity;
+            updated.forEach((l, i) => {
+              if (!l.is_final) return;
+              const d = Math.abs(l.t_end - nudge.t_anchor);
+              if (d < bestDelta) {
+                bestDelta = d;
+                bestIdx = i;
+              }
+            });
+          }
+        } else {
+          const quote = nudge.evidence_quote?.toLowerCase() ?? "";
+          if (quote) {
+            for (
+              let i = updated.length - 1;
+              i >= Math.max(0, updated.length - 15);
+              i--
+            ) {
+              if (updated[i]!.text.toLowerCase().includes(quote.slice(0, 30))) {
+                bestIdx = i;
+                break;
+              }
             }
           }
         }
+
+        // "N s ago" badge driver: how far behind the conversation is the
+        // thing this nudge is about, measured in transcript seconds (not
+        // wall clock — user cares about what's on screen).
+        const latestT = updated[updated.length - 1]!.t_end;
+        const anchor = nudge.t_anchor > 0 ? nudge.t_anchor : updated[bestIdx]!.t_end;
+        setActiveNudgeLagSec(Math.max(0, latestT - anchor));
+
         updated[bestIdx] = { ...updated[bestIdx]!, nudged: true };
         return updated;
       });
@@ -618,8 +668,20 @@ export default function Session(): JSX.Element {
                   {activeNudge.evidence_quote.length > 120 ? "..." : ""}&rdquo;
                 </div>
               )}
-              <div className="mt-2 text-xs text-text-faint">
-                {activeNudge.severity === "suggestion" ? "Discovery suggestion" : "Mom Test violation"}
+              <div className="mt-2 flex items-center gap-2 text-xs text-text-faint">
+                <span>
+                  {activeNudge.severity === "suggestion"
+                    ? "Discovery suggestion"
+                    : "Mom Test violation"}
+                </span>
+                {activeNudgeLagSec > 6 && (
+                  <span
+                    className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
+                    title="This nudge is about earlier content in the call"
+                  >
+                    {Math.round(activeNudgeLagSec)}s ago
+                  </span>
+                )}
               </div>
             </div>
           </motion.div>

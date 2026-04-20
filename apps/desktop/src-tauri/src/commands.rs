@@ -79,6 +79,7 @@ struct NudgeEvent {
     severity: String,
     rule: String,
     evidence_quote: String,
+    t_anchor: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -533,12 +534,14 @@ pub async fn start_file_session(
                 severity: nudge.severity.clone(),
                 rule: nudge.rule.clone(),
                 evidence_quote: nudge.evidence_quote.clone(),
+                t_anchor: nudge.t_anchor,
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
             // Write to SQLite
             let db = Arc::clone(&db_for_nudges);
             let sid = sid_for_nudges.clone();
+            let t_anchor = nudge.t_anchor;
             tokio::task::spawn_blocking(move || {
                 if let Err(e) = db.insert_nudge(
                     &sid,
@@ -547,7 +550,7 @@ pub async fn start_file_session(
                     &nudge.severity,
                     &nudge.rule,
                     &nudge.evidence_quote,
-                    0.0,
+                    t_anchor,
                 ) {
                     tracing::error!("failed to persist nudge: {e}");
                 }
@@ -832,12 +835,14 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
                 severity: nudge.severity.clone(),
                 rule: nudge.rule.clone(),
                 evidence_quote: nudge.evidence_quote.clone(),
+                t_anchor: nudge.t_anchor,
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
             // Write to SQLite
             let db = Arc::clone(&db_for_nudges);
             let sid = sid_for_nudges.clone();
+            let t_anchor = nudge.t_anchor;
             tokio::task::spawn_blocking(move || {
                 if let Err(e) = db.insert_nudge(
                     &sid,
@@ -846,7 +851,7 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
                     &nudge.severity,
                     &nudge.rule,
                     &nudge.evidence_quote,
-                    0.0,
+                    t_anchor,
                 ) {
                     tracing::error!("failed to persist nudge: {e}");
                 }

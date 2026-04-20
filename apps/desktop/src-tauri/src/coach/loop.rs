@@ -12,7 +12,10 @@ const ROLLING_WINDOW_SECS: f64 = 90.0;
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 const COACH_MODEL: &str = "claude-haiku-4-5-20251001";
 
-const SYSTEM_PROMPT: &str = r#"You are a live discovery call coach. You help founders run better customer discovery calls using The Mom Test methodology. You flag violations AND proactively suggest good follow-up questions.
+// `r###"..."###` because the body literally contains `"## Context"` — with
+// fewer `#`s the sequence `"##` inside the string closes the raw delimiter
+// early.
+const SYSTEM_PROMPT: &str = r###"You are a live discovery call coach. You help founders run better customer discovery calls using The Mom Test methodology. You flag violations AND proactively suggest good follow-up questions.
 
 ## Three rules (The Mom Test)
 1. Talk about THEIR life, not YOUR idea — "we're building", "our product", "what if we made" = pitching.
@@ -40,14 +43,21 @@ Return ONLY valid JSON (no markdown fences). Either:
 Or if nothing worth flagging or suggesting: null
 
 ## Critical instructions
+- The transcript is split into two sections: "## Context" and "## New utterances since last check". You may ONLY flag lines from the NEW section. Context is provided for continuity; never cite it in evidence_quote.
 - NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
 - When in doubt, return null. Silence preserves authority.
 - Max one nudge per response. Prefer suggestions over repeated critical flags.
 - The "text" field must be 8 words or fewer and actionable.
-- The "evidence_quote" must be from the transcript.
-- Return raw JSON, no markdown fences."#;
+- The "evidence_quote" must be a word-for-word copy from a line in the NEW section.
+- Return raw JSON, no markdown fences."###;
 
 /// Nudge emitted by the coach loop when a Mom Test violation is detected.
+///
+/// `t_anchor` is the transcript timestamp (seconds) the nudge is about —
+/// normally the `t_end` of the utterance whose text matches
+/// `evidence_quote`, or the `t_end` of the latest utterance in the new
+/// (just-scanned) section as a fallback. The UI uses it to land the
+/// highlight on the right line even when model latency delays arrival.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Nudge {
     pub emoji: String,
@@ -55,6 +65,8 @@ pub struct Nudge {
     pub severity: String,
     pub rule: String,
     pub evidence_quote: String,
+    #[serde(default)]
+    pub t_anchor: f64,
 }
 
 /// Speaker ratio stats emitted alongside each coach tick.
@@ -181,6 +193,92 @@ impl TranscriptBuffer {
         self.last_coached_len = self.utterances.len();
     }
 
+    /// Coach-specific prompt: splits the rolling window into a CONTEXT
+    /// section (utterances the coach already saw on a prior tick — included
+    /// so the model understands conversational continuity but must NOT flag)
+    /// and a NEW section (utterances arrived since last tick — the only
+    /// region the model is allowed to flag). Returns clones of the new-
+    /// section utterances so the caller can match the model's returned
+    /// evidence_quote back to a specific transcript timestamp.
+    fn build_coach_prompt(&self) -> CoachPromptSplit {
+        let latest_t = self.utterances.last().map(|u| u.t_end).unwrap_or(0.0);
+        let cutoff = (latest_t - ROLLING_WINDOW_SECS).max(0.0);
+        let new_after = self.last_coached_len;
+
+        let mut context_lines: Vec<String> = Vec::new();
+        let mut new_lines: Vec<String> = Vec::new();
+        let mut new_utterances: Vec<Utterance> = Vec::new();
+        let mut founder_duration = 0.0_f64;
+        let mut prospect_duration = 0.0_f64;
+        let mut anchor = 0.0_f64;
+
+        for (idx, u) in self.utterances.iter().enumerate() {
+            if !u.is_final || u.t_end < cutoff {
+                continue;
+            }
+            let label = match u.speaker {
+                SpeakerId::Founder => "FOUNDER",
+                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Unknown => "UNKNOWN",
+            };
+            let line = format!(
+                "[{:.1}s-{:.1}s] {}: {}",
+                u.t_start, u.t_end, label, u.text
+            );
+
+            if idx < new_after {
+                context_lines.push(line);
+            } else {
+                new_lines.push(line);
+                new_utterances.push(u.clone());
+                anchor = u.t_end;
+            }
+
+            let dur = u.t_end - u.t_start;
+            match u.speaker {
+                SpeakerId::Founder => founder_duration += dur,
+                SpeakerId::Prospect => prospect_duration += dur,
+                SpeakerId::Unknown => {}
+            }
+        }
+
+        let mut sections: Vec<String> = Vec::new();
+        if !context_lines.is_empty() {
+            sections.push("## Context (already evaluated on prior ticks — DO NOT flag, do NOT cite in evidence_quote; provided only so you understand conversational continuity)".to_string());
+            sections.extend(context_lines);
+            sections.push(String::new());
+        }
+        sections.push(
+            "## New utterances since last check — flag ONLY these"
+                .to_string(),
+        );
+        if new_lines.is_empty() {
+            sections.push("(none)".to_string());
+        } else {
+            sections.extend(new_lines);
+        }
+
+        let total = founder_duration + prospect_duration;
+        let ratio = if total > 0.0 {
+            founder_duration / total
+        } else {
+            0.0
+        };
+        sections.push(String::new());
+        sections.push(format!(
+            "## Speaker stats: founder {:.0}% | prospect {:.0}% | total {:.0}s",
+            ratio * 100.0,
+            (1.0 - ratio) * 100.0,
+            total
+        ));
+
+        CoachPromptSplit {
+            user_prompt: sections.join("\n"),
+            new_utterances,
+            anchor_t_end: anchor,
+        }
+    }
+
     /// Non-mutating read used by the side-panel guidance loop. Returns the
     /// same rolling-window prompt block the coach sees, plus the current
     /// utterance count (for the caller's own "new content since last tick"
@@ -201,6 +299,12 @@ pub struct GuidanceSnapshot {
     pub transcript_block: String,
     pub utterance_count: usize,
     pub anchor_t_end: f64,
+}
+
+struct CoachPromptSplit {
+    user_prompt: String,
+    new_utterances: Vec<Utterance>,
+    anchor_t_end: f64,
 }
 
 /// Run the coaching loop. Checks the transcript buffer every ~12 seconds and
@@ -238,12 +342,13 @@ pub async fn run_coach_loop(
         let now = std::time::Instant::now();
         recent_nudges.retain(|n| now.duration_since(n.timestamp).as_secs_f64() < DEBOUNCE_SECS);
 
-        let (user_prompt, stats) = {
+        let (user_prompt, stats, new_utterances, fallback_anchor) = {
             let mut buf = buffer.lock().await;
             if !buf.has_new_content() {
                 continue;
             }
-            let mut prompt = buf.build_user_prompt();
+            let split = buf.build_coach_prompt();
+            let mut prompt = split.user_prompt;
 
             // Append recent nudges so the model knows what it already flagged
             if !recent_nudges.is_empty() {
@@ -255,7 +360,7 @@ pub async fn run_coach_loop(
 
             let stats = buf.compute_stats();
             buf.mark_coached();
-            (prompt, stats)
+            (prompt, stats, split.new_utterances, split.anchor_t_end)
         };
 
         if user_prompt.is_empty() {
@@ -265,14 +370,27 @@ pub async fn run_coach_loop(
         let _ = stats_tx.send(stats);
 
         match call_anthropic(&client, &api_key, &user_prompt).await {
-            Ok(Some(nudge)) => {
+            Ok(Some(mut nudge)) => {
+                // Anchor the nudge to a specific transcript position. Prefer
+                // the utterance whose text contains the evidence_quote (case-
+                // insensitive); fall back to the latest new-section utterance
+                // if the model's quote doesn't match any line verbatim.
+                nudge.t_anchor = anchor_for_quote(&nudge.evidence_quote, &new_utterances)
+                    .unwrap_or(fallback_anchor);
+
                 // Check debounce — skip if same rule fired recently
                 let dominated = recent_nudges
                     .iter()
                     .any(|n| n.rule == nudge.rule);
 
                 if !dominated {
-                    tracing::info!(rule = %nudge.rule, text = %nudge.text, severity = %nudge.severity, "coach nudge");
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        text = %nudge.text,
+                        severity = %nudge.severity,
+                        t_anchor = nudge.t_anchor,
+                        "coach nudge"
+                    );
                     recent_nudges.push(RecentNudge {
                         rule: nudge.rule.clone(),
                         text: nudge.text.clone(),
@@ -291,6 +409,23 @@ pub async fn run_coach_loop(
             }
         }
     }
+}
+
+/// Find the utterance whose text contains the model-returned evidence quote,
+/// case-insensitively. Returns that utterance's t_end so the UI can land the
+/// nudge on the right line. A shortened match is tolerated (first ~40 chars)
+/// because models occasionally trim trailing punctuation from the quote.
+fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
+    let q = quote.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    // Slice by char count, not byte count, so non-ASCII doesn't panic.
+    let needle: String = q.chars().take(40).collect();
+    new_utterances
+        .iter()
+        .find(|u| u.text.to_lowercase().contains(&needle))
+        .map(|u| u.t_end)
 }
 
 async fn call_anthropic(
