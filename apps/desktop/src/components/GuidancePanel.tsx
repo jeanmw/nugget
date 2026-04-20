@@ -157,6 +157,10 @@ export default function GuidancePanel({
   });
   const [question, setQuestion] = useState("");
   const [isAsking, setIsAsking] = useState(false);
+  // While the ask is in flight we clear the input but keep a copy of the
+  // question so the loading UI can render the question + a skeleton
+  // answer where the real answer will land.
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const scrollbackRef = useRef<HTMLDivElement>(null);
 
@@ -185,16 +189,21 @@ export default function GuidancePanel({
     const q = question.trim();
     if (!q || !sessionId || isAsking) return;
     setIsAsking(true);
+    setPendingQuestion(q);
+    setQuestion(""); // clear input immediately so the pending card is the only echo
     setAskError(null);
     localStorage.setItem(ASK_PROVIDER_STORAGE_KEY, askProvider);
     localStorage.setItem(ASK_MODEL_STORAGE_KEY, askModel);
     try {
       await onAsk(q, askProvider, askModel);
-      setQuestion("");
     } catch (err) {
       setAskError(err instanceof Error ? err.message : String(err));
+      // On failure, restore the question so the user can retry without
+      // having to retype.
+      setQuestion(q);
     } finally {
       setIsAsking(false);
+      setPendingQuestion(null);
     }
   }
 
@@ -396,10 +405,26 @@ export default function GuidancePanel({
                           </div>
                         </li>
                       ))}
-                      {isAsking && (
-                        <li className="flex items-center gap-2 text-xs text-text-faint">
-                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
-                          Thinking…
+                      {isAsking && pendingQuestion && (
+                        <li className="flex flex-col gap-1.5">
+                          <div className="text-[11px] font-semibold text-text-primary">
+                            {pendingQuestion}
+                          </div>
+                          {/* Skeleton answer: three shimmer bars of
+                              decreasing width so the eye lands in the
+                              right slot while the real answer loads. */}
+                          <div className="flex flex-col gap-1.5 rounded-lg bg-surface-1 px-3 py-2.5">
+                            <div className="h-2 w-[92%] animate-pulse rounded bg-surface-2" />
+                            <div className="h-2 w-[76%] animate-pulse rounded bg-surface-2 [animation-delay:120ms]" />
+                            <div className="h-2 w-[58%] animate-pulse rounded bg-surface-2 [animation-delay:240ms]" />
+                            <div className="mt-1 flex items-center gap-1.5 text-[10px] text-text-faint">
+                              <span className="inline-flex h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                              <span>
+                                {ASK_PROVIDER_LABEL[askProvider]} is reading
+                                the transcript…
+                              </span>
+                            </div>
+                          </div>
                         </li>
                       )}
                     </ul>
