@@ -17,6 +17,7 @@
     "store:default",
     "notification:default",
     "notification:allow-notify",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

@@ -1198,14 +1198,173 @@ pub async fn stop_session(_id: String) -> Result<SessionDto, String> {
     todo!()
 }
 
+/// Export a session as a local file. Three content shapes:
+/// - `"transcript_md"` — speakers + timestamps, readable
+/// - `"audit_md"` — the Methodology Audit written up as markdown
+/// - `"both_md"` — audit first, then transcript
+/// - `"transcript_json"` — raw utterance rows for programmatic use
+///
+/// `dest_path` is the absolute file path picked via the save dialog on
+/// the frontend. We write from Rust so the main-thread IPC round-trip
+/// stays small and the frontend doesn't need the fs plugin.
 #[tauri::command]
-pub async fn export_session(_id: String, _format: String) -> Result<String, String> {
-    todo!()
+pub async fn export_session(
+    app: tauri::AppHandle,
+    id: String,
+    format: String,
+    dest_path: String,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db_for_load = Arc::clone(&db);
+    let sid = id.clone();
+    let session_data = tokio::task::spawn_blocking(move || {
+        db_for_load.get_session_with_data(&sid)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    let audit_json = {
+        let db_for_audit = Arc::clone(&db);
+        let sid = id.clone();
+        tokio::task::spawn_blocking(move || db_for_audit.get_audit(&sid))
+            .await
+            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+            .map_err(|e| format!("db error: {e}"))?
+    };
+
+    let audit: Option<MethodologyAudit> = audit_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    let content = match format.as_str() {
+        "transcript_md" => render_transcript_md(&session_data),
+        "audit_md" => audit
+            .as_ref()
+            .map(render_audit_md)
+            .ok_or_else(|| "no audit generated yet for this session".to_string())?,
+        "both_md" => {
+            let mut out = String::new();
+            if let Some(a) = audit.as_ref() {
+                out.push_str(&render_audit_md(a));
+                out.push_str("\n\n---\n\n");
+            }
+            out.push_str(&render_transcript_md(&session_data));
+            out
+        }
+        "transcript_json" => serde_json::to_string_pretty(&session_data.utterances)
+            .map_err(|e| format!("json serialize: {e}"))?,
+        other => return Err(format!("unknown export format: {other}")),
+    };
+
+    let path = std::path::PathBuf::from(&dest_path);
+    tokio::task::spawn_blocking(move || std::fs::write(&path, content))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("write {dest_path}: {e}"))?;
+
+    Ok(())
 }
 
+fn render_transcript_md(session: &store::SessionDetail) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# {}\n\n", session.session.title));
+    out.push_str(&format!(
+        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n\n",
+        session.session.started_at,
+        session.session.duration_sec,
+        session.utterances.len()
+    ));
+    out.push_str("## Transcript\n\n");
+    for u in &session.utterances {
+        if !u.is_final {
+            continue;
+        }
+        let role = match u.speaker.as_str() {
+            "founder" => "FOUNDER",
+            "prospect" => "PROSPECT",
+            _ => "UNKNOWN",
+        };
+        out.push_str(&format!(
+            "**[{}] {}:** {}\n\n",
+            format_mmss(u.t_start),
+            role,
+            u.text.trim()
+        ));
+    }
+    out
+}
+
+fn render_audit_md(audit: &MethodologyAudit) -> String {
+    let mut out = String::new();
+    out.push_str("# Methodology Audit\n\n");
+    out.push_str(&format!("## {}\n\n", audit.headline));
+    out.push_str(&audit.summary);
+    out.push_str("\n\n");
+
+    out.push_str("## Scorecard\n\n");
+    let sc = &audit.scorecard;
+    out.push_str(&format!("- Specificity: {:.0}%\n", sc.specificity_score * 100.0));
+    out.push_str(&format!(
+        "- Past evidence: {:.0}%\n",
+        sc.past_evidence_score * 100.0
+    ));
+    out.push_str(&format!(
+        "- Founder talk ratio: {:.0}%\n",
+        sc.founder_talk_ratio * 100.0
+    ));
+    out.push_str(&format!(
+        "- Leading questions: {:.0}%\n",
+        sc.leading_question_rate * 100.0
+    ));
+    out.push_str(&format!(
+        "- Hypothetical acceptance: {:.0}%\n\n",
+        sc.hypothetical_acceptance_rate * 100.0
+    ));
+
+    if !audit.highlights.is_empty() {
+        out.push_str("## Highlights\n\n");
+        for h in &audit.highlights {
+            let tag = match h.kind.as_str() {
+                "win" => "GOOD",
+                "miss" => "MISS",
+                other => other,
+            };
+            out.push_str(&format!("### {}: {}\n\n", tag, h.headline));
+            out.push_str(&format!("> {}\n\n", h.quote));
+            out.push_str(&format!("{}\n\n", h.commentary));
+        }
+    }
+
+    if !audit.missed_followups.is_empty() {
+        out.push_str("## Missed follow-ups\n\n");
+        for f in &audit.missed_followups {
+            out.push_str(&format!("- **{}**\n  {}\n\n", f.prompt, f.rationale));
+        }
+    }
+
+    if !audit.recommended_next_questions.is_empty() {
+        out.push_str("## Ask next time\n\n");
+        for q in &audit.recommended_next_questions {
+            out.push_str(&format!("- {}\n", q));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn format_mmss(t_seconds: f64) -> String {
+    let total = t_seconds.max(0.0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// TODO: implement cloud sharing once services/backend has a stable
+/// deploy target. The hurdles (auth, artifact upload, revocation UX)
+/// are captured in ROADMAP.md. For now, users should export and share
+/// the file manually.
 #[tauri::command]
 pub async fn share_session(_id: String, _audience: String) -> Result<ShareResult, String> {
-    todo!()
+    Err("sharing is not implemented yet — use Export for now".to_string())
 }
 
 #[tauri::command]

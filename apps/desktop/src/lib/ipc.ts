@@ -58,11 +58,27 @@ export async function askSession(params: {
   });
 }
 
+/**
+ * Export a session to a file on disk. The frontend picks `destPath`
+ * via the dialog plugin's `save()`; the backend writes the formatted
+ * content. Supported formats are the string IDs the Rust side knows:
+ *   - "transcript_md" — readable transcript with speakers + timestamps
+ *   - "audit_md"      — the Methodology Audit rendered as markdown
+ *   - "both_md"       — audit first, then transcript, concatenated
+ *   - "transcript_json" — raw utterances as JSON
+ */
+export type ExportFormat =
+  | "transcript_md"
+  | "audit_md"
+  | "both_md"
+  | "transcript_json";
+
 export async function exportSession(
   id: SessionId,
-  format: "markdown" | "json",
-): Promise<string> {
-  return invoke<string>("export_session", { id, format });
+  format: ExportFormat,
+  destPath: string,
+): Promise<void> {
+  await invoke("export_session", { id, format, destPath });
 }
 
 export async function shareSession(
