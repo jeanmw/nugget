@@ -269,3 +269,57 @@ commands became real; `coach_loop::run_coach_loop`,
 `guidance::run_guidance_loop`, `audit::generate_audit` all take a model
 string; `Settings.tsx` gained a Guidance layer row and hydrates/saves
 from `settings.json`.
+
+### 2026-04-20 — local-only export + share; cloud share deferred
+
+Shipped the full Export menu (save + clipboard) from both the Session
+review view and the Audit view. Five formats: transcript `.md` /
+`.txt`, audit `.md` / `.pdf`, combined `.md`. Clipboard variants use
+markdown so they paste cleanly into Slack, Notion, or email drafts.
+PDF is save-only (binary). The menu disables audit-dependent entries
+until the audit has been generated for the session, with a tooltip
+explaining why.
+
+**No cloud share yet.** The Hono backend in `services/backend/` is
+still scaffolded (magic-link auth, encrypted artifact storage,
+workspace ACLs, fly.toml ready) but not deployed, and the Rust
+client at `apps/desktop/src-tauri/src/share/mod.rs` is still stubs.
+For the dogfooding phase the product value of sharing lives entirely
+in the export primitives: save or copy the artifact and drop it into
+whatever channel the user cares about. This matches the pre-PMF posture.
+
+**When we revive cloud share**, the follow-up work is:
+1. Add `transcript_only` and `scorecard_only` artifact kinds to the
+   backend migration (today's `scorecard | scorecard_with_transcript`
+   doesn't cover transcript-only shares).
+2. Register a `discovery://` URL scheme via `tauri-plugin-deep-link`.
+3. Desktop auth flow: request magic link, email lands in inbox, user
+   clicks `discovery://auth/verify?token=...`, app exchanges for a
+   session JWT stored in `tauri-plugin-store`.
+4. Flesh out the six stub methods in `share/mod.rs` with real HTTP.
+5. Deploy backend to Fly with the env vars in `.env.example`.
+6. Add settings UI: backend base URL, connected account, disconnect.
+7. Replace the local-only Share section of the Export menu with a
+   "Create shareable link" option alongside it.
+
+The Hono backend code stays in the repo — throwing it away and
+rebuilding it later would cost more than carrying it.
+
+**Why PDF via `printpdf` and not HTML-to-PDF:** `printpdf` is pure
+Rust, bundles built-in Helvetica, adds ~2MB to the binary. An
+HTML-to-PDF path (via headless Chromium or wkhtmltopdf) would be
+prettier but requires bundling a ~50MB binary or running an external
+process — neither fits Tauri's "small, signed, quiet" ethos. The
+current PDF is plain and portable, which is the right bar for an
+email attachment.
+
+**Why no JSON export:** dropped from scope. Users aren't asking for
+it and the underlying `utterances` rows are accessible via
+`get_session` IPC if someone ever needs programmatic access.
+
+Touched: `coach/ask.rs`-adjacent `commands.rs` factored into
+`render_session_export -> Vec<u8>` helper; new `render_transcript_txt`
+and `render_audit_pdf`; new `copy_session_export` tauri command; new
+`components/ExportMenu.tsx`; Audit and Session review both render
+the shared menu; `printpdf` + `tauri-plugin-clipboard-manager` added
+to the Tauri Cargo.toml + capabilities.
