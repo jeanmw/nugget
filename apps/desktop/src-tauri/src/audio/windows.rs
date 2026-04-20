@@ -5,14 +5,19 @@ use tokio::sync::mpsc::{self, Sender};
 
 use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, StartedAudio};
 
-/// Windows audio capture: microphone via cpal default input + system audio
-/// via WASAPI loopback on the default render device. Both run simultaneously
-/// so Deepgram receives a stereo stream with L=mic (founder) / R=system
-/// (prospect) and perfect channel-based speaker attribution.
+/// Windows audio capture.
 ///
-/// WASAPI loopback is enabled automatically by cpal when `build_input_stream`
-/// is called on a Render (output) device — cpal sets
-/// `AUDCLNT_STREAMFLAGS_LOOPBACK` under the hood.
+/// Mic: uses the `eCommunications` WASAPI endpoint, which has driver-level
+/// AEC (acoustic echo cancellation) applied automatically by Windows for
+/// communication use cases. This eliminates the echo path that caused the
+/// founder's voice to appear on the prospect's channel when using laptop
+/// speakers. Falls back to cpal default input if the COM approach fails.
+///
+/// Loopback: cpal on the default render device (WASAPI loopback mode).
+/// Captures the remote party's audio as played through the system.
+///
+/// Together these give clean L/R stereo for Deepgram channel attribution
+/// regardless of whether the user is on headphones or laptop speakers.
 pub struct WindowsAudioSource {
     mic_stop_tx: Option<std_mpsc::Sender<()>>,
     sys_stop_tx: Option<std_mpsc::Sender<()>>,
@@ -32,38 +37,157 @@ impl WindowsAudioSource {
         Self::default()
     }
 
-    fn start_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let stop_tx = spawn_cpal_capture(chunk_tx, CaptureKind::Mic)?;
+    fn start_aec_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
+        let stop_tx = spawn_aec_mic_capture(chunk_tx)?;
+        self.mic_stop_tx = Some(stop_tx);
+        Ok(())
+    }
+
+    fn start_cpal_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
+        let stop_tx = spawn_cpal_loopback_or_mic(chunk_tx, false)?;
         self.mic_stop_tx = Some(stop_tx);
         Ok(())
     }
 
     fn start_loopback_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let stop_tx = spawn_cpal_capture(chunk_tx, CaptureKind::SystemLoopback)?;
+        let stop_tx = spawn_cpal_loopback_or_mic(chunk_tx, true)?;
         self.sys_stop_tx = Some(stop_tx);
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
-enum CaptureKind {
-    Mic,
-    SystemLoopback,
-}
+// ── AEC microphone via Windows eCommunications endpoint ───────────────────────
 
-fn kind_name(k: CaptureKind) -> &'static str {
-    match k {
-        CaptureKind::Mic => "mic",
-        CaptureKind::SystemLoopback => "loopback",
+/// Capture the microphone using the `eCommunications` WASAPI endpoint.
+/// Windows automatically applies AEC, noise suppression, and AGC on this
+/// endpoint for hardware/drivers that support it (most modern laptops do).
+/// Audio is delivered at 16 kHz mono f32 via AUDCLNT auto-conversion.
+fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sender<()>> {
+    use windows::{
+        Win32::Media::Audio::{
+            eCapture, eCommunications, IAudioCaptureClient, IAudioClient,
+            IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+            WAVEFORMATEX,
+        },
+        Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
+    };
+
+    // WAVE_FORMAT_IEEE_FLOAT = 3
+    // AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000 — lets Windows handle
+    //   sample-rate and channel-count conversion to our requested format.
+    // AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000 — high-quality SRC.
+    const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+    const FLAGS: u32 = 0x80000000 | 0x08000000;
+
+    let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
+    let (err_tx, err_rx) = std_mpsc::channel::<String>();
+
+    std::thread::spawn(move || unsafe {
+        // S_FALSE (already initialized) is fine; treat as success.
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+        let init: windows::core::Result<(IAudioClient, IAudioCaptureClient)> = (|| {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+
+            let device = enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications)?;
+            let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+
+            // Request 16 kHz mono f32. Windows converts from the device's
+            // native format automatically via the FLAGS above.
+            let format = WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                nChannels: 1,
+                nSamplesPerSec: 16_000,
+                nAvgBytesPerSec: 64_000, // 16000 * 1ch * 4 bytes
+                nBlockAlign: 4,          // 1ch * 4 bytes
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+
+            audio_client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                FLAGS,
+                10_000_000, // 1-second buffer (units: 100 ns)
+                0,
+                &format,
+                None,
+            )?;
+
+            let capture: IAudioCaptureClient = audio_client.GetService()?;
+            audio_client.Start()?;
+            Ok((audio_client, capture))
+        })();
+
+        match init {
+            Err(e) => {
+                let _ = err_tx.send(format!("AEC mic init: {e}"));
+            }
+            Ok((audio_client, capture)) => {
+                let _ = err_tx.send(String::new()); // signal success to caller
+
+                loop {
+                    if stop_rx.try_recv().is_ok() {
+                        break;
+                    }
+
+                    let next = match capture.GetNextPacketSize() {
+                        Ok(n) => n,
+                        Err(_) => break,
+                    };
+
+                    if next == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        continue;
+                    }
+
+                    let mut data: *mut u8 = std::ptr::null_mut();
+                    let mut frames: u32 = 0;
+                    let mut flags: u32 = 0;
+
+                    if capture
+                        .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                        .is_err()
+                    {
+                        break;
+                    }
+
+                    // Format is mono f32 at 16 kHz (we requested it).
+                    let pcm =
+                        std::slice::from_raw_parts(data as *const f32, frames as usize).to_vec();
+
+                    let _ = capture.ReleaseBuffer(frames);
+
+                    if !pcm.is_empty() {
+                        let _ = chunk_tx.try_send(AudioChunk {
+                            pcm,
+                            sample_rate: 16_000,
+                            channel: AudioChannel::Microphone,
+                        });
+                    }
+                }
+
+                let _ = audio_client.Stop();
+                tracing::info!("AEC mic capture stopped");
+            }
+        }
+    });
+
+    let msg = err_rx
+        .recv()
+        .unwrap_or_else(|_| "AEC mic thread died before reporting status".into());
+    if !msg.is_empty() {
+        anyhow::bail!(msg);
     }
+    tracing::info!("AEC mic capture started (eCommunications endpoint)");
+    Ok(stop_tx)
 }
 
-/// Spawn a cpal capture thread. For `Mic`, opens the default input device.
-/// For `SystemLoopback`, opens the default output device — cpal's WASAPI
-/// backend flips this into a loopback capture automatically.
-fn spawn_cpal_capture(
+// ── cpal loopback / fallback mic ──────────────────────────────────────────────
+
+fn spawn_cpal_loopback_or_mic(
     chunk_tx: Sender<AudioChunk>,
-    kind: CaptureKind,
+    loopback: bool,
 ) -> Result<std_mpsc::Sender<()>> {
     let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
     let (err_tx, err_rx) = std_mpsc::channel::<String>();
@@ -73,82 +197,58 @@ fn spawn_cpal_capture(
 
         let host = cpal::default_host();
 
-        let (device, default_config, tag) = match kind {
-            CaptureKind::Mic => {
-                let device = match host.default_input_device() {
-                    Some(d) => d,
-                    None => {
-                        let _ = err_tx.send("no default input device found".into());
-                        return;
-                    }
-                };
-                let config = match device.default_input_config() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = err_tx.send(format!("default input config: {e}"));
-                        return;
-                    }
-                };
-                (device, config, AudioChannel::Microphone)
-            }
-            CaptureKind::SystemLoopback => {
-                let device = match host.default_output_device() {
-                    Some(d) => d,
-                    None => {
-                        let _ = err_tx.send("no default output device for loopback".into());
-                        return;
-                    }
-                };
-                // For loopback we ask for the *render* format; calling
-                // build_input_stream on this render device triggers WASAPI
-                // loopback mode inside cpal.
-                let config = match device.default_output_config() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = err_tx.send(format!("default output config: {e}"));
-                        return;
-                    }
-                };
-                (device, config, AudioChannel::SystemOutput)
-            }
+        let (device, default_config, channel_tag) = if loopback {
+            let d = match host.default_output_device() {
+                Some(d) => d,
+                None => {
+                    let _ = err_tx.send("no default output device for loopback".into());
+                    return;
+                }
+            };
+            let c = match d.default_output_config() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = err_tx.send(format!("loopback output config: {e}"));
+                    return;
+                }
+            };
+            (d, c, AudioChannel::SystemOutput)
+        } else {
+            let d = match host.default_input_device() {
+                Some(d) => d,
+                None => {
+                    let _ = err_tx.send("no default input device".into());
+                    return;
+                }
+            };
+            let c = match d.default_input_config() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = err_tx.send(format!("mic input config: {e}"));
+                    return;
+                }
+            };
+            (d, c, AudioChannel::Microphone)
         };
 
-        // WASAPI shared-mode mixer always delivers f32; bail out loudly if a
-        // pathological endpoint reports anything else rather than silently
-        // corrupting audio.
         if default_config.sample_format() != cpal::SampleFormat::F32 {
             let _ = err_tx.send(format!(
-                "{} uses unsupported sample format {:?} (expected F32)",
-                kind_name(kind),
+                "unsupported sample format {:?}",
                 default_config.sample_format()
             ));
             return;
         }
 
-        tracing::info!(
-            "cpal {} device: {:?}",
-            kind_name(kind),
-            device.name()
-        );
-
         let native_rate = default_config.sample_rate().0;
         let channels = default_config.channels() as usize;
-
         let stream_config = cpal::StreamConfig {
             channels: default_config.channels(),
             sample_rate: default_config.sample_rate(),
             buffer_size: cpal::BufferSize::Default,
         };
 
-        tracing::info!(
-            "{} input: {}Hz, {} ch (will resample to 16kHz)",
-            kind_name(kind),
-            native_rate,
-            channels
-        );
-
-        let tx = chunk_tx;
         let ratio = native_rate as f64 / 16_000.0;
+        let tx = chunk_tx;
         let stream = match device.build_input_stream(
             &stream_config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
@@ -162,11 +262,10 @@ fn spawn_cpal_capture(
                 if mono.is_empty() {
                     return;
                 }
-                let resampled = resample(&mono, ratio);
                 let _ = tx.try_send(AudioChunk {
-                    pcm: resampled,
+                    pcm: resample(&mono, ratio),
                     sample_rate: 16_000,
-                    channel: tag,
+                    channel: channel_tag,
                 });
             },
             |err| tracing::error!("cpal stream error: {err}"),
@@ -184,24 +283,22 @@ fn spawn_cpal_capture(
             return;
         }
 
-        tracing::info!("{} capture started", kind_name(kind));
         let _ = err_tx.send(String::new());
-
         let _ = stop_rx.recv();
         drop(stream);
-        tracing::info!("{} capture stopped", kind_name(kind));
     });
 
     let msg = err_rx
         .recv()
-        .unwrap_or_else(|_| "audio thread died before reporting status".into());
+        .unwrap_or_else(|_| "cpal thread died before reporting status".into());
     if !msg.is_empty() {
         anyhow::bail!(msg);
     }
     Ok(stop_tx)
 }
 
-/// Linear interpolation resampling.
+// ── Resampler ─────────────────────────────────────────────────────────────────
+
 fn resample(samples: &[f32], ratio: f64) -> Vec<f32> {
     if samples.is_empty() {
         return Vec::new();
@@ -224,30 +321,41 @@ fn resample(samples: &[f32], ratio: f64) -> Vec<f32> {
     out
 }
 
+// ── AudioSource impl ──────────────────────────────────────────────────────────
+
 #[async_trait]
 impl AudioSource for WindowsAudioSource {
     async fn start(&mut self) -> Result<StartedAudio> {
         let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
 
-        // Stereo L/R: mic = founder (L), loopback = prospect (R).
-        // Requires headphones — if using speakers, the loopback picks up the
-        // mic via room echo and causes duplication. With headphones there is
-        // no acoustic path and both channels are clean.
-        // TODO: add Windows AEC on the eCommunications endpoint so this works
-        // without headphones too.
+        // Try AEC mic first; fall back to cpal default input if COM fails.
+        let mic_ok = match self.start_aec_mic_into(chunk_tx.clone()) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("AEC mic failed ({e}), falling back to cpal default input");
+                match self.start_cpal_mic_into(chunk_tx.clone()) {
+                    Ok(()) => true,
+                    Err(e2) => {
+                        tracing::warn!("cpal mic fallback also failed: {e2}");
+                        false
+                    }
+                }
+            }
+        };
+
         let sys_ok = match self.start_loopback_into(chunk_tx.clone()) {
             Ok(()) => true,
-            Err(e) => { tracing::warn!("WASAPI loopback failed: {e}"); false }
+            Err(e) => {
+                tracing::warn!("WASAPI loopback failed: {e}");
+                false
+            }
         };
-        let mic_ok = match self.start_mic_into(chunk_tx.clone()) {
-            Ok(()) => true,
-            Err(e) => { tracing::warn!("mic capture failed: {e}"); false }
-        };
+
         drop(chunk_tx);
 
         let layout = match (sys_ok, mic_ok) {
             (true, true) => {
-                tracing::info!("audio layout: stereo (mic + loopback)");
+                tracing::info!("audio layout: stereo (AEC mic + loopback)");
                 AudioLayout::StereoMicSystem
             }
             (true, false) => {
@@ -258,7 +366,7 @@ impl AudioSource for WindowsAudioSource {
                 tracing::info!("audio layout: mono (mic only)");
                 AudioLayout::Mono
             }
-            (false, false) => anyhow::bail!("both loopback and mic capture failed"),
+            (false, false) => anyhow::bail!("all audio capture sources failed"),
         };
 
         Ok(StartedAudio { rx: chunk_rx, layout })
