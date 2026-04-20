@@ -454,7 +454,7 @@ export default function Session(): JSX.Element {
     if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
     highlightTimeoutRef.current = setTimeout(
       () => setHighlightedLineIdx(null),
-      2400,
+      3800,
     );
   }, []);
 
@@ -638,9 +638,9 @@ export default function Session(): JSX.Element {
               initial={isReview ? { opacity: 1 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: isReview ? 0 : 0.25 }}
-              className={`flex gap-3 rounded-lg px-3 py-2 transition-all ${
+              className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
                 highlightedLineIdx === i
-                  ? "bg-accent/15 ring-1 ring-accent/50"
+                  ? "bg-accent/25 ring-2 ring-accent shadow-[0_0_0_6px_rgba(230,242,104,0.18)]"
                   : line.nudged
                     ? "border-l-2 border-signal-warn bg-signal-warn/10"
                     : ""
