@@ -1,0 +1,201 @@
+import { useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { copySessionExport, exportSession, type ExportFormat } from "@/lib/ipc";
+import Button from "@/components/Button";
+import type { SessionId } from "@/lib/types";
+
+interface ExportMenuProps {
+  sessionId: SessionId | null;
+  /** Audit-dependent options are disabled when no audit has been generated. */
+  hasAudit: boolean;
+  /** Ghost on the Audit page, primary-ish on Session review — same menu. */
+  variant?: "primary" | "ghost" | "secondary";
+}
+
+type SaveEntry = {
+  label: string;
+  format: ExportFormat;
+  ext: "md" | "txt" | "pdf";
+  /** Suggested filename the save dialog opens with. */
+  defaultName: string;
+  requiresAudit: boolean;
+};
+
+type CopyEntry = {
+  label: string;
+  format: ExportFormat;
+  requiresAudit: boolean;
+};
+
+const SAVE_ENTRIES: SaveEntry[] = [
+  {
+    label: "Transcript (markdown)",
+    format: "transcript_md",
+    ext: "md",
+    defaultName: "transcript.md",
+    requiresAudit: false,
+  },
+  {
+    label: "Transcript (plain text)",
+    format: "transcript_txt",
+    ext: "txt",
+    defaultName: "transcript.txt",
+    requiresAudit: false,
+  },
+  {
+    label: "Summary (markdown)",
+    format: "audit_md",
+    ext: "md",
+    defaultName: "audit.md",
+    requiresAudit: true,
+  },
+  {
+    label: "Summary (PDF)",
+    format: "audit_pdf",
+    ext: "pdf",
+    defaultName: "audit.pdf",
+    requiresAudit: true,
+  },
+  {
+    label: "Both combined (markdown)",
+    format: "both_md",
+    ext: "md",
+    defaultName: "session.md",
+    requiresAudit: true,
+  },
+];
+
+const COPY_ENTRIES: CopyEntry[] = [
+  { label: "Copy transcript", format: "transcript_md", requiresAudit: false },
+  { label: "Copy summary", format: "audit_md", requiresAudit: true },
+  { label: "Copy both combined", format: "both_md", requiresAudit: true },
+];
+
+const EXT_FILTER: Record<SaveEntry["ext"], { name: string; extensions: string[] }> = {
+  md: { name: "Markdown", extensions: ["md"] },
+  txt: { name: "Plain text", extensions: ["txt"] },
+  pdf: { name: "PDF", extensions: ["pdf"] },
+};
+
+export default function ExportMenu({
+  sessionId,
+  hasAudit,
+  variant = "ghost",
+}: ExportMenuProps): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
+
+  async function handleSave(entry: SaveEntry): Promise<void> {
+    if (!sessionId || busy) return;
+    setError(null);
+    setOpen(false);
+    setBusy(true);
+    try {
+      const path = await save({
+        defaultPath: entry.defaultName,
+        filters: [EXT_FILTER[entry.ext]],
+      });
+      if (!path) return; // user cancelled
+      await exportSession(sessionId, entry.format, path);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopy(entry: CopyEntry): Promise<void> {
+    if (!sessionId || busy) return;
+    setError(null);
+    setOpen(false);
+    setBusy(true);
+    try {
+      const text = await copySessionExport(sessionId, entry.format);
+      await writeText(text);
+      setCopiedLabel(entry.label);
+      setTimeout(() => setCopiedLabel(null), 2000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const disabled = !sessionId;
+  const buttonVariant = variant === "primary" ? "primary" : variant;
+
+  return (
+    <div className="relative">
+      <Button
+        size="sm"
+        variant={buttonVariant as "primary" | "ghost" | "secondary"}
+        onClick={() => setOpen((v) => !v)}
+        disabled={disabled || busy}
+      >
+        {busy ? "Exporting…" : copiedLabel ? "Copied ✓" : "Export"}
+      </Button>
+
+      {error && (
+        <div
+          className="absolute right-0 top-full z-50 mt-1 max-w-xs rounded-lg border border-signal-critical/30 bg-signal-critical/10 px-3 py-2 text-xs text-signal-critical shadow-xl"
+          onClick={() => setError(null)}
+        >
+          {error}
+        </div>
+      )}
+
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setOpen(false)}
+          />
+          <div className="absolute right-0 top-full z-50 mt-1 min-w-[240px] overflow-hidden rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-xl shadow-black/40">
+            <div className="px-4 pb-1 pt-2 text-[10px] uppercase tracking-[0.14em] text-text-faint">
+              Save to file
+            </div>
+            {SAVE_ENTRIES.map((entry) => {
+              const isDisabled = entry.requiresAudit && !hasAudit;
+              return (
+                <button
+                  key={entry.format + ":save:" + entry.ext}
+                  type="button"
+                  onClick={() => handleSave(entry)}
+                  disabled={isDisabled}
+                  title={isDisabled ? "Generate the audit first" : undefined}
+                  className="block w-full px-4 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-text-faint disabled:hover:bg-transparent"
+                >
+                  {entry.label}
+                </button>
+              );
+            })}
+
+            <div className="mt-1 border-t border-border-subtle" />
+
+            <div className="px-4 pb-1 pt-2 text-[10px] uppercase tracking-[0.14em] text-text-faint">
+              Copy to clipboard
+            </div>
+            {COPY_ENTRIES.map((entry) => {
+              const isDisabled = entry.requiresAudit && !hasAudit;
+              return (
+                <button
+                  key={entry.format + ":copy"}
+                  type="button"
+                  onClick={() => handleCopy(entry)}
+                  disabled={isDisabled}
+                  title={isDisabled ? "Generate the audit first" : undefined}
+                  className="block w-full px-4 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-text-faint disabled:hover:bg-transparent"
+                >
+                  {entry.label}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

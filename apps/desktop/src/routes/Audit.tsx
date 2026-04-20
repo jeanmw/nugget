@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { save } from "@tauri-apps/plugin-dialog";
-import { exportSession, getAudit, type ExportFormat } from "@/lib/ipc";
+import { getAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
+import ExportMenu from "@/components/ExportMenu";
 import type { Audit as AuditType } from "@/lib/types";
 
 type LoadState = "loading" | "ready" | "generating" | "error";
@@ -15,36 +15,6 @@ export default function Audit(): JSX.Element {
   const navigate = useNavigate();
   const [audit, setAudit] = useState<AuditType | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportBusy, setExportBusy] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
-
-  async function handleExport(
-    format: ExportFormat,
-    suggestedName: string,
-  ): Promise<void> {
-    if (!id) return;
-    setExportError(null);
-    setExportOpen(false);
-    setExportBusy(true);
-    try {
-      const isJson = format === "transcript_json";
-      const path = await save({
-        defaultPath: suggestedName,
-        filters: [
-          isJson
-            ? { name: "JSON", extensions: ["json"] }
-            : { name: "Markdown", extensions: ["md"] },
-        ],
-      });
-      if (!path) return; // user cancelled
-      await exportSession(id, format, path);
-    } catch (e) {
-      setExportError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExportBusy(false);
-    }
-  }
 
   useEffect(() => {
     if (!id) return;
@@ -167,72 +137,13 @@ export default function Audit(): JSX.Element {
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <div className="relative">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setExportOpen((v) => !v)}
-              disabled={exportBusy}
-            >
-              {exportBusy ? "Exporting…" : "Export"}
-            </Button>
-            {exportOpen && (
-              <>
-                {/* click-away overlay */}
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setExportOpen(false)}
-                />
-                <div className="absolute right-0 top-full z-50 mt-1 min-w-[220px] overflow-hidden rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-xl shadow-black/40">
-                  <button
-                    type="button"
-                    onClick={() => handleExport("transcript_md", "transcript.md")}
-                    className="block w-full px-4 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-2"
-                  >
-                    Transcript (markdown)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleExport("audit_md", "audit.md")}
-                    className="block w-full px-4 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-2"
-                  >
-                    Summary (markdown)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleExport("both_md", "session.md")}
-                    className="block w-full px-4 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-2"
-                  >
-                    Both combined (markdown)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleExport("transcript_json", "transcript.json")
-                    }
-                    className="block w-full px-4 py-2 text-left text-xs text-text-primary transition-colors hover:bg-surface-2"
-                  >
-                    Transcript (JSON)
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-          <Button
-            size="sm"
-            disabled
-            title="Coming soon — use Export to share a file manually"
-          >
-            Share
-          </Button>
+          <ExportMenu
+            sessionId={id ?? null}
+            hasAudit={!!audit}
+            variant="ghost"
+          />
         </div>
       </header>
-
-      {exportError && (
-        <div className="border-b border-signal-critical/30 bg-signal-critical/10 px-10 py-2 text-xs text-signal-critical">
-          Export failed: {exportError}
-        </div>
-      )}
 
       <article className="mx-auto max-w-3xl px-10 pb-24 pt-16">
         <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">

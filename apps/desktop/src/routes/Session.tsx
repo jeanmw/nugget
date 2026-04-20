@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   askSession,
   dismissGuidanceCard,
+  getAudit,
   getSession,
   startFileSession,
   stopFileSession,
@@ -18,6 +19,7 @@ import type {
   SessionDetail,
 } from "@/lib/types";
 import Button from "@/components/Button";
+import ExportMenu from "@/components/ExportMenu";
 import GuidancePanel from "@/components/GuidancePanel";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
@@ -108,6 +110,11 @@ export default function Session(): JSX.Element {
 
   const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
   const [asks, setAsks] = useState<SessionAskRow[]>([]);
+  /** Gates the audit-only options in the ExportMenu. Checked once on
+   *  review mount via getAudit; remains false for live/file sessions
+   *  since the audit is generated after stop — users can still export
+   *  transcript, and the audit entries disable with a helpful tooltip. */
+  const [hasAudit, setHasAudit] = useState(false);
   /** Transcript-line index currently highlighted because the user clicked
    *  a nudge in review. Cleared by a timeout so the pulse is brief. */
   const [highlightedLineIdx, setHighlightedLineIdx] = useState<number | null>(
@@ -134,6 +141,13 @@ export default function Session(): JSX.Element {
     // the session id for mutations like renaming the title, so mirror
     // the route param into sessionId.
     setSessionId(id);
+
+    // Probe for an audit in parallel so the ExportMenu knows whether
+    // the audit-dependent options should be enabled. Silent on 404
+    // (session finished without an audit yet).
+    getAudit(id)
+      .then(() => setHasAudit(true))
+      .catch(() => setHasAudit(false));
 
     getSession(id)
       .then((data) => {
@@ -625,6 +639,11 @@ export default function Session(): JSX.Element {
           <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
           {isReview ? (
             <>
+              <ExportMenu
+                sessionId={sessionId}
+                hasAudit={hasAudit}
+                variant="ghost"
+              />
               <Button size="sm" variant="primary" onClick={() => navigate(`/audit/${id}`)}>
                 View Audit
               </Button>
