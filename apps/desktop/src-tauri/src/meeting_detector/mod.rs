@@ -401,6 +401,26 @@ fn emit_in_priority_order(
     }
 }
 
+/// Ensure OS-level prerequisites are in place for meeting detection.
+/// Today that's:
+/// - macOS only: Screen Recording permission, which gates
+///   `kCGWindowName` readability for other apps' windows since macOS
+///   15. Without it, Chrome/Arc/etc. windows come back with empty
+///   titles and Google Meet detection silently fails.
+/// Called once at startup; user must relaunch after granting.
+pub fn ensure_os_prerequisites() {
+    #[cfg(target_os = "macos")]
+    {
+        let granted = window_scan_macos::preflight_screen_recording_permission();
+        if !granted {
+            tracing::warn!(
+                "screen recording permission not yet granted — Google Meet \
+                 detection will be inert until you grant access and relaunch"
+            );
+        }
+    }
+}
+
 /// Request notification permission on macOS if we haven't already.
 /// Tauri's notification plugin does NOT auto-request — a bare `show()`
 /// silently no-ops on an unauthorized macOS bundle. Call this once at

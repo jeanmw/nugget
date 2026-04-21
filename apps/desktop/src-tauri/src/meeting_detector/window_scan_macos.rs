@@ -1,10 +1,18 @@
 //! macOS window enumeration via CoreGraphics.
 //!
 //! `CGWindowListCopyWindowInfo` returns every on-screen window with its
-//! owner PID and title. Public API — no Accessibility or AppleScript
-//! permission prompts. We ignore windows with empty titles (menu-bar
-//! status items, floating helper windows) since they can't carry a
-//! meeting title anyway.
+//! owner PID, owner name, and (conditionally) title. Public API — no
+//! Accessibility or AppleScript prompt. BUT since macOS 15 the
+//! `kCGWindowName` field of other apps' windows is hidden unless this
+//! app has Screen Recording permission granted. That's the main
+//! reason Meet detection can fail silently on a new Mac install:
+//! Chrome's windows come back in the list but with empty titles.
+//!
+//! `preflight_screen_recording_permission` surfaces that state; the
+//! detector calls it once at startup and logs a clear warning + asks
+//! the OS for permission via `CGRequestScreenCaptureAccess` so the
+//! user gets a native prompt. Permission requires an app restart to
+//! take effect for an already-running process.
 
 use core_foundation::array::CFArray;
 use core_foundation::base::TCFType;
@@ -16,6 +24,40 @@ use core_graphics::window::{
 };
 
 use super::VisibleWindow;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    /// Returns true iff the current process has Screen Recording
+    /// permission. Available on macOS 10.15+. Does NOT prompt.
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    /// Triggers the system Screen Recording permission prompt if not
+    /// yet granted. Returns the current state synchronously (user's
+    /// eventual answer doesn't block). After the user grants access,
+    /// the app must be relaunched for the change to take effect.
+    /// macOS 10.15+.
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+/// Query + request Screen Recording permission. Called once at startup
+/// when meeting detection is enabled. Returns whether the current
+/// process can currently read `kCGWindowName` for other apps' windows
+/// — the signal we need for Google Meet detection.
+pub fn preflight_screen_recording_permission() -> bool {
+    let granted_now = unsafe { CGPreflightScreenCaptureAccess() };
+    if granted_now {
+        tracing::debug!("screen recording permission: granted");
+        return true;
+    }
+    tracing::warn!(
+        "screen recording permission NOT granted — Google Meet detection \
+         will return empty window titles. Triggering system prompt now; \
+         grant access in System Settings > Privacy & Security > Screen \
+         Recording, then fully quit and relaunch Discovery."
+    );
+    // Kick the system prompt. This returns false immediately; the user's
+    // actual decision comes later.
+    unsafe { CGRequestScreenCaptureAccess() }
+}
 
 pub fn visible_windows() -> Vec<VisibleWindow> {
     // SAFETY: CGWindowListCopyWindowInfo returns a CFArrayRef under the
@@ -33,7 +75,10 @@ pub fn visible_windows() -> Vec<VisibleWindow> {
     let name_key = CFString::from_static_string("kCGWindowName");
 
     let mut out = Vec::with_capacity(16);
+    let mut total = 0usize;
+    let mut with_title = 0usize;
     for window in windows.iter() {
+        total += 1;
         let Some(pid) = window
             .find(&owner_pid_key)
             .and_then(|v| v.downcast::<CFNumber>())
@@ -49,10 +94,26 @@ pub fn visible_windows() -> Vec<VisibleWindow> {
         if title.is_empty() {
             continue;
         }
+        with_title += 1;
         out.push(VisibleWindow {
             pid: pid as u32,
             title,
         });
+    }
+    // Loud warning when CGWindowList returns windows but none with
+    // titles — that's the tell-tale sign of the Screen Recording
+    // permission gate on macOS 15+ (kCGWindowName is hidden for other
+    // apps' windows until the permission is granted).
+    if total > 0 && with_title == 0 {
+        tracing::warn!(
+            total_windows = total,
+            "CGWindowList returned 0 windows with readable titles — \
+             Screen Recording permission is almost certainly missing. \
+             Grant it in System Settings > Privacy & Security > Screen \
+             Recording and relaunch Discovery."
+        );
+    } else {
+        tracing::trace!(total_windows = total, with_title, "visible_windows");
     }
     out
 }

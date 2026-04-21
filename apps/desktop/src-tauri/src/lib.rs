@@ -75,6 +75,11 @@ pub fn run() {
                 .unwrap_or_default();
             if settings.meeting_detection.enabled {
                 let app_handle = handle.clone();
+                // Screen Recording (macOS) — required to read window
+                // titles of other apps' windows (Chrome, Arc, etc.)
+                // since macOS 15. Without it, Google Meet detection
+                // silently no-ops because kCGWindowName comes back empty.
+                meeting_detector::ensure_os_prerequisites();
                 // Request notification permission up front so the very
                 // first detection's native notification can actually
                 // surface — `show()` is a silent no-op without it.
