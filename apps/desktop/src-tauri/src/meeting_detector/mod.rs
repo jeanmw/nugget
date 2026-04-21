@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 /// Display priority when multiple apps are detected simultaneously
 /// (e.g. Zoom idling in the background + Meet tab just opened). Meet
@@ -146,20 +146,20 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
     }
 
     // Meet: any visible window owned by a browser process whose title
-    // contains "Google Meet" (case-insensitive).
+    // looks like a Meet tab (see `title_looks_like_meet` for the rules).
     if !browser_pids.is_empty() {
-        let meet_title = windows
+        let meet_window = windows
             .iter()
             .filter(|w| browser_pids.contains(&w.pid))
-            .find(|w| w.title.to_lowercase().contains("google meet"))
-            .and_then(|w| normalize_title(MeetingApp::Meet, &w.title));
-        // Emit Meet if we found a matching window — title may still be
-        // None if it normalized to a generic, but the signal is present.
-        let matched = windows
-            .iter()
-            .filter(|w| browser_pids.contains(&w.pid))
-            .any(|w| w.title.to_lowercase().contains("google meet"));
-        if matched {
+            .find(|w| title_looks_like_meet(&w.title));
+        if let Some(w) = meet_window {
+            let meet_title = normalize_title(MeetingApp::Meet, &w.title);
+            tracing::debug!(
+                pid = w.pid,
+                raw_title = %w.title,
+                normalized = ?meet_title,
+                "meet window detected"
+            );
             found.insert(
                 MeetingApp::Meet,
                 Observation {
@@ -167,10 +167,59 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
                     title: meet_title,
                 },
             );
+        } else {
+            // Nothing matched; log browser window titles at debug level so
+            // `RUST_LOG=discovery_lib=debug` surfaces what we saw. Useful
+            // when the Meet detection seems inconsistent — often the tab
+            // isn't the active one and Chrome's window title shows some
+            // other tab's title.
+            for w in windows.iter().filter(|w| browser_pids.contains(&w.pid)) {
+                tracing::trace!(
+                    pid = w.pid,
+                    title = %w.title,
+                    "browser window (no meet match)"
+                );
+            }
         }
     }
 
     found
+}
+
+/// Title-based Meet detector. Chrome/Arc/Brave/Edge/Safari/Firefox all
+/// show the active tab's title in the window title; we match the
+/// common Meet formats:
+///
+/// - "<code> - Google Meet" (joined by link)
+/// - "Google Meet" (landing page)
+/// - "Meet - <event>" (joined from Google Calendar — this one doesn't
+///   contain the literal string "google meet", which is why we need the
+///   "meet - " prefix rule)
+/// - "meet.google.com" (raw URL, occasionally surfaces in title)
+///
+/// Tradeoff: "meet - " could false-positive on a tab titled "Meet -
+/// quarterly review" in some non-Meet app, but we only ever call this
+/// when the window's owner is a browser process, which makes the
+/// collision narrow enough to accept. Known gap: when the user has a
+/// Meet tab but it's NOT the active tab in that window, none of these
+/// strings appear in the window title — reliable fix needs a
+/// per-browser URL sniff (AppleScript on macOS, UI Automation on
+/// Windows, or a browser extension). Tracked in `docs/ROADMAP.md`.
+fn title_looks_like_meet(title: &str) -> bool {
+    let t = title.to_lowercase();
+    if t.contains("google meet") {
+        return true;
+    }
+    if t.contains("meet.google.com") {
+        return true;
+    }
+    // "Meet - <Event Name>" (Calendar join). The browser may append
+    // " - Google Chrome" / " - Arc" etc; we don't care about the suffix
+    // here, only the prefix.
+    if t.starts_with("meet - ") || t.starts_with("meet – ") || t.starts_with("meet — ") {
+        return true;
+    }
+    false
 }
 
 /// Pick the first non-generic normalized title from the windows owned
@@ -352,6 +401,42 @@ fn emit_in_priority_order(
     }
 }
 
+/// Request notification permission on macOS if we haven't already.
+/// Tauri's notification plugin does NOT auto-request — a bare `show()`
+/// silently no-ops on an unauthorized macOS bundle. Call this once at
+/// startup when meeting detection is enabled so the first detection
+/// actually surfaces a notification. No-op on Windows (toasts don't
+/// need runtime authorization, they need an AppUserModelID — see
+/// tauri-plugin-notification docs for bundling details).
+pub fn ensure_notification_permission(app: &AppHandle) {
+    let notif = app.notification();
+    match notif.permission_state() {
+        Ok(PermissionState::Granted) => {
+            tracing::debug!("notification permission already granted");
+        }
+        Ok(PermissionState::Denied) => {
+            tracing::warn!(
+                "notification permission denied by user — \
+                 in-app toast still works; native notifications will no-op"
+            );
+        }
+        Ok(_) => {
+            // Unknown / prompt — request it.
+            match notif.request_permission() {
+                Ok(state) => {
+                    tracing::info!(?state, "notification permission requested");
+                }
+                Err(e) => {
+                    tracing::warn!("request_permission failed: {e}");
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!("permission_state query failed: {e}");
+        }
+    }
+}
+
 /// Fire a platform-native notification so the user sees the prompt
 /// even when Discovery isn't the frontmost app. Notification body is
 /// app-specific so it matches the in-app toast. Clicking the
@@ -363,15 +448,30 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
         Some(t) => format!("\u{201C}{}\u{201D} — open Discovery to record.", t),
         None => "Open Discovery to record this call.".to_string(),
     };
-    if let Err(e) = app
+    match app
         .notification()
         .builder()
         .title(&title_line)
         .body(&body_line)
         .show()
     {
-        tracing::warn!("meeting native notification failed: {e}");
+        Ok(()) => tracing::debug!(title = %title_line, "native notification fired"),
+        Err(e) => tracing::warn!("meeting native notification failed: {e}"),
     }
+}
+
+/// Dev-facing fake emission so users can verify the notification +
+/// toast pipeline end-to-end without having to actually open Zoom.
+/// Exposed via the `debug_fire_meeting_detection` tauri command; the
+/// Settings UI has a "Send test notification" button that invokes it.
+pub fn fire_test_event(app: &AppHandle, which: MeetingApp) {
+    let obs = Observation {
+        app: which,
+        title: Some("Test meeting (triggered from Settings)".to_string()),
+    };
+    let mut map: HashMap<MeetingApp, Observation> = HashMap::new();
+    map.insert(which, obs);
+    emit_in_priority_order(app, &map, "live");
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -465,5 +565,30 @@ mod tests {
             normalize_title(MeetingApp::Meet, "面談 — Google Meet").as_deref(),
             Some("面談")
         );
+    }
+
+    #[test]
+    fn meet_matches_google_meet_suffix() {
+        assert!(title_looks_like_meet("Q2 Planning - Google Meet - Google Chrome"));
+    }
+
+    #[test]
+    fn meet_matches_calendar_prefix() {
+        // Calendar-joined Meet calls title the tab "Meet - <Event>".
+        assert!(title_looks_like_meet("Meet - Team Standup - Google Chrome"));
+        assert!(title_looks_like_meet("Meet – Team Standup - Google Chrome"));
+    }
+
+    #[test]
+    fn meet_matches_raw_url() {
+        assert!(title_looks_like_meet("meet.google.com - Arc"));
+    }
+
+    #[test]
+    fn meet_ignores_unrelated_meeting_titles() {
+        // Word "meeting" isn't a match; the prefix rule requires
+        // "meet - " specifically.
+        assert!(!title_looks_like_meet("Sprint planning meeting - Notion"));
+        assert!(!title_looks_like_meet("meetup - Safari"));
     }
 }

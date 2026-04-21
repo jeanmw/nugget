@@ -75,6 +75,10 @@ pub fn run() {
                 .unwrap_or_default();
             if settings.meeting_detection.enabled {
                 let app_handle = handle.clone();
+                // Request notification permission up front so the very
+                // first detection's native notification can actually
+                // surface — `show()` is a silent no-op without it.
+                meeting_detector::ensure_notification_permission(&app_handle);
                 // One-shot scan so "opened Discovery mid-call" works.
                 meeting_detector::cold_start_scan(&app_handle);
                 // Long-running poll for the "joined a call after opening
