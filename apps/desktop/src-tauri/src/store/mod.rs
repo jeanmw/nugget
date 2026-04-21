@@ -286,14 +286,19 @@ impl Store {
         // Rust (below) to derive a composite Mom Test score — keeping
         // the SQL simple and letting the dashboard UI key off a
         // single number per session without another round-trip.
+        // top_flag subquery: only counts critical-severity nudges —
+        // "suggestion"-severity nudges are positive coaching and don't
+        // belong in a "flag" column. Groups by LOWER(TRIM(rule)) so the
+        // model's freeform prose rule strings (same rule, different
+        // casing/whitespace) collapse to a single bucket.
         let mut stmt = conn.prepare(
             "SELECT
                 s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.nudge_count,
                 (SELECT COUNT(*) FROM nudges n
                     WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
-                (SELECT rule FROM nudges n
-                    WHERE n.session_id = s.id
-                    GROUP BY rule
+                (SELECT LOWER(TRIM(rule)) FROM nudges n
+                    WHERE n.session_id = s.id AND n.severity = 'critical'
+                    GROUP BY LOWER(TRIM(rule))
                     ORDER BY COUNT(*) DESC
                     LIMIT 1) AS top_flag,
                 (SELECT audit_json FROM audits a
@@ -335,9 +340,9 @@ impl Store {
                 s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.nudge_count,
                 (SELECT COUNT(*) FROM nudges n
                     WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
-                (SELECT rule FROM nudges n
-                    WHERE n.session_id = s.id
-                    GROUP BY rule
+                (SELECT LOWER(TRIM(rule)) FROM nudges n
+                    WHERE n.session_id = s.id AND n.severity = 'critical'
+                    GROUP BY LOWER(TRIM(rule))
                     ORDER BY COUNT(*) DESC
                     LIMIT 1) AS top_flag,
                 (SELECT audit_json FROM audits a

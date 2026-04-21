@@ -28,29 +28,6 @@ const SORT_OPTIONS: { id: SortMode; label: string }[] = [
   { id: "title_asc", label: "Title A → Z" },
 ];
 
-/** Display-friendly labels for the nudge rule values the backend emits.
- *  Rules come from the live coach + guidance prompts; keeping the map
- *  here so the Sessions UI doesn't have to reason about model-output
- *  strings. Anything we don't explicitly map falls through as-is. */
-const FLAG_LABELS: Record<string, string> = {
-  hypothetical: "Hypotheticals",
-  accepting_hypothetical: "Hypotheticals",
-  accepting_hypotheticals: "Hypotheticals",
-  leading_question: "Leading Qs",
-  leading_questions: "Leading Qs",
-  pitching: "Pitching",
-  pitch: "Pitching",
-  compliment_trap: "Compliment trap",
-  compliments_as_data: "Compliment trap",
-  accepting_compliments: "Compliment trap",
-  proactive: "Suggestions",
-  follow_up: "Follow-ups",
-};
-
-function displayFlag(rule: string): string {
-  return FLAG_LABELS[rule] ?? rule.replace(/_/g, " ");
-}
-
 /** Tailwind class per score bucket — green up top, amber middle, red low. */
 function scoreTone(score: number): string {
   if (score >= 70) return "bg-signal-ok/15 text-signal-ok";
@@ -88,7 +65,6 @@ export default function Sessions(): JSX.Element {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortMode>("date_desc");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [flagFilter, setFlagFilter] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   const sortLabel =
@@ -115,12 +91,9 @@ export default function Sessions(): JSX.Element {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let base = q
+    const base = q
       ? sessions.filter((s) => s.title.toLowerCase().includes(q))
       : sessions;
-    if (flagFilter) {
-      base = base.filter((s) => s.topFlag === flagFilter);
-    }
 
     // Score sorts: sessions without an audit (compositeScore === null) get
     // sent to the bottom regardless of direction — they're not comparable.
@@ -166,11 +139,12 @@ export default function Sessions(): JSX.Element {
         break;
     }
     return sorted;
-  }, [sessions, query, sort, flagFilter]);
+  }, [sessions, query, sort]);
 
   /** Aggregate insights computed client-side from the loaded session
-   *  set — no extra round-trip. Tight on purpose: three data points
-   *  surfaced in the strip at the top of the view. */
+   *  set — no extra round-trip. Three tiles at the top of the view:
+   *  total/this-month, the strongest recent audited call, and the
+   *  one that most needs review. Suggestions never count as flags. */
   const insights = useMemo(() => {
     if (sessions.length === 0) return null;
     const monthStart = new Date();
@@ -179,50 +153,32 @@ export default function Sessions(): JSX.Element {
     const monthStartIso = monthStart.toISOString();
     const thisMonth = sessions.filter((s) => s.startedAt >= monthStartIso).length;
 
-    // Tally top_flag across sessions to find the most common one.
-    const flagCounts = new Map<string, number>();
-    for (const s of sessions) {
-      if (!s.topFlag) continue;
-      flagCounts.set(s.topFlag, (flagCounts.get(s.topFlag) ?? 0) + 1);
-    }
-    const topFlag = [...flagCounts.entries()].sort((a, b) => b[1] - a[1])[0];
-
-    // Best recent call = highest composite within the last 30 days.
+    // Best + worst recent calls = extreme composites within the last 30 days.
+    // Sessions without an audit are excluded — they don't have a score yet.
     const thirtyAgo = new Date();
     thirtyAgo.setDate(thirtyAgo.getDate() - 30);
     const thirtyAgoIso = thirtyAgo.toISOString();
-    const best = sessions
-      .filter(
-        (s): s is SessionSummary & { compositeScore: number } =>
-          s.compositeScore !== null && s.startedAt >= thirtyAgoIso,
-      )
-      .sort((a, b) => b.compositeScore - a.compositeScore)[0];
+    const scoredRecent = sessions.filter(
+      (s): s is SessionSummary & { compositeScore: number } =>
+        s.compositeScore !== null && s.startedAt >= thirtyAgoIso,
+    );
+    const best = [...scoredRecent].sort(
+      (a, b) => b.compositeScore - a.compositeScore,
+    )[0];
+    const worst = [...scoredRecent].sort(
+      (a, b) => a.compositeScore - b.compositeScore,
+    )[0];
 
     return {
       total: sessions.length,
       thisMonth,
-      topFlag: topFlag
-        ? { rule: topFlag[0], count: topFlag[1] }
-        : null,
       best: best
         ? { id: best.id, title: best.title, score: best.compositeScore }
         : null,
+      worst: worst
+        ? { id: worst.id, title: worst.title, score: worst.compositeScore }
+        : null,
     };
-  }, [sessions]);
-
-  /** Unique top_flag values across the session set, sorted by frequency,
-   *  so the chip row only shows flag types we actually have sessions
-   *  for. Caps at 6 chips to keep the row from wrapping awkwardly. */
-  const flagChips = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const s of sessions) {
-      if (!s.topFlag) continue;
-      counts.set(s.topFlag, (counts.get(s.topFlag) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([rule, count]) => ({ rule, count }));
   }, [sessions]);
 
   async function handleDelete(id: string): Promise<void> {
@@ -275,25 +231,6 @@ export default function Sessions(): JSX.Element {
             </div>
             <div className="rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
               <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                Most common flag
-              </div>
-              <div className="mt-1 text-sm text-text-primary">
-                {insights.topFlag ? (
-                  <>
-                    {displayFlag(insights.topFlag.rule)}{" "}
-                    <span className="text-text-faint">
-                      ({insights.topFlag.count}×)
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-text-faint">
-                    No flagged calls yet
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
-              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
                 Best recent call
               </div>
               <div className="mt-1 text-sm text-text-primary">
@@ -309,6 +246,32 @@ export default function Sessions(): JSX.Element {
                     {insights.best.title}
                     <span className="ml-1 text-text-faint">
                       ({Math.round(insights.best.score)})
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-text-faint">
+                    No audited call yet
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
+              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                Worst recent call
+              </div>
+              <div className="mt-1 text-sm text-text-primary">
+                {insights.worst ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(`/audit/${insights.worst!.id}`)
+                    }
+                    className="truncate text-left transition-colors hover:text-accent"
+                    title={insights.worst.title}
+                  >
+                    {insights.worst.title}
+                    <span className="ml-1 text-text-faint">
+                      ({Math.round(insights.worst.score)})
                     </span>
                   </button>
                 ) : (
@@ -429,44 +392,6 @@ export default function Sessions(): JSX.Element {
           </div>
         </div>
 
-        {/* Flag-chip filter row — only renders when there are flagged
-            sessions to filter by. "All" clears the active filter. */}
-        {flagChips.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFlagFilter(null)}
-              className={`rounded-full px-3 py-1 text-[11px] transition-colors ${
-                flagFilter === null
-                  ? "bg-accent/20 text-accent"
-                  : "bg-surface-1 text-text-muted hover:bg-surface-2"
-              }`}
-            >
-              All
-            </button>
-            {flagChips.map(({ rule, count }) => {
-              const active = flagFilter === rule;
-              return (
-                <button
-                  key={rule}
-                  type="button"
-                  onClick={() =>
-                    setFlagFilter(active ? null : rule)
-                  }
-                  className={`rounded-full px-3 py-1 text-[11px] transition-colors ${
-                    active
-                      ? "bg-accent/20 text-accent"
-                      : "bg-surface-1 text-text-muted hover:bg-surface-2"
-                  }`}
-                >
-                  {displayFlag(rule)}
-                  <span className="ml-1 text-text-faint">{count}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         <div className="mt-6">
           {!loaded ? (
             <p className="py-12 text-center text-sm text-text-faint">Loading…</p>
@@ -479,13 +404,7 @@ export default function Sessions(): JSX.Element {
             </div>
           ) : filtered.length === 0 ? (
             <p className="py-12 text-center text-sm text-text-faint">
-              {query && flagFilter
-                ? `No sessions match \u201C${query}\u201D and the ${displayFlag(flagFilter)} filter.`
-                : query
-                  ? `No sessions match \u201C${query}\u201D.`
-                  : flagFilter
-                    ? `No sessions match the ${displayFlag(flagFilter)} filter.`
-                    : "No sessions match the current filters."}
+              No sessions match &ldquo;{query}&rdquo;.
             </p>
           ) : (
             <div className="overflow-hidden rounded-lg border border-border-subtle">
