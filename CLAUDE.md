@@ -63,13 +63,14 @@ cargo test -p discovery  # Rust-only tests
 - **The floating pill** must be a separate Tauri window, not a component inside the main window. Only separate windows can have the screen-capture-exclusion flags applied cleanly.
 - **Windows Node version must be 22 LTS.** `better-sqlite3` ships prebuilt binaries for Node LTS versions only. Node 24 has no prebuilt and falls back to compiling from source, which fails if VS 2026 Insiders is installed (node-gyp reports `unknown version "undefined"`). Use nvm-windows and `nvm install 22 && nvm use 22`.
 - **Windows audio echo on stereo mode** is solved via the `eCommunications` WASAPI endpoint (AEC). Do not revert to cpal default input for the mic — it has no AEC and causes the founder's voice to appear on the prospect's channel when using laptop speakers.
+- **macOS Screen Recording permission gates two features:** (1) ScreenCaptureKit system-audio capture (so sessions without permission record mic only), and (2) `kCGWindowName` readability on macOS 15+, which is what the meeting detector relies on for Google Meet detection. `meeting_detector::ensure_os_prerequisites()` calls `CGRequestScreenCaptureAccess` at startup, but the user must fully quit and relaunch after granting for the permission to apply to the running process.
 
 ## Audio capture — two modes
 
 Discovery has two audio input modes, both feeding the same `Transcriber` trait:
 
 1. **Live system audio (production)** — captures both sides of any call without joining as a bot.
-   - **macOS:** cpal mic only (ScreenCaptureKit for system audio is not yet wired). Uses Deepgram diarization for speaker attribution.
+   - **macOS:** cpal mic + ScreenCaptureKit system audio via a Swift helper (`helpers/audio-capture/`, binary `discovery-audio-capture`). Interleaved as L=mic / R=system → Deepgram `multichannel=true` for deterministic channel-based speaker attribution. Falls back to mic-only + Deepgram diarization if Screen Recording permission is missing or the helper fails to spawn.
    - **Windows:** AEC mic via `IMMDeviceEnumerator → eCapture/eCommunications` (driver-level acoustic echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback on the default render device. Interleaved as L=mic (founder) / R=loopback (prospect) → Deepgram `multichannel=true` for deterministic channel-based speaker attribution. Falls back to mono + diarization if either source fails.
    - **Windows AEC detail:** The `eCommunications` WASAPI endpoint has Windows-native AEC applied automatically by the audio driver. This eliminates echo from laptop speakers without any application-layer signal processing. Implemented via the `windows` crate (`Win32_Media_Audio`, `Win32_System_Com`).
 

@@ -416,3 +416,25 @@ Touched: `meeting_detector/mod.rs` (new module, ~150 lines);
 `store/settings.rs` gains `MeetingDetectionConfig`;
 `components/MeetingDetectedToast.tsx` (new); `App.tsx` mounts the
 toast at root; Settings gains a "Meeting detection" section.
+
+**Post-ship fixes (same day):**
+
+- **Screen Recording permission preflight.** macOS 15+ hides
+  `kCGWindowName` from `CGWindowListCopyWindowInfo` unless the
+  calling process has Screen Recording permission, so Meet
+  detection silently no-op'd on fresh installs even though the
+  window-scan code ran. `meeting_detector::ensure_os_prerequisites`
+  now calls `CGPreflightScreenCaptureAccess` +
+  `CGRequestScreenCaptureAccess` at startup; the user must fully
+  quit and relaunch after granting. `window_scan_macos::visible_windows`
+  emits a loud warn when it sees windows but zero readable titles —
+  the tell-tale of a missing grant.
+- **In-call window gate for Zoom/Teams.** Both apps run as persistent
+  background daemons (dock icon / tray) so "process present" is a
+  near-constant state, not a signal of an active call. The detector
+  now requires a window whose title contains `"zoom meeting"` (Zoom)
+  or `"meeting"` (Teams) before emitting. Without this, Zoom.us
+  idling in the dock fired a phantom notification ~9s after a real
+  Meet notification and overwrote the Meet event in the frontend
+  toast (last-write-wins). See `has_active_meeting_window` in
+  `meeting_detector/mod.rs`.

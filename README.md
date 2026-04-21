@@ -31,7 +31,7 @@ Discovery combines Granola-style invisible recording with *The Mom Test* framewo
 ## Architecture at a glance
 
 - **Desktop:** Tauri 2 (Rust backend + React/TypeScript frontend)
-- **Audio capture (macOS):** cpal mic capture + Deepgram diarization. ScreenCaptureKit for system audio not yet wired.
+- **Audio capture (macOS):** cpal mic + ScreenCaptureKit system audio (Swift helper under `helpers/audio-capture/`). Stereo L/R → Deepgram `multichannel=true` for channel-based speaker attribution. Falls back to mic-only + diarization if Screen Recording permission is missing.
 - **Audio capture (Windows):** AEC mic via Windows `eCommunications` WASAPI endpoint (driver-level echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback. Stereo L/R → Deepgram `multichannel=true` for clean channel-based speaker attribution.
 - **Audio capture (testing):** Load an MP3/WAV file and stream it through the same pipeline at real-time pace.
 - **Transcription:** Deepgram Nova-3 streaming with speaker diarization (zero-retention)
