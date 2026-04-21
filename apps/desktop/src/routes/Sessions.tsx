@@ -53,7 +53,11 @@ export default function Sessions(): JSX.Element {
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortMode>("date_desc");
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+
+  const sortLabel =
+    SORT_OPTIONS.find((o) => o.id === sort)?.label ?? "Sort";
 
   const loadSessions = useCallback(() => {
     listSessions()
@@ -161,18 +165,90 @@ export default function Sessions(): JSX.Element {
               className="h-10 w-full rounded-lg border border-border-subtle bg-surface-1 pl-9 pr-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent/50 focus:outline-none focus:ring-1 focus:ring-accent/40"
             />
           </div>
-          <select
-            value={sort}
-            onChange={(e) => setSort(e.target.value as SortMode)}
-            className="h-10 cursor-pointer rounded-lg border border-border-subtle bg-surface-1 px-3 text-sm text-text-primary outline-none hover:bg-surface-2"
-            aria-label="Sort sessions"
-          >
-            {SORT_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          {/* Themed dropdown — the native <select> renders in the OS
+              light palette on macOS and Win-blue on Windows, which
+              breaks the dark theme. Custom popover matches the app. */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setSortMenuOpen((v) => !v)}
+              aria-haspopup="listbox"
+              aria-expanded={sortMenuOpen}
+              aria-label="Sort sessions"
+              className="flex h-10 min-w-[180px] cursor-pointer items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-1 px-3 text-sm text-text-primary transition-colors hover:bg-surface-2"
+            >
+              <span>{sortLabel}</span>
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                fill="none"
+                className={`transition-transform ${
+                  sortMenuOpen ? "rotate-180" : ""
+                }`}
+              >
+                <path
+                  d="M2 4l3 3 3-3"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {sortMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setSortMenuOpen(false)}
+                />
+                <div
+                  role="listbox"
+                  className="absolute right-0 top-full z-50 mt-1 min-w-[200px] overflow-hidden rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-xl shadow-black/40"
+                >
+                  {SORT_OPTIONS.map((opt) => {
+                    const active = opt.id === sort;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => {
+                          setSort(opt.id);
+                          setSortMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between px-4 py-2 text-left text-xs transition-colors hover:bg-surface-2 ${
+                          active
+                            ? "text-text-primary"
+                            : "text-text-muted"
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && (
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            className="text-accent"
+                          >
+                            <path
+                              d="M2.5 6l2.5 2.5L9.5 3.5"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="mt-6">
