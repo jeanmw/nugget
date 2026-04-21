@@ -142,6 +142,12 @@ export default function Home(): JSX.Element {
           >
             Settings
           </Link>
+          <Link
+            to="/sessions"
+            className="text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
+          >
+            All sessions
+          </Link>
         </div>
       </motion.div>
 
@@ -157,14 +163,14 @@ export default function Home(): JSX.Element {
               <h2 className="text-xs uppercase tracking-[0.12em] text-text-faint">
                 Recent sessions
               </h2>
-              {sessions.length > 5 && (
-                <Link
-                  to="/sessions"
-                  className="text-xs text-text-faint transition-colors hover:text-text-muted"
-                >
-                  See all {sessions.length} &rarr;
-                </Link>
-              )}
+              <Link
+                to="/sessions"
+                className="text-xs text-text-faint transition-colors hover:text-text-muted"
+              >
+                {sessions.length > 5
+                  ? `See all ${sessions.length} →`
+                  : "Search + sort →"}
+              </Link>
             </div>
             <div className="space-y-1">
               <AnimatePresence>

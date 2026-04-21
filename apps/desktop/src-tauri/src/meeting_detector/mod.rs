@@ -21,6 +21,15 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
+
+/// Display priority when multiple apps are detected simultaneously
+/// (e.g. Zoom idling in the background + Meet tab just opened). Meet
+/// emits last so it wins the last-write-wins state machine in the
+/// frontend toast — the browser tab is almost always the thing the
+/// user just did, while Zoom might have been running all day.
+const EMIT_ORDER: &[MeetingApp] =
+    &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
 #[cfg(target_os = "macos")]
 mod window_scan_macos;
@@ -315,14 +324,53 @@ pub fn cold_start_scan(app: &AppHandle) {
     let mut sys = System::new_with_specifics(
         RefreshKind::new().with_processes(ProcessRefreshKind::new()),
     );
-    for (_, obs) in scan_signals(&mut sys) {
-        let event = MeetingDetectedEvent::new(&obs, "cold_start");
+    let current = scan_signals(&mut sys);
+    emit_in_priority_order(app, &current, "cold_start");
+}
+
+/// Fire `meeting:detected` events in the fixed `EMIT_ORDER` priority
+/// list, plus a native OS notification per detection. Used by both
+/// the cold-start scan and the live poll loop.
+fn emit_in_priority_order(
+    app: &AppHandle,
+    observations: &HashMap<MeetingApp, Observation>,
+    source: &'static str,
+) {
+    for app_kind in EMIT_ORDER {
+        let Some(obs) = observations.get(app_kind) else {
+            continue;
+        };
+        let event = MeetingDetectedEvent::new(obs, source);
         let _ = app.emit("meeting:detected", &event);
+        fire_native_notification(app, obs);
         tracing::info!(
             app = ?obs.app,
             title = ?obs.title,
-            "meeting detected at cold start"
+            source,
+            "meeting detected"
         );
+    }
+}
+
+/// Fire a platform-native notification so the user sees the prompt
+/// even when Discovery isn't the frontmost app. Notification body is
+/// app-specific so it matches the in-app toast. Clicking the
+/// notification (default OS behavior) brings Discovery forward, where
+/// the MeetingDetectedToast offers Start / Not now.
+fn fire_native_notification(app: &AppHandle, obs: &Observation) {
+    let title_line = format!("{} is running", obs.app.display_name());
+    let body_line = match &obs.title {
+        Some(t) => format!("\u{201C}{}\u{201D} — open Discovery to record.", t),
+        None => "Open Discovery to record this call.".to_string(),
+    };
+    if let Err(e) = app
+        .notification()
+        .builder()
+        .title(&title_line)
+        .body(&body_line)
+        .show()
+    {
+        tracing::warn!("meeting native notification failed: {e}");
     }
 }
 
@@ -347,21 +395,22 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
         fired.retain(|app, _| current.contains_key(app));
 
         let now = Instant::now();
+        // Collect the apps that graduated the stability gate on this tick
+        // so we can emit them in the fixed priority order (Meet wins the
+        // toast when multiple apps stabilize simultaneously).
+        let mut newly_fired: HashMap<MeetingApp, Observation> = HashMap::new();
         for (app_kind, obs) in &current {
             let seen = first_seen.entry(*app_kind).or_insert(now);
             if fired.get(app_kind).copied().unwrap_or(false) {
                 continue;
             }
             if now.duration_since(*seen) >= STABILITY_WINDOW {
-                let event = MeetingDetectedEvent::new(obs, "live");
-                let _ = app.emit("meeting:detected", &event);
+                newly_fired.insert(*app_kind, obs.clone());
                 fired.insert(*app_kind, true);
-                tracing::info!(
-                    app = ?app_kind,
-                    title = ?obs.title,
-                    "meeting detected (live)"
-                );
             }
+        }
+        if !newly_fired.is_empty() {
+            emit_in_priority_order(&app, &newly_fired, "live");
         }
     }
 }
