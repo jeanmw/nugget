@@ -107,6 +107,6 @@ Update this file in the same PR. `CLAUDE.md` is treated as first-class — any c
 - Mobile (iOS, Android)
 - Roleplay / practice mode
 - Sales closing coaching (MEDDIC, BANT)
-- Calendar integration / auto-detecting meetings
+- Google Calendar integration (local auto-detect for Zoom / Teams / Meet is shipped; GCal is a Phase-5 follow-up in `docs/ROADMAP.md`)
 - Team dashboards, cohort analytics, CRM integrations
 - Cloud sync of raw transcripts

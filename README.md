@@ -203,52 +203,51 @@ See [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) for the full signing + notari
 
 The core loop works end-to-end on both macOS and Windows:
 
-- **Repo scaffold** — Tauri 2 monorepo (Rust + React + TypeScript + Tailwind), thin Hono backend scaffolding. CLAUDE.md, README.md, full decision log, dev/distribution/testing docs.
-- **Desktop app runs on macOS and Windows** — `pnpm dev` boots the Tauri app with dark/light theme, settings, API key management (tauri-plugin-store), and custom dark-themed UI components.
-- **Windows audio capture (live)** — AEC mic via `eCommunications` WASAPI endpoint (driver-level echo cancellation, works on headphones and laptop speakers) + cpal WASAPI loopback. Stereo L/R → Deepgram `multichannel=true` for deterministic speaker attribution. Falls back to mono + diarization if either source fails.
-- **macOS audio capture** — cpal mic capture with Deepgram diarization for speaker attribution.
-- **Real-time transcription** — Deepgram Nova-3 streaming WebSocket with speaker diarization and zero-retention. Finalized utterances appear in the session view; interim results show as faded live preview.
-- **Live coaching nudges** — Claude Haiku 4.5 runs every 12 seconds on a 90-second rolling transcript window. Flags Mom Test violations (pitching, hypotheticals, leading questions, compliment traps) AND proactively suggests follow-ups. 45-second debounce per rule prevents repeat warnings.
-- **Session persistence (SQLite)** — sessions, utterances, and nudges written to local encrypted SQLite. Survive app restarts.
-- **Session history** — Home screen lists past sessions (date, duration, nudge count). Click to review transcript + nudges in read-only mode.
-- **Post-call Methodology Audit** — Claude Sonnet 4.6 runs on the full transcript after a session ends. Produces per-rule scores, flagged quotes, missed questions, and a Validation Scorecard. Viewable and shareable from the Audit screen.
-- **Session UI** — live transcript with speaker labels, auto-scroll, flagged lines highlighted in amber, nudge popups with evidence quotes, 10-second persistence.
-- **Backend scaffold** — Hono service with magic-link auth, workspace invites, shared-artifact storage (AES-GCM encrypted), SQLite, Resend mailer with ConsoleMailer dev fallback. Fully typed, Zod-validated.
-- **Mom Test prompts** — live-violation coach, guidance-card generator, user-driven Q&A, and post-call audit each carry a tuned system prompt inline in the Rust module that owns them.
-- **Docs** — DEVELOPMENT.md (Mac + Windows setup), DISTRIBUTION.md (signing, notarization, auto-update, release pipeline), TESTING.md (testing levels), ROADMAP.md (parked ideas / future work), DECISIONS.md (full rationale for every architectural choice).
+- **Repo scaffold** — Tauri 2 monorepo (Rust + React + TypeScript + Tailwind), thin Hono backend scaffolding (not deployed; sharing is local-only). CLAUDE.md, README.md, full decision log, dev/distribution/testing docs, roadmap.
+- **Desktop app runs on macOS and Windows** — `pnpm dev` boots the Tauri app with dark/light theme, settings, API key management (tauri-plugin-store), and custom UI.
+- **Stereo audio capture on both platforms** — mic (founder) + system output (prospect) captured simultaneously and interleaved L/R into Deepgram with `multichannel=true` for deterministic per-channel speaker attribution. macOS uses a ScreenCaptureKit Swift helper for system audio + cpal mic; Windows uses WASAPI loopback + cpal mic with the `eCommunications` AEC endpoint. Falls back to mono + diarization if either source fails.
+- **Real-time transcription** — Deepgram Nova-3 streaming WebSocket, zero-retention header. Finalized utterances appear in the session view; interim results fade in as live preview. Heuristic echo dedup on Windows stereo drops mic-echo copies of the prospect's voice when speakers are used.
+- **Live coaching nudges** — Claude Haiku 4.5 runs every 12s on a 90s rolling transcript, with ephemeral prompt caching on the system block. Flags Mom Test violations (pitching, hypotheticals, leading questions, compliment traps) AND suggests proactive follow-ups. 45-second per-rule debounce. Nudges carry a `t_anchor` that pins the highlight to the right transcript line even when model latency delays arrival.
+- **Guidance side-panel** — parallel Sonnet 4.6 pass every 15s produces verbatim "ask this next" question cards (follow-up / might-be-missing / verify). Up to 2 per tick, persisted, dismissable, visible in review mode.
+- **Ask a question** — user-driven Q&A chat at the bottom of the guidance panel. Picks provider (Anthropic / Google / OpenAI) per-query, grounded against the full session transcript with [mm:ss] citations. Works during a live call and post-call in review.
+- **Post-call Methodology Audit** — Sonnet 4.6 (user-configurable) on the full transcript after a session ends. Headline, narrative summary, 5-dimension scorecard, win/miss highlights, missed follow-ups, recommended next questions.
+- **Session persistence (SQLite)** — sessions, utterances, nudges, guidance cards, Q&A, audits in local SQLite (field-level encryption planned). Survive app restarts.
+- **Session archive** — Home shows the 5 most recent; dedicated `/sessions` route with full-text title search, seven sort modes, and per-row delete.
+- **Session review** — transcript with speaker labels + auto-scroll, merged consecutive-same-speaker bubbles, highlighted nudged lines, click-a-nudge-to-scroll-to-line, editable title, exports, the ask panel.
+- **Export** — save to disk (transcript `.md` / `.txt`, audit `.md` / `.pdf`, combined `.md`) or copy to clipboard, from both the Audit page and Session review.
+- **Meeting auto-detect** — on app launch + every 3s, watches for Zoom / Microsoft Teams (process match) and Google Meet (browser-tab window title). When one is detected for ≥15s (or immediately on cold start), a toast + native OS notification offers to start a session in one click. Meeting title is captured and becomes the session name ("Q2 Planning · Apr 20, 2026 · 2:32 PM").
+- **Per-layer model settings** — live coach / guidance / audit each configurable in Settings; persisted to `settings.json` in the Tauri app-data dir.
+- **Mom Test prompts** — live coach, guidance, user Q&A, and post-call audit each carry a tuned system prompt inline in the Rust module that owns them.
+- **Docs** — DEVELOPMENT.md (Mac + Windows setup), DISTRIBUTION.md (signing, notarization, auto-update, release pipeline), TESTING.md (three testing levels), ROADMAP.md (parked ideas / future work), DECISIONS.md (full rationale for every architectural choice).
 
 ## What remains
 
 ### High priority (needed before private beta)
 
-- [ ] **ScreenCaptureKit system audio capture (macOS)** — Replace cpal mic-only with ScreenCaptureKit for proper system audio. Captures both sides of Zoom/Meet/Teams calls without needing speakers, and enables stereo L/R attribution on Mac (same as Windows). The `screencapturekit` Rust crate had output-handler issues; revisit with `objc2-screen-capture-kit` or direct ObjC bridging. ~2-3 hours.
 - [ ] **Global hotkey** — `Cmd+Shift+M` / `Ctrl+Shift+M` to start/stop sessions without switching to the app. Plugin is registered, just needs binding. ~30 min.
-- [ ] **Delete sessions** — Home screen session history is read-only; delete button not yet wired.
+- [ ] **Floating pill window** — the pill window is defined in `tauri.conf.json` but not shown during sessions. Should display the current nudge in a small always-on-top overlay with screen-capture-exclusion flags (`NSWindowSharingNone` / `WDA_EXCLUDEFROMCAPTURE`).
+- [ ] **Onboarding flow** — the `/onboarding` route exists but isn't wired as a first-run experience. Should walk users through permissions + API keys before the first session.
 
-### Medium priority (needed before private beta)
+### Medium priority (polish)
 
-- [ ] **Prompt caching on the coaching loop** — The system prompt is ~2-4K tokens sent every 12 seconds. Anthropic prompt caching (`cache_control: ephemeral`) should be enabled to reduce COGS 4-5×. Currently not set.
-- [ ] **Floating pill window** — The pill window is defined in `tauri.conf.json` but not shown during sessions. Should display the current nudge in a small always-on-top overlay with screen-capture-exclusion flags (`NSWindowSharingNone`).
-- [ ] **Onboarding flow** — The `/onboarding` route exists but isn't wired as a first-run experience. Should walk users through permissions + API keys before the first session.
-- [ ] **Back navigation everywhere** — Settings and Audit have back buttons. Session view needs a "back to home" after stopping. Home needs session history.
-- [ ] **Export transcripts** — Markdown/JSON export of session transcripts + nudges. `ArtifactExporter` trait exists, needs impl.
-- [ ] **Settings persistence** — Model choices, theme, nudge style are in React state only. Should persist to tauri-plugin-store.
+- [ ] **Audio-focus confirmation for meeting detection** — check whether the detected meeting app is actually holding the mic (CoreAudio `DeviceIsRunningSomewhere` / WASAPI `IAudioSessionEnumerator`) to cut Teams-is-open-but-chatting false positives. See `docs/ROADMAP.md` Phase 2.
+- [ ] **Emoji-only nudge mode** — Settings toggle to show just the emoji (no text) for minimal distraction during calls.
 
 ### Lower priority (before commercial launch)
 
-- [ ] **Team sharing** — Share scorecards with workspace teammates via the thin backend. Auth, invites, and artifact APIs are built; desktop client stubs need wiring.
-- [ ] **Managed API key tier** — Backend proxies Deepgram + Anthropic calls with usage metering. Stripe billing integration.
+- [ ] **Cloud share** — scaffolding exists in `services/backend/` but isn't wired. See `docs/DECISIONS.md` — deliberately deferred until PMF signal. Requires magic-link auth, deep-link scheme, Fly deploy.
+- [ ] **Google Calendar integration** — proactive "you have a call in 1 minute" prompt. Requires OAuth verification (4–8 week slog). See `docs/ROADMAP.md` Phase 5.
+- [ ] **Managed API key tier** — backend proxies Deepgram + Anthropic calls with usage metering. Stripe billing integration.
 - [ ] **Code signing + notarization** — Apple Developer cert + Windows code-signing cert. See `docs/DISTRIBUTION.md`.
 - [ ] **Auto-update** — Tauri updater plugin with minisign-signed manifest on CDN.
-- [ ] **CI/CD** — GitHub Actions for typecheck, test, eval, and release builds on both platforms.
-- [ ] **Emoji-only nudge mode** — Settings toggle to show just the emoji (no text) for minimal distraction.
-- [ ] **Local whisper.cpp mode** — Privacy-first offline transcription option. `Transcriber` trait is ready; just needs the impl.
+- [ ] **CI/CD** — GitHub Actions for typecheck, test, and release builds on both platforms.
+- [ ] **Local whisper.cpp mode** — privacy-first offline transcription option. `Transcriber` trait is ready; just needs the impl.
 
 ## Contributing
 
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`)
-- `pnpm lint && pnpm typecheck && pnpm test` must pass
-- Any prompt change must include a version bump and an eval pass
+- `pnpm lint && pnpm typecheck && pnpm test && cargo test -p discovery` must pass
+- Prompts live inline in the Rust module that owns each surface — note meaningful behavior shifts in the commit message (see `CLAUDE.md`)
 - Any change to repo layout, commands, or conventions must update `CLAUDE.md`
 
 ## License
