@@ -168,11 +168,12 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
                 },
             );
         } else {
-            // Nothing matched; log browser window titles at debug level so
-            // `RUST_LOG=discovery_lib=debug` surfaces what we saw. Useful
-            // when the Meet detection seems inconsistent — often the tab
-            // isn't the active one and Chrome's window title shows some
-            // other tab's title.
+            // Nothing matched. Trace-level so this doesn't spam the
+            // default dev filter; re-enable with
+            // `RUST_LOG=discovery_lib=trace` if Meet detection seems
+            // off and you need to see what Chrome's reporting for the
+            // window title (most common miss: Meet isn't the active
+            // tab — macOS reflects only the foreground tab's title).
             for w in windows.iter().filter(|w| browser_pids.contains(&w.pid)) {
                 tracing::trace!(
                     pid = w.pid,
@@ -431,9 +432,7 @@ pub fn ensure_os_prerequisites() {
 pub fn ensure_notification_permission(app: &AppHandle) {
     let notif = app.notification();
     match notif.permission_state() {
-        Ok(PermissionState::Granted) => {
-            tracing::debug!("notification permission already granted");
-        }
+        Ok(PermissionState::Granted) => {}
         Ok(PermissionState::Denied) => {
             tracing::warn!(
                 "notification permission denied by user — \
@@ -442,13 +441,8 @@ pub fn ensure_notification_permission(app: &AppHandle) {
         }
         Ok(_) => {
             // Unknown / prompt — request it.
-            match notif.request_permission() {
-                Ok(state) => {
-                    tracing::info!(?state, "notification permission requested");
-                }
-                Err(e) => {
-                    tracing::warn!("request_permission failed: {e}");
-                }
+            if let Err(e) = notif.request_permission() {
+                tracing::warn!("request_permission failed: {e}");
             }
         }
         Err(e) => {

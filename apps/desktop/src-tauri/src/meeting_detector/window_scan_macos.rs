@@ -45,7 +45,6 @@ extern "C" {
 pub fn preflight_screen_recording_permission() -> bool {
     let granted_now = unsafe { CGPreflightScreenCaptureAccess() };
     if granted_now {
-        tracing::debug!("screen recording permission: granted");
         return true;
     }
     tracing::warn!(
@@ -54,8 +53,6 @@ pub fn preflight_screen_recording_permission() -> bool {
          grant access in System Settings > Privacy & Security > Screen \
          Recording, then fully quit and relaunch Discovery."
     );
-    // Kick the system prompt. This returns false immediately; the user's
-    // actual decision comes later.
     unsafe { CGRequestScreenCaptureAccess() }
 }
 
