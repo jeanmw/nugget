@@ -133,8 +133,18 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
     // discover Meet (a browser-tab title).
     let windows = visible_windows();
 
-    // Zoom / Teams: window titles owned by their PIDs.
+    // Zoom / Teams: require a window that looks like an in-call window.
+    // Merely having Zoom.us / Teams in the process table is not enough —
+    // both run as persistent background daemons (dock icon / tray) even
+    // when the user isn't in a call. Without this gate, opening Google
+    // Meet while Zoom idles in the background fires a phantom
+    // "Zoom is running" notification that overwrites the Meet toast in
+    // the frontend (see 2026-04-20 session log).
     for (app, pids) in &app_pids {
+        if !has_active_meeting_window(&windows, pids, *app) {
+            tracing::trace!(?app, "app running but no in-call window — skipping");
+            continue;
+        }
         let best_title = best_title_for(&windows, pids, *app);
         found.insert(
             *app,
@@ -221,6 +231,37 @@ fn title_looks_like_meet(title: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Gate emission for Zoom / Teams on the presence of an in-call window,
+/// not just a running process. Signal strings:
+///
+/// - **Zoom in call:** the window is titled `"Zoom Meeting"` (generic)
+///   or `"<Topic> - Zoom Meeting"` (named). Both contain `"zoom meeting"`
+///   in lowercase. Idle Zoom windows — `"Zoom"`, `"Zoom Workplace"`,
+///   or no window at all — do not.
+/// - **Teams in call:** the window title contains the substring
+///   `"meeting"`. Teams's idle / chat / calendar windows (`"Microsoft
+///   Teams"`, `"Chat | Microsoft Teams"`, `"Calendar | Microsoft Teams"`)
+///   do not.
+/// - **Meet:** handled separately via browser-PID window scan, so this
+///   function returns `false` for `Meet`.
+fn has_active_meeting_window(
+    windows: &[VisibleWindow],
+    pids: &HashSet<u32>,
+    app: MeetingApp,
+) -> bool {
+    windows.iter().any(|w| {
+        if !pids.contains(&w.pid) {
+            return false;
+        }
+        let t = w.title.to_lowercase();
+        match app {
+            MeetingApp::Zoom => t.contains("zoom meeting"),
+            MeetingApp::Teams => t.contains("meeting"),
+            MeetingApp::Meet => false,
+        }
+    })
 }
 
 /// Pick the first non-generic normalized title from the windows owned
@@ -604,5 +645,66 @@ mod tests {
         // "meet - " specifically.
         assert!(!title_looks_like_meet("Sprint planning meeting - Notion"));
         assert!(!title_looks_like_meet("meetup - Safari"));
+    }
+
+    fn window(pid: u32, title: &str) -> VisibleWindow {
+        VisibleWindow { pid, title: title.to_string() }
+    }
+
+    #[test]
+    fn zoom_gate_requires_meeting_window() {
+        let pids: HashSet<u32> = [100].into_iter().collect();
+        // Idle Zoom — dock daemon, no windows at all.
+        assert!(!has_active_meeting_window(&[], &pids, MeetingApp::Zoom));
+        // Home window open but not in a call.
+        assert!(!has_active_meeting_window(
+            &[window(100, "Zoom Workplace")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
+        // Generic in-call window.
+        assert!(has_active_meeting_window(
+            &[window(100, "Zoom Meeting")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
+        // Named meeting.
+        assert!(has_active_meeting_window(
+            &[window(100, "Team Standup - Zoom Meeting")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
+    }
+
+    #[test]
+    fn teams_gate_requires_meeting_window() {
+        let pids: HashSet<u32> = [200].into_iter().collect();
+        assert!(!has_active_meeting_window(
+            &[window(200, "Microsoft Teams")],
+            &pids,
+            MeetingApp::Teams,
+        ));
+        assert!(!has_active_meeting_window(
+            &[window(200, "Chat | Microsoft Teams")],
+            &pids,
+            MeetingApp::Teams,
+        ));
+        assert!(has_active_meeting_window(
+            &[window(200, "Meeting with Jean | Microsoft Teams")],
+            &pids,
+            MeetingApp::Teams,
+        ));
+    }
+
+    #[test]
+    fn gate_ignores_other_processes_windows() {
+        let pids: HashSet<u32> = [100].into_iter().collect();
+        // Another process owns a "Zoom Meeting" window (shouldn't
+        // happen in practice but belt-and-suspenders).
+        assert!(!has_active_meeting_window(
+            &[window(999, "Zoom Meeting")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
     }
 }
