@@ -385,10 +385,16 @@ emits a `meeting:detected` event that surfaces a
 - **Consent-first UX.** The toast never auto-starts a session. A
   deliberate click is required every time. This is the single
   non-negotiable invariant of a stealth-recording product.
-- **Google Meet not supported in Phase 1.** Meet is browser-based and
-  the "Chrome is holding the mic" signal collides with voice-typing
-  tools and other web calls. Reliable Meet detection requires a
-  browser extension — tracked as Phase 1.5 in ROADMAP.md.
+- **Google Meet via window-title scan instead of a browser extension.**
+  Meet is a browser tab with no dedicated process, so we enumerate
+  every on-screen window (`CGWindowListCopyWindowInfo` on macOS,
+  `EnumWindows` on Windows) and match windows owned by a known browser
+  process whose title contains "Google Meet". Needs zero install
+  friction (no per-browser extensions), works across Chrome / Arc /
+  Brave / Edge / Safari / Firefox with one implementation. Tradeoff:
+  background Meet tabs that aren't in an active call still match.
+  Phase 2 (audio-focus) would cut that; a browser extension stays
+  parked as a nuclear option if the heuristic proves inadequate.
 - **Cooldown in localStorage, not DB.** Per-app dismiss timestamp
   lives in `localStorage` so it survives app restarts without
   touching the encrypted SQLite store. No PII in the key/value.

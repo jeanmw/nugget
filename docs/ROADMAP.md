@@ -104,31 +104,32 @@ launch-watcher alone can't.
 ### Status
 
 **Phase 1 shipped (2026-04-20).** Process-based detection for Zoom and
-Microsoft Teams, cross-platform via `sysinfo`. 15s stability gate
-against transient launches, cold-start scan for the "opened Discovery
-mid-call" case, 15-min per-app localStorage cooldown after a dismiss.
-Consent-first: the toast never auto-starts a session, always requires a
-click. Settings toggle under "Meeting detection". See `coach_detector`
-(sic) → `meeting_detector/mod.rs`, `MeetingDetectedToast.tsx`,
-DECISIONS.md entry dated 2026-04-20.
+Microsoft Teams + window-title-based detection for Google Meet. Cross-
+platform via `sysinfo` + CoreGraphics `CGWindowListCopyWindowInfo` on
+macOS and `EnumWindows` on Windows. 15s stability gate against transient
+launches, cold-start scan for the "opened Discovery mid-call" case,
+15-min per-app localStorage cooldown after a dismiss. Consent-first:
+the toast never auto-starts a session, always requires a click.
+Settings toggle under "Meeting detection". See `meeting_detector/`,
+`MeetingDetectedToast.tsx`, DECISIONS.md entry dated 2026-04-20.
 
 **Still parked:**
 
-- **Phase 1.5: Browser extension for reliable Google Meet detection.**
-  Meet is purely a browser tab; the "is Chrome holding the mic?" signal
-  overlaps with voice-typing tools (Otter web, Google Docs voice) and
-  other web calls (Slack Huddles, Discord web). A ~100-line Chrome /
-  Edge / Arc / Safari extension that pings Discovery over localhost
-  whenever a `meet.google.com` tab is active would be reliable. Adds a
-  second ship artifact (per-browser store listings, install UX) so it's
-  deferred until we want the Meet case clean.
+- **Phase 1.5 (only if false positives prove annoying): Browser
+  extension for Meet detection.** The current window-title approach
+  matches "Google Meet" in any visible browser window — false-
+  positives when the user has a Meet tab open but isn't in a call,
+  or when another tab's title happens to contain the phrase. A
+  ~100-line extension that pings Discovery over localhost on active
+  `meet.google.com` tabs is the nuclear option. Defer unless the
+  heuristic misses badly in practice.
 - **Phase 2: Audio-focus confirmation.** Add an "actually holding the
-  mic" check alongside the process match — macOS via CoreAudio
+  mic" check alongside the process/window match — macOS via CoreAudio
   `kAudioDevicePropertyDeviceIsRunningSomewhere`, Windows via WASAPI
   `IAudioSessionEnumerator` + `IAudioSessionControl2::GetProcessId`.
-  Cuts false positives when Teams is running but you're just chatting.
-  Not needed yet — the 15s stability gate plus dismiss cooldown handles
-  the worst of it.
+  Cuts false positives when Teams is running but you're just chatting,
+  and when a Meet tab is open in a background window. Not needed yet —
+  the 15s stability gate plus dismiss cooldown handles the worst of it.
 - **Phase 5: Google Calendar integration.** Covers the proactive
   "before the call even starts" case that no local signal can hit.
   Requires OAuth verification (4–8 week queue), keychain-backed refresh

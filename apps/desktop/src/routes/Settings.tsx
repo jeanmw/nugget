@@ -433,10 +433,11 @@ export default function Settings(): JSX.Element {
             Meeting detection
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            When you open Zoom or Microsoft Teams, Discovery can offer
-            to start a session in one click. Detection is purely local —
-            only the process list is checked, nothing leaves your device.
-            A session never starts without your explicit click.
+            When you open Zoom, Microsoft Teams, or a Google Meet tab,
+            Discovery can offer to start a session in one click.
+            Detection is purely local — only running processes and
+            visible window titles are checked, nothing leaves your
+            device. A session never starts without your explicit click.
           </p>
           <Card className="mt-3">
             <div className="flex items-center justify-between px-6 py-4">
@@ -445,8 +446,7 @@ export default function Settings(): JSX.Element {
                   Prompt when a meeting app is running
                 </div>
                 <div className="text-xs text-text-faint">
-                  Zoom and Microsoft Teams. Google Meet is not supported
-                  here yet (tracked in ROADMAP.md).
+                  Zoom, Microsoft Teams, and Google Meet.
                 </div>
               </div>
               <div className="flex gap-2">

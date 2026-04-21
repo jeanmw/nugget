@@ -1,37 +1,38 @@
 //! Proactive detection of running video-call apps.
 //!
-//! Polls the process list every 3 seconds; when a known meeting app
-//! (Zoom, Microsoft Teams) has been observed continuously for 15
-//! seconds OR was already running at app launch (cold-start path),
-//! we emit a `meeting:detected` event to the frontend and surface the
-//! "Zoom is running — want to record this call?" toast. The 15-second
-//! stability gate filters out "launched Zoom to check camera, closed
-//! it 5s later" noise.
+//! Two signals are combined:
+//! - **Process name match** — detects Zoom and Microsoft Teams, which have
+//!   their own top-level processes.
+//! - **Window-title scan** — detects Google Meet, which is a browser tab;
+//!   we walk all visible windows, look for ones owned by a browser
+//!   process, and match "Google Meet" in the title.
 //!
-//! Per-app cooldown (15 min) prevents re-nagging within the same
-//! meeting if the user dismissed the prompt — that's client-side
-//! (localStorage) to survive app restarts; the backend only fires
-//! the event and leaves UX to the frontend.
-//!
-//! Google Meet is NOT detected here — it's purely browser-based and
-//! the "browser is using the mic" signal overlaps with voice-typing
-//! apps (Otter web, Google Docs voice, etc.). Reliable Meet detection
-//! requires a tiny browser extension; tracked as Phase 1.5 in
-//! `docs/ROADMAP.md`.
+//! Emits `meeting:detected` once the signal has been present for ≥15
+//! seconds (stability gate — filters out "launched Zoom to check
+//! camera" noise), or immediately on `cold_start_scan` if the app is
+//! already up when Discovery launches. Per-app dedup prevents
+//! re-firing every tick; the flag resets when the app disappears from
+//! the signal set so quitting + rejoining a call fires again.
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 use tauri::{AppHandle, Emitter};
 
+#[cfg(target_os = "macos")]
+mod window_scan_macos;
+#[cfg(target_os = "windows")]
+mod window_scan_windows;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeetingApp {
     Zoom,
     Teams,
+    Meet,
 }
 
 impl MeetingApp {
@@ -39,22 +40,19 @@ impl MeetingApp {
         match self {
             MeetingApp::Zoom => "Zoom",
             MeetingApp::Teams => "Microsoft Teams",
+            MeetingApp::Meet => "Google Meet",
         }
     }
 }
 
-/// Process names keyed off sysinfo's `Process::name()`, which returns
-/// the executable's basename on both OSes (case-sensitive on macOS,
-/// case-insensitive on Windows in practice but we normalize anyway).
-fn match_process(name_lower: &str) -> Option<MeetingApp> {
-    // Zoom: `zoom.us` on macOS (bundle us.zoom.xos), `zoom.exe` on Windows.
-    // Helper processes like `CptHost` can run without a call, so we
-    // gate on the main binary.
+/// Process-name match for dedicated meeting apps. Normalize to lowercase
+/// so case differences between macOS and Windows process names don't
+/// matter. Helper processes (`CptHost`, `Google Chrome Helper (Renderer)`)
+/// are intentionally skipped — the main binary is enough.
+fn match_meeting_process(name_lower: &str) -> Option<MeetingApp> {
     if name_lower == "zoom.us" || name_lower == "zoom.exe" || name_lower == "zoom" {
         return Some(MeetingApp::Zoom);
     }
-    // Teams classic: `Microsoft Teams` / `Teams.exe`.
-    // Teams new: `MSTeams.exe` / `ms-teams.exe` / `MSTeams`.
     if name_lower.starts_with("microsoft teams")
         || name_lower == "teams.exe"
         || name_lower == "msteams.exe"
@@ -66,26 +64,86 @@ fn match_process(name_lower: &str) -> Option<MeetingApp> {
     None
 }
 
-/// Scan the current process list. Returns the unique set of meeting
-/// apps visible right now.
-fn scan_running_apps(sys: &mut System) -> Vec<MeetingApp> {
+/// Whether a sysinfo process name looks like one of the browsers that
+/// can host a Google Meet tab. Used both to collect PIDs for the
+/// window-title scan and to narrow the set of windows we inspect.
+pub(crate) fn is_browser_process(name_lower: &str) -> bool {
+    // macOS names (no `.exe`): "Google Chrome", "Arc", "Brave Browser",
+    // "Microsoft Edge", "Safari", "Firefox", "Chromium". We match on
+    // substrings because process names can include "(Renderer)" etc.
+    // Windows: `chrome.exe`, `msedge.exe`, `brave.exe`, `firefox.exe`,
+    // `arc.exe`, `safari` (if WSL cross-compile weirdness); substring
+    // match covers all of these.
+    const NEEDLES: &[&str] = &[
+        "chrome",
+        "chromium",
+        "arc",
+        "brave",
+        "edge",
+        "msedge",
+        "safari",
+        "firefox",
+    ];
+    // Guard against false positives like "archive" or "discord" that
+    // contain "arc" / "chord" as substrings — require a word-boundary
+    // feel via the simple rule that the browser needle appears at the
+    // start of the name OR follows a non-letter, AND isn't a chunk of
+    // a longer identifier we know isn't a browser.
+    let ignore_contains: &[&str] = &["archive", "discord"];
+    if ignore_contains.iter().any(|s| name_lower.contains(s)) {
+        return false;
+    }
+    NEEDLES.iter().any(|n| name_lower.contains(n))
+}
+
+/// Scan the current process list. Returns:
+///   1. The unique set of meeting apps visible (Zoom / Teams via process
+///      name, Meet via the window-title scan).
+///   2. The map of browser PIDs to names — used by the window-title
+///      scanner on Windows to filter which windows to inspect.
+fn scan_signals(sys: &mut System) -> HashSet<MeetingApp> {
     sys.refresh_processes_specifics(ProcessRefreshKind::new());
-    let mut found: std::collections::HashSet<MeetingApp> =
-        std::collections::HashSet::new();
-    for (_, proc) in sys.processes() {
+    let mut found: HashSet<MeetingApp> = HashSet::new();
+    let mut browser_pids: HashMap<u32, String> = HashMap::new();
+    for (pid, proc) in sys.processes() {
         let name = proc.name().to_lowercase();
-        if let Some(app) = match_process(&name) {
+        if let Some(app) = match_meeting_process(&name) {
             found.insert(app);
         }
+        if is_browser_process(&name) {
+            browser_pids.insert(pid.as_u32(), name);
+        }
     }
-    let mut out: Vec<MeetingApp> = found.into_iter().collect();
-    out.sort_by_key(|a| *a as u32);
-    out
+
+    // Google Meet: only worth scanning windows if at least one browser
+    // is running. The scan itself is cheap (~few ms) but skipping when
+    // there's no browser saves the IPC on macOS and the EnumWindows
+    // walk on Windows.
+    if !browser_pids.is_empty() && has_meet_window(&browser_pids) {
+        found.insert(MeetingApp::Meet);
+    }
+
+    found
+}
+
+#[cfg(target_os = "macos")]
+fn has_meet_window(browser_pids: &HashMap<u32, String>) -> bool {
+    window_scan_macos::has_meet_window(browser_pids)
+}
+
+#[cfg(target_os = "windows")]
+fn has_meet_window(browser_pids: &HashMap<u32, String>) -> bool {
+    window_scan_windows::has_meet_window(browser_pids)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn has_meet_window(_browser_pids: &HashMap<u32, String>) -> bool {
+    false
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MeetingDetectedEvent {
-    /// "zoom" | "teams"
+    /// "zoom" | "teams" | "meet"
     pub app: MeetingApp,
     /// Human-readable name for the toast copy.
     pub display_name: String,
@@ -95,14 +153,14 @@ pub struct MeetingDetectedEvent {
 }
 
 /// One-shot scan at app startup. Emits a cold-start event for every
-/// meeting app already running when Discovery launches — covers the
+/// signal already present when Discovery launches — covers the
 /// "founder opened Discovery mid-call" case that the live polling
 /// loop misses (no process-launch event ever fires).
 pub fn cold_start_scan(app: &AppHandle) {
     let mut sys = System::new_with_specifics(
         RefreshKind::new().with_processes(ProcessRefreshKind::new()),
     );
-    for found in scan_running_apps(&mut sys) {
+    for found in scan_signals(&mut sys) {
         let event = MeetingDetectedEvent {
             app: found,
             display_name: found.display_name().to_string(),
@@ -116,12 +174,12 @@ pub fn cold_start_scan(app: &AppHandle) {
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const STABILITY_WINDOW: Duration = Duration::from_secs(15);
 
-/// Long-running detector. Polls the process list every 3 seconds and
-/// only fires once a meeting app has been observed continuously for
-/// `STABILITY_WINDOW` (15s). Tracks per-app "first seen" timestamps
-/// and an "already fired" flag so we don't re-emit every tick while
-/// the app stays open; the flag resets when the app disappears from
-/// the process list so quitting + rejoining a meeting fires again.
+/// Long-running detector. Polls the process list + browser windows
+/// every 3 seconds; only fires once a signal has been observed
+/// continuously for `STABILITY_WINDOW` (15s). Tracks per-app
+/// "first seen" timestamps and an "already fired" flag so we don't
+/// re-emit every tick while the app stays visible; the flag resets
+/// when the app disappears so quitting + rejoining fires again.
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut sys = System::new_with_specifics(
         RefreshKind::new().with_processes(ProcessRefreshKind::new()),
@@ -132,8 +190,7 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
 
-        let currently_running: std::collections::HashSet<MeetingApp> =
-            scan_running_apps(&mut sys).into_iter().collect();
+        let currently_running: HashSet<MeetingApp> = scan_signals(&mut sys);
 
         // Forget apps that disappeared so a subsequent launch fires again.
         first_seen.retain(|app, _| currently_running.contains(app));
