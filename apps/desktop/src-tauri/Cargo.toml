@@ -59,16 +59,11 @@ sysinfo = { version = "0.30", default-features = false }
 core-graphics = "0.23"
 core-foundation = "0.9"
 
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_System_Threading",
-] }
-
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
+    "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_System_Com",
-    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
 ] }
