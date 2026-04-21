@@ -3,16 +3,16 @@
 //! Two signals are combined:
 //! - **Process name match** — detects Zoom and Microsoft Teams, which have
 //!   their own top-level processes.
-//! - **Window-title scan** — detects Google Meet, which is a browser tab;
-//!   we walk all visible windows, look for ones owned by a browser
-//!   process, and match "Google Meet" in the title.
+//! - **Window-title scan** — detects Google Meet (a browser tab) and also
+//!   lets us capture a meaningful session title when the user accepts
+//!   the prompt. The window-title scan runs once per tick and is
+//!   cross-referenced with the sysinfo process snapshot.
 //!
 //! Emits `meeting:detected` once the signal has been present for ≥15
-//! seconds (stability gate — filters out "launched Zoom to check
-//! camera" noise), or immediately on `cold_start_scan` if the app is
-//! already up when Discovery launches. Per-app dedup prevents
-//! re-firing every tick; the flag resets when the app disappears from
-//! the signal set so quitting + rejoining a call fires again.
+//! seconds (stability gate) or immediately on `cold_start_scan` if the
+//! app is already up when Discovery launches. Per-app dedup prevents
+//! re-firing every tick; the flag resets when the app disappears so
+//! quitting + rejoining a call fires again.
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -45,10 +45,28 @@ impl MeetingApp {
     }
 }
 
-/// Process-name match for dedicated meeting apps. Normalize to lowercase
-/// so case differences between macOS and Windows process names don't
-/// matter. Helper processes (`CptHost`, `Google Chrome Helper (Renderer)`)
-/// are intentionally skipped — the main binary is enough.
+/// One on-screen window surfaced by the platform scanner. Carried
+/// across the macOS / Windows code-path boundary.
+pub(crate) struct VisibleWindow {
+    pub pid: u32,
+    pub title: String,
+}
+
+#[cfg(target_os = "macos")]
+fn visible_windows() -> Vec<VisibleWindow> {
+    window_scan_macos::visible_windows()
+}
+#[cfg(target_os = "windows")]
+fn visible_windows() -> Vec<VisibleWindow> {
+    window_scan_windows::visible_windows()
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn visible_windows() -> Vec<VisibleWindow> {
+    Vec::new()
+}
+
+/// Process-name match for dedicated meeting apps. Normalized to
+/// lowercase so OS differences don't matter.
 fn match_meeting_process(name_lower: &str) -> Option<MeetingApp> {
     if name_lower == "zoom.us" || name_lower == "zoom.exe" || name_lower == "zoom" {
         return Some(MeetingApp::Zoom);
@@ -64,31 +82,10 @@ fn match_meeting_process(name_lower: &str) -> Option<MeetingApp> {
     None
 }
 
-/// Whether a sysinfo process name looks like one of the browsers that
-/// can host a Google Meet tab. Used both to collect PIDs for the
-/// window-title scan and to narrow the set of windows we inspect.
 pub(crate) fn is_browser_process(name_lower: &str) -> bool {
-    // macOS names (no `.exe`): "Google Chrome", "Arc", "Brave Browser",
-    // "Microsoft Edge", "Safari", "Firefox", "Chromium". We match on
-    // substrings because process names can include "(Renderer)" etc.
-    // Windows: `chrome.exe`, `msedge.exe`, `brave.exe`, `firefox.exe`,
-    // `arc.exe`, `safari` (if WSL cross-compile weirdness); substring
-    // match covers all of these.
     const NEEDLES: &[&str] = &[
-        "chrome",
-        "chromium",
-        "arc",
-        "brave",
-        "edge",
-        "msedge",
-        "safari",
-        "firefox",
+        "chrome", "chromium", "arc", "brave", "edge", "msedge", "safari", "firefox",
     ];
-    // Guard against false positives like "archive" or "discord" that
-    // contain "arc" / "chord" as substrings — require a word-boundary
-    // feel via the simple rule that the browser needle appears at the
-    // start of the name OR follows a non-letter, AND isn't a chunk of
-    // a longer identifier we know isn't a browser.
     let ignore_contains: &[&str] = &["archive", "discord"];
     if ignore_contains.iter().any(|s| name_lower.contains(s)) {
         return false;
@@ -96,90 +93,244 @@ pub(crate) fn is_browser_process(name_lower: &str) -> bool {
     NEEDLES.iter().any(|n| name_lower.contains(n))
 }
 
-/// Scan the current process list. Returns:
-///   1. The unique set of meeting apps visible (Zoom / Teams via process
-///      name, Meet via the window-title scan).
-///   2. The map of browser PIDs to names — used by the window-title
-///      scanner on Windows to filter which windows to inspect.
-fn scan_signals(sys: &mut System) -> HashSet<MeetingApp> {
+/// Observation from a single scan tick. `title` is already normalized
+/// (app suffix stripped, generic placeholders dropped) so the caller
+/// can pass it straight to the frontend if it's `Some`.
+#[derive(Debug, Clone)]
+struct Observation {
+    app: MeetingApp,
+    title: Option<String>,
+}
+
+fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
     sys.refresh_processes_specifics(ProcessRefreshKind::new());
-    let mut found: HashSet<MeetingApp> = HashSet::new();
-    let mut browser_pids: HashMap<u32, String> = HashMap::new();
+
+    // app_pids: which PIDs belong to each meeting app we care about
+    let mut app_pids: HashMap<MeetingApp, HashSet<u32>> = HashMap::new();
+    let mut browser_pids: HashSet<u32> = HashSet::new();
     for (pid, proc) in sys.processes() {
         let name = proc.name().to_lowercase();
         if let Some(app) = match_meeting_process(&name) {
-            found.insert(app);
+            app_pids.entry(app).or_default().insert(pid.as_u32());
         }
         if is_browser_process(&name) {
-            browser_pids.insert(pid.as_u32(), name);
+            browser_pids.insert(pid.as_u32());
         }
     }
 
-    // Google Meet: only worth scanning windows if at least one browser
-    // is running. The scan itself is cheap (~few ms) but skipping when
-    // there's no browser saves the IPC on macOS and the EnumWindows
-    // walk on Windows.
-    if !browser_pids.is_empty() && has_meet_window(&browser_pids) {
-        found.insert(MeetingApp::Meet);
+    let mut found: HashMap<MeetingApp, Observation> = HashMap::new();
+
+    // Scan windows once; used to attribute titles to Zoom / Teams and to
+    // discover Meet (a browser-tab title).
+    let windows = visible_windows();
+
+    // Zoom / Teams: window titles owned by their PIDs.
+    for (app, pids) in &app_pids {
+        let best_title = best_title_for(&windows, pids, *app);
+        found.insert(
+            *app,
+            Observation {
+                app: *app,
+                title: best_title,
+            },
+        );
+    }
+
+    // Meet: any visible window owned by a browser process whose title
+    // contains "Google Meet" (case-insensitive).
+    if !browser_pids.is_empty() {
+        let meet_title = windows
+            .iter()
+            .filter(|w| browser_pids.contains(&w.pid))
+            .find(|w| w.title.to_lowercase().contains("google meet"))
+            .and_then(|w| normalize_title(MeetingApp::Meet, &w.title));
+        // Emit Meet if we found a matching window — title may still be
+        // None if it normalized to a generic, but the signal is present.
+        let matched = windows
+            .iter()
+            .filter(|w| browser_pids.contains(&w.pid))
+            .any(|w| w.title.to_lowercase().contains("google meet"));
+        if matched {
+            found.insert(
+                MeetingApp::Meet,
+                Observation {
+                    app: MeetingApp::Meet,
+                    title: meet_title,
+                },
+            );
+        }
     }
 
     found
 }
 
-#[cfg(target_os = "macos")]
-fn has_meet_window(browser_pids: &HashMap<u32, String>) -> bool {
-    window_scan_macos::has_meet_window(browser_pids)
+/// Pick the first non-generic normalized title from the windows owned
+/// by one of the target app's PIDs. Apps like Zoom and Teams can have
+/// multiple windows (settings, roster, main meeting) — we take the
+/// first one that normalizes to a real title and leave the rest.
+fn best_title_for(
+    windows: &[VisibleWindow],
+    pids: &HashSet<u32>,
+    app: MeetingApp,
+) -> Option<String> {
+    for w in windows {
+        if !pids.contains(&w.pid) {
+            continue;
+        }
+        if let Some(t) = normalize_title(app, &w.title) {
+            return Some(t);
+        }
+    }
+    None
 }
 
-#[cfg(target_os = "windows")]
-fn has_meet_window(browser_pids: &HashMap<u32, String>) -> bool {
-    window_scan_windows::has_meet_window(browser_pids)
+/// Strip well-known app-name suffixes, collapse whitespace, and drop
+/// generic placeholders (bare app names, Meet room codes). Returns the
+/// normalized string, or None if what's left is empty or useless.
+fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
+    let mut title = raw.trim().to_string();
+
+    // Strip known trailing app-name tokens. We loop because a title
+    // like "Meet - Standup - Google Chrome" has two suffixes to peel.
+    const TRAILS: &[&str] = &[
+        " - Zoom Meeting",
+        " - Zoom",
+        " | Microsoft Teams (work or school)",
+        " | Microsoft Teams",
+        " — Microsoft Teams",
+        " - Microsoft Teams",
+        " - Google Meet",
+        " — Google Meet",
+        " - Google Chrome",
+        " — Google Chrome",
+        " - Google Chrome Canary",
+        " — Google Chrome Canary",
+        " - Chromium",
+        " — Chromium",
+        " - Arc",
+        " — Arc",
+        " - Brave",
+        " — Brave",
+        " - Brave Browser",
+        " — Brave Browser",
+        " - Microsoft Edge",
+        " — Microsoft Edge",
+        " - Safari",
+        " — Safari",
+        " - Firefox",
+        " — Firefox",
+    ];
+    loop {
+        let mut stripped = false;
+        for t in TRAILS {
+            if title
+                .to_lowercase()
+                .ends_with(&t.to_lowercase())
+            {
+                title.truncate(title.len() - t.len());
+                title = title.trim_end().to_string();
+                stripped = true;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+
+    // Reject bare app-name placeholders like "Zoom Meeting" or "Google Meet".
+    let t_lower = title.to_lowercase();
+    const GENERICS: &[&str] = &[
+        "zoom",
+        "zoom meeting",
+        "zoom - free account",
+        "google meet",
+        "meet",
+        "microsoft teams",
+        "teams",
+        "new tab",
+    ];
+    if GENERICS.iter().any(|g| *g == t_lower) {
+        return None;
+    }
+
+    // Meet room codes: lowercase-and-dash like `abc-defg-hij`.
+    if matches!(app, MeetingApp::Meet) && is_meet_room_code(&t_lower) {
+        return None;
+    }
+
+    // Cap length — UI + filename slug both benefit. Count chars not bytes
+    // so multi-byte scripts aren't truncated mid-codepoint.
+    let capped: String = title.chars().take(120).collect();
+    Some(capped)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn has_meet_window(_browser_pids: &HashMap<u32, String>) -> bool {
-    false
+fn is_meet_room_code(s: &str) -> bool {
+    if s.len() > 15 {
+        return false;
+    }
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    parts
+        .iter()
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MeetingDetectedEvent {
     /// "zoom" | "teams" | "meet"
     pub app: MeetingApp,
-    /// Human-readable name for the toast copy.
+    /// Human-readable name of the app for the toast copy.
     pub display_name: String,
+    /// Normalized meeting title from the window / tab, if one could be
+    /// extracted. `None` means we saw the app but no usable title —
+    /// the frontend falls back to the default date-based session name.
+    pub meeting_title: Option<String>,
     /// "cold_start" when observed at app launch, "live" when observed
-    /// during the polling loop. The toast uses slightly different copy.
+    /// during the polling loop.
     pub source: &'static str,
 }
 
-/// One-shot scan at app startup. Emits a cold-start event for every
-/// signal already present when Discovery launches — covers the
-/// "founder opened Discovery mid-call" case that the live polling
-/// loop misses (no process-launch event ever fires).
+impl MeetingDetectedEvent {
+    fn new(obs: &Observation, source: &'static str) -> Self {
+        Self {
+            app: obs.app,
+            display_name: obs.app.display_name().to_string(),
+            meeting_title: obs.title.clone(),
+            source,
+        }
+    }
+}
+
+/// One-shot scan at app startup. Fires for every signal already present
+/// when Discovery launches — covers the "opened Discovery mid-call" case
+/// that the polling loop would miss.
 pub fn cold_start_scan(app: &AppHandle) {
     let mut sys = System::new_with_specifics(
         RefreshKind::new().with_processes(ProcessRefreshKind::new()),
     );
-    for found in scan_signals(&mut sys) {
-        let event = MeetingDetectedEvent {
-            app: found,
-            display_name: found.display_name().to_string(),
-            source: "cold_start",
-        };
+    for (_, obs) in scan_signals(&mut sys) {
+        let event = MeetingDetectedEvent::new(&obs, "cold_start");
         let _ = app.emit("meeting:detected", &event);
-        tracing::info!(app = ?found, "meeting detected at cold start");
+        tracing::info!(
+            app = ?obs.app,
+            title = ?obs.title,
+            "meeting detected at cold start"
+        );
     }
 }
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const STABILITY_WINDOW: Duration = Duration::from_secs(15);
 
-/// Long-running detector. Polls the process list + browser windows
-/// every 3 seconds; only fires once a signal has been observed
-/// continuously for `STABILITY_WINDOW` (15s). Tracks per-app
-/// "first seen" timestamps and an "already fired" flag so we don't
-/// re-emit every tick while the app stays visible; the flag resets
-/// when the app disappears so quitting + rejoining fires again.
+/// Long-running detector loop. Polls every 3 seconds; only fires once
+/// a signal has been observed continuously for `STABILITY_WINDOW` (15s).
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut sys = System::new_with_specifics(
         RefreshKind::new().with_processes(ProcessRefreshKind::new()),
@@ -190,28 +341,80 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
 
-        let currently_running: HashSet<MeetingApp> = scan_signals(&mut sys);
+        let current: HashMap<MeetingApp, Observation> = scan_signals(&mut sys);
 
-        // Forget apps that disappeared so a subsequent launch fires again.
-        first_seen.retain(|app, _| currently_running.contains(app));
-        fired.retain(|app, _| currently_running.contains(app));
+        first_seen.retain(|app, _| current.contains_key(app));
+        fired.retain(|app, _| current.contains_key(app));
 
         let now = Instant::now();
-        for app_kind in &currently_running {
+        for (app_kind, obs) in &current {
             let seen = first_seen.entry(*app_kind).or_insert(now);
             if fired.get(app_kind).copied().unwrap_or(false) {
                 continue;
             }
             if now.duration_since(*seen) >= STABILITY_WINDOW {
-                let event = MeetingDetectedEvent {
-                    app: *app_kind,
-                    display_name: app_kind.display_name().to_string(),
-                    source: "live",
-                };
+                let event = MeetingDetectedEvent::new(obs, "live");
                 let _ = app.emit("meeting:detected", &event);
                 fired.insert(*app_kind, true);
-                tracing::info!(app = ?app_kind, "meeting detected (live)");
+                tracing::info!(
+                    app = ?app_kind,
+                    title = ?obs.title,
+                    "meeting detected (live)"
+                );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_strips_browser_suffix() {
+        assert_eq!(
+            normalize_title(MeetingApp::Meet, "Q2 Planning - Google Meet - Google Chrome").as_deref(),
+            Some("Q2 Planning")
+        );
+    }
+
+    #[test]
+    fn normalize_strips_zoom_suffix() {
+        assert_eq!(
+            normalize_title(MeetingApp::Zoom, "Team Standup - Zoom Meeting").as_deref(),
+            Some("Team Standup")
+        );
+    }
+
+    #[test]
+    fn normalize_strips_teams_pipe() {
+        assert_eq!(
+            normalize_title(MeetingApp::Teams, "Sprint Review | Microsoft Teams").as_deref(),
+            Some("Sprint Review")
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_bare_zoom() {
+        assert_eq!(
+            normalize_title(MeetingApp::Zoom, "Zoom Meeting"),
+            None
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_meet_room_code() {
+        assert_eq!(
+            normalize_title(MeetingApp::Meet, "abc-defg-hij - Google Meet"),
+            None
+        );
+    }
+
+    #[test]
+    fn normalize_accepts_unicode_titles() {
+        assert_eq!(
+            normalize_title(MeetingApp::Meet, "面談 — Google Meet").as_deref(),
+            Some("面談")
+        );
     }
 }

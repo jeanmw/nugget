@@ -4,14 +4,42 @@ import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { startLiveSession } from "@/lib/ipc";
 
-type MeetingApp = "zoom" | "teams";
+type MeetingApp = "zoom" | "teams" | "meet";
 
 interface MeetingDetectedEvent {
   app: MeetingApp;
   display_name: string;
+  /** Normalized title from the window/tab (meeting topic, calendar
+   *  event, etc.) or null if none could be extracted. */
+  meeting_title: string | null;
   /** "cold_start" when the app was already running when Discovery
    *  launched; "live" when we caught it opening during the session. */
   source: "cold_start" | "live";
+}
+
+/** Matches the backend's `default_session_title` format
+ *  ("Apr 20, 2026 · 2:32 PM") using Intl so locale-aware users still
+ *  get a sensible string. We compose it client-side on click so the
+ *  session gets a complete title on first insert — avoids a visible
+ *  "Untitled" flash followed by a rename IPC. */
+function dateStamp(): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleString();
+  }
+}
+
+function composeTitle(meetingTitle: string | null): string | undefined {
+  const trimmed = (meetingTitle ?? "").trim();
+  if (!trimmed) return undefined; // backend will fill in the date default
+  return `${trimmed} · ${dateStamp()}`;
 }
 
 const COOLDOWN_MIN = 15;
@@ -68,7 +96,8 @@ export default function MeetingDetectedToast(): JSX.Element {
     if (!visible || starting) return;
     setStarting(true);
     try {
-      const sid = await startLiveSession();
+      const title = composeTitle(visible.meeting_title);
+      const sid = await startLiveSession(title);
       setVisible(null);
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
@@ -99,6 +128,11 @@ export default function MeetingDetectedToast(): JSX.Element {
             <div className="text-sm font-semibold text-text-primary">
               {visible.display_name} is running — want to record this call?
             </div>
+            {visible.meeting_title && (
+              <p className="mt-1 truncate text-xs text-text-primary">
+                &ldquo;{visible.meeting_title}&rdquo;
+              </p>
+            )}
             <p className="mt-1 text-xs text-text-muted">
               Starts a Discovery session with live coaching. Nothing leaves
               your device unless you export.

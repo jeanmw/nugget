@@ -1,29 +1,25 @@
-//! Windows window-title scan for Google Meet detection.
+//! Windows window enumeration via `EnumWindows`.
 //!
-//! `EnumWindows` walks every top-level window; for each we read the
-//! title with `GetWindowTextW` and the owner PID with
-//! `GetWindowThreadProcessId`. If the PID is a browser we already saw
-//! in the sysinfo snapshot AND the title contains "Google Meet"
-//! (case-insensitive), we flip the found flag and abort enumeration.
+//! Walks every top-level window once, filters to visible ones, and
+//! collects (pid, title). Empty-title windows are skipped (tool
+//! tips, invisible host windows) since they can't carry a meeting
+//! title anyway.
 
-use std::collections::HashMap;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     IsWindowVisible,
 };
 
-/// State shuttled through the EnumWindows callback via LPARAM. Raw
-/// pointer because EnumWindowsProc is a C FFI signature.
-struct ScanCtx<'a> {
-    browser_pids: &'a HashMap<u32, String>,
-    found: bool,
+use super::VisibleWindow;
+
+struct ScanCtx {
+    windows: Vec<VisibleWindow>,
 }
 
-pub fn has_meet_window(browser_pids: &HashMap<u32, String>) -> bool {
+pub fn visible_windows() -> Vec<VisibleWindow> {
     let mut ctx = ScanCtx {
-        browser_pids,
-        found: false,
+        windows: Vec::with_capacity(16),
     };
     let lparam = LPARAM(&mut ctx as *mut ScanCtx as isize);
     // SAFETY: EnumWindows is well-defined; we own `ctx` for the full
@@ -32,21 +28,14 @@ pub fn has_meet_window(browser_pids: &HashMap<u32, String>) -> bool {
     unsafe {
         let _ = EnumWindows(Some(enum_windows_proc), lparam);
     }
-    ctx.found
+    ctx.windows
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut ScanCtx);
-    if ctx.found {
-        return BOOL(0); // stop enumeration
-    }
     if !IsWindowVisible(hwnd).as_bool() {
-        return BOOL(1); // keep enumerating
+        return BOOL(1);
     }
-
-    // Read title. Length first to size the buffer; tools can cope with
-    // the edge case where the window's title changes between calls by
-    // simply missing it this tick — we'll pick it up next cycle.
     let len = GetWindowTextLengthW(hwnd);
     if len <= 0 {
         return BOOL(1);
@@ -57,16 +46,11 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(1);
     }
     let title = String::from_utf16_lossy(&buf[..copied as usize]);
-    if !title.to_lowercase().contains("google meet") {
+    if title.is_empty() {
         return BOOL(1);
     }
-
-    // Owner PID, cross-referenced with the sysinfo browser-pid set.
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if ctx.browser_pids.contains_key(&pid) {
-        ctx.found = true;
-        return BOOL(0);
-    }
+    ctx.windows.push(VisibleWindow { pid, title });
     BOOL(1)
 }

@@ -726,8 +726,15 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 
 // ── Live session pipeline ────────────────────────────────────────────
 
+/// Start a live session. `title` is optional: when present (e.g. the
+/// meeting-detected toast passes one pre-composed with the meeting
+/// name + date), it's stored verbatim. When absent or empty, we fall
+/// back to the dated default ("Apr 20, 2026 · 2:32 PM").
 #[tauri::command]
-pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn start_live_session(
+    app: tauri::AppHandle,
+    title: Option<String>,
+) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
 
@@ -736,9 +743,14 @@ pub async fn start_live_session(app: tauri::AppHandle) -> Result<String, String>
     let db_ref = Arc::clone(&db);
     let sid_for_db = session_id.clone();
     let started_str = now.to_rfc3339();
-    let title = default_session_title(chrono::Local::now());
+    let resolved_title: String = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect())
+        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
     tokio::task::spawn_blocking(move || {
-        db_ref.create_session(&sid_for_db, &started_str, &title)
+        db_ref.create_session(&sid_for_db, &started_str, &resolved_title)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?

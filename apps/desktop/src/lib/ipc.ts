@@ -132,8 +132,8 @@ export async function stopFileSession(sessionId: string): Promise<void> {
   await invoke("stop_file_session", { sessionId });
 }
 
-export async function startLiveSession(): Promise<string> {
-  return invoke<string>("start_live_session");
+export async function startLiveSession(title?: string): Promise<string> {
+  return invoke<string>("start_live_session", { title: title ?? null });
 }
 
 export async function stopLiveSession(sessionId: string): Promise<void> {
