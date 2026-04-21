@@ -164,7 +164,7 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
             .find(|w| title_looks_like_meet(&w.title));
         if let Some(w) = meet_window {
             let meet_title = normalize_title(MeetingApp::Meet, &w.title);
-            tracing::debug!(
+            tracing::trace!(
                 pid = w.pid,
                 raw_title = %w.title,
                 normalized = ?meet_title,
