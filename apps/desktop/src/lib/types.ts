@@ -23,6 +23,15 @@ export interface SessionSummary {
   durationSec: number;
   status: string;
   nudgeCount: number;
+  /** Count of nudges with severity == "critical" (distinct from total
+   *  nudge count, which also includes positive "suggestion" nudges). */
+  criticalFlagCount: number;
+  /** Most-fired nudge.rule for the session, or null if it had no nudges.
+   *  Drives the flag-chip filter on the Sessions view. */
+  topFlag: string | null;
+  /** Composite Mom Test score (0–100) derived from the session's latest
+   *  audit. Null if no audit has been generated yet. */
+  compositeScore: number | null;
 }
 
 export interface UtteranceRow {

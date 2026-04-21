@@ -93,6 +93,23 @@ pub struct SessionSummary {
     pub status: String,
     #[serde(rename = "nudgeCount")]
     pub nudge_count: i64,
+    /// Nudges with severity == "critical" — distinct from `nudge_count`
+    /// which includes positive "suggestion" nudges. Surfaced as the
+    /// "flags" signal in the sessions dashboard.
+    #[serde(rename = "criticalFlagCount")]
+    pub critical_flag_count: i64,
+    /// The single most-fired `nudge.rule` for this session, or None if
+    /// the session had no nudges. Drives the flag-chip filter on the
+    /// Sessions view.
+    #[serde(rename = "topFlag")]
+    pub top_flag: Option<String>,
+    /// Composite Mom Test score derived from the latest audit's
+    /// scorecard: (specificity + past_evidence - leading_q_rate -
+    /// hypothetical_acceptance_rate) / 2, scaled to 0-100. None if
+    /// the session has no audit yet. Deliberately excludes talk-ratio
+    /// — the UI doesn't surface that dimension.
+    #[serde(rename = "compositeScore")]
+    pub composite_score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +172,30 @@ pub struct SessionDetail {
     pub nudges: Vec<NudgeRow>,
     pub guidance: Vec<GuidanceCardRow>,
     pub asks: Vec<SessionAskRow>,
+}
+
+/// Parse a stored audit JSON and compute the composite Mom Test score
+/// on a 0–100 scale. The formula is intentionally simple:
+///
+///     composite = ((specificity + past_evidence) -
+///                  (leading_q_rate + hypothetical_acceptance_rate)) / 2
+///     scaled    = clamp(0, 100, (composite + 1) * 50)
+///
+/// Talk-ratio is deliberately excluded — we surface it on the audit
+/// page but don't want it driving the aggregate score that ranks
+/// sessions (per product decision: it reads as finger-wagging).
+/// Returns None if the audit JSON doesn't parse or the scorecard
+/// block is missing, which naturally sorts to the bottom of the list.
+fn composite_from_audit_json(raw: &str) -> Option<f64> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let sc = v.get("scorecard")?;
+    let good = sc.get("specificityScore")?.as_f64()?
+        + sc.get("pastEvidenceScore")?.as_f64()?;
+    let bad = sc.get("leadingQuestionRate")?.as_f64()?
+        + sc.get("hypotheticalAcceptanceRate")?.as_f64()?;
+    let composite = (good - bad) / 2.0; // range -1..1
+    let scaled = ((composite + 1.0) * 50.0).clamp(0.0, 100.0);
+    Some(scaled)
 }
 
 // ── Store ────────────────────────────────────────────────────────────
@@ -240,11 +281,32 @@ impl Store {
 
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
+        // Subqueries compute critical_flag_count, top_flag, and
+        // latest audit_json per session. We parse the audit JSON in
+        // Rust (below) to derive a composite Mom Test score — keeping
+        // the SQL simple and letting the dashboard UI key off a
+        // single number per session without another round-trip.
         let mut stmt = conn.prepare(
-            "SELECT id, title, started_at, ended_at, duration_sec, status, nudge_count
-             FROM sessions ORDER BY started_at DESC",
+            "SELECT
+                s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.nudge_count,
+                (SELECT COUNT(*) FROM nudges n
+                    WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
+                (SELECT rule FROM nudges n
+                    WHERE n.session_id = s.id
+                    GROUP BY rule
+                    ORDER BY COUNT(*) DESC
+                    LIMIT 1) AS top_flag,
+                (SELECT audit_json FROM audits a
+                    WHERE a.session_id = s.id
+                    ORDER BY a.created_at DESC
+                    LIMIT 1) AS audit_json
+             FROM sessions s ORDER BY s.started_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
+            let audit_json: Option<String> = row.get(9)?;
+            let composite_score = audit_json
+                .as_deref()
+                .and_then(composite_from_audit_json);
             Ok(SessionSummary {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -253,6 +315,9 @@ impl Store {
                 duration_sec: row.get(4)?,
                 status: row.get(5)?,
                 nudge_count: row.get(6)?,
+                critical_flag_count: row.get(7)?,
+                top_flag: row.get(8)?,
+                composite_score,
             })
         })?;
         let mut sessions = Vec::new();
@@ -266,10 +331,26 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
 
         let session = conn.query_row(
-            "SELECT id, title, started_at, ended_at, duration_sec, status, nudge_count
-             FROM sessions WHERE id = ?1",
+            "SELECT
+                s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.nudge_count,
+                (SELECT COUNT(*) FROM nudges n
+                    WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
+                (SELECT rule FROM nudges n
+                    WHERE n.session_id = s.id
+                    GROUP BY rule
+                    ORDER BY COUNT(*) DESC
+                    LIMIT 1) AS top_flag,
+                (SELECT audit_json FROM audits a
+                    WHERE a.session_id = s.id
+                    ORDER BY a.created_at DESC
+                    LIMIT 1) AS audit_json
+             FROM sessions s WHERE s.id = ?1",
             rusqlite::params![id],
             |row| {
+                let audit_json: Option<String> = row.get(9)?;
+                let composite_score = audit_json
+                    .as_deref()
+                    .and_then(composite_from_audit_json);
                 Ok(SessionSummary {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -278,6 +359,9 @@ impl Store {
                     duration_sec: row.get(4)?,
                     status: row.get(5)?,
                     nudge_count: row.get(6)?,
+                    critical_flag_count: row.get(7)?,
+                    top_flag: row.get(8)?,
+                    composite_score,
                 })
             },
         )?;
