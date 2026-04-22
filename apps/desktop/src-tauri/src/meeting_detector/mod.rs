@@ -207,6 +207,11 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
 ///   contain the literal string "google meet", which is why we need the
 ///   "meet - " prefix rule)
 /// - "meet.google.com" (raw URL, occasionally surfaces in title)
+/// - Bare room code ("abc-defg-hij") — the tab title on the ad-hoc
+///   lobby page before the user clicks Join. Accepting it here lets us
+///   notify earlier; `normalize_title` still rejects the room-code
+///   string as a usable meeting title, so the downstream toast falls
+///   back to the date-based session name.
 ///
 /// Tradeoff: "meet - " could false-positive on a tab titled "Meet -
 /// quarterly review" in some non-Meet app, but we only ever call this
@@ -230,20 +235,34 @@ fn title_looks_like_meet(title: &str) -> bool {
     if t.starts_with("meet - ") || t.starts_with("meet – ") || t.starts_with("meet — ") {
         return true;
     }
+    // Bare room code tabs. The browser may append " - <Browser>" as
+    // a suffix; the head before " - " is what we test.
+    let head = t.split(" - ").next().unwrap_or(&t).trim();
+    if is_meet_room_code(head) {
+        return true;
+    }
     false
 }
 
-/// Gate emission for Zoom / Teams on the presence of an in-call window,
-/// not just a running process. Signal strings:
+/// Gate emission for Zoom / Teams on the presence of an in-call or
+/// pre-join window, not just a running process. Signal strings:
 ///
 /// - **Zoom in call:** the window is titled `"Zoom Meeting"` (generic)
 ///   or `"<Topic> - Zoom Meeting"` (named). Both contain `"zoom meeting"`
-///   in lowercase. Idle Zoom windows — `"Zoom"`, `"Zoom Workplace"`,
-///   or no window at all — do not.
-/// - **Teams in call:** the window title contains the substring
-///   `"meeting"`. Teams's idle / chat / calendar windows (`"Microsoft
-///   Teams"`, `"Chat | Microsoft Teams"`, `"Calendar | Microsoft Teams"`)
-///   do not.
+///   in lowercase.
+/// - **Zoom pre-join:** `"Joining Meeting"` (transient, ~5–30s while
+///   the client handshakes) and `"Waiting for host"` (waiting room).
+///   Accepting these fires the prompt a few seconds earlier; the
+///   existing per-app dedup (`fired` map keys on `MeetingApp`) means
+///   the transition pre-join → in-call doesn't produce a second
+///   notification.
+/// - Idle Zoom windows — `"Zoom"`, `"Zoom Workplace"`, or no window at
+///   all — do NOT match.
+/// - **Teams in call / pre-join:** the window title contains the
+///   substring `"meeting"`, which covers the in-call window, the
+///   pre-join audio-setup screen, and the join lobby. Teams's idle /
+///   chat / calendar windows (`"Microsoft Teams"`, `"Chat | Microsoft
+///   Teams"`, `"Calendar | Microsoft Teams"`) do not.
 /// - **Meet:** handled separately via browser-PID window scan, so this
 ///   function returns `false` for `Meet`.
 fn has_active_meeting_window(
@@ -257,7 +276,11 @@ fn has_active_meeting_window(
         }
         let t = w.title.to_lowercase();
         match app {
-            MeetingApp::Zoom => t.contains("zoom meeting"),
+            MeetingApp::Zoom => {
+                t.contains("zoom meeting")
+                    || t.contains("joining meeting")
+                    || t.contains("waiting for host")
+            }
             MeetingApp::Teams => t.contains("meeting"),
             MeetingApp::Meet => false,
         }
@@ -723,6 +746,38 @@ mod tests {
             &pids,
             MeetingApp::Teams,
         ));
+    }
+
+    #[test]
+    fn zoom_gate_catches_pre_join() {
+        let pids: HashSet<u32> = [100].into_iter().collect();
+        assert!(has_active_meeting_window(
+            &[window(100, "Joining Meeting")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
+        assert!(has_active_meeting_window(
+            &[window(100, "Waiting for host")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
+        // Idle home window must still not match.
+        assert!(!has_active_meeting_window(
+            &[window(100, "Zoom Workplace")],
+            &pids,
+            MeetingApp::Zoom,
+        ));
+    }
+
+    #[test]
+    fn meet_matches_bare_room_code_lobby() {
+        assert!(title_looks_like_meet("abc-defg-hij"));
+        assert!(title_looks_like_meet("abc-defg-hij - Google Chrome"));
+        assert!(title_looks_like_meet("abc-defg-hij - Arc"));
+        // Wrong shape — 2 parts, not 3.
+        assert!(!title_looks_like_meet("quarterly-review"));
+        // Wrong shape — 4 parts.
+        assert!(!title_looks_like_meet("abc-def-ghi-jkl"));
     }
 
     #[test]
