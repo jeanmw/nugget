@@ -381,6 +381,8 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let audit_ctx = audit::AuditContext {
             founder_context: founder_context_for_audit,
             call_plan: session_data.call_plan.clone(),
+            planned_duration_sec: session_data.planned_duration_sec,
+            actual_duration_sec: Some(session_data.session.duration_sec),
         };
         let client = reqwest::Client::new();
         let audit = audit::generate_audit(
@@ -918,10 +920,14 @@ pub async fn start_live_session(
 
     // Shared transcript buffer for the coach — preload the per-session
     // context so the coach and guidance loops see the founder's
-    // pre-call plan from their very first tick.
+    // pre-call plan + pacing state from their very first tick.
     let mut initial_buffer = TranscriptBuffer::new();
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
+        session_start: Some(std::time::Instant::now()),
+        planned_duration: planned_duration_sec
+            .filter(|&s| s > 0)
+            .map(|s| std::time::Duration::from_secs(s as u64)),
     });
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);

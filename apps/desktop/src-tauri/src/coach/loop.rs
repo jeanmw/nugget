@@ -110,6 +110,13 @@ pub struct SpeakerStats {
 #[derive(Debug, Clone, Default)]
 pub struct SessionContext {
     pub call_plan: Vec<String>,
+    /// Wall-clock instant the session started (for pacing math).
+    /// None when the buffer hasn't been given a session context yet
+    /// (pre-start, tests, file sessions without pacing).
+    pub session_start: Option<std::time::Instant>,
+    /// Expected call length from the pre-call dialog. When None, the
+    /// coach doesn't get a `## Pacing` block — no nudging on time.
+    pub planned_duration: Option<std::time::Duration>,
 }
 
 /// Shared transcript buffer that the orchestrator appends to and the coach reads from.
@@ -157,6 +164,40 @@ impl TranscriptBuffer {
         Some(out.trim_end().to_string())
     }
 
+    /// Render the `## Pacing` block when the founder set an expected
+    /// duration. Returns None when no duration is set, so the coach
+    /// never gets time context on calls where the founder didn't ask
+    /// for it. Also None before the buffer has a session_start anchor.
+    fn pacing_block(&self) -> Option<String> {
+        let planned = self.context.planned_duration?;
+        let started = self.context.session_start?;
+        let elapsed = started.elapsed();
+        let planned_sec = planned.as_secs() as i64;
+        let elapsed_sec = elapsed.as_secs() as i64;
+        let remaining_sec = (planned_sec - elapsed_sec).max(0);
+        let plan_size = self.context.call_plan.len();
+        let plan_line = if plan_size > 0 {
+            format!("- questions on the plan: {plan_size}\n")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "## Pacing\n\
+             - planned: {:.0} min\n\
+             - elapsed: {:.0} min\n\
+             - remaining: {:.0} min\n\
+             {plan_line}\
+             Use this only to make sure key items get covered. Emit at most \
+             ONE pacing-flavored suggestion per call: when <20% of the \
+             planned time remains AND plan items look uncovered, you may \
+             gently suggest wrapping the current thread to move on. Otherwise \
+             do not mention time.",
+            planned_sec as f64 / 60.0,
+            elapsed_sec as f64 / 60.0,
+            remaining_sec as f64 / 60.0,
+        ))
+    }
+
     /// True if new finalized utterances arrived since last coach tick.
     pub fn has_new_content(&self) -> bool {
         self.utterances.len() > self.last_coached_len
@@ -187,6 +228,10 @@ impl TranscriptBuffer {
         let mut lines = Vec::with_capacity(window.len() + 8);
         if let Some(plan_block) = self.plan_block() {
             lines.push(plan_block);
+            lines.push(String::new());
+        }
+        if let Some(pacing_block) = self.pacing_block() {
+            lines.push(pacing_block);
             lines.push(String::new());
         }
         lines.push("## Recent transcript (rolling ~90s window)".to_string());
@@ -312,6 +357,10 @@ impl TranscriptBuffer {
         let mut sections: Vec<String> = Vec::new();
         if let Some(plan_block) = self.plan_block() {
             sections.push(plan_block);
+            sections.push(String::new());
+        }
+        if let Some(pacing_block) = self.pacing_block() {
+            sections.push(pacing_block);
             sections.push(String::new());
         }
         if !context_lines.is_empty() {
@@ -606,6 +655,7 @@ mod tests {
                 "Walk me through the last time you did X.".to_string(),
                 "What broke when it happened?".to_string(),
             ],
+            ..SessionContext::default()
         });
         let block = buf.plan_block().expect("plan should produce a block");
         assert!(block.contains("## Questions the founder wants to cover"));
@@ -618,6 +668,7 @@ mod tests {
         let mut buf = TranscriptBuffer::new();
         buf.set_context(SessionContext {
             call_plan: vec!["Ask about last Tuesday".into()],
+            ..SessionContext::default()
         });
         buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
 
@@ -632,5 +683,21 @@ mod tests {
         buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
         let split = buf.build_coach_prompt();
         assert!(!split.user_prompt.contains("Questions the founder"));
+    }
+
+    #[test]
+    fn pacing_block_appears_only_when_duration_set() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
+        assert!(buf.pacing_block().is_none(), "no duration => no pacing");
+
+        buf.set_context(SessionContext {
+            call_plan: vec![],
+            session_start: Some(std::time::Instant::now()),
+            planned_duration: Some(std::time::Duration::from_secs(30 * 60)),
+        });
+        let block = buf.pacing_block().expect("pacing block");
+        assert!(block.contains("## Pacing"));
+        assert!(block.contains("planned: 30 min"));
     }
 }

@@ -149,11 +149,15 @@ pub struct MethodologyAudit {
 /// Extra per-session context plumbed into the audit user prompt.
 /// `founder_context` — the Settings-level "what are you working on".
 /// `call_plan` — question checklist the founder set pre-call (may be empty).
-/// Feature 3 will add planned/actual duration.
+/// `planned_duration_sec` / `actual_duration_sec` — feed a one-liner
+/// pacing callout into the audit narrative when the founder set an
+/// expected duration.
 #[derive(Debug, Default, Clone)]
 pub struct AuditContext {
     pub founder_context: Option<String>,
     pub call_plan: Vec<String>,
+    pub planned_duration_sec: Option<i64>,
+    pub actual_duration_sec: Option<i64>,
 }
 
 fn build_user_prompt(
@@ -179,6 +183,16 @@ fn build_user_prompt(
         for (i, q) in ctx.call_plan.iter().enumerate() {
             lines.push(format!("{}. {q}", i + 1));
         }
+        lines.push(String::new());
+    }
+
+    if let Some(planned) = ctx.planned_duration_sec {
+        let actual = ctx.actual_duration_sec.unwrap_or(0);
+        lines.push(format!(
+            "## Pacing\nPlanned: {:.0} min · Actual: {:.0} min. Briefly note in the summary whether the call ran long/short and whether pacing affected coverage.",
+            planned as f64 / 60.0,
+            actual as f64 / 60.0,
+        ));
         lines.push(String::new());
     }
 
