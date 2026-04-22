@@ -136,6 +136,26 @@ function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element {
   );
 }
 
+/** Guidance card shown in the right gutter alongside nudges. Content
+ *  is the literal question the founder should ask next, so render it
+ *  in italic with an "Ask →" prefix to signal "say this out loud".
+ *  Outline-only (no bg fill) to visually distinguish from the filled
+ *  nudge cards when they stack in the same gutter. */
+function GuidanceMarginCard({
+  card,
+}: {
+  card: GuidanceCardRow;
+}): JSX.Element {
+  return (
+    <div className="rounded-md border border-text-muted/30 bg-transparent px-2.5 py-1.5 text-xs leading-snug">
+      <div className="flex items-start gap-1.5">
+        <span className="text-sm leading-none">{card.emoji}</span>
+        <span className="flex-1 italic text-text-primary">{card.text}</span>
+      </div>
+    </div>
+  );
+}
+
 interface GuidanceCardEvent {
   id: number;
   kind: "follow_up" | "might_be_missing" | "verify";
@@ -608,6 +628,23 @@ export default function Session(): JSX.Element {
     return m;
   }, [reviewNudges, findLineForNudge]);
 
+  /** Active (non-dismissed) guidance cards grouped by the merged-line
+   *  index they anchor to. Dismissed cards stay in the GuidancePanel
+   *  history but vanish from the gutter so the right margin doesn't
+   *  accumulate dead cards across a long call. */
+  const guidanceByLineIdx = useMemo(() => {
+    const m = new Map<number, GuidanceCardRow[]>();
+    for (const c of guidanceCards) {
+      if (c.dismissed) continue;
+      const idx = findLineForNudge(c.tAnchor, c.evidenceQuote);
+      if (idx < 0) continue;
+      const list = m.get(idx) ?? [];
+      list.push(c);
+      m.set(idx, list);
+    }
+    return m;
+  }, [guidanceCards, findLineForNudge]);
+
   const scrollToLine = useCallback((idx: number) => {
     if (idx < 0) return;
     // IDs are set on each transcript line. scrollIntoView is simpler
@@ -805,6 +842,8 @@ export default function Session(): JSX.Element {
           )}
           {mergedLines.map((line, i) => {
             const lineNudges = nudgesByLineIdx.get(i) ?? [];
+            const lineGuidance = guidanceByLineIdx.get(i) ?? [];
+            const hasGutter = lineNudges.length > 0 || lineGuidance.length > 0;
             return (
               <div
                 key={i}
@@ -847,10 +886,13 @@ export default function Session(): JSX.Element {
                     </p>
                   </div>
                 </motion.div>
-                {lineNudges.length > 0 && (
+                {hasGutter && (
                   <aside className="space-y-1.5 lg:pt-1">
                     {lineNudges.map((nudge, k) => (
-                      <NudgeMarginCard key={k} nudge={nudge} />
+                      <NudgeMarginCard key={`n${k}`} nudge={nudge} />
+                    ))}
+                    {lineGuidance.map((card) => (
+                      <GuidanceMarginCard key={`g${card.id}`} card={card} />
                     ))}
                   </aside>
                 )}

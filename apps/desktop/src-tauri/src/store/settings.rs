@@ -55,6 +55,14 @@ impl Default for TranscriptionConfig {
 pub struct CoachConfig {
     pub tick_seconds: u32,
     pub nudge_style: String,
+    /// When true, every coach nudge AND every guidance card also fires
+    /// a native OS notification in addition to the in-app pill and
+    /// right-gutter card. Useful when the user is actively
+    /// screen-sharing or has Discovery behind the video-call window.
+    /// Independent of `meeting_detection.enabled` — the two toggles
+    /// govern different notification classes.
+    #[serde(default)]
+    pub coach_notifications: bool,
 }
 
 impl Default for CoachConfig {
@@ -62,6 +70,7 @@ impl Default for CoachConfig {
         Self {
             tick_seconds: 12,
             nudge_style: "direct".into(),
+            coach_notifications: false,
         }
     }
 }

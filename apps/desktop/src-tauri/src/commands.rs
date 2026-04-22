@@ -7,6 +7,7 @@ use anyhow::Context as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
@@ -225,6 +226,7 @@ fn spawn_guidance_pipeline(
     cancel_rx_guidance: watch::Receiver<bool>,
     session_id: String,
     db: Arc<Store>,
+    coach_notify: bool,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -286,8 +288,37 @@ fn spawn_guidance_pipeline(
                 created_at,
             };
             let _ = app_for_cards.emit("coach:guidance", &event);
+
+            if coach_notify {
+                fire_guidance_notification(&app_for_cards, &card);
+            }
         }
     });
+}
+
+/// Fire a native OS notification for a guidance card. Like
+/// `fire_nudge_notification`, this is gentle — no window raise, no
+/// focus steal. The card text IS the question the founder should ask
+/// next, so we show it as the title and use the evidence quote as the
+/// body when present.
+fn fire_guidance_notification(app: &tauri::AppHandle, card: &GuidanceCard) {
+    let title_line = format!("{} {}", card.emoji, card.text);
+    let quote = card.evidence_quote.trim();
+    let body_line = if quote.is_empty() {
+        String::new()
+    } else {
+        let capped: String = quote.chars().take(140).collect();
+        let suffix = if quote.chars().count() > 140 { "…" } else { "" };
+        format!("\u{201C}{capped}{suffix}\u{201D}")
+    };
+    let mut builder = app.notification().builder().title(&title_line);
+    if !body_line.is_empty() {
+        builder = builder.body(&body_line);
+    }
+    match builder.show() {
+        Ok(()) => tracing::debug!(title = %title_line, "guidance native notification fired"),
+        Err(e) => tracing::warn!("guidance native notification failed: {e}"),
+    }
 }
 
 /// Spawn background audit generation after a session stops.
@@ -508,6 +539,10 @@ pub async fn start_file_session(
     let settings = load_settings_sync(&app);
     let coach_model = settings.models.live_model.clone();
     let guidance_model = settings.models.guidance_model.clone();
+    // Snapshotted at session start — toggling the setting mid-call
+    // won't change behavior until the next session. Avoids re-reading
+    // settings.json on every coach event.
+    let coach_notifications_enabled = settings.coach.coach_notifications;
 
     // Decode the audio file on a blocking thread (symphonia is sync)
     let path = PathBuf::from(&file_path);
@@ -576,6 +611,7 @@ pub async fn start_file_session(
         cancel_rx_guidance,
         session_id.clone(),
         Arc::clone(&db),
+        coach_notifications_enabled,
     );
 
     // Spawn audio sender — streams at real-time pace
@@ -646,6 +682,7 @@ pub async fn start_file_session(
     let app_for_nudges = app.clone();
     let db_for_nudges = Arc::clone(&db);
     let sid_for_nudges = session_id.clone();
+    let coach_notify_file = coach_notifications_enabled;
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
             let event = NudgeEvent {
@@ -657,6 +694,10 @@ pub async fn start_file_session(
                 t_anchor: nudge.t_anchor,
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
+
+            if coach_notify_file {
+                fire_nudge_notification(&app_for_nudges, &nudge);
+            }
 
             // Write to SQLite
             let db = Arc::clone(&db_for_nudges);
@@ -764,6 +805,10 @@ pub async fn start_live_session(
     let settings = load_settings_sync(&app);
     let coach_model = settings.models.live_model.clone();
     let guidance_model = settings.models.guidance_model.clone();
+    // Snapshotted at session start — toggling the setting mid-call
+    // won't change behavior until the next session. Avoids re-reading
+    // settings.json on every coach event.
+    let coach_notifications_enabled = settings.coach.coach_notifications;
 
     // Start audio capture. On macOS this runs mic + system audio simultaneously
     // when both are available so we can feed Deepgram a stereo stream with
@@ -837,6 +882,7 @@ pub async fn start_live_session(
         cancel_rx_guidance,
         session_id.clone(),
         Arc::clone(&db),
+        coach_notifications_enabled,
     );
 
     // Spawn audio forwarder.
@@ -1020,6 +1066,7 @@ pub async fn start_live_session(
     let app_for_nudges = app.clone();
     let db_for_nudges = Arc::clone(&db);
     let sid_for_nudges = session_id.clone();
+    let coach_notify = coach_notifications_enabled;
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
             let event = NudgeEvent {
@@ -1031,6 +1078,10 @@ pub async fn start_live_session(
                 t_anchor: nudge.t_anchor,
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
+
+            if coach_notify {
+                fire_nudge_notification(&app_for_nudges, &nudge);
+            }
 
             // Write to SQLite
             let db = Arc::clone(&db_for_nudges);
@@ -1065,6 +1116,30 @@ pub async fn start_live_session(
     });
 
     Ok(session_id)
+}
+
+/// Fire a native OS notification for a coach nudge when
+/// `coach.nudge_notifications` is on. Kept gentle: no window raise, no
+/// focus steal — the founder is in a call and the nudge is meant to be
+/// peripheral. Title carries the action, body carries the quote.
+fn fire_nudge_notification(app: &tauri::AppHandle, nudge: &Nudge) {
+    let title_line = format!("{} {}", nudge.emoji, nudge.text);
+    let quote = nudge.evidence_quote.trim();
+    let body_line = if quote.is_empty() {
+        String::new()
+    } else {
+        let capped: String = quote.chars().take(140).collect();
+        let suffix = if quote.chars().count() > 140 { "…" } else { "" };
+        format!("\u{201C}{capped}{suffix}\u{201D}")
+    };
+    let mut builder = app.notification().builder().title(&title_line);
+    if !body_line.is_empty() {
+        builder = builder.body(&body_line);
+    }
+    match builder.show() {
+        Ok(()) => tracing::debug!(title = %title_line, "nudge native notification fired"),
+        Err(e) => tracing::warn!("nudge native notification failed: {e}"),
+    }
 }
 
 #[tauri::command]

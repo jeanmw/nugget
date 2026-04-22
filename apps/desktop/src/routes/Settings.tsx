@@ -298,6 +298,8 @@ export default function Settings(): JSX.Element {
     model: "claude-sonnet-4-6",
   });
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
+  const [coachNotificationsEnabled, setCoachNotificationsEnabled] =
+    useState(false);
   const settingsLoadedRef = useRef(false);
 
   function refreshKeys(): void {
@@ -337,6 +339,12 @@ export default function Settings(): JSX.Element {
         if (md && typeof md.enabled === "boolean") {
           setMeetingDetectionEnabled(md.enabled);
         }
+        const coach = (raw as {
+          coach?: { coach_notifications?: boolean };
+        }).coach;
+        if (coach && typeof coach.coach_notifications === "boolean") {
+          setCoachNotificationsEnabled(coach.coach_notifications);
+        }
       })
       .catch(console.error)
       .finally(() => {
@@ -358,8 +366,15 @@ export default function Settings(): JSX.Element {
         audit_model: auditConfig.model,
       },
       meeting_detection: { enabled: meetingDetectionEnabled },
+      coach: { coach_notifications: coachNotificationsEnabled },
     }).catch((e) => console.error("failed to save settings", e));
-  }, [liveConfig, guidanceConfig, auditConfig, meetingDetectionEnabled]);
+  }, [
+    liveConfig,
+    guidanceConfig,
+    auditConfig,
+    meetingDetectionEnabled,
+    coachNotificationsEnabled,
+  ]);
 
   return (
     <div className="min-h-screen bg-surface-0 px-10 py-8">
@@ -461,6 +476,45 @@ export default function Settings(): JSX.Element {
                   size="sm"
                   variant={!meetingDetectionEnabled ? "primary" : "ghost"}
                   onClick={() => setMeetingDetectionEnabled(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Coach notifications
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Every coach nudge and guidance card also fires a native OS
+            notification. Useful when Discovery is behind the video-call
+            window. Independent of Meeting detection above.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Notify me when a nudge or question fires
+                </div>
+                <div className="text-xs text-text-faint">
+                  In addition to the in-app pill and gutter card.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={coachNotificationsEnabled ? "primary" : "ghost"}
+                  onClick={() => setCoachNotificationsEnabled(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!coachNotificationsEnabled ? "primary" : "ghost"}
+                  onClick={() => setCoachNotificationsEnabled(false)}
                 >
                   Off
                 </Button>

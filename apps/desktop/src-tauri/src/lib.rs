@@ -67,12 +67,18 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // ── Meeting detector ─────────────────────────────────────
+            // ── Notifications + meeting detector ─────────────────────
             // Watches for Zoom / Teams and emits `meeting:detected` so
             // the frontend can surface the "want to record this call?"
             // prompt. Gated on settings.meeting_detection.enabled.
             let settings = store::settings::load_or_default(data_dir.clone())
                 .unwrap_or_default();
+            // Request notification permission up front if EITHER the
+            // meeting detector or coach notifications can fire — the
+            // plugin's `show()` is a silent no-op without permission.
+            if settings.meeting_detection.enabled || settings.coach.coach_notifications {
+                meeting_detector::ensure_notification_permission(&handle);
+            }
             if settings.meeting_detection.enabled {
                 let app_handle = handle.clone();
                 // Screen Recording (macOS) — required to read window
@@ -80,10 +86,6 @@ pub fn run() {
                 // since macOS 15. Without it, Google Meet detection
                 // silently no-ops because kCGWindowName comes back empty.
                 meeting_detector::ensure_os_prerequisites();
-                // Request notification permission up front so the very
-                // first detection's native notification can actually
-                // surface — `show()` is a silent no-op without it.
-                meeting_detector::ensure_notification_permission(&app_handle);
                 // Long-running detector: cold-start scan runs inline at
                 // loop entry, then polls for joins after launch.
                 let app_for_loop = Arc::new(app_handle);

@@ -177,9 +177,11 @@ pub struct SessionDetail {
 /// Parse a stored audit JSON and compute the composite discovery score
 /// on a 0–100 scale. The formula is intentionally simple:
 ///
-///     composite = ((specificity + past_evidence) -
-///                  (leading_q_rate + hypothetical_acceptance_rate)) / 2
-///     scaled    = clamp(0, 100, (composite + 1) * 50)
+/// ```text
+/// composite = ((specificity + past_evidence) -
+///              (leading_q_rate + hypothetical_acceptance_rate)) / 2
+/// scaled    = clamp(0, 100, (composite + 1) * 50)
+/// ```
 ///
 /// Talk-ratio is deliberately excluded — we surface it on the audit
 /// page but don't want it driving the aggregate score that ranks
