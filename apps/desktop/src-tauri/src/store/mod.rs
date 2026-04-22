@@ -103,7 +103,7 @@ pub struct SessionSummary {
     /// Sessions view.
     #[serde(rename = "topFlag")]
     pub top_flag: Option<String>,
-    /// Composite Mom Test score derived from the latest audit's
+    /// Composite discovery score derived from the latest audit's
     /// scorecard: (specificity + past_evidence - leading_q_rate -
     /// hypothetical_acceptance_rate) / 2, scaled to 0-100. None if
     /// the session has no audit yet. Deliberately excludes talk-ratio
@@ -174,7 +174,7 @@ pub struct SessionDetail {
     pub asks: Vec<SessionAskRow>,
 }
 
-/// Parse a stored audit JSON and compute the composite Mom Test score
+/// Parse a stored audit JSON and compute the composite discovery score
 /// on a 0–100 scale. The formula is intentionally simple:
 ///
 ///     composite = ((specificity + past_evidence) -
@@ -283,7 +283,7 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         // Subqueries compute critical_flag_count, top_flag, and
         // latest audit_json per session. We parse the audit JSON in
-        // Rust (below) to derive a composite Mom Test score — keeping
+        // Rust (below) to derive a composite discovery score — keeping
         // the SQL simple and letting the dashboard UI key off a
         // single number per session without another round-trip.
         // top_flag subquery: only counts critical-severity nudges —

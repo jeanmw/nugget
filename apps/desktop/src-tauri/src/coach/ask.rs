@@ -23,7 +23,7 @@ const SYSTEM_PROMPT: &str = r#"You are a discovery-call analyst. A founder just 
 - Cite specific moments inline as [mm:ss] timestamps tied to the utterance you're referencing. Prefer multiple short citations over one big block quote.
 - Quote the prospect or founder verbatim (in double quotes) when the exact wording matters.
 - Be concise. 2–5 sentences is usually enough; use short paragraphs or a tight bullet list when it genuinely helps.
-- Never give generic Mom Test lectures — the founder gets those elsewhere. Answer the specific question asked.
+- Never give generic methodology lectures — the founder gets those elsewhere. Answer the specific question asked.
 - If the question is about what to do next, ground the recommendation in something the prospect actually said."#;
 
 /// Map of user-facing provider names to the actual dispatch. The UI sends

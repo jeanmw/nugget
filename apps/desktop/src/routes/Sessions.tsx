@@ -19,8 +19,8 @@ type SortMode =
 const SORT_OPTIONS: { id: SortMode; label: string }[] = [
   { id: "date_desc", label: "Newest first" },
   { id: "date_asc", label: "Oldest first" },
-  { id: "score_desc", label: "Best Mom Test score" },
-  { id: "score_asc", label: "Worst Mom Test score" },
+  { id: "score_desc", label: "Best discovery score" },
+  { id: "score_asc", label: "Worst discovery score" },
   { id: "duration_desc", label: "Longest first" },
   { id: "duration_asc", label: "Shortest first" },
   { id: "nudges_desc", label: "Most nudges" },
@@ -441,7 +441,7 @@ export default function Sessions(): JSX.Element {
                         className={`flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${scoreTone(
                           s.compositeScore,
                         )}`}
-                        title="Mom Test score (0–100, higher is better)"
+                        title="Discovery score (0–100, higher is better)"
                       >
                         {Math.round(s.compositeScore)}
                       </span>

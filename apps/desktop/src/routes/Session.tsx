@@ -886,7 +886,7 @@ export default function Session(): JSX.Element {
                 <span>
                   {activeNudge.severity === "suggestion"
                     ? "Discovery suggestion"
-                    : "Mom Test violation"}
+                    : "Discovery flag"}
                 </span>
                 {activeNudgeLagSec > 6 && (
                   <span

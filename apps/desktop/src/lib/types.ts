@@ -29,7 +29,7 @@ export interface SessionSummary {
   /** Most-fired nudge.rule for the session, or null if it had no nudges.
    *  Drives the flag-chip filter on the Sessions view. */
   topFlag: string | null;
-  /** Composite Mom Test score (0–100) derived from the session's latest
+  /** Composite discovery score (0–100) derived from the session's latest
    *  audit. Null if no audit has been generated yet. */
   compositeScore: number | null;
 }
