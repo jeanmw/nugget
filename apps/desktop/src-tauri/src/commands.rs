@@ -912,10 +912,16 @@ pub async fn start_live_session(
                 // being misattributed to the founder. The loopback still carries
                 // the remote party cleanly on channel 1.
                 const LOOPBACK_ACTIVE_RMS: f32 = 0.01;
-                // Hold the gate open for this many extra frames after loopback
-                // goes quiet, to avoid clipping the tail of the remote speaker.
-                const GATE_HOLD_FRAMES: u32 = 3;
-                let mut gate_hold: u32 = 0;
+                // EMA smoothing factor for loopback RMS. A low alpha means the
+                // gate decays slowly — brief mid-sentence pauses (~1–4 ticks)
+                // don't open it, while a genuine turn change (~5+ quiet ticks,
+                // ≥500 ms) naturally drops the EMA below threshold. The discrete
+                // GATE_HOLD_FRAMES approach that preceded this only tolerated
+                // gaps up to 300 ms; the EMA handles longer Windows WASAPI
+                // delivery gaps without introducing a hard post-speech suppression
+                // window that would clip the founder's first words.
+                const GATE_EMA_ALPHA: f32 = 0.3;
+                let mut sys_rms_ema: f32 = 0.0;
 
                 loop {
                     tokio::select! {
@@ -939,11 +945,9 @@ pub async fn start_live_session(
                             let sys_rms = (sys.iter().map(|s| s * s).sum::<f32>()
                                 / sys.len() as f32)
                                 .sqrt();
-                            if sys_rms > LOOPBACK_ACTIVE_RMS {
-                                gate_hold = GATE_HOLD_FRAMES;
-                            }
-                            let mic_out = if gate_hold > 0 {
-                                gate_hold = gate_hold.saturating_sub(1);
+                            sys_rms_ema = GATE_EMA_ALPHA * sys_rms
+                                + (1.0 - GATE_EMA_ALPHA) * sys_rms_ema;
+                            let mic_out = if sys_rms_ema > LOOPBACK_ACTIVE_RMS {
                                 vec![0.0f32; mic.len()]
                             } else {
                                 mic
