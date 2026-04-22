@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 /// Display priority when multiple apps are detected simultaneously
@@ -408,17 +408,6 @@ impl MeetingDetectedEvent {
     }
 }
 
-/// One-shot scan at app startup. Fires for every signal already present
-/// when Discovery launches — covers the "opened Discovery mid-call" case
-/// that the polling loop would miss.
-pub fn cold_start_scan(app: &AppHandle) {
-    let mut sys = System::new_with_specifics(
-        RefreshKind::new().with_processes(ProcessRefreshKind::new()),
-    );
-    let current = scan_signals(&mut sys);
-    emit_in_priority_order(app, &current, "cold_start");
-}
-
 /// Fire `meeting:detected` events in the fixed `EMIT_ORDER` priority
 /// list, plus a native OS notification per detection. Used by both
 /// the cold-start scan and the live poll loop.
@@ -493,10 +482,13 @@ pub fn ensure_notification_permission(app: &AppHandle) {
 }
 
 /// Fire a platform-native notification so the user sees the prompt
-/// even when Discovery isn't the frontmost app. Notification body is
-/// app-specific so it matches the in-app toast. Clicking the
-/// notification (default OS behavior) brings Discovery forward, where
-/// the MeetingDetectedToast offers Start / Not now.
+/// even when Discovery isn't the frontmost app, and raise the main
+/// window. tauri-plugin-notification v2 has no cross-platform click
+/// callback on desktop, so we can't focus the window _on click_ — the
+/// OS may activate the app without reliably bringing the existing
+/// webview window forward (observed on Windows). Raising here is the
+/// portable workaround: the user always sees the in-app toast alongside
+/// the native notification and can choose Start / Not now explicitly.
 fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     let title_line = format!("{} is running", obs.app.display_name());
     let body_line = match &obs.title {
@@ -512,6 +504,12 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     {
         Ok(()) => tracing::debug!(title = %title_line, "native notification fired"),
         Err(e) => tracing::warn!("meeting native notification failed: {e}"),
+    }
+
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
     }
 }
 
@@ -531,37 +529,68 @@ pub fn fire_test_event(app: &AppHandle, which: MeetingApp) {
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const STABILITY_WINDOW: Duration = Duration::from_secs(15);
+/// How long an app must be continuously absent from scans before we
+/// reset its per-app dedup state and allow another notification. A
+/// single missing tick isn't enough: on Windows the Zoom/Teams in-call
+/// window can briefly fail the `has_active_meeting_window` gate during
+/// call setup (title flicker, transient focus changes), and resetting
+/// on every flap produces duplicate notifications ~15s apart.
+const ABSENCE_RESET: Duration = Duration::from_secs(60);
+const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
-/// Long-running detector loop. Polls every 3 seconds; only fires once
-/// a signal has been observed continuously for `STABILITY_WINDOW` (15s).
+/// Long-running detector loop. Emits cold-start immediately for any
+/// app already present (covers "opened Discovery mid-call"), then
+/// polls every 3 seconds; live detections only fire once a signal has
+/// been observed continuously for `STABILITY_WINDOW` (15s). Cold-start
+/// seeds the shared `fired` map so the poll loop doesn't re-fire the
+/// same app after the stability gate elapses.
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut sys = System::new_with_specifics(
         RefreshKind::new().with_processes(ProcessRefreshKind::new()),
     );
     let mut first_seen: HashMap<MeetingApp, Instant> = HashMap::new();
-    let mut fired: HashMap<MeetingApp, bool> = HashMap::new();
+    let mut fired: HashMap<MeetingApp, Instant> = HashMap::new();
+    let mut missing_since: HashMap<MeetingApp, Instant> = HashMap::new();
+
+    let initial = scan_signals(&mut sys);
+    if !initial.is_empty() {
+        emit_in_priority_order(&app, &initial, "cold_start");
+        let now = Instant::now();
+        for app_kind in initial.keys() {
+            fired.insert(*app_kind, now);
+        }
+    }
 
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
 
         let current: HashMap<MeetingApp, Observation> = scan_signals(&mut sys);
-
-        first_seen.retain(|app, _| current.contains_key(app));
-        fired.retain(|app, _| current.contains_key(app));
-
         let now = Instant::now();
-        // Collect the apps that graduated the stability gate on this tick
-        // so we can emit them in the fixed priority order (Meet wins the
-        // toast when multiple apps stabilize simultaneously).
+
+        for app_kind in ALL_APPS {
+            if current.contains_key(app_kind) {
+                missing_since.remove(app_kind);
+            } else {
+                missing_since.entry(*app_kind).or_insert(now);
+            }
+        }
+        let reset = |app_kind: &MeetingApp| -> bool {
+            missing_since
+                .get(app_kind)
+                .is_some_and(|t| now.duration_since(*t) >= ABSENCE_RESET)
+        };
+        first_seen.retain(|a, _| !reset(a));
+        fired.retain(|a, _| !reset(a));
+
         let mut newly_fired: HashMap<MeetingApp, Observation> = HashMap::new();
         for (app_kind, obs) in &current {
-            let seen = first_seen.entry(*app_kind).or_insert(now);
-            if fired.get(app_kind).copied().unwrap_or(false) {
+            if fired.contains_key(app_kind) {
                 continue;
             }
+            let seen = first_seen.entry(*app_kind).or_insert(now);
             if now.duration_since(*seen) >= STABILITY_WINDOW {
                 newly_fired.insert(*app_kind, obs.clone());
-                fired.insert(*app_kind, true);
+                fired.insert(*app_kind, now);
             }
         }
         if !newly_fired.is_empty() {

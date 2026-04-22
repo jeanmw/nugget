@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -67,24 +67,15 @@ function markDismissed(app: MeetingApp): void {
  *  Shows a dismissable toast inviting the user to start recording.
  *  Consent-first: never auto-starts; always requires a click.
  *  Per-app 15-minute cooldown after a dismiss so we don't re-nag during
- *  the same meeting when the user actively said "no thanks". */
-/** Grace window after a detection in which a window-focus event is
- *  interpreted as "user clicked the native notification to come here".
- *  Long enough to account for OS animation latency, short enough that
- *  randomly clicking Discovery in the dock 10 minutes later doesn't
- *  surprise-start a session. */
-const NOTIFICATION_FOCUS_GRACE_MS = 60_000;
-
+ *  the same meeting when the user actively said "no thanks". The Rust
+ *  side raises + focuses the main window when the native notification
+ *  fires, so the toast appears in front without a separate click
+ *  handler on the notification itself (tauri-plugin-notification v2
+ *  doesn't expose one cross-platform on desktop). */
 export default function MeetingDetectedToast(): JSX.Element {
   const navigate = useNavigate();
   const [visible, setVisible] = useState<MeetingDetectedEvent | null>(null);
   const [starting, setStarting] = useState(false);
-  /** Timestamp of the most recent detection event. If the window
-   *  regains focus within NOTIFICATION_FOCUS_GRACE_MS of this, we
-   *  interpret that as "user clicked the notification" and auto-start. */
-  const lastDetectedAtRef = useRef<number>(0);
-  /** Guard against double-starting if focus + explicit Start both fire. */
-  const autoStartedRef = useRef(false);
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
@@ -92,10 +83,8 @@ export default function MeetingDetectedToast(): JSX.Element {
       const payload = event.payload;
       const cooldownElapsedMs = Date.now() - lastDismissed(payload.app);
       if (cooldownElapsedMs < COOLDOWN_MIN * 60 * 1000) {
-        return; // still within dismiss cooldown
+        return;
       }
-      lastDetectedAtRef.current = Date.now();
-      autoStartedRef.current = false;
       setVisible(payload);
     })
       .then((u) => {
@@ -106,28 +95,6 @@ export default function MeetingDetectedToast(): JSX.Element {
       unlisten?.();
     };
   }, []);
-
-  // When Discovery regains window focus shortly after a detection, treat
-  // it as "the user clicked the native notification to come here" and
-  // auto-start the session. Gives a true one-click flow from OS
-  // notification → recording session with the meeting title, which is
-  // what tauri-plugin-notification v2 can't give us directly (no
-  // cross-platform click handler on the notification itself).
-  useEffect(() => {
-    function onFocus(): void {
-      if (autoStartedRef.current || starting) return;
-      if (!visible) return;
-      const sinceDetected = Date.now() - lastDetectedAtRef.current;
-      if (sinceDetected > NOTIFICATION_FOCUS_GRACE_MS) return;
-      autoStartedRef.current = true;
-      void handleStart();
-    }
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-    // `handleStart` is stable enough; we deliberately don't list it as a
-    // dep to avoid re-attaching on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, starting]);
 
   async function handleStart(): Promise<void> {
     if (!visible || starting) return;

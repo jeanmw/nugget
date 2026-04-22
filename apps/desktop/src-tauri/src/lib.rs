@@ -84,10 +84,8 @@ pub fn run() {
                 // first detection's native notification can actually
                 // surface — `show()` is a silent no-op without it.
                 meeting_detector::ensure_notification_permission(&app_handle);
-                // One-shot scan so "opened Discovery mid-call" works.
-                meeting_detector::cold_start_scan(&app_handle);
-                // Long-running poll for the "joined a call after opening
-                // Discovery" case.
+                // Long-running detector: cold-start scan runs inline at
+                // loop entry, then polls for joins after launch.
                 let app_for_loop = Arc::new(app_handle);
                 tauri::async_runtime::spawn(async move {
                     meeting_detector::run_meeting_detector(app_for_loop).await;
