@@ -107,6 +107,35 @@ interface ReviewNudge {
   tAnchor: number;
 }
 
+/** Compact nudge card shown in the right gutter next to the transcript
+ *  line it anchors to. Drops the evidence quote — the adjacent line IS
+ *  the evidence — and the rule label, which the bottom summary already
+ *  surfaces. Color-coded by severity. */
+function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element {
+  const isSuggestion =
+    nudge.severity === "suggestion" || nudge.severity === "info";
+  return (
+    <div
+      className={`rounded-md border px-2.5 py-1.5 text-xs leading-snug ${
+        isSuggestion
+          ? "border-accent/25 bg-accent/5"
+          : "border-signal-warn/25 bg-signal-warn/5"
+      }`}
+    >
+      <div className="flex items-start gap-1.5">
+        <span className="text-sm leading-none">{nudge.emoji}</span>
+        <span
+          className={`flex-1 font-medium ${
+            isSuggestion ? "text-accent" : "text-signal-warn"
+          }`}
+        >
+          {nudge.text}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 interface GuidanceCardEvent {
   id: number;
   kind: "follow_up" | "might_be_missing" | "verify";
@@ -282,6 +311,17 @@ export default function Session(): JSX.Element {
     listen<NudgeEvent>("coach:nudge", (event) => {
       const nudge = event.payload;
       setActiveNudge(nudge);
+      setReviewNudges((prev) => [
+        ...prev,
+        {
+          emoji: nudge.emoji,
+          text: nudge.text,
+          severity: nudge.severity,
+          rule: nudge.rule,
+          evidenceQuote: nudge.evidence_quote,
+          tAnchor: nudge.t_anchor,
+        },
+      ]);
 
       setLines((prev) => {
         if (prev.length === 0) {
@@ -553,6 +593,21 @@ export default function Session(): JSX.Element {
     [mergedLines],
   );
 
+  /** Group every known nudge by the merged-line index it anchors to, so
+   *  the renderer can drop a persistent card in the right gutter next
+   *  to its evidence. Anchor logic is shared with findLineForNudge. */
+  const nudgesByLineIdx = useMemo(() => {
+    const m = new Map<number, ReviewNudge[]>();
+    for (const n of reviewNudges) {
+      const idx = findLineForNudge(n.tAnchor, n.evidenceQuote);
+      if (idx < 0) continue;
+      const list = m.get(idx) ?? [];
+      list.push(n);
+      m.set(idx, list);
+    }
+    return m;
+  }, [reviewNudges, findLineForNudge]);
+
   const scrollToLine = useCallback((idx: number) => {
     if (idx < 0) return;
     // IDs are set on each transcript line. scrollIntoView is simpler
@@ -733,7 +788,7 @@ export default function Session(): JSX.Element {
         onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
       >
-        <div className="mx-auto max-w-2xl space-y-4">
+        <div className="mx-auto max-w-4xl space-y-4">
           {lines.length === 0 && !sessionComplete && !isReview && (
             <motion.div
               initial={{ opacity: 0 }}
@@ -748,46 +803,60 @@ export default function Session(): JSX.Element {
               No transcript data for this session.
             </div>
           )}
-          {mergedLines.map((line, i) => (
-            <motion.div
-              key={i}
-              id={`transcript-line-${i}`}
-              initial={isReview ? { opacity: 1 } : { opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: isReview ? 0 : 0.25 }}
-              className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
-                highlightedLineIdx === i
-                  ? "bg-accent/25 ring-2 ring-accent shadow-[0_0_0_6px_rgba(230,242,104,0.18)]"
-                  : line.nudged
-                    ? "border-l-2 border-signal-warn bg-signal-warn/10"
-                    : ""
-              }`}
-            >
+          {mergedLines.map((line, i) => {
+            const lineNudges = nudgesByLineIdx.get(i) ?? [];
+            return (
               <div
-                className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
-                  line.speaker === "founder"
-                    ? "bg-accent/20 text-accent"
-                    : line.speaker === "prospect"
-                      ? "bg-surface-2 text-text-faint"
-                      : "bg-surface-1 text-text-faint"
-                }`}
+                key={i}
+                id={`transcript-line-${i}`}
+                className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5"
               >
-                {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-widest text-text-faint">
-                  {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
-                </div>
-                <p
-                  className={`mt-0.5 text-sm leading-relaxed ${
-                    line.is_final ? "text-text-primary" : "text-text-muted italic"
+                <motion.div
+                  initial={isReview ? { opacity: 1 } : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: isReview ? 0 : 0.25 }}
+                  className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
+                    highlightedLineIdx === i
+                      ? "bg-accent/25 ring-2 ring-accent shadow-[0_0_0_6px_rgba(230,242,104,0.18)]"
+                      : line.nudged
+                        ? "border-l-2 border-signal-warn bg-signal-warn/10"
+                        : ""
                   }`}
                 >
-                  {line.text}
-                </p>
+                  <div
+                    className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
+                      line.speaker === "founder"
+                        ? "bg-accent/20 text-accent"
+                        : line.speaker === "prospect"
+                          ? "bg-surface-2 text-text-faint"
+                          : "bg-surface-1 text-text-faint"
+                    }`}
+                  >
+                    {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-widest text-text-faint">
+                      {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+                    </div>
+                    <p
+                      className={`mt-0.5 text-sm leading-relaxed ${
+                        line.is_final ? "text-text-primary" : "text-text-muted italic"
+                      }`}
+                    >
+                      {line.text}
+                    </p>
+                  </div>
+                </motion.div>
+                {lineNudges.length > 0 && (
+                  <aside className="space-y-1.5 lg:pt-1">
+                    {lineNudges.map((nudge, k) => (
+                      <NudgeMarginCard key={k} nudge={nudge} />
+                    ))}
+                  </aside>
+                )}
               </div>
-            </motion.div>
-          ))}
+            );
+          })}
           {currentInterim && !sessionComplete && (
             <div className="flex gap-3 opacity-50">
               <div className="mt-1 h-6 w-6 flex-shrink-0 rounded-full bg-surface-1 text-center text-[10px] font-bold leading-6 text-text-faint">
