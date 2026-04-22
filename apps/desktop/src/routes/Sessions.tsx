@@ -142,9 +142,8 @@ export default function Sessions(): JSX.Element {
   }, [sessions, query, sort]);
 
   /** Aggregate insights computed client-side from the loaded session
-   *  set — no extra round-trip. Three tiles at the top of the view:
-   *  total/this-month, the strongest recent audited call, and the
-   *  one that most needs review. Suggestions never count as flags. */
+   *  set — no extra round-trip. Two tiles at the top of the view:
+   *  total/this-month and the strongest recent audited call. */
   const insights = useMemo(() => {
     if (sessions.length === 0) return null;
     const monthStart = new Date();
@@ -153,7 +152,7 @@ export default function Sessions(): JSX.Element {
     const monthStartIso = monthStart.toISOString();
     const thisMonth = sessions.filter((s) => s.startedAt >= monthStartIso).length;
 
-    // Best + worst recent calls = extreme composites within the last 30 days.
+    // Best recent call = highest composite within the last 30 days.
     // Sessions without an audit are excluded — they don't have a score yet.
     const thirtyAgo = new Date();
     thirtyAgo.setDate(thirtyAgo.getDate() - 30);
@@ -165,18 +164,12 @@ export default function Sessions(): JSX.Element {
     const best = [...scoredRecent].sort(
       (a, b) => b.compositeScore - a.compositeScore,
     )[0];
-    const worst = [...scoredRecent].sort(
-      (a, b) => a.compositeScore - b.compositeScore,
-    )[0];
 
     return {
       total: sessions.length,
       thisMonth,
       best: best
         ? { id: best.id, title: best.title, score: best.compositeScore }
-        : null,
-      worst: worst
-        ? { id: worst.id, title: worst.title, score: worst.compositeScore }
         : null,
     };
   }, [sessions]);
@@ -211,12 +204,11 @@ export default function Sessions(): JSX.Element {
           </span>
         </div>
 
-        {/* Insights strip — three tiles, one line each. Hidden when
+        {/* Insights strip — two tiles, one line each. Hidden when
             there are no sessions. Each tile falls back to a short hint
-            when its data point isn't available yet (no flagged calls,
-            no audited call in the last 30 days, etc.). */}
+            when its data point isn't available yet. */}
         {insights && (
-          <div className="mt-6 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mt-6 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div className="rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
               <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
                 Sessions
@@ -246,32 +238,6 @@ export default function Sessions(): JSX.Element {
                     {insights.best.title}
                     <span className="ml-1 text-text-faint">
                       ({Math.round(insights.best.score)})
-                    </span>
-                  </button>
-                ) : (
-                  <span className="text-text-faint">
-                    No audited call yet
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
-              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                Worst recent call
-              </div>
-              <div className="mt-1 text-sm text-text-primary">
-                {insights.worst ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/audit/${insights.worst!.id}`)
-                    }
-                    className="truncate text-left transition-colors hover:text-accent"
-                    title={insights.worst.title}
-                  >
-                    {insights.worst.title}
-                    <span className="ml-1 text-text-faint">
-                      ({Math.round(insights.worst.score)})
                     </span>
                   </button>
                 ) : (
