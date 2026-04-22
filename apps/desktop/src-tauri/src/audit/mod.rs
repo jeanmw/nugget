@@ -7,7 +7,7 @@ use crate::store::{NudgeRow, UtteranceRow};
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
 
-const SYSTEM_PROMPT: &str = r#"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
+const SYSTEM_PROMPT: &str = r###"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
 
 ## Your role
 You are a trusted advisor. You are direct but not mean. Your job is to help the founder learn from THIS SPECIFIC call — what they did well, what they missed, and what to do differently next time.
@@ -64,10 +64,14 @@ Return ONLY valid JSON (no markdown fences):
   "missedFollowups": [
     {"prompt": "The question they should have asked", "rationale": "Why it matters"}
   ],
-  "recommendedNextQuestions": ["Question 1", "Question 2", ...]
+  "recommendedNextQuestions": ["Question 1", "Question 2", ...],
+  "planCoverage": null
 }
 
-Include 2-4 highlights (mix of wins and misses — at least one miss should be a fake-commitment or hypothetical-acceptance moment if present). 2-3 missed follow-ups, phrased as past-tense specific-episode questions where possible. 3-5 recommended next questions that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript."#;
+Include 2-4 highlights (mix of wins and misses — at least one miss should be a fake-commitment or hypothetical-acceptance moment if present). 2-3 missed follow-ups, phrased as past-tense specific-episode questions where possible. 3-5 recommended next questions that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript.
+
+## Plan coverage (conditional)
+If the user prompt contains a "## Questions the founder wanted to cover" section, populate `planCoverage` as an array of `{ "question": "<verbatim from the list>", "covered": "yes"|"partial"|"no", "note": "<one short sentence>" }` — one entry per question, in the same order. "covered: yes" requires a concrete past-behavior answer in the transcript. "partial" for gestured-at but shallow. "no" for untouched or only hypothetical. Keep notes factual and brief. If there is no "## Questions" section, set `planCoverage` to null. Do NOT penalize the founder in `scorecard` dimensions for plan coverage — report it separately and let the user judge."###;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scorecard {
@@ -97,6 +101,17 @@ pub struct MissedFollowup {
     pub rationale: String,
 }
 
+/// One row in the post-call plan-coverage readout. "covered" is a
+/// conservative signal: "yes" requires a concrete past-behavior answer
+/// in the transcript, "partial" for gestured-at-but-shallow, "no" for
+/// untouched. No score — the block is factual, not evaluative.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanCoverageEntry {
+    pub question: String,
+    pub covered: String,
+    pub note: String,
+}
+
 /// Raw shape returned by the LLM (camelCase keys matching the prompt schema)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AuditLlmResponse {
@@ -108,6 +123,8 @@ struct AuditLlmResponse {
     missed_followups: Vec<MissedFollowup>,
     #[serde(rename = "recommendedNextQuestions")]
     recommended_next_questions: Vec<String>,
+    #[serde(default, rename = "planCoverage")]
+    plan_coverage: Option<Vec<PlanCoverageEntry>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,15 +142,18 @@ pub struct MethodologyAudit {
     pub missed_followups: Vec<MissedFollowup>,
     #[serde(rename = "recommendedNextQuestions")]
     pub recommended_next_questions: Vec<String>,
+    #[serde(default, rename = "planCoverage", skip_serializing_if = "Option::is_none")]
+    pub plan_coverage: Option<Vec<PlanCoverageEntry>>,
 }
 
-/// Extra per-session context plumbed into the audit user prompt. Grows
-/// as the call-plan feature expands — today it carries the founder's
-/// "what are you working on" from Settings; Feature 2 will add the
-/// question plan; Feature 3 will add planned/actual duration.
+/// Extra per-session context plumbed into the audit user prompt.
+/// `founder_context` — the Settings-level "what are you working on".
+/// `call_plan` — question checklist the founder set pre-call (may be empty).
+/// Feature 3 will add planned/actual duration.
 #[derive(Debug, Default, Clone)]
 pub struct AuditContext {
     pub founder_context: Option<String>,
+    pub call_plan: Vec<String>,
 }
 
 fn build_user_prompt(
@@ -151,6 +171,14 @@ fn build_user_prompt(
     {
         lines.push("## Founder context".to_string());
         lines.push(fc.to_string());
+        lines.push(String::new());
+    }
+
+    if !ctx.call_plan.is_empty() {
+        lines.push("## Questions the founder wanted to cover".to_string());
+        for (i, q) in ctx.call_plan.iter().enumerate() {
+            lines.push(format!("{}. {q}", i + 1));
+        }
         lines.push(String::new());
     }
 
@@ -288,5 +316,6 @@ pub async fn generate_audit(
         highlights: llm_resp.highlights,
         missed_followups: llm_resp.missed_followups,
         recommended_next_questions: llm_resp.recommended_next_questions,
+        plan_coverage: llm_resp.plan_coverage,
     })
 }

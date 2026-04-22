@@ -65,6 +65,9 @@ Return ONLY valid JSON (no markdown fences). Either:
 
 Or if nothing worth flagging or suggesting: null
 
+## Call-plan awareness (conditional)
+If the user prompt contains a "## Questions the founder wants to cover" section, prefer suggestions that move the conversation toward uncovered items on that list over generic follow-ups — but only when it fits naturally. Don't force a question just because it's on the list; the prospect's thread is still primary. The plan is a soft guide, not a script.
+
 ## Critical instructions
 - The transcript is split into two sections: "## Context" and "## New utterances since last check". You may ONLY flag lines from the NEW section. Context is provided for continuity; never cite it in evidence_quote.
 - NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
@@ -100,10 +103,20 @@ pub struct SpeakerStats {
     pub total_seconds: f64,
 }
 
+/// Per-session context the orchestrator installs on the buffer at
+/// session start. Read-only from the coach/guidance side — they just
+/// inject it into the user prompt each tick. Empty/None fields are
+/// silently omitted from the prompt.
+#[derive(Debug, Clone, Default)]
+pub struct SessionContext {
+    pub call_plan: Vec<String>,
+}
+
 /// Shared transcript buffer that the orchestrator appends to and the coach reads from.
 pub struct TranscriptBuffer {
     utterances: Vec<Utterance>,
     last_coached_len: usize,
+    context: SessionContext,
 }
 
 impl TranscriptBuffer {
@@ -111,11 +124,37 @@ impl TranscriptBuffer {
         Self {
             utterances: Vec::new(),
             last_coached_len: 0,
+            context: SessionContext::default(),
         }
+    }
+
+    pub fn set_context(&mut self, context: SessionContext) {
+        self.context = context;
     }
 
     pub fn push(&mut self, u: Utterance) {
         self.utterances.push(u);
+    }
+
+    /// Render the founder's pre-call question plan as a markdown block
+    /// for injection into the user prompt. Returns None when the plan
+    /// is empty so the caller can skip the header entirely.
+    fn plan_block(&self) -> Option<String> {
+        if self.context.call_plan.is_empty() {
+            return None;
+        }
+        let mut out = String::from(
+            "## Questions the founder wants to cover in THIS call\n\
+             Prefer nudging toward uncovered items over generic suggestions. \
+             Do NOT treat the list as rigid — if the conversation opens a more \
+             load-bearing thread, stay on it. Count a question as covered only \
+             when the prospect gave a concrete past-behavior answer, not just \
+             polite acknowledgement.\n",
+        );
+        for (i, q) in self.context.call_plan.iter().enumerate() {
+            out.push_str(&format!("{}. {q}\n", i + 1));
+        }
+        Some(out.trim_end().to_string())
     }
 
     /// True if new finalized utterances arrived since last coach tick.
@@ -145,7 +184,11 @@ impl TranscriptBuffer {
             return String::new();
         }
 
-        let mut lines = Vec::with_capacity(window.len() + 4);
+        let mut lines = Vec::with_capacity(window.len() + 8);
+        if let Some(plan_block) = self.plan_block() {
+            lines.push(plan_block);
+            lines.push(String::new());
+        }
         lines.push("## Recent transcript (rolling ~90s window)".to_string());
 
         let mut founder_duration = 0.0_f64;
@@ -267,6 +310,10 @@ impl TranscriptBuffer {
         }
 
         let mut sections: Vec<String> = Vec::new();
+        if let Some(plan_block) = self.plan_block() {
+            sections.push(plan_block);
+            sections.push(String::new());
+        }
         if !context_lines.is_empty() {
             sections.push("## Context (already evaluated on prior ticks — DO NOT flag, do NOT cite in evidence_quote; provided only so you understand conversational continuity)".to_string());
             sections.extend(context_lines);
@@ -525,5 +572,65 @@ async fn call_anthropic(
             tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_utterance(t_start: f64, t_end: f64, speaker: SpeakerId, text: &str) -> Utterance {
+        Utterance {
+            speaker,
+            text: text.into(),
+            t_start,
+            t_end,
+            is_final: true,
+        }
+    }
+
+    #[test]
+    fn plan_block_present_only_when_plan_is_nonempty() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(
+            0.0,
+            3.0,
+            SpeakerId::Prospect,
+            "We'd probably just use a spreadsheet.",
+        ));
+
+        assert!(buf.plan_block().is_none(), "empty plan => no block");
+
+        buf.set_context(SessionContext {
+            call_plan: vec![
+                "Walk me through the last time you did X.".to_string(),
+                "What broke when it happened?".to_string(),
+            ],
+        });
+        let block = buf.plan_block().expect("plan should produce a block");
+        assert!(block.contains("## Questions the founder wants to cover"));
+        assert!(block.contains("1. Walk me through the last time you did X."));
+        assert!(block.contains("2. What broke when it happened?"));
+    }
+
+    #[test]
+    fn build_coach_prompt_includes_plan_when_set() {
+        let mut buf = TranscriptBuffer::new();
+        buf.set_context(SessionContext {
+            call_plan: vec!["Ask about last Tuesday".into()],
+        });
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
+
+        let split = buf.build_coach_prompt();
+        assert!(split.user_prompt.contains("## Questions the founder wants to cover"));
+        assert!(split.user_prompt.contains("1. Ask about last Tuesday"));
+    }
+
+    #[test]
+    fn build_coach_prompt_omits_plan_when_empty() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
+        let split = buf.build_coach_prompt();
+        assert!(!split.user_prompt.contains("Questions the founder"));
     }
 }

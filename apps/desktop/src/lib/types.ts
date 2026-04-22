@@ -131,6 +131,12 @@ export interface AuditHighlight {
   commentary: string;
 }
 
+export interface PlanCoverageEntry {
+  question: string;
+  covered: "yes" | "partial" | "no";
+  note: string;
+}
+
 export interface Audit {
   id: AuditId;
   sessionId: SessionId;
@@ -141,6 +147,7 @@ export interface Audit {
   highlights: AuditHighlight[];
   missedFollowups: { prompt: string; rationale: string }[];
   recommendedNextQuestions: string[];
+  planCoverage?: PlanCoverageEntry[] | null;
 }
 
 export interface SingleKeyStatus {

@@ -172,6 +172,14 @@ pub struct SessionDetail {
     pub nudges: Vec<NudgeRow>,
     pub guidance: Vec<GuidanceCardRow>,
     pub asks: Vec<SessionAskRow>,
+    /// Question checklist the founder set at session start. Empty when
+    /// the founder skipped the plan.
+    #[serde(rename = "callPlan")]
+    pub call_plan: Vec<String>,
+    /// Expected duration in seconds if the founder set one, else None.
+    /// Used by the live coach for gentle pacing nudges.
+    #[serde(rename = "plannedDurationSec")]
+    pub planned_duration_sec: Option<i64>,
 }
 
 /// Parse a stored audit JSON and compute the composite discovery score
@@ -188,6 +196,32 @@ pub struct SessionDetail {
 /// sessions (per product decision: it reads as finger-wagging).
 /// Returns None if the audit JSON doesn't parse or the scorecard
 /// block is missing, which naturally sorts to the bottom of the list.
+/// SQLite doesn't support `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`,
+/// so we check pragma_table_info and add the column only when missing.
+/// Keeps `init_schema` idempotent and safe to run on every startup,
+/// including on databases created before a given column existed.
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    column_type: &str,
+) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let existing: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if existing.iter().any(|c| c == column) {
+        return Ok(());
+    }
+    conn.execute(
+        &format!("ALTER TABLE {table} ADD COLUMN {column} {column_type}"),
+        [],
+    )?;
+    tracing::info!(table, column, "migrated schema");
+    Ok(())
+}
+
 fn composite_from_audit_json(raw: &str) -> Option<f64> {
     let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     let sc = v.get("scorecard")?;
@@ -220,14 +254,33 @@ impl Store {
     pub fn init_schema(&self) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute_batch(SCHEMA_SQL)?;
+        // Additive migrations — SQLite can't `IF NOT EXISTS` on ALTER
+        // TABLE ADD COLUMN, so we check pragma_table_info and add only
+        // when the column is missing. Cheap and idempotent.
+        add_column_if_missing(&conn, "sessions", "call_plan_json", "TEXT")?;
+        add_column_if_missing(&conn, "sessions", "planned_duration_sec", "INTEGER")?;
         Ok(())
     }
 
-    pub fn create_session(&self, id: &str, started_at: &str, title: &str) -> Result<()> {
+    pub fn create_session(
+        &self,
+        id: &str,
+        started_at: &str,
+        title: &str,
+        call_plan: Option<&[String]>,
+        planned_duration_sec: Option<i64>,
+    ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = call_plan
+            .filter(|items| !items.is_empty())
+            .map(|items| serde_json::to_string(items))
+            .transpose()
+            .context("serializing call plan")?;
         conn.execute(
-            "INSERT INTO sessions (id, started_at, title) VALUES (?1, ?2, ?3)",
-            rusqlite::params![id, started_at, title],
+            "INSERT INTO sessions
+                (id, started_at, title, call_plan_json, planned_duration_sec)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, started_at, title, plan_json, planned_duration_sec],
         )?;
         Ok(())
     }
@@ -444,12 +497,34 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
+        let (call_plan, planned_duration_sec) = conn
+            .query_row(
+                "SELECT call_plan_json, planned_duration_sec FROM sessions WHERE id = ?1",
+                rusqlite::params![id],
+                |row| {
+                    let plan_json: Option<String> = row.get(0)?;
+                    let duration: Option<i64> = row.get(1)?;
+                    Ok((plan_json, duration))
+                },
+            )
+            .optional()?
+            .map(|(plan_json, duration)| {
+                let plan = plan_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                    .unwrap_or_default();
+                (plan, duration)
+            })
+            .unwrap_or_default();
+
         Ok(SessionDetail {
             session,
             utterances,
             nudges,
             guidance,
             asks,
+            call_plan,
+            planned_duration_sec,
         })
     }
 

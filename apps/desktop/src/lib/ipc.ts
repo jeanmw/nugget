@@ -132,10 +132,26 @@ export async function stopFileSession(sessionId: string): Promise<void> {
   await invoke("stop_file_session", { sessionId });
 }
 
-export async function startLiveSession(title?: string): Promise<string> {
-  return invoke<string>("start_live_session", { title: title ?? null });
+export interface StartLiveSessionOptions {
+  title?: string;
+  callPlan?: string[];
+  plannedDurationSec?: number;
+}
+
+export async function startLiveSession(
+  options: StartLiveSessionOptions = {},
+): Promise<string> {
+  return invoke<string>("start_live_session", {
+    title: options.title ?? null,
+    callPlan: options.callPlan ?? null,
+    plannedDurationSec: options.plannedDurationSec ?? null,
+  });
 }
 
 export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
+}
+
+export async function suggestCallPlan(): Promise<string[]> {
+  return invoke<string[]>("suggest_call_plan");
 }
