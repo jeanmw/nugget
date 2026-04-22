@@ -110,6 +110,18 @@ pub struct MeetingDetectionConfig {
     pub enabled: bool,
 }
 
+/// Founder profile carried with every session — what the user is
+/// building, who it's for, what they're currently investigating.
+/// Lives in Settings (stable across sessions, edited rarely) so it's
+/// safe to fold into the static SYSTEM_PROMPT once per session. The
+/// prompt cache will hit on every tick within a session as long as the
+/// founder doesn't edit Settings mid-call.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FounderConfig {
+    #[serde(default)]
+    pub what_youre_working_on: Option<String>,
+}
+
 impl Default for MeetingDetectionConfig {
     fn default() -> Self {
         Self { enabled: true }
@@ -125,6 +137,8 @@ pub struct Settings {
     pub privacy: PrivacyConfig,
     #[serde(default)]
     pub meeting_detection: MeetingDetectionConfig,
+    #[serde(default)]
+    pub founder: FounderConfig,
 }
 
 pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {

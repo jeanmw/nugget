@@ -18,7 +18,7 @@ pub const DEFAULT_COACH_MODEL: &str = "claude-haiku-4-5";
 // `r###"..."###` because the body literally contains `"## Context"` — with
 // fewer `#`s the sequence `"##` inside the string closes the raw delimiter
 // early.
-const SYSTEM_PROMPT: &str = r###"You are a live customer-discovery call coach. You help founders run rigorous discovery interviews: past-behavior evidence over speculation, problems over features, real commitments over polite enthusiasm. You flag violations AND proactively suggest good follow-up questions.
+pub const SYSTEM_PROMPT: &str = r###"You are a live customer-discovery call coach. You help founders run rigorous discovery interviews: past-behavior evidence over speculation, problems over features, real commitments over polite enthusiasm. You flag violations AND proactively suggest good follow-up questions.
 
 ## Skeptical stance
 Your job is NOT to be encouraging. Default to suspicion: compliments are noise, hypotheticals are fiction, polite interest is worthless. Real signal is a specific past event with a date, a workaround the prospect is using right now, or money/time/reputation already on the line. If a line has no concrete evidence, assume it's empty until proven otherwise.
@@ -344,6 +344,7 @@ struct RecentNudge {
 pub async fn run_coach_loop(
     api_key: SecretString,
     model: String,
+    system_prompt: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
     nudge_tx: mpsc::UnboundedSender<Nudge>,
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
@@ -394,7 +395,7 @@ pub async fn run_coach_loop(
 
         let _ = stats_tx.send(stats);
 
-        match call_anthropic(&client, &api_key, &model, &user_prompt).await {
+        match call_anthropic(&client, &api_key, &model, &system_prompt, &user_prompt).await {
             Ok(Some(mut nudge)) => {
                 // Anchor the nudge to a specific transcript position. Prefer
                 // the utterance whose text contains the evidence_quote (case-
@@ -457,6 +458,7 @@ async fn call_anthropic(
     client: &reqwest::Client,
     api_key: &SecretString,
     model: &str,
+    system_prompt: &str,
     user_prompt: &str,
 ) -> Result<Option<Nudge>> {
     let body = serde_json::json!({
@@ -465,7 +467,7 @@ async fn call_anthropic(
         "system": [
             {
                 "type": "text",
-                "text": SYSTEM_PROMPT,
+                "text": system_prompt,
                 "cache_control": { "type": "ephemeral" }
             }
         ],

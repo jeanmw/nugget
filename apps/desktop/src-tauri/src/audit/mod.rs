@@ -127,8 +127,32 @@ pub struct MethodologyAudit {
     pub recommended_next_questions: Vec<String>,
 }
 
-fn build_user_prompt(utterances: &[UtteranceRow], nudges: &[NudgeRow]) -> String {
+/// Extra per-session context plumbed into the audit user prompt. Grows
+/// as the call-plan feature expands — today it carries the founder's
+/// "what are you working on" from Settings; Feature 2 will add the
+/// question plan; Feature 3 will add planned/actual duration.
+#[derive(Debug, Default, Clone)]
+pub struct AuditContext {
+    pub founder_context: Option<String>,
+}
+
+fn build_user_prompt(
+    utterances: &[UtteranceRow],
+    nudges: &[NudgeRow],
+    ctx: &AuditContext,
+) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
+
+    if let Some(fc) = ctx
+        .founder_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push("## Founder context".to_string());
+        lines.push(fc.to_string());
+        lines.push(String::new());
+    }
 
     lines.push("## Full transcript".to_string());
 
@@ -190,8 +214,9 @@ pub async fn generate_audit(
     session_id: &str,
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
+    ctx: &AuditContext,
 ) -> Result<MethodologyAudit> {
-    let user_prompt = build_user_prompt(utterances, nudges);
+    let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
     let body = serde_json::json!({
         "model": model,

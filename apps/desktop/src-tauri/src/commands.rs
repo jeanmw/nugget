@@ -222,6 +222,7 @@ fn spawn_guidance_pipeline(
     app: &tauri::AppHandle,
     anthropic_key: SecretString,
     guidance_model: String,
+    guidance_system_prompt: String,
     buffer_for_guidance: Arc<Mutex<TranscriptBuffer>>,
     cancel_rx_guidance: watch::Receiver<bool>,
     session_id: String,
@@ -233,6 +234,7 @@ fn spawn_guidance_pipeline(
     tokio::spawn(guidance::run_guidance_loop(
         anthropic_key,
         guidance_model,
+        guidance_system_prompt,
         buffer_for_guidance,
         card_tx,
         cancel_rx_guidance,
@@ -331,7 +333,11 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         }
     };
 
-    let audit_model = load_settings_sync(app).models.audit_model.clone();
+    let settings = load_settings_sync(app);
+    let audit_model = settings.models.audit_model.clone();
+    let audit_ctx = audit::AuditContext {
+        founder_context: settings.founder.what_youre_working_on.clone(),
+    };
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -371,6 +377,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             &session_id,
             &session_data.utterances,
             &session_data.nudges,
+            &audit_ctx,
         )
         .await;
 
@@ -543,6 +550,18 @@ pub async fn start_file_session(
     // won't change behavior until the next session. Avoids re-reading
     // settings.json on every coach event.
     let coach_notifications_enabled = settings.coach.coach_notifications;
+    // Compose the effective system prompts once per session. The
+    // founder-context block is stable across all ticks, so the
+    // Anthropic prompt cache still hits on every tick after the first.
+    let founder_context = settings.founder.what_youre_working_on.clone();
+    let coach_system_prompt = crate::coach::compose_system_prompt(
+        coach_loop::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
+    let guidance_system_prompt = crate::coach::compose_system_prompt(
+        guidance::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
 
     // Decode the audio file on a blocking thread (symphonia is sync)
     let path = PathBuf::from(&file_path);
@@ -596,6 +615,7 @@ pub async fn start_file_session(
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
         coach_model,
+        coach_system_prompt,
         buffer_for_coach,
         nudge_tx,
         stats_tx,
@@ -607,6 +627,7 @@ pub async fn start_file_session(
         &app,
         anthropic_key,
         guidance_model,
+        guidance_system_prompt,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
@@ -809,6 +830,18 @@ pub async fn start_live_session(
     // won't change behavior until the next session. Avoids re-reading
     // settings.json on every coach event.
     let coach_notifications_enabled = settings.coach.coach_notifications;
+    // Compose the effective system prompts once per session. Stable
+    // across all ticks within the session, so cache still hits after
+    // the first tick.
+    let founder_context = settings.founder.what_youre_working_on.clone();
+    let coach_system_prompt = crate::coach::compose_system_prompt(
+        coach_loop::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
+    let guidance_system_prompt = crate::coach::compose_system_prompt(
+        guidance::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
 
     // Start audio capture. On macOS this runs mic + system audio simultaneously
     // when both are available so we can feed Deepgram a stereo stream with
@@ -867,6 +900,7 @@ pub async fn start_live_session(
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
         coach_model,
+        coach_system_prompt,
         buffer_for_coach,
         nudge_tx,
         stats_tx,
@@ -878,6 +912,7 @@ pub async fn start_live_session(
         &app,
         anthropic_key,
         guidance_model,
+        guidance_system_prompt,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
