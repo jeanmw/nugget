@@ -65,13 +65,31 @@ Return ONLY valid JSON (no markdown fences):
     {"prompt": "The question they should have asked", "rationale": "Why it matters"}
   ],
   "recommendedNextQuestions": ["Question 1", "Question 2", ...],
-  "planCoverage": null
+  "planCoverage": null  // or: [{ "question": "...", "covered": "yes|partial|no", "note": "...", "betterVersion": "..." }]
 }
 
 Include 2-4 highlights (mix of wins and misses — at least one miss should be a fake-commitment or hypothetical-acceptance moment if present). 2-3 missed follow-ups, phrased as past-tense specific-episode questions where possible. 3-5 recommended next questions that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript.
 
 ## Plan coverage (conditional)
-If the user prompt contains a "## Questions the founder wanted to cover" section, populate `planCoverage` as an array of `{ "question": "<verbatim from the list>", "covered": "yes"|"partial"|"no", "note": "<one short sentence>" }` — one entry per question, in the same order. "covered: yes" requires a concrete past-behavior answer in the transcript. "partial" for gestured-at but shallow. "no" for untouched or only hypothetical. Keep notes factual and brief. If there is no "## Questions" section, set `planCoverage` to null. Do NOT penalize the founder in `scorecard` dimensions for plan coverage — report it separately and let the user judge."###;
+If the user prompt contains a "## Questions the founder wanted to cover" section, populate `planCoverage` as an array of `{ "question": "<verbatim from the list>", "covered": "yes"|"partial"|"no", "note": "<one short sentence>", "betterVersion": "<optional rewrite, see below>" }` — one entry per question, in the same order.
+
+"covered" bands:
+- "yes" — the prospect gave a concrete past-behavior answer in the transcript (dates, amounts, named tools, specific episodes).
+- "partial" — the topic came up but the answer stayed generic, hypothetical, or otherwise thin on evidence.
+- "no" — the question wasn't asked, or was asked but the prospect's answer didn't address it.
+
+"note" — diagnostic, not judgmental:
+- For "yes": the concrete thing the prospect said (can paraphrase; no need to quote).
+- For "partial": what came up AND what's still missing (e.g., "they said it happens 'a lot' but never pinned a recent instance").
+- For "no": explain WHY it fell short. Use it as a teaching moment on discovery question-craft. Pick the most load-bearing reason from: the question as asked was leading ("don't you think…"), hypothetical ("would you…"), too generic ("how do you usually…"), the conversation drifted before it came up, the prospect deflected with a compliment/vague promise, or the founder accepted a thin answer and moved on. One short sentence, plain English.
+
+"betterVersion" — optional but strongly preferred for "partial" and "no":
+- When the question in the plan is itself weakly framed (hypothetical, leading, generic, over-broad), rewrite it as a sharper past-behavior version the founder could have asked instead. 15–25 words, first-person as the founder would say it, anchored to a specific last-time or most-recent event.
+- When the question is well-framed but just didn't get a good answer, still rewrite if there's a sharper redirect that would have pulled evidence out (e.g., "walk me through the last time" vs. "do you ever").
+- Leave `betterVersion` as null when the question was fine as written and the issue was pure conversation drift.
+- Never repeat the original question back verbatim.
+
+If there is no "## Questions" section in the user prompt, set `planCoverage` to null. Do NOT penalize the founder in `scorecard` dimensions for plan coverage — report it separately and let the user judge."###;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scorecard {
@@ -105,11 +123,24 @@ pub struct MissedFollowup {
 /// conservative signal: "yes" requires a concrete past-behavior answer
 /// in the transcript, "partial" for gestured-at-but-shallow, "no" for
 /// untouched. No score — the block is factual, not evaluative.
+///
+/// `note` carries a short diagnostic: what the prospect said (yes),
+/// what came up but went shallow (partial), or why the question fell
+/// short (no — conversation drifted, prospect deflected, question was
+/// leading/hypothetical/too generic). `better_version` is populated
+/// only for partial/no entries when there's a clearly sharper way to
+/// have asked the same thing — a teaching moment on question-craft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanCoverageEntry {
     pub question: String,
     pub covered: String,
     pub note: String,
+    #[serde(
+        default,
+        rename = "betterVersion",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub better_version: Option<String>,
 }
 
 /// Raw shape returned by the LLM (camelCase keys matching the prompt schema)

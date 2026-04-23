@@ -259,7 +259,7 @@ export default function Audit(): JSX.Element {
               got a real answer. Not scored — treat as a memo, not a
               grade.
             </p>
-            <ul className="flex flex-col gap-3 border-t border-border-subtle pt-6">
+            <ul className="flex flex-col gap-5 border-t border-border-subtle pt-6">
               {audit.planCoverage.map((entry, i) => {
                 const tone =
                   entry.covered === "yes"
@@ -273,6 +273,10 @@ export default function Audit(): JSX.Element {
                     : entry.covered === "partial"
                       ? "≈"
                       : "✗";
+                const showBetter =
+                  entry.covered !== "yes" &&
+                  entry.betterVersion &&
+                  entry.betterVersion.trim().length > 0;
                 return (
                   <li key={i} className="flex items-start gap-3">
                     <span className={`mt-0.5 text-base leading-none ${tone}`}>
@@ -286,6 +290,16 @@ export default function Audit(): JSX.Element {
                         <p className="mt-1 text-xs text-text-faint">
                           {entry.note}
                         </p>
+                      )}
+                      {showBetter && (
+                        <div className="mt-2 rounded-md border border-accent/20 bg-accent/5 px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-[0.12em] text-accent">
+                            Try instead
+                          </div>
+                          <p className="mt-1 font-serif text-sm italic leading-snug text-text-primary">
+                            &ldquo;{entry.betterVersion}&rdquo;
+                          </p>
+                        </div>
                       )}
                     </div>
                   </li>
