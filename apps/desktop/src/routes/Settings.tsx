@@ -300,6 +300,7 @@ export default function Settings(): JSX.Element {
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
   const [coachNotificationsEnabled, setCoachNotificationsEnabled] =
     useState(false);
+  const [founderContext, setFounderContext] = useState<string>("");
   const settingsLoadedRef = useRef(false);
 
   function refreshKeys(): void {
@@ -345,6 +346,12 @@ export default function Settings(): JSX.Element {
         if (coach && typeof coach.coach_notifications === "boolean") {
           setCoachNotificationsEnabled(coach.coach_notifications);
         }
+        const founder = (raw as {
+          founder?: { what_youre_working_on?: string | null };
+        }).founder;
+        if (founder && typeof founder.what_youre_working_on === "string") {
+          setFounderContext(founder.what_youre_working_on);
+        }
       })
       .catch(console.error)
       .finally(() => {
@@ -375,6 +382,18 @@ export default function Settings(): JSX.Element {
     meetingDetectionEnabled,
     coachNotificationsEnabled,
   ]);
+
+  // Founder context saves on a short debounce so a textarea's keystrokes
+  // don't produce one IPC per letter.
+  useEffect(() => {
+    if (!settingsLoadedRef.current) return;
+    const h = window.setTimeout(() => {
+      updateSettings({
+        founder: { what_youre_working_on: founderContext.trim() || null },
+      }).catch((e) => console.error("failed to save founder context", e));
+    }, 400);
+    return () => window.clearTimeout(h);
+  }, [founderContext]);
 
   return (
     <div className="min-h-screen bg-surface-0 px-10 py-8">
@@ -518,6 +537,33 @@ export default function Settings(): JSX.Element {
                 >
                   Off
                 </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Founder context
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            A sentence or two about what you're working on — idea, audience,
+            what you're currently trying to learn. Travels with every
+            session. Helps the coach tailor its flags and suggested
+            follow-ups to your domain instead of generic advice.
+          </p>
+          <Card className="mt-3">
+            <div className="px-6 py-4">
+              <textarea
+                value={founderContext}
+                onChange={(e) => setFounderContext(e.target.value)}
+                placeholder="e.g. Tool for SMB ops managers juggling payroll across 3 systems. Currently validating whether they actually keep a running spreadsheet workaround today."
+                rows={4}
+                maxLength={800}
+                className="w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              />
+              <div className="mt-1 text-right text-[10px] text-text-faint">
+                {founderContext.length}/800
               </div>
             </div>
           </Card>

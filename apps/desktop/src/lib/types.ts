@@ -131,6 +131,17 @@ export interface AuditHighlight {
   commentary: string;
 }
 
+export interface PlanCoverageEntry {
+  question: string;
+  covered: "yes" | "partial" | "no";
+  note: string;
+  /** Optional rewritten version of the question phrased as a sharper
+   *  past-behavior ask. Present for partial/no entries when there's a
+   *  clearly better way to have framed the question — teaching the
+   *  founder what good discovery questions look like. */
+  betterVersion?: string | null;
+}
+
 export interface Audit {
   id: AuditId;
   sessionId: SessionId;
@@ -141,6 +152,7 @@ export interface Audit {
   highlights: AuditHighlight[];
   missedFollowups: { prompt: string; rationale: string }[];
   recommendedNextQuestions: string[];
+  planCoverage?: PlanCoverageEntry[] | null;
 }
 
 export interface SingleKeyStatus {

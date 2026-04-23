@@ -249,6 +249,66 @@ export default function Audit(): JSX.Element {
           </ol>
         </section>
 
+        {audit.planCoverage && audit.planCoverage.length > 0 && (
+          <section className="mt-20">
+            <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+              Plan coverage
+            </div>
+            <p className="mb-4 text-sm text-text-muted">
+              Factual readout of which questions from your pre-call plan
+              got a real answer. Not scored — treat as a memo, not a
+              grade.
+            </p>
+            <ul className="flex flex-col gap-5 border-t border-border-subtle pt-6">
+              {audit.planCoverage.map((entry, i) => {
+                const tone =
+                  entry.covered === "yes"
+                    ? "text-accent"
+                    : entry.covered === "partial"
+                      ? "text-text-muted"
+                      : "text-signal-warn";
+                const glyph =
+                  entry.covered === "yes"
+                    ? "✓"
+                    : entry.covered === "partial"
+                      ? "≈"
+                      : "✗";
+                const showBetter =
+                  entry.covered !== "yes" &&
+                  entry.betterVersion &&
+                  entry.betterVersion.trim().length > 0;
+                return (
+                  <li key={i} className="flex items-start gap-3">
+                    <span className={`mt-0.5 text-base leading-none ${tone}`}>
+                      {glyph}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm text-text-primary">
+                        {entry.question}
+                      </div>
+                      {entry.note && (
+                        <p className="mt-1 text-xs text-text-faint">
+                          {entry.note}
+                        </p>
+                      )}
+                      {showBetter && (
+                        <div className="mt-2 rounded-md border border-accent/20 bg-accent/5 px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-[0.12em] text-accent">
+                            Try instead
+                          </div>
+                          <p className="mt-1 font-serif text-sm italic leading-snug text-text-primary">
+                            &ldquo;{entry.betterVersion}&rdquo;
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
         <section className="mt-20">
           <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
             Ask next time

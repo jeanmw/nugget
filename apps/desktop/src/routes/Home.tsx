@@ -1,9 +1,32 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { deleteSession, getApiKeyStatus, listSessions, startLiveSession } from "@/lib/ipc";
+import {
+  deleteSession,
+  getApiKeyStatus,
+  getSettings,
+  listSessions,
+  startLiveSession,
+} from "@/lib/ipc";
 import type { SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
+import PreCallDialog, {
+  type PreCallResult,
+} from "@/components/PreCallDialog";
+
+function defaultSessionTitle(): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleString();
+  }
+}
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -59,11 +82,35 @@ export default function Home(): JSX.Element {
   }, [loadSessions]);
 
   const [starting, setStarting] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [founderContextIsSet, setFounderContextIsSet] = useState(false);
 
-  async function handleStartSession(): Promise<void> {
+  // Hydrate the founder-context presence so the dialog knows whether
+  // the Auto-suggest button should be enabled. Cheap one-shot read.
+  useEffect(() => {
+    getSettings()
+      .then((raw) => {
+        const ctx = (
+          raw as { founder?: { what_youre_working_on?: string | null } }
+        ).founder?.what_youre_working_on;
+        setFounderContextIsSet(Boolean(ctx && ctx.trim().length > 0));
+      })
+      .catch(() => {});
+  }, []);
+
+  function handleOpenDialog(): void {
+    setDialogOpen(true);
+  }
+
+  async function handleDialogStart(result: PreCallResult): Promise<void> {
+    setDialogOpen(false);
     setStarting(true);
     try {
-      const sid = await startLiveSession();
+      const sid = await startLiveSession({
+        title: result.title,
+        callPlan: result.callPlan.length > 0 ? result.callPlan : undefined,
+        plannedDurationSec: result.plannedDurationSec ?? undefined,
+      });
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
       setStarting(false);
@@ -124,7 +171,7 @@ export default function Home(): JSX.Element {
             size="lg"
             variant="primary"
             disabled={missingKeys.length > 0 || starting}
-            onClick={handleStartSession}
+            onClick={handleOpenDialog}
           >
             {starting ? "Starting..." : "Start session"}
           </Button>
@@ -250,6 +297,14 @@ export default function Home(): JSX.Element {
           </>
         )}
       </div>
+
+      <PreCallDialog
+        open={dialogOpen}
+        defaultTitle={defaultSessionTitle()}
+        founderContextIsSet={founderContextIsSet}
+        onStart={handleDialogStart}
+        onCancel={() => setDialogOpen(false)}
+      />
     </div>
   );
 }

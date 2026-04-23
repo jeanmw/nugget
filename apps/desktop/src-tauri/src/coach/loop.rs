@@ -18,7 +18,7 @@ pub const DEFAULT_COACH_MODEL: &str = "claude-haiku-4-5";
 // `r###"..."###` because the body literally contains `"## Context"` — with
 // fewer `#`s the sequence `"##` inside the string closes the raw delimiter
 // early.
-const SYSTEM_PROMPT: &str = r###"You are a live customer-discovery call coach. You help founders run rigorous discovery interviews: past-behavior evidence over speculation, problems over features, real commitments over polite enthusiasm. You flag violations AND proactively suggest good follow-up questions.
+pub const SYSTEM_PROMPT: &str = r###"You are a live customer-discovery call coach. You help founders run rigorous discovery interviews: past-behavior evidence over speculation, problems over features, real commitments over polite enthusiasm. You flag violations AND proactively suggest good follow-up questions.
 
 ## Skeptical stance
 Your job is NOT to be encouraging. Default to suspicion: compliments are noise, hypotheticals are fiction, polite interest is worthless. Real signal is a specific past event with a date, a workaround the prospect is using right now, or money/time/reputation already on the line. If a line has no concrete evidence, assume it's empty until proven otherwise.
@@ -65,6 +65,9 @@ Return ONLY valid JSON (no markdown fences). Either:
 
 Or if nothing worth flagging or suggesting: null
 
+## Call-plan awareness (conditional)
+If the user prompt contains a "## Questions the founder wants to cover" section, prefer suggestions that move the conversation toward uncovered items on that list over generic follow-ups — but only when it fits naturally. Don't force a question just because it's on the list; the prospect's thread is still primary. The plan is a soft guide, not a script.
+
 ## Critical instructions
 - The transcript is split into two sections: "## Context" and "## New utterances since last check". You may ONLY flag lines from the NEW section. Context is provided for continuity; never cite it in evidence_quote.
 - NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
@@ -100,10 +103,27 @@ pub struct SpeakerStats {
     pub total_seconds: f64,
 }
 
+/// Per-session context the orchestrator installs on the buffer at
+/// session start. Read-only from the coach/guidance side — they just
+/// inject it into the user prompt each tick. Empty/None fields are
+/// silently omitted from the prompt.
+#[derive(Debug, Clone, Default)]
+pub struct SessionContext {
+    pub call_plan: Vec<String>,
+    /// Wall-clock instant the session started (for pacing math).
+    /// None when the buffer hasn't been given a session context yet
+    /// (pre-start, tests, file sessions without pacing).
+    pub session_start: Option<std::time::Instant>,
+    /// Expected call length from the pre-call dialog. When None, the
+    /// coach doesn't get a `## Pacing` block — no nudging on time.
+    pub planned_duration: Option<std::time::Duration>,
+}
+
 /// Shared transcript buffer that the orchestrator appends to and the coach reads from.
 pub struct TranscriptBuffer {
     utterances: Vec<Utterance>,
     last_coached_len: usize,
+    context: SessionContext,
 }
 
 impl TranscriptBuffer {
@@ -111,11 +131,71 @@ impl TranscriptBuffer {
         Self {
             utterances: Vec::new(),
             last_coached_len: 0,
+            context: SessionContext::default(),
         }
+    }
+
+    pub fn set_context(&mut self, context: SessionContext) {
+        self.context = context;
     }
 
     pub fn push(&mut self, u: Utterance) {
         self.utterances.push(u);
+    }
+
+    /// Render the founder's pre-call question plan as a markdown block
+    /// for injection into the user prompt. Returns None when the plan
+    /// is empty so the caller can skip the header entirely.
+    fn plan_block(&self) -> Option<String> {
+        if self.context.call_plan.is_empty() {
+            return None;
+        }
+        let mut out = String::from(
+            "## Questions the founder wants to cover in THIS call\n\
+             Prefer nudging toward uncovered items over generic suggestions. \
+             Do NOT treat the list as rigid — if the conversation opens a more \
+             load-bearing thread, stay on it. Count a question as covered only \
+             when the prospect gave a concrete past-behavior answer, not just \
+             polite acknowledgement.\n",
+        );
+        for (i, q) in self.context.call_plan.iter().enumerate() {
+            out.push_str(&format!("{}. {q}\n", i + 1));
+        }
+        Some(out.trim_end().to_string())
+    }
+
+    /// Render the `## Pacing` block when the founder set an expected
+    /// duration. Returns None when no duration is set, so the coach
+    /// never gets time context on calls where the founder didn't ask
+    /// for it. Also None before the buffer has a session_start anchor.
+    fn pacing_block(&self) -> Option<String> {
+        let planned = self.context.planned_duration?;
+        let started = self.context.session_start?;
+        let elapsed = started.elapsed();
+        let planned_sec = planned.as_secs() as i64;
+        let elapsed_sec = elapsed.as_secs() as i64;
+        let remaining_sec = (planned_sec - elapsed_sec).max(0);
+        let plan_size = self.context.call_plan.len();
+        let plan_line = if plan_size > 0 {
+            format!("- questions on the plan: {plan_size}\n")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "## Pacing\n\
+             - planned: {:.0} min\n\
+             - elapsed: {:.0} min\n\
+             - remaining: {:.0} min\n\
+             {plan_line}\
+             Use this only to make sure key items get covered. Emit at most \
+             ONE pacing-flavored suggestion per call: when <20% of the \
+             planned time remains AND plan items look uncovered, you may \
+             gently suggest wrapping the current thread to move on. Otherwise \
+             do not mention time.",
+            planned_sec as f64 / 60.0,
+            elapsed_sec as f64 / 60.0,
+            remaining_sec as f64 / 60.0,
+        ))
     }
 
     /// True if new finalized utterances arrived since last coach tick.
@@ -145,7 +225,15 @@ impl TranscriptBuffer {
             return String::new();
         }
 
-        let mut lines = Vec::with_capacity(window.len() + 4);
+        let mut lines = Vec::with_capacity(window.len() + 8);
+        if let Some(plan_block) = self.plan_block() {
+            lines.push(plan_block);
+            lines.push(String::new());
+        }
+        if let Some(pacing_block) = self.pacing_block() {
+            lines.push(pacing_block);
+            lines.push(String::new());
+        }
         lines.push("## Recent transcript (rolling ~90s window)".to_string());
 
         let mut founder_duration = 0.0_f64;
@@ -267,6 +355,14 @@ impl TranscriptBuffer {
         }
 
         let mut sections: Vec<String> = Vec::new();
+        if let Some(plan_block) = self.plan_block() {
+            sections.push(plan_block);
+            sections.push(String::new());
+        }
+        if let Some(pacing_block) = self.pacing_block() {
+            sections.push(pacing_block);
+            sections.push(String::new());
+        }
         if !context_lines.is_empty() {
             sections.push("## Context (already evaluated on prior ticks — DO NOT flag, do NOT cite in evidence_quote; provided only so you understand conversational continuity)".to_string());
             sections.extend(context_lines);
@@ -344,6 +440,7 @@ struct RecentNudge {
 pub async fn run_coach_loop(
     api_key: SecretString,
     model: String,
+    system_prompt: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
     nudge_tx: mpsc::UnboundedSender<Nudge>,
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
@@ -394,7 +491,7 @@ pub async fn run_coach_loop(
 
         let _ = stats_tx.send(stats);
 
-        match call_anthropic(&client, &api_key, &model, &user_prompt).await {
+        match call_anthropic(&client, &api_key, &model, &system_prompt, &user_prompt).await {
             Ok(Some(mut nudge)) => {
                 // Anchor the nudge to a specific transcript position. Prefer
                 // the utterance whose text contains the evidence_quote (case-
@@ -457,6 +554,7 @@ async fn call_anthropic(
     client: &reqwest::Client,
     api_key: &SecretString,
     model: &str,
+    system_prompt: &str,
     user_prompt: &str,
 ) -> Result<Option<Nudge>> {
     let body = serde_json::json!({
@@ -465,7 +563,7 @@ async fn call_anthropic(
         "system": [
             {
                 "type": "text",
-                "text": SYSTEM_PROMPT,
+                "text": system_prompt,
                 "cache_control": { "type": "ephemeral" }
             }
         ],
@@ -523,5 +621,83 @@ async fn call_anthropic(
             tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_utterance(t_start: f64, t_end: f64, speaker: SpeakerId, text: &str) -> Utterance {
+        Utterance {
+            speaker,
+            text: text.into(),
+            t_start,
+            t_end,
+            is_final: true,
+        }
+    }
+
+    #[test]
+    fn plan_block_present_only_when_plan_is_nonempty() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(
+            0.0,
+            3.0,
+            SpeakerId::Prospect,
+            "We'd probably just use a spreadsheet.",
+        ));
+
+        assert!(buf.plan_block().is_none(), "empty plan => no block");
+
+        buf.set_context(SessionContext {
+            call_plan: vec![
+                "Walk me through the last time you did X.".to_string(),
+                "What broke when it happened?".to_string(),
+            ],
+            ..SessionContext::default()
+        });
+        let block = buf.plan_block().expect("plan should produce a block");
+        assert!(block.contains("## Questions the founder wants to cover"));
+        assert!(block.contains("1. Walk me through the last time you did X."));
+        assert!(block.contains("2. What broke when it happened?"));
+    }
+
+    #[test]
+    fn build_coach_prompt_includes_plan_when_set() {
+        let mut buf = TranscriptBuffer::new();
+        buf.set_context(SessionContext {
+            call_plan: vec!["Ask about last Tuesday".into()],
+            ..SessionContext::default()
+        });
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
+
+        let split = buf.build_coach_prompt();
+        assert!(split.user_prompt.contains("## Questions the founder wants to cover"));
+        assert!(split.user_prompt.contains("1. Ask about last Tuesday"));
+    }
+
+    #[test]
+    fn build_coach_prompt_omits_plan_when_empty() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
+        let split = buf.build_coach_prompt();
+        assert!(!split.user_prompt.contains("Questions the founder"));
+    }
+
+    #[test]
+    fn pacing_block_appears_only_when_duration_set() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
+        assert!(buf.pacing_block().is_none(), "no duration => no pacing");
+
+        buf.set_context(SessionContext {
+            call_plan: vec![],
+            session_start: Some(std::time::Instant::now()),
+            planned_duration: Some(std::time::Duration::from_secs(30 * 60)),
+        });
+        let block = buf.pacing_block().expect("pacing block");
+        assert!(block.contains("## Pacing"));
+        assert!(block.contains("planned: 30 min"));
     }
 }

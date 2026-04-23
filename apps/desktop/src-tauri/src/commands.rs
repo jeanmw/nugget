@@ -29,6 +29,17 @@ fn default_session_title(now_local: chrono::DateTime<chrono::Local>) -> String {
     now_local.format("%b %-d, %Y · %-I:%M %p").to_string()
 }
 
+/// Trim, drop empties, cap per-item at 300 chars and total count at 12.
+/// The UI doesn't strictly enforce these, so the backend does.
+fn sanitize_call_plan(plan: Option<Vec<String>>) -> Vec<String> {
+    plan.unwrap_or_default()
+        .into_iter()
+        .map(|q| q.trim().chars().take(300).collect::<String>())
+        .filter(|q| !q.is_empty())
+        .take(12)
+        .collect()
+}
+
 /// Synchronous helper used by session starts and audit spawns. Reads
 /// settings.json from the app data dir (falls back to defaults if the
 /// file doesn't exist yet — first-run case). Call from inside a
@@ -222,6 +233,7 @@ fn spawn_guidance_pipeline(
     app: &tauri::AppHandle,
     anthropic_key: SecretString,
     guidance_model: String,
+    guidance_system_prompt: String,
     buffer_for_guidance: Arc<Mutex<TranscriptBuffer>>,
     cancel_rx_guidance: watch::Receiver<bool>,
     session_id: String,
@@ -233,6 +245,7 @@ fn spawn_guidance_pipeline(
     tokio::spawn(guidance::run_guidance_loop(
         anthropic_key,
         guidance_model,
+        guidance_system_prompt,
         buffer_for_guidance,
         card_tx,
         cancel_rx_guidance,
@@ -331,7 +344,9 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         }
     };
 
-    let audit_model = load_settings_sync(app).models.audit_model.clone();
+    let settings = load_settings_sync(app);
+    let audit_model = settings.models.audit_model.clone();
+    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -363,6 +378,12 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             return;
         }
 
+        let audit_ctx = audit::AuditContext {
+            founder_context: founder_context_for_audit,
+            call_plan: session_data.call_plan.clone(),
+            planned_duration_sec: session_data.planned_duration_sec,
+            actual_duration_sec: Some(session_data.session.duration_sec),
+        };
         let client = reqwest::Client::new();
         let audit = audit::generate_audit(
             &anthropic_key,
@@ -371,6 +392,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             &session_id,
             &session_data.utterances,
             &session_data.nudges,
+            &audit_ctx,
         )
         .await;
 
@@ -524,8 +546,10 @@ pub async fn start_file_session(
     let sid_for_db = session_id.clone();
     let started_str = now.to_rfc3339();
     let title = default_session_title(chrono::Local::now());
+    // File sessions replay fixed audio and don't carry a pre-call plan
+    // or planned duration — those belong to live sessions.
     tokio::task::spawn_blocking(move || {
-        db_ref.create_session(&sid_for_db, &started_str, &title)
+        db_ref.create_session(&sid_for_db, &started_str, &title, None, None)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -543,6 +567,18 @@ pub async fn start_file_session(
     // won't change behavior until the next session. Avoids re-reading
     // settings.json on every coach event.
     let coach_notifications_enabled = settings.coach.coach_notifications;
+    // Compose the effective system prompts once per session. The
+    // founder-context block is stable across all ticks, so the
+    // Anthropic prompt cache still hits on every tick after the first.
+    let founder_context = settings.founder.what_youre_working_on.clone();
+    let coach_system_prompt = crate::coach::compose_system_prompt(
+        coach_loop::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
+    let guidance_system_prompt = crate::coach::compose_system_prompt(
+        guidance::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
 
     // Decode the audio file on a blocking thread (symphonia is sync)
     let path = PathBuf::from(&file_path);
@@ -592,10 +628,15 @@ pub async fn start_file_session(
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
 
+    // File sessions carry no pre-call plan; the empty default context
+    // on `TranscriptBuffer::new()` is correct here. Live sessions set
+    // the plan explicitly at their site.
+
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
         coach_model,
+        coach_system_prompt,
         buffer_for_coach,
         nudge_tx,
         stats_tx,
@@ -607,6 +648,7 @@ pub async fn start_file_session(
         &app,
         anthropic_key,
         guidance_model,
+        guidance_system_prompt,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
@@ -775,6 +817,8 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 pub async fn start_live_session(
     app: tauri::AppHandle,
     title: Option<String>,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
@@ -790,8 +834,16 @@ pub async fn start_live_session(
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(200).collect())
         .unwrap_or_else(|| default_session_title(chrono::Local::now()));
+    let plan = sanitize_call_plan(call_plan);
+    let plan_for_db = plan.clone();
     tokio::task::spawn_blocking(move || {
-        db_ref.create_session(&sid_for_db, &started_str, &resolved_title)
+        db_ref.create_session(
+            &sid_for_db,
+            &started_str,
+            &resolved_title,
+            if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
+            planned_duration_sec,
+        )
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -809,6 +861,18 @@ pub async fn start_live_session(
     // won't change behavior until the next session. Avoids re-reading
     // settings.json on every coach event.
     let coach_notifications_enabled = settings.coach.coach_notifications;
+    // Compose the effective system prompts once per session. Stable
+    // across all ticks within the session, so cache still hits after
+    // the first tick.
+    let founder_context = settings.founder.what_youre_working_on.clone();
+    let coach_system_prompt = crate::coach::compose_system_prompt(
+        coach_loop::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
+    let guidance_system_prompt = crate::coach::compose_system_prompt(
+        guidance::SYSTEM_PROMPT,
+        founder_context.as_deref(),
+    );
 
     // Start audio capture. On macOS this runs mic + system audio simultaneously
     // when both are available so we can feed Deepgram a stereo stream with
@@ -854,8 +918,18 @@ pub async fn start_live_session(
         );
     }
 
-    // Shared transcript buffer for the coach
-    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+    // Shared transcript buffer for the coach — preload the per-session
+    // context so the coach and guidance loops see the founder's
+    // pre-call plan + pacing state from their very first tick.
+    let mut initial_buffer = TranscriptBuffer::new();
+    initial_buffer.set_context(coach_loop::SessionContext {
+        call_plan: plan.clone(),
+        session_start: Some(std::time::Instant::now()),
+        planned_duration: planned_duration_sec
+            .filter(|&s| s > 0)
+            .map(|s| std::time::Duration::from_secs(s as u64)),
+    });
+    let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
@@ -867,6 +941,7 @@ pub async fn start_live_session(
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
         coach_model,
+        coach_system_prompt,
         buffer_for_coach,
         nudge_tx,
         stats_tx,
@@ -878,6 +953,7 @@ pub async fn start_live_session(
         &app,
         anthropic_key,
         guidance_model,
+        guidance_system_prompt,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
@@ -1802,4 +1878,82 @@ pub async fn update_settings(
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("save settings: {e}"))
+}
+
+/// Generate a 4–6 question starter plan from the founder's Settings
+/// context. Called from the Pre-call dialog's "Auto-suggest" button.
+/// Returns a Vec<String> the frontend drops into the editable list.
+/// Errors if the founder context is empty (the UI should disable the
+/// button in that case, but this is a belt-and-suspenders check).
+#[tauri::command]
+pub async fn suggest_call_plan(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let settings = load_settings_sync(&app);
+    let founder_context = settings
+        .founder
+        .what_youre_working_on
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "fill in Settings → Founder context first".to_string())?
+        .to_string();
+
+    let anthropic_key = read_api_key(&app, "anthropic")?;
+    let model = settings.models.live_model.clone();
+
+    let system = r#"You are drafting a short customer-discovery interview plan for a founder. Output ONLY a JSON array of 4–6 question strings, nothing else. Each question should:
+- Be written first-person as the founder will literally ask it.
+- Favor PAST behavior over hypotheticals ("tell me about the last time…" > "would you…").
+- Target pain, workarounds, cost, decision-makers, prior attempts, real-vs-fake commitments.
+- Be 10–25 words each.
+Return RAW JSON ARRAY. No markdown fences, no preamble."#;
+
+    let user = format!(
+        "## What the founder is working on\n{}\n\nDraft 4–6 tailored past-behavior questions for the next discovery call.",
+        founder_context
+    );
+
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": 800,
+        "system": [{"type": "text", "text": system}],
+        "messages": [{"role": "user", "content": user}],
+    });
+
+    let resp = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", secrecy::ExposeSecret::expose_secret(&anthropic_key))
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("anthropic request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("anthropic API error {status}: {text}"));
+    }
+
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("parse anthropic response: {e}"))?;
+    let content_text = resp_json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("[]")
+        .trim();
+    let cleaned = content_text
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let raw: Vec<String> = serde_json::from_str(cleaned)
+        .map_err(|e| format!("model didn't return a JSON array: {e} (got: {content_text})"))?;
+    Ok(sanitize_call_plan(Some(raw)))
 }

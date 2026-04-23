@@ -32,7 +32,7 @@ const MAX_CARDS_PER_TICK: usize = 2;
 /// How many recent cards to show the model so it doesn't repeat itself.
 const RECENT_CARDS_REMEMBERED: usize = 8;
 
-const SYSTEM_PROMPT: &str = r#"You are a live discovery-call strategist. While a founder runs a customer discovery interview, you watch the running transcript and surface the specific follow-up questions they should ask next. These cards pile into a side panel the founder glances at between prospect answers — each card must read like a question the founder can paste into the call word-for-word.
+pub const SYSTEM_PROMPT: &str = r#"You are a live discovery-call strategist. While a founder runs a customer discovery interview, you watch the running transcript and surface the specific follow-up questions they should ask next. These cards pile into a side panel the founder glances at between prospect answers — each card must read like a question the founder can paste into the call word-for-word.
 
 Think of the output like the "recommended next questions" in a post-call audit, except generated live, one prospect turn at a time.
 
@@ -87,6 +87,7 @@ struct RecentCard {
 pub async fn run_guidance_loop(
     api_key: SecretString,
     model: String,
+    system_prompt: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
     card_tx: mpsc::UnboundedSender<GuidanceCard>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
@@ -128,7 +129,7 @@ pub async fn run_guidance_loop(
             (prompt, snapshot.anchor_t_end)
         };
 
-        match call_anthropic(&client, &api_key, &model, &user_prompt).await {
+        match call_anthropic(&client, &api_key, &model, &system_prompt, &user_prompt).await {
             Ok(cards) if cards.is_empty() => {
                 tracing::debug!("guidance: no new cards");
             }
@@ -165,6 +166,7 @@ async fn call_anthropic(
     client: &reqwest::Client,
     api_key: &SecretString,
     model: &str,
+    system_prompt: &str,
     user_prompt: &str,
 ) -> Result<Vec<GuidanceCard>> {
     let body = serde_json::json!({
@@ -173,7 +175,7 @@ async fn call_anthropic(
         "system": [
             {
                 "type": "text",
-                "text": SYSTEM_PROMPT,
+                "text": system_prompt,
                 "cache_control": { "type": "ephemeral" }
             }
         ],

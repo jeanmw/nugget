@@ -7,7 +7,7 @@ use crate::store::{NudgeRow, UtteranceRow};
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
 
-const SYSTEM_PROMPT: &str = r#"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
+const SYSTEM_PROMPT: &str = r###"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
 
 ## Your role
 You are a trusted advisor. You are direct but not mean. Your job is to help the founder learn from THIS SPECIFIC call — what they did well, what they missed, and what to do differently next time.
@@ -64,10 +64,32 @@ Return ONLY valid JSON (no markdown fences):
   "missedFollowups": [
     {"prompt": "The question they should have asked", "rationale": "Why it matters"}
   ],
-  "recommendedNextQuestions": ["Question 1", "Question 2", ...]
+  "recommendedNextQuestions": ["Question 1", "Question 2", ...],
+  "planCoverage": null  // or: [{ "question": "...", "covered": "yes|partial|no", "note": "...", "betterVersion": "..." }]
 }
 
-Include 2-4 highlights (mix of wins and misses — at least one miss should be a fake-commitment or hypothetical-acceptance moment if present). 2-3 missed follow-ups, phrased as past-tense specific-episode questions where possible. 3-5 recommended next questions that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript."#;
+Include 2-4 highlights (mix of wins and misses — at least one miss should be a fake-commitment or hypothetical-acceptance moment if present). 2-3 missed follow-ups, phrased as past-tense specific-episode questions where possible. 3-5 recommended next questions that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript.
+
+## Plan coverage (conditional)
+If the user prompt contains a "## Questions the founder wanted to cover" section, populate `planCoverage` as an array of `{ "question": "<verbatim from the list>", "covered": "yes"|"partial"|"no", "note": "<one short sentence>", "betterVersion": "<optional rewrite, see below>" }` — one entry per question, in the same order.
+
+"covered" bands:
+- "yes" — the prospect gave a concrete past-behavior answer in the transcript (dates, amounts, named tools, specific episodes).
+- "partial" — the topic came up but the answer stayed generic, hypothetical, or otherwise thin on evidence.
+- "no" — the question wasn't asked, or was asked but the prospect's answer didn't address it.
+
+"note" — diagnostic, not judgmental:
+- For "yes": the concrete thing the prospect said (can paraphrase; no need to quote).
+- For "partial": what came up AND what's still missing (e.g., "they said it happens 'a lot' but never pinned a recent instance").
+- For "no": explain WHY it fell short. Use it as a teaching moment on discovery question-craft. Pick the most load-bearing reason from: the question as asked was leading ("don't you think…"), hypothetical ("would you…"), too generic ("how do you usually…"), the conversation drifted before it came up, the prospect deflected with a compliment/vague promise, or the founder accepted a thin answer and moved on. One short sentence, plain English.
+
+"betterVersion" — optional but strongly preferred for "partial" and "no":
+- When the question in the plan is itself weakly framed (hypothetical, leading, generic, over-broad), rewrite it as a sharper past-behavior version the founder could have asked instead. 15–25 words, first-person as the founder would say it, anchored to a specific last-time or most-recent event.
+- When the question is well-framed but just didn't get a good answer, still rewrite if there's a sharper redirect that would have pulled evidence out (e.g., "walk me through the last time" vs. "do you ever").
+- Leave `betterVersion` as null when the question was fine as written and the issue was pure conversation drift.
+- Never repeat the original question back verbatim.
+
+If there is no "## Questions" section in the user prompt, set `planCoverage` to null. Do NOT penalize the founder in `scorecard` dimensions for plan coverage — report it separately and let the user judge."###;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scorecard {
@@ -97,6 +119,30 @@ pub struct MissedFollowup {
     pub rationale: String,
 }
 
+/// One row in the post-call plan-coverage readout. "covered" is a
+/// conservative signal: "yes" requires a concrete past-behavior answer
+/// in the transcript, "partial" for gestured-at-but-shallow, "no" for
+/// untouched. No score — the block is factual, not evaluative.
+///
+/// `note` carries a short diagnostic: what the prospect said (yes),
+/// what came up but went shallow (partial), or why the question fell
+/// short (no — conversation drifted, prospect deflected, question was
+/// leading/hypothetical/too generic). `better_version` is populated
+/// only for partial/no entries when there's a clearly sharper way to
+/// have asked the same thing — a teaching moment on question-craft.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanCoverageEntry {
+    pub question: String,
+    pub covered: String,
+    pub note: String,
+    #[serde(
+        default,
+        rename = "betterVersion",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub better_version: Option<String>,
+}
+
 /// Raw shape returned by the LLM (camelCase keys matching the prompt schema)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AuditLlmResponse {
@@ -108,6 +154,8 @@ struct AuditLlmResponse {
     missed_followups: Vec<MissedFollowup>,
     #[serde(rename = "recommendedNextQuestions")]
     recommended_next_questions: Vec<String>,
+    #[serde(default, rename = "planCoverage")]
+    plan_coverage: Option<Vec<PlanCoverageEntry>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,10 +173,59 @@ pub struct MethodologyAudit {
     pub missed_followups: Vec<MissedFollowup>,
     #[serde(rename = "recommendedNextQuestions")]
     pub recommended_next_questions: Vec<String>,
+    #[serde(default, rename = "planCoverage", skip_serializing_if = "Option::is_none")]
+    pub plan_coverage: Option<Vec<PlanCoverageEntry>>,
 }
 
-fn build_user_prompt(utterances: &[UtteranceRow], nudges: &[NudgeRow]) -> String {
+/// Extra per-session context plumbed into the audit user prompt.
+/// `founder_context` — the Settings-level "what are you working on".
+/// `call_plan` — question checklist the founder set pre-call (may be empty).
+/// `planned_duration_sec` / `actual_duration_sec` — feed a one-liner
+/// pacing callout into the audit narrative when the founder set an
+/// expected duration.
+#[derive(Debug, Default, Clone)]
+pub struct AuditContext {
+    pub founder_context: Option<String>,
+    pub call_plan: Vec<String>,
+    pub planned_duration_sec: Option<i64>,
+    pub actual_duration_sec: Option<i64>,
+}
+
+fn build_user_prompt(
+    utterances: &[UtteranceRow],
+    nudges: &[NudgeRow],
+    ctx: &AuditContext,
+) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
+
+    if let Some(fc) = ctx
+        .founder_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push("## Founder context".to_string());
+        lines.push(fc.to_string());
+        lines.push(String::new());
+    }
+
+    if !ctx.call_plan.is_empty() {
+        lines.push("## Questions the founder wanted to cover".to_string());
+        for (i, q) in ctx.call_plan.iter().enumerate() {
+            lines.push(format!("{}. {q}", i + 1));
+        }
+        lines.push(String::new());
+    }
+
+    if let Some(planned) = ctx.planned_duration_sec {
+        let actual = ctx.actual_duration_sec.unwrap_or(0);
+        lines.push(format!(
+            "## Pacing\nPlanned: {:.0} min · Actual: {:.0} min. Briefly note in the summary whether the call ran long/short and whether pacing affected coverage.",
+            planned as f64 / 60.0,
+            actual as f64 / 60.0,
+        ));
+        lines.push(String::new());
+    }
 
     lines.push("## Full transcript".to_string());
 
@@ -190,8 +287,9 @@ pub async fn generate_audit(
     session_id: &str,
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
+    ctx: &AuditContext,
 ) -> Result<MethodologyAudit> {
-    let user_prompt = build_user_prompt(utterances, nudges);
+    let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
     let body = serde_json::json!({
         "model": model,
@@ -263,5 +361,6 @@ pub async fn generate_audit(
         highlights: llm_resp.highlights,
         missed_followups: llm_resp.missed_followups,
         recommended_next_questions: llm_resp.recommended_next_questions,
+        plan_coverage: llm_resp.plan_coverage,
     })
 }
