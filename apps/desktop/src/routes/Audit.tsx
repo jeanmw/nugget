@@ -6,6 +6,7 @@ import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
 import ExportMenu from "@/components/ExportMenu";
+import FollowupEmailSection from "@/components/FollowupEmailSection";
 import type { Audit as AuditType } from "@/lib/types";
 
 type LoadState = "loading" | "ready" | "generating" | "error";
@@ -324,6 +325,8 @@ export default function Audit(): JSX.Element {
             ))}
           </ul>
         </section>
+
+        {id && <FollowupEmailSection sessionId={id} />}
       </article>
     </div>
   );

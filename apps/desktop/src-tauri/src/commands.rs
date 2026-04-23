@@ -1957,3 +1957,205 @@ Return RAW JSON ARRAY. No markdown fences, no preamble."#;
         .map_err(|e| format!("model didn't return a JSON array: {e} (got: {content_text})"))?;
     Ok(sanitize_call_plan(Some(raw)))
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FollowupEmailDraft {
+    pub subject: String,
+    pub body: String,
+}
+
+/// Map the UI's kind string to a short guidance line the LLM uses to
+/// shape the email. Kept backend-side (not embedded in the SYSTEM
+/// prompt) so we can tune per-kind tone without paying a cache miss
+/// on every draft.
+fn followup_intent_for(kind: &str, custom_intent: Option<&str>) -> Result<String, String> {
+    let base = match kind {
+        "simple_thanks" => "A short, sincere thank-you for their time. Reference one specific thing the prospect shared during the call (a pain, a story, a named tool) so it doesn't read as generic. Do NOT ask for anything — no next-step pitch, no calendar ask. 4–6 sentences max.",
+        "intro_request" => "The prospect mentioned or implied someone else worth talking to during the call. Reference that person by name or role if the transcript gives it, and ask for an intro with a specific framing (what you want to learn from them in one sentence). Offer a short blurb the prospect can forward. Warm, direct, 6–8 sentences.",
+        "follow_up_info" => "The founder promised or implied they'd send more info/context. The body is the info delivery — keep the framing natural (\"here's what I mentioned on the call\") and reference the specific thing the prospect was curious about. Leave a `[deck / link / doc]` placeholder for the founder to fill in. 5–7 sentences.",
+        "follow_up_call" => "Propose a specific next call. Frame WHAT you want to explore together (1–2 concrete questions or topics you didn't get to), not a vague \"sync up\". Suggest a time range or defer to the prospect's schedule. 5–7 sentences.",
+        "custom" => {
+            let intent = custom_intent
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "custom kind requires a non-empty intent".to_string())?;
+            return Ok(format!(
+                "The founder has a specific intent for this follow-up. Use their description as the governing goal and honor any constraints in it:\n\"{intent}\""
+            ));
+        }
+        other => return Err(format!("unknown follow-up kind: {other}")),
+    };
+    Ok(base.to_string())
+}
+
+/// Draft a copy-paste-ready follow-up email from a completed session.
+/// Pulls transcript + plan + latest audit for context, asks Haiku to
+/// produce `{ subject, body }` tailored to the chosen `kind`. Not
+/// persisted — the UI calls this on demand and the user edits/copies.
+#[tauri::command]
+pub async fn draft_followup_email(
+    app: tauri::AppHandle,
+    session_id: String,
+    kind: String,
+    custom_intent: Option<String>,
+) -> Result<FollowupEmailDraft, String> {
+    let intent_block = followup_intent_for(&kind, custom_intent.as_deref())?;
+
+    let settings = load_settings_sync(&app);
+    let model = settings.models.live_model.clone();
+    let founder_context = settings
+        .founder
+        .what_youre_working_on
+        .clone()
+        .and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+
+    let anthropic_key = read_api_key(&app, "anthropic")?;
+
+    // Load session (full transcript + plan) + latest audit from SQLite.
+    // Bounded by a cap so a multi-hour call doesn't blow the context
+    // window or the token budget.
+    let db = app.state::<Arc<Store>>();
+    let db_for_load = Arc::clone(&db);
+    let sid_for_load = session_id.clone();
+    let session_data = tokio::task::spawn_blocking(move || {
+        db_for_load.get_session_with_data(&sid_for_load)
+    })
+    .await
+    .map_err(|e| format!("db join: {e}"))?
+    .map_err(|e| format!("load session: {e}"))?;
+
+    let db_for_audit = Arc::clone(&db);
+    let sid_for_audit = session_id.clone();
+    let audit_json = tokio::task::spawn_blocking(move || {
+        db_for_audit.get_audit(&sid_for_audit)
+    })
+    .await
+    .map_err(|e| format!("db join: {e}"))?
+    .map_err(|e| format!("load audit: {e}"))?;
+
+    let transcript = render_transcript_for_email(&session_data.utterances);
+    let user_prompt = build_followup_user_prompt(
+        &intent_block,
+        founder_context.as_deref(),
+        &session_data.call_plan,
+        &transcript,
+        audit_json.as_deref(),
+    );
+
+    let system = r###"You draft short, professional follow-up emails for a founder who just ran a customer-discovery call. The founder will paste the output straight into their email client.
+
+Constraints:
+- Reference something specific from the transcript so the email doesn't read as boilerplate. Pull the prospect's first name, pain points, or stories verbatim where it fits.
+- Match the founder's domain (from "## Founder context" when present).
+- No em-dashes. No generic "I really enjoyed our chat" filler. No sales language ("excited to share", "truly believe", "game-changer").
+- Plain text. No markdown formatting in the body.
+- End the body with a two-line close:
+    Best,
+    [Your name]
+  Always include that `[Your name]` placeholder exactly — the founder fills it in. Never invent a name.
+
+Output RAW JSON ONLY (no markdown fences), matching exactly:
+{"subject":"<under 60 chars>","body":"<plain text with \n line breaks>"}"###;
+
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": 1200,
+        "system": [{"type": "text", "text": system}],
+        "messages": [{"role": "user", "content": user_prompt}],
+    });
+
+    let resp = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", secrecy::ExposeSecret::expose_secret(&anthropic_key))
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("anthropic request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("anthropic API error {status}: {text}"));
+    }
+
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("parse anthropic response: {e}"))?;
+    let content_text = resp_json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .trim();
+    let cleaned = content_text
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let draft: FollowupEmailDraft = serde_json::from_str(cleaned).map_err(|e| {
+        format!("model didn't return {{subject, body}}: {e} (got: {content_text})")
+    })?;
+    Ok(draft)
+}
+
+/// Render the finalized utterances as FOUNDER/PROSPECT-labeled lines
+/// for the follow-up email prompt, capped so a very long call doesn't
+/// blow the Haiku context window. 60k chars ≈ ~15k tokens — leaves
+/// plenty of room for the system + instruction blocks.
+fn render_transcript_for_email(utterances: &[store::UtteranceRow]) -> String {
+    const CAP: usize = 60_000;
+    let mut out = String::new();
+    for u in utterances.iter().filter(|u| u.is_final) {
+        let label = match u.speaker.as_str() {
+            "founder" => "FOUNDER",
+            "prospect" => "PROSPECT",
+            _ => "UNKNOWN",
+        };
+        let line = format!("{label}: {}\n", u.text);
+        if out.len() + line.len() > CAP {
+            out.push_str("[…transcript truncated…]\n");
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+fn build_followup_user_prompt(
+    intent: &str,
+    founder_context: Option<&str>,
+    call_plan: &[String],
+    transcript: &str,
+    audit_json: Option<&str>,
+) -> String {
+    let mut sections = Vec::new();
+    sections.push(format!("## Goal of this email\n{intent}"));
+    if let Some(fc) = founder_context {
+        sections.push(format!("## Founder context\n{fc}"));
+    }
+    if !call_plan.is_empty() {
+        let mut block = String::from("## Questions the founder planned to ask\n");
+        for (i, q) in call_plan.iter().enumerate() {
+            block.push_str(&format!("{}. {q}\n", i + 1));
+        }
+        sections.push(block.trim_end().to_string());
+    }
+    if let Some(aj) = audit_json {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(aj) {
+            if let Some(summary) = val.get("summary").and_then(|v| v.as_str()) {
+                sections.push(format!("## Post-call audit summary (for color)\n{summary}"));
+            }
+        }
+    }
+    sections.push(format!("## Call transcript\n{transcript}"));
+    sections.join("\n\n")
+}

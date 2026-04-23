@@ -155,3 +155,27 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
 export async function suggestCallPlan(): Promise<string[]> {
   return invoke<string[]>("suggest_call_plan");
 }
+
+export type FollowupEmailKind =
+  | "simple_thanks"
+  | "intro_request"
+  | "follow_up_info"
+  | "follow_up_call"
+  | "custom";
+
+export interface FollowupEmailDraft {
+  subject: string;
+  body: string;
+}
+
+export async function draftFollowupEmail(
+  sessionId: string,
+  kind: FollowupEmailKind,
+  customIntent?: string,
+): Promise<FollowupEmailDraft> {
+  return invoke<FollowupEmailDraft>("draft_followup_email", {
+    sessionId,
+    kind,
+    customIntent: customIntent ?? null,
+  });
+}

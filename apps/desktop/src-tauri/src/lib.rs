@@ -118,6 +118,7 @@ pub fn run() {
             commands::start_live_session,
             commands::stop_live_session,
             commands::suggest_call_plan,
+            commands::draft_followup_email,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
