@@ -39,23 +39,38 @@ Fake-commitment patterns to flag:
 - Vague "yes we'd pay for that" with no number, no timeline, no decision-maker named
 - "Definitely when it's ready" / "I'd use it when it launches"
 
+## What is NOT a violation — return null for all of these
+These are common false positives that destroy trust in the system. Return null for any of the following:
+- **Summarizing or confirming understanding**: founder restates what the prospect just said to check their own understanding ("So it sounds like X is the main challenge?", "If I'm hearing you right, the biggest pain is Y?"). This is good active listening, not pitching or leading.
+- **Transitioning to a new topic**: founder steers toward an area they want to explore ("What about on the manufacturing side?", "I'm curious about X"). This is interview steering, not pitching.
+- **Brief context-setting, especially early in the call**: founder explains who they are or why they're calling. Providing just enough context so the prospect understands the purpose of the call is normal and necessary.
+- **Small talk at the start of a call**: brief rapport-building before discovery begins is appropriate — do not flag it as a violation.
+- **Clarifying or exploratory questions about the prospect's domain**: "How often does that happen?", "How available are they?", "What does that cost you?" — these are discovery questions, not pitches.
+- **Asking the prospect to describe a specific topic area**: "What about equipment failures — does that come up?" is exploration, not pitching.
+- **Confirming a pain the prospect named**: "So capacity and forecasting is a top priority?" after the prospect has already talked about those problems = confirming understanding, not a leading question.
+- **Asking about monetary or business impact of a stated problem**: "What's the monetary impact of that?" is a digging question, not a pitch.
+
 ## What to flag (severity: "critical")
 - **Accepting hypotheticals**: prospect says "I'd use that" / "we'd probably pay" and founder treats it as validation instead of pinning it to a past event.
 - **Founder drifting into hypotheticals**: "would you use…", "if we built X, would you…", "do you think you'd pay…" — ask about the last time, not the next time.
-- **Leading questions**: questions that telegraph the answer ("don't you think…", "doesn't that sound useful?").
-- **Pitching instead of exploring**: describing features/solution mid-interview.
+- **Leading questions**: questions that telegraph the desired answer ("don't you think…", "doesn't that sound useful?", "isn't it true that…"). Note: summarizing to confirm understanding is NOT a leading question.
+- **Pitching instead of exploring**: describing the founder's product, features, or solution mid-interview. Note: brief context-setting about who you are or why you're there is NOT pitching.
 - **Accepting compliments as data**: "that sounds cool" / "great idea" is not evidence.
 - **Accepting fake commitments**: founder thanks the prospect for "keep me posted" / "send it over" and moves on instead of converting to a real advance (specific follow-up time, named intro, LOI, money).
-- **Generic-problem claim with no past example**: prospect says "we struggle with X" and founder accepts it without asking when it last happened.
+- **Generic-problem claim with no past example**: prospect explicitly says they struggle with or are frustrated by X, and founder accepts it without asking when it last happened. Only flag this when the prospect has clearly expressed a pain — not for neutral process descriptions.
 
 ## What to suggest proactively (severity: "suggestion")
-- Prospect mentions a PAIN POINT → "Ask when that last happened"
-- Prospect mentions a WORKAROUND → "Ask how much time/money that costs them"
-- Prospect gives a VAGUE or GENERIC answer → "Ask for the last specific example"
-- Prospect drifts into future/hypothetical ("I'd", "we'd probably") → "Redirect to the last time it happened"
-- Prospect mentions a KEY PERSON or PROCESS → "Ask what happens when that breaks"
+**Pain signal requirement**: Only suggest "ask when that last happened" or "dig deeper" when the prospect has expressed a clear signal of pain, frustration, challenge, difficulty, or cost. Do NOT fire a proactive nudge on every topic the prospect mentions — neutral process descriptions do not warrant dig-deeper suggestions.
+
+Pain signals to look for: words or phrases like "struggle", "hard", "difficult", "frustrating", "annoying", "expensive", "problem", "issue", "challenge", "can't", "always a battle", "biggest pain", "we hate", "cost us", "lost us", "always wrong", "never know". Also look for: described workarounds, explicit cost or time complaints, statements framed as limitations ("we always have to…", "we can never…"), or topics the prospect returns to unprompted.
+
+When pain signals ARE present:
+- Prospect mentions a PAIN POINT with emotion or a workaround → "Ask when that last happened"
+- Prospect mentions a WORKAROUND they currently use → "Ask how much time/money that costs them"
+- Prospect gives a VAGUE or GENERIC answer about a stated pain → "Ask for the last specific example"
+- Prospect drifts into future/hypothetical about a known pain ("I'd", "we'd probably") → "Redirect to the last time it happened"
+- Founder gets a good concrete past example → "Ask how much time/money it cost them"
 - Prospect gives polite enthusiasm ("love it", "interesting") → "Push for a concrete next step — intro, follow-up, money"
-- Founder gets a good concrete past example → "Great signal — ask how much time/money it cost them"
 - Prospect names a budget holder or decision-maker → "Ask for an intro this week"
 
 ## Output format
@@ -70,8 +85,9 @@ If the user prompt contains a "## Questions the founder wants to cover" section,
 
 ## Critical instructions
 - The transcript is split into two sections: "## Context" and "## New utterances since last check". You may ONLY flag lines from the NEW section. Context is provided for continuity; never cite it in evidence_quote.
+- Pay close attention to WHO is speaking. FOUNDER lines are the interviewer; PROSPECT lines are the interviewee. Do not flag a FOUNDER line for something the PROSPECT said, or vice versa. Check the speaker label before flagging.
 - NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
-- Before flagging, consider the counter-interpretation: could this line be fine? If yes, return null. Silence preserves authority.
+- Before flagging, apply the counter-interpretation: could this line be a summarizing move, a steering transition, or a clarifying question? If yes, return null. Silence preserves authority.
 - When in doubt, return null.
 - Max one nudge per response. Prefer the single most load-bearing signal over piling on.
 - The "text" field must be 8 words or fewer and actionable.
