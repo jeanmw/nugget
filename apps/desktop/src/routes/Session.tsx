@@ -7,6 +7,7 @@ import {
   dismissGuidanceCard,
   getAudit,
   getSession,
+  getSettings,
   startFileSession,
   stopFileSession,
   stopLiveSession,
@@ -14,14 +15,19 @@ import {
 } from "@/lib/ipc";
 import type {
   AgendaQuestion,
+  Audit as AuditType,
   AskProvider,
   GuidanceCardRow,
   SessionAskRow,
   SessionDetail,
 } from "@/lib/types";
+import AgendaList from "@/components/AgendaList";
 import AgendaPanel from "@/components/AgendaPanel";
 import Button from "@/components/Button";
+import CallSummarySection from "@/components/CallSummarySection";
+import CollapsibleSection from "@/components/CollapsibleSection";
 import ExportMenu from "@/components/ExportMenu";
+import FollowupEmailSection from "@/components/FollowupEmailSection";
 import GuidancePanel from "@/components/GuidancePanel";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
@@ -202,11 +208,17 @@ export default function Session(): JSX.Element {
 
   const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
   const [asks, setAsks] = useState<SessionAskRow[]>([]);
-  /** Gates the audit-only options in the ExportMenu. Checked once on
-   *  review mount via getAudit; remains false for live/file sessions
-   *  since the audit is generated after stop — users can still export
-   *  transcript, and the audit entries disable with a helpful tooltip. */
+  /** Gates the audit-only options in the ExportMenu. */
   const [hasAudit, setHasAudit] = useState(false);
+  /** The loaded audit — drives the CallSummarySection on the review page. */
+  const [audit, setAudit] = useState<AuditType | null>(null);
+  /** True while audit generation is in progress (immediately after Stop). */
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  /** Founder context from settings — controls the "Add your background" hint. */
+  const [founderContext, setFounderContext] = useState<string | null>(null);
+  /** Controlled open state for the Transcript collapsible (so nudge-jump can expand it). */
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+
   /** Transcript-line index currently highlighted because the user clicked
    *  a nudge in review. Cleared by a timeout so the pulse is brief. */
   const [highlightedLineIdx, setHighlightedLineIdx] = useState<number | null>(
@@ -227,6 +239,17 @@ export default function Session(): JSX.Element {
   const timerRef = useRef<ReturnType<typeof setInterval>>();
   const nudgeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
+  // Load founder context once for the settings hint in CallSummarySection.
+  useEffect(() => {
+    getSettings()
+      .then((s) => {
+        const founder = s["founder"] as { what_youre_working_on?: string } | undefined;
+        const fc = founder?.what_youre_working_on?.trim();
+        setFounderContext(fc || null);
+      })
+      .catch(() => {});
+  }, []);
+
   // Review mode: load session data from SQLite
   useEffect(() => {
     if (!isReview || !id) return;
@@ -235,13 +258,6 @@ export default function Session(): JSX.Element {
     // the session id for mutations like renaming the title, so mirror
     // the route param into sessionId.
     setSessionId(id);
-
-    // Probe for an audit in parallel so the ExportMenu knows whether
-    // the audit-dependent options should be enabled. Silent on 404
-    // (session finished without an audit yet).
-    getAudit(id)
-      .then(() => setHasAudit(true))
-      .catch(() => setHasAudit(false));
 
     getSession(id)
       .then((data) => {
@@ -266,7 +282,39 @@ export default function Session(): JSX.Element {
       .catch((e) => {
         setError(String(e));
       });
+
+    // Try to load existing audit (silent if not yet generated)
+    getAudit(id)
+      .then((data) => {
+        setAudit(data);
+        setHasAudit(true);
+      })
+      .catch(() => {
+        setHasAudit(false);
+      });
   }, [isReview, id]);
+
+  // Listen for session:audit_ready in all modes — fires when background audit
+  // generation completes, regardless of whether we're live or in review.
+  useEffect(() => {
+    if (!sessionId) return;
+    let unlisten: UnlistenFn | undefined;
+    listen<{ session_id: string; audit: AuditType }>(
+      "session:audit_ready",
+      (event) => {
+        if (event.payload.session_id === sessionId) {
+          setAudit(event.payload.audit);
+          setHasAudit(true);
+          setSummaryLoading(false);
+        }
+      },
+    ).then((u) => {
+      unlisten = u;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [sessionId]);
 
   // Start the file session on mount (live sessions are already started by Home)
   useEffect(() => {
@@ -434,12 +482,9 @@ export default function Session(): JSX.Element {
     listen<string>("session:complete", (event) => {
       setSessionComplete(true);
       clearInterval(timerRef.current);
-      // Hydrate the post-session view in-place so the user doesn't have
-      // to go back to Home and re-enter the session just to see the
-      // "Coaching nudges" list. We keep the live-set `lines[].nudged`
-      // flags intact — only the nudge-list / guidance / asks hydrate
-      // from the DB, and we probe for the audit so ExportMenu enables
-      // its audit-dependent options as soon as it lands.
+      // Hydrate the post-session review layout in-place so the user doesn't
+      // have to navigate away. summaryLoading was set on Stop click; it stays
+      // true until session:audit_ready fires.
       const sid = event.payload || sessionId;
       if (!sid) return;
       getSession(sid)
@@ -461,10 +506,15 @@ export default function Session(): JSX.Element {
         .catch(() => {
           // Non-fatal — the live state is already on screen.
         });
+      // Audit may already be done (fast calls); if not, session:audit_ready will fire.
       getAudit(sid)
-        .then(() => setHasAudit(true))
+        .then((data) => {
+          setAudit(data);
+          setHasAudit(true);
+          setSummaryLoading(false);
+        })
         .catch(() => {
-          /* audit not ready yet; Audit.tsx's poll will pick it up */
+          /* audit not ready yet; session:audit_ready listener will pick it up */
         });
     }).then((u) => unlisteners.push(u));
 
@@ -659,9 +709,6 @@ export default function Session(): JSX.Element {
 
   const scrollToLine = useCallback((idx: number) => {
     if (idx < 0) return;
-    // IDs are set on each transcript line. scrollIntoView is simpler
-    // than tracking element refs, and the container's own scroll
-    // behavior (inside flex-1 min-h-0 overflow-y-auto) handles it.
     const el = document.getElementById(`transcript-line-${idx}`);
     if (!el) return;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -672,6 +719,18 @@ export default function Session(): JSX.Element {
       3800,
     );
   }, []);
+
+  /** Jump to a transcript line from the Nudge History. Expands the
+   *  Transcript section if collapsed so the target line is visible. */
+  const handleNudgeJump = useCallback(
+    (nudge: ReviewNudge) => {
+      const idx = findLineForNudge(nudge.tAnchor, nudge.evidenceQuote);
+      setTranscriptOpen(true);
+      // Wait for the expand animation before scrolling.
+      setTimeout(() => scrollToLine(idx), 250);
+    },
+    [findLineForNudge, scrollToLine],
+  );
 
   const handleAsk = useCallback(
     async (question: string, provider: AskProvider, model: string) => {
@@ -715,6 +774,7 @@ export default function Session(): JSX.Element {
       }
     }
     setSessionComplete(true);
+    setSummaryLoading(true);
     clearInterval(timerRef.current);
   }, [sessionId, isLive]);
 
@@ -735,7 +795,7 @@ export default function Session(): JSX.Element {
     );
   }
 
-  // Review mode: show stored session data statically
+  // Review mode initial load
   if (isReview && !reviewData && !error) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface-0">
@@ -744,15 +804,257 @@ export default function Session(): JSX.Element {
     );
   }
 
+  // ── Transcript lines shared renderer (used inside CollapsibleSection) ──
+  const transcriptContent = (
+    <div className="space-y-3">
+      {mergedLines.length === 0 && (
+        <div className="py-8 text-center text-sm text-text-faint">
+          No transcript data for this session.
+        </div>
+      )}
+      {mergedLines.map((line, i) => {
+        const lineNudges = nudgesByLineIdx.get(i) ?? [];
+        const lineGuidance = guidanceByLineIdx.get(i) ?? [];
+        const hasGutter = lineNudges.length > 0 || lineGuidance.length > 0;
+        return (
+          <div
+            key={i}
+            id={`transcript-line-${i}`}
+            className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5"
+          >
+            <div
+              className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
+                highlightedLineIdx === i
+                  ? "bg-accent/25 ring-2 ring-accent shadow-[0_0_0_6px_rgba(230,242,104,0.18)]"
+                  : line.nudged
+                    ? "border-l-2 border-signal-warn bg-signal-warn/10"
+                    : ""
+              }`}
+            >
+              <div
+                className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
+                  line.speaker === "founder"
+                    ? "bg-accent/20 text-accent"
+                    : line.speaker === "prospect"
+                      ? "bg-surface-2 text-text-faint"
+                      : "bg-surface-1 text-text-faint"
+                }`}
+              >
+                {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
+              </div>
+              <div>
+                <div className="text-[10px] uppercase tracking-widest text-text-faint">
+                  {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+                </div>
+                <p
+                  className={`mt-0.5 text-sm leading-relaxed ${
+                    line.is_final ? "text-text-primary" : "text-text-muted italic"
+                  }`}
+                >
+                  {line.text}
+                </p>
+              </div>
+            </div>
+            {hasGutter && (
+              <aside className="space-y-1.5 lg:pt-1">
+                {lineNudges.map((nudge, k) => (
+                  <NudgeMarginCard key={`n${k}`} nudge={nudge} />
+                ))}
+                {lineGuidance.map((card) => (
+                  <GuidanceMarginCard key={`g${card.id}`} card={card} />
+                ))}
+              </aside>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  // Active session id for components — live session or review route param
+  const activeSessionId = sessionId ?? id ?? "";
+
+  // ── Review layout (shown when reviewData is populated) ──────────────
+  if (reviewData !== null) {
+    const finalCount = mergedLines.filter((l) => l.is_final).length;
+
+    return (
+      <div className="flex h-screen flex-col bg-surface-0">
+        <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-text-faint" />
+            </span>
+            <span className="flex-shrink-0 text-xs font-medium text-text-primary">
+              Review
+            </span>
+            <span className="flex-shrink-0 font-mono text-xs text-text-faint">
+              {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
+            </span>
+            {isEditingTitle ? (
+              <input
+                ref={titleInputRef}
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => void commitTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitTitle();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelEditTitle();
+                  }
+                }}
+                maxLength={200}
+                className="min-w-0 flex-1 truncate rounded bg-surface-1 px-2 py-1 text-sm font-medium text-text-primary outline-none ring-1 ring-accent/40 focus:ring-accent"
+                aria-label="Session title"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={beginEditTitle}
+                title="Click to rename"
+                className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-sm font-medium text-text-primary transition-colors hover:bg-surface-1"
+              >
+                {title}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-shrink-0 items-center gap-3">
+            <ExportMenu
+              sessionId={activeSessionId}
+              sessionTitle={title}
+              hasAudit={hasAudit}
+              variant="ghost"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => navigate(`/audit/${activeSessionId}`)}
+            >
+              View coaching report
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
+              Back to home
+            </Button>
+          </div>
+        </header>
+
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="min-h-0 flex-1 overflow-y-auto px-8 py-8"
+        >
+          <div className="mx-auto max-w-3xl">
+            {/* 1. Call Summary — expanded */}
+            <CallSummarySection
+              audit={audit}
+              loading={summaryLoading}
+              sessionId={activeSessionId}
+              founderContext={founderContext}
+              onAuditRegenerated={(newAudit) => {
+                setAudit(newAudit);
+                setHasAudit(true);
+              }}
+            />
+
+            {/* 2. Email draft — expanded */}
+            <div className="mt-10">
+              <FollowupEmailSection sessionId={activeSessionId} />
+            </div>
+
+            {/* 3. Agenda — collapsed */}
+            {reviewData.callPlan.length > 0 && (
+              <div className="mt-4">
+                <CollapsibleSection
+                  title="Agenda"
+                  preview={`${reviewData.callPlan.length} questions`}
+                >
+                  <AgendaList questions={reviewData.callPlan} />
+                </CollapsibleSection>
+              </div>
+            )}
+
+            {/* 4. Transcript — collapsed, controlled so nudge-jump can expand it */}
+            <div className="mt-4">
+              <CollapsibleSection
+                title="Transcript"
+                preview={`${finalCount} utterances`}
+                isOpen={transcriptOpen}
+                onToggle={() => setTranscriptOpen((v) => !v)}
+              >
+                {transcriptContent}
+              </CollapsibleSection>
+            </div>
+
+            {/* 5. Nudge History — collapsed */}
+            {reviewNudges.length > 0 && (
+              <div className="mt-4 mb-16">
+                <CollapsibleSection
+                  title="Nudge History"
+                  preview={`${reviewNudges.length} nudges`}
+                >
+                  <div className="space-y-3">
+                    {reviewNudges.map((nudge, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => handleNudgeJump(nudge)}
+                        className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
+                          nudge.severity === "suggestion" || nudge.severity === "info"
+                            ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
+                            : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
+                        }`}
+                        title="Jump to the moment in the transcript"
+                      >
+                        <span className="text-2xl leading-none">{nudge.emoji}</span>
+                        <div className="flex-1">
+                          <div
+                            className={`text-sm font-medium ${
+                              nudge.severity === "suggestion" || nudge.severity === "info"
+                                ? "text-accent"
+                                : "text-signal-warn"
+                            }`}
+                          >
+                            {nudge.text}
+                          </div>
+                          {nudge.evidenceQuote && (
+                            <p className="mt-1 text-xs italic text-text-muted">
+                              &ldquo;{nudge.evidenceQuote}&rdquo;
+                            </p>
+                          )}
+                          <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </CollapsibleSection>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <GuidancePanel
+          cards={guidanceCards}
+          asks={asks}
+          sessionId={activeSessionId}
+          isOpen={isGuidanceOpen}
+          onToggle={() => setIsGuidanceOpen((v) => !v)}
+          onDismiss={handleDismissGuidance}
+          onAsk={handleAsk}
+          readOnly={true}
+        />
+      </div>
+    );
+  }
+
+  // ── Live / file recording layout ────────────────────────────────────
   return (
     <div className="flex h-screen flex-col bg-surface-0">
       <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          {isReview ? (
-            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-text-faint" />
-            </span>
-          ) : !sessionComplete ? (
+          {!sessionComplete ? (
             <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
               <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
@@ -763,7 +1065,7 @@ export default function Session(): JSX.Element {
             </span>
           )}
           <span className="flex-shrink-0 text-xs font-medium text-text-primary">
-            {isReview ? "Review" : sessionComplete ? "Complete" : "Transcribing"}
+            {sessionComplete ? "Complete" : "Transcribing"}
           </span>
           <span className="flex-shrink-0 font-mono text-xs text-text-faint">
             {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
@@ -805,22 +1107,7 @@ export default function Session(): JSX.Element {
             </span>
           )}
           <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
-          {isReview ? (
-            <>
-              <ExportMenu
-                sessionId={sessionId}
-                sessionTitle={title}
-                hasAudit={hasAudit}
-                variant="ghost"
-              />
-              <Button size="sm" variant="primary" onClick={() => navigate(`/audit/${id}`)}>
-                View Audit
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => navigate("/")}>
-                Back to home
-              </Button>
-            </>
-          ) : !sessionComplete ? (
+          {!sessionComplete ? (
             <Button size="sm" variant="danger" onClick={handleStop}>
               Stop session
             </Button>
@@ -846,29 +1133,8 @@ export default function Session(): JSX.Element {
         onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
       >
-        {/* Patch 1: read-only agenda for completed sessions that had a plan */}
-        {isReview && reviewData && reviewData.callPlan.length > 0 && (
-          <div className="mx-auto mb-6 max-w-4xl">
-            <div className="rounded-lg border border-border-subtle bg-surface-1 px-5 py-4">
-              <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[0.14em] text-text-faint">
-                Agenda
-              </h3>
-              <ol className="space-y-1.5">
-                {reviewData.callPlan.map((q, i) => (
-                  <li key={i} className="flex gap-2.5 text-sm text-text-primary">
-                    <span className="mt-px flex-shrink-0 text-[10px] font-medium text-text-faint">
-                      {i + 1}.
-                    </span>
-                    <span className="leading-snug">{q}</span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          </div>
-        )}
-
         <div className="mx-auto max-w-4xl space-y-4">
-          {lines.length === 0 && !sessionComplete && !isReview && (
+          {lines.length === 0 && !sessionComplete && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -876,11 +1142,6 @@ export default function Session(): JSX.Element {
             >
               Connecting to Deepgram... transcript will appear as audio streams.
             </motion.div>
-          )}
-          {lines.length === 0 && isReview && (
-            <div className="py-20 text-center text-sm text-text-faint">
-              No transcript data for this session.
-            </div>
           )}
           {mergedLines.map((line, i) => {
             const lineNudges = nudgesByLineIdx.get(i) ?? [];
@@ -893,15 +1154,13 @@ export default function Session(): JSX.Element {
                 className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5"
               >
                 <motion.div
-                  initial={isReview ? { opacity: 1 } : { opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: isReview ? 0 : 0.25 }}
+                  transition={{ duration: 0.25 }}
                   className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
-                    highlightedLineIdx === i
-                      ? "bg-accent/25 ring-2 ring-accent shadow-[0_0_0_6px_rgba(230,242,104,0.18)]"
-                      : line.nudged
-                        ? "border-l-2 border-signal-warn bg-signal-warn/10"
-                        : ""
+                    line.nudged
+                      ? "border-l-2 border-signal-warn bg-signal-warn/10"
+                      : ""
                   }`}
                 >
                   <div
@@ -951,7 +1210,7 @@ export default function Session(): JSX.Element {
               </p>
             </div>
           )}
-          {sessionComplete && lines.length > 0 && !isReview && (
+          {sessionComplete && lines.length > 0 && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -961,56 +1220,10 @@ export default function Session(): JSX.Element {
             </motion.div>
           )}
         </div>
-
-        {/* Review mode: show all nudges below transcript */}
-        {(isReview || sessionComplete) && reviewNudges.length > 0 && (
-          <div className="mx-auto mt-10 max-w-2xl">
-            <h3 className="mb-4 text-xs uppercase tracking-[0.12em] text-text-faint">
-              Coaching nudges ({reviewNudges.length})
-            </h3>
-            <div className="space-y-3">
-              {reviewNudges.map((nudge, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => {
-                    const idx = findLineForNudge(nudge.tAnchor, nudge.evidenceQuote);
-                    scrollToLine(idx);
-                  }}
-                  className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
-                    nudge.severity === "suggestion" || nudge.severity === "info"
-                      ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
-                      : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
-                  }`}
-                  title="Jump to the moment in the transcript"
-                >
-                  <span className="text-2xl leading-none">{nudge.emoji}</span>
-                  <div className="flex-1">
-                    <div
-                      className={`text-sm font-medium ${
-                        nudge.severity === "suggestion" || nudge.severity === "info"
-                          ? "text-accent"
-                          : "text-signal-warn"
-                      }`}
-                    >
-                      {nudge.text}
-                    </div>
-                    {nudge.evidenceQuote && (
-                      <p className="mt-1 text-xs italic text-text-muted">
-                        &ldquo;{nudge.evidenceQuote}&rdquo;
-                      </p>
-                    )}
-                    <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
 
       <AnimatePresence>
-        {activeNudge && !isReview && (
+        {activeNudge && (
           <motion.div
             initial={{ opacity: 0, y: 20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1063,7 +1276,7 @@ export default function Session(): JSX.Element {
         onToggle={() => setIsGuidanceOpen((v) => !v)}
         onDismiss={handleDismissGuidance}
         onAsk={handleAsk}
-        readOnly={isReview}
+        readOnly={false}
       />
     </div>
   );

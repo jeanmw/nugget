@@ -75,21 +75,20 @@ export default function FollowupEmailSection({
   }
 
   return (
-    <section className="mt-20">
-      <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-        Follow-up email
+    <section>
+      <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
+        Email draft
       </div>
       <p className="mb-4 text-sm text-text-muted">
-        Optional. Pick a kind and Discovery will draft a short email
-        grounded in what actually happened on the call. Edit it, then
-        copy into your email client.
+        Pick a follow-up type and Discovery will draft a short email grounded
+        in what actually happened on the call.
       </p>
 
       <Card>
         <div className="flex flex-col gap-4 px-6 py-5">
           <div>
             <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-              Kind
+              Follow-up type
             </label>
             <div className="mt-2 flex flex-wrap gap-2">
               {KIND_OPTIONS.map((opt) => (

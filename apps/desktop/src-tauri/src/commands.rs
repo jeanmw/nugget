@@ -380,6 +380,8 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
 
         let audit_ctx = audit::AuditContext {
             founder_context: founder_context_for_audit,
+            prospect_context: session_data.prospect_context.clone(),
+            call_context: session_data.call_context.clone(),
             call_plan: session_data.call_plan.clone(),
             planned_duration_sec: session_data.planned_duration_sec,
             actual_duration_sec: Some(session_data.session.duration_sec),
@@ -2274,6 +2276,67 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyA
     Ok(audit)
 }
 
+/// Re-run the full audit for a session. Used by the review page "Generate
+/// summary" button for sessions recorded before callSummary fields were added.
+/// Stores the new audit JSON over the old one and returns the updated audit.
+#[tauri::command]
+pub async fn regenerate_audit(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<MethodologyAudit, String> {
+    let anthropic_key = read_api_key(&app, "anthropic")?;
+    let settings = load_settings_sync(&app);
+    let audit_model = settings.models.audit_model.clone();
+    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let sid = session_id.clone();
+    let session_data = tokio::task::spawn_blocking(move || db.get_session_with_data(&sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("load session: {e}"))?;
+
+    if session_data.utterances.is_empty() {
+        return Err("no transcript to summarize".to_string());
+    }
+
+    let audit_ctx = audit::AuditContext {
+        founder_context: founder_context_for_audit,
+        prospect_context: session_data.prospect_context.clone(),
+        call_context: session_data.call_context.clone(),
+        call_plan: session_data.call_plan.clone(),
+        planned_duration_sec: session_data.planned_duration_sec,
+        actual_duration_sec: Some(session_data.session.duration_sec),
+    };
+
+    let client = reqwest::Client::new();
+    let audit = audit::generate_audit(
+        &anthropic_key,
+        &client,
+        &audit_model,
+        &session_id,
+        &session_data.utterances,
+        &session_data.nudges,
+        &audit_ctx,
+    )
+    .await
+    .map_err(|e| format!("audit generation failed: {e}"))?;
+
+    let audit_json =
+        serde_json::to_string(&audit).map_err(|e| format!("serialize audit: {e}"))?;
+
+    let db2 = app.state::<Arc<Store>>();
+    let db2 = Arc::clone(&db2);
+    let sid2 = session_id.clone();
+    tokio::task::spawn_blocking(move || db2.insert_audit(&sid2, &audit_json))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("insert audit: {e}"))?;
+
+    Ok(audit)
+}
+
 #[tauri::command]
 pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app
@@ -2481,20 +2544,25 @@ pub async fn draft_followup_email(
         audit_json.as_deref(),
     );
 
-    let system = r###"You draft short, professional follow-up emails for a founder who just ran a customer-discovery call. The founder will paste the output straight into their email client.
+    let system = r###"Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
 
-Constraints:
-- Reference something specific from the transcript so the email doesn't read as boilerplate. Pull the prospect's first name, pain points, or stories verbatim where it fits.
-- Match the founder's domain (from "## Founder context" when present).
-- No em-dashes. No generic "I really enjoyed our chat" filler. No sales language ("excited to share", "truly believe", "game-changer").
-- Plain text. No markdown formatting in the body.
-- End the body with a two-line close:
-    Best,
-    [Your name]
-  Always include that `[Your name]` placeholder exactly — the founder fills it in. Never invent a name.
+Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.
 
-Output RAW JSON ONLY (no markdown fences), matching exactly:
-{"subject":"<under 60 chars>","body":"<plain text with \n line breaks>"}"###;
+Hard rules:
+- Short sentences in the body. Short over long, always.
+- No "I hope this email finds you well" or any similar opener or pleasantry.
+- No corporate filler: "circle back", "touch base", "leverage", "sync up", "reach out".
+- One concrete ask or one next thing — not a list of asks.
+- Match the founder's domain if "## Founder context" is present.
+- Plain text only. No markdown in the body.
+- Sign off with the founder's first name only. If a name cannot be inferred from context, end the body without any sign-off. Never write a placeholder like "[Your name]".
+
+The email should read like it took 90 seconds to write.
+
+Subject line: 6 words or fewer when possible. Specific and direct ("Pricing breakdown", "Quick follow-up", "Intro request"). Avoid "Following up on our call today" or similar.
+
+Output RAW JSON ONLY (no markdown fences):
+{"subject":"<string>","body":"<plain text with \n line breaks>"}"###;
 
     let client = reqwest::Client::new();
     let body = serde_json::json!({

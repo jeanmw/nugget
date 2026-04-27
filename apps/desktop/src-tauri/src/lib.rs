@@ -165,6 +165,7 @@ pub fn run() {
             commands::copy_session_export,
             commands::share_session,
             commands::get_audit,
+            commands::regenerate_audit,
             commands::get_settings,
             commands::update_settings,
             commands::save_api_key,

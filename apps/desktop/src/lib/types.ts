@@ -181,10 +181,19 @@ export interface PlanCoverageEntry {
   betterVersion?: string | null;
 }
 
+export interface CallSummary {
+  headline: string;
+  keyTakeaways: string[];
+  nextSteps: string[];
+}
+
 export interface Audit {
   id: AuditId;
   sessionId: SessionId;
   createdAt: string;
+  /** Content summary — what was learned from the call. Absent on audits
+   *  generated before Pass 3; show "Generate summary" button when null. */
+  callSummary?: CallSummary | null;
   headline: string;
   summary: string;
   scorecard: Scorecard;

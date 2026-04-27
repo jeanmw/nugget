@@ -126,6 +126,10 @@ export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }
 
+export async function regenerateAudit(sessionId: string): Promise<Audit> {
+  return invoke<Audit>("regenerate_audit", { sessionId });
+}
+
 export async function startFileSession(filePath: string): Promise<string> {
   return invoke<string>("start_file_session", { filePath });
 }
