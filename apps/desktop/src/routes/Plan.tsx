@@ -68,6 +68,7 @@ export default function Plan(): JSX.Element {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const titleRef = useRef<HTMLInputElement | null>(null);
+  const questionRefs = useRef<Map<number, HTMLInputElement>>(new Map());
 
   useEffect(() => {
     getSettings()
@@ -346,6 +347,22 @@ export default function Plan(): JSX.Element {
                   onChange={(e) => updateRow(idx, e.target.value)}
                   placeholder="What do you want to learn from this call?"
                   maxLength={300}
+                  ref={(el) => {
+                    if (el) questionRefs.current.set(idx, el);
+                    else questionRefs.current.delete(idx);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      if (q.trim().length > 0 && questions.length < 12) {
+                        const newIdx = questions.length;
+                        addRow();
+                        requestAnimationFrame(() => {
+                          questionRefs.current.get(newIdx)?.focus();
+                        });
+                      }
+                    }
+                  }}
                   className="flex-1 rounded-md border border-border-subtle bg-surface-1 px-3 py-1.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />
                 <button

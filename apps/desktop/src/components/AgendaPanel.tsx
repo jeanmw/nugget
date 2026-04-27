@@ -101,6 +101,32 @@ export default function AgendaPanel({
     setEditDraft("");
   }, [questions, onQuestionsChange]);
 
+  // Commit the current edit and immediately open a new empty row.
+  // Done atomically (single questions array mutation) to avoid the
+  // stale-closure problem of calling handleCommitEdit + handleAddQuestion
+  // sequentially with two separate state updates.
+  const handleCommitAndAdd = useCallback(
+    (id: string) => {
+      const trimmed = editDraft.trim();
+      const committed = trimmed
+        ? questions.map((q) => (q.id === id ? { ...q, text: trimmed } : q))
+        : questions.filter((q) => q.id !== id);
+      persist(committed);
+      if (trimmed) {
+        const newId = crypto.randomUUID();
+        const withNew = [...committed, { id: newId, text: "", covered: false }];
+        onQuestionsChange(withNew);
+        preEditTextRef.current = "";
+        setEditingId(newId);
+        setEditDraft("");
+      } else {
+        onQuestionsChange(committed);
+        setEditingId(null);
+      }
+    },
+    [editDraft, questions, onQuestionsChange, persist],
+  );
+
   return (
     <div className="border-b border-border-subtle bg-surface-1">
       {/* Header row — always visible, ~36px */}
@@ -158,7 +184,7 @@ export default function AgendaPanel({
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
-                          handleCommitEdit(q.id);
+                          handleCommitAndAdd(q.id);
                         } else if (e.key === "Escape") {
                           e.preventDefault();
                           handleCancelEdit(q.id);
