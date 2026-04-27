@@ -389,7 +389,6 @@ export default function Plan(): JSX.Element {
         {/* Prospect context */}
         <ContextSection
           label="Prospect context"
-          helperText="Who you're talking to — role, company, background. Discovery uses this to tailor coaching during the call."
           notesPlaceholder="Role, company, what they care about, anything you know…"
           notes={prospectNotes}
           onNotesChange={setProspectNotes}
@@ -418,7 +417,6 @@ export default function Plan(): JSX.Element {
         {/* Call context */}
         <ContextSection
           label="Call context"
-          helperText="Background on the call itself — research reports, hypotheses, market context, anything Discovery should know to give better coaching. Not about the person."
           notesPlaceholder="Market research, competitive landscape, hypothesis you're testing…"
           notes={callNotes}
           onNotesChange={setCallNotes}

@@ -10,7 +10,6 @@ export interface PendingFile {
 
 interface ContextSectionProps {
   label: string;
-  helperText?: string;
   notesPlaceholder?: string;
 
   notes: string;
@@ -61,7 +60,6 @@ function buildCountText(
 
 export default function ContextSection({
   label,
-  helperText,
   notesPlaceholder = "Notes…",
   notes,
   onNotesChange,
@@ -170,12 +168,6 @@ export default function ContextSection({
                 className="w-full resize-none rounded-md border border-border-subtle bg-surface-1 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
               />
 
-              {helperText && (
-                <p className="text-[11px] leading-relaxed text-text-faint">
-                  {helperText}
-                </p>
-              )}
-
               {/* Saved files */}
               {savedFiles.length > 0 && (
                 <div className="space-y-1">
@@ -233,9 +225,6 @@ export default function ContextSection({
                       <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
                         {f.name}
                       </span>
-                      <span className="flex-shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">
-                        pending
-                      </span>
                       <button
                         type="button"
                         onClick={() => onRemovePendingFile(f.path)}
@@ -280,12 +269,11 @@ export default function ContextSection({
                   {pendingUrls.map((u) => (
                     <div
                       key={u}
-                      className="flex max-w-full items-center gap-1 rounded-full border border-accent/30 bg-accent/5 pl-3 pr-1.5 py-1 text-xs"
+                      className="flex max-w-full items-center gap-1 rounded-full border border-border-subtle bg-surface-1 pl-3 pr-1.5 py-1 text-xs"
                     >
                       <span className="min-w-0 truncate text-text-primary" style={{ maxWidth: "240px" }}>
                         {u}
                       </span>
-                      <span className="mx-1 flex-shrink-0 text-[10px] text-accent">pending</span>
                       <button
                         type="button"
                         onClick={() => onRemovePendingUrl(u)}
