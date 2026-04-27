@@ -809,61 +809,24 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 
 // ── Live session pipeline ────────────────────────────────────────────
 
-/// Start a live session. `title` is optional: when present (e.g. the
-/// meeting-detected toast passes one pre-composed with the meeting
-/// name + date), it's stored verbatim. When absent or empty, we fall
-/// back to the dated default ("Apr 20, 2026 · 2:32 PM").
-#[tauri::command]
-pub async fn start_live_session(
-    app: tauri::AppHandle,
-    title: Option<String>,
-    call_plan: Option<Vec<String>>,
+/// Shared pipeline for every live session: starts audio capture, connects to
+/// Deepgram, and spawns all forwarding + coaching loops against an existing
+/// session row. Called by `start_live_session` (fresh session) and
+/// `start_recording_from_plan` (planned session transitioning to active).
+async fn run_live_recording(
+    app: &tauri::AppHandle,
+    session_id: String,
+    plan: Vec<String>,
     planned_duration_sec: Option<i64>,
-) -> Result<String, String> {
-    let session_id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now();
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), String> {
+    let dg_key = read_api_key(app, "deepgram")?;
+    let anthropic_key = read_api_key(app, "anthropic")?;
 
-    // Persist session to SQLite
-    let db = app.state::<Arc<Store>>();
-    let db_ref = Arc::clone(&db);
-    let sid_for_db = session_id.clone();
-    let started_str = now.to_rfc3339();
-    let resolved_title: String = title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(200).collect())
-        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
-    let plan = sanitize_call_plan(call_plan);
-    let plan_for_db = plan.clone();
-    tokio::task::spawn_blocking(move || {
-        db_ref.create_session(
-            &sid_for_db,
-            &started_str,
-            &resolved_title,
-            if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
-            planned_duration_sec,
-        )
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("db error: {e}"))?;
-
-    let dg_key = read_api_key(&app, "deepgram")?;
-    let anthropic_key = read_api_key(&app, "anthropic")?;
-
-    // Per-layer model configuration (defaults apply on first run until the
-    // user opens Settings and saves).
-    let settings = load_settings_sync(&app);
+    let settings = load_settings_sync(app);
     let coach_model = settings.models.live_model.clone();
     let guidance_model = settings.models.guidance_model.clone();
-    // Snapshotted at session start — toggling the setting mid-call
-    // won't change behavior until the next session. Avoids re-reading
-    // settings.json on every coach event.
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    // Compose the effective system prompts once per session. Stable
-    // across all ticks within the session, so cache still hits after
-    // the first tick.
     let founder_context = settings.founder.what_youre_working_on.clone();
     let coach_system_prompt = crate::coach::compose_system_prompt(
         coach_loop::SYSTEM_PROMPT,
@@ -874,9 +837,6 @@ pub async fn start_live_session(
         founder_context.as_deref(),
     );
 
-    // Start audio capture. On macOS this runs mic + system audio simultaneously
-    // when both are available so we can feed Deepgram a stereo stream with
-    // per-channel speaker attribution.
     let mut audio_source = PlatformAudioSource::new();
     let started = audio_source
         .start()
@@ -890,7 +850,6 @@ pub async fn start_live_session(
         AudioLayout::Mono => ChannelLayout::Mono,
     };
 
-    // Connect to Deepgram
     let mut dg = DeepgramStream::connect(&dg_key, "nova-3", dg_layout)
         .await
         .map_err(|e| format!("deepgram connect failed: {e}"))?;
@@ -900,13 +859,11 @@ pub async fn start_live_session(
         .take_utterance_rx()
         .ok_or_else(|| "utterance receiver already taken".to_string())?;
 
-    // Cancellation
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
 
-    // Track this session
-    let session_map = get_session_map(&app);
+    let session_map = get_session_map(app);
     {
         let mut map = session_map.lock().await;
         map.insert(
@@ -918,9 +875,6 @@ pub async fn start_live_session(
         );
     }
 
-    // Shared transcript buffer for the coach — preload the per-session
-    // context so the coach and guidance loops see the founder's
-    // pre-call plan + pacing state from their very first tick.
     let mut initial_buffer = TranscriptBuffer::new();
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
@@ -933,11 +887,9 @@ pub async fn start_live_session(
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
-    // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
 
-    // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
         coach_model,
@@ -948,9 +900,11 @@ pub async fn start_live_session(
         cancel_rx,
     ));
 
-    // Spawn guidance loop (slower cadence, side-panel cards)
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+
     spawn_guidance_pipeline(
-        &app,
+        app,
         anthropic_key,
         guidance_model,
         guidance_system_prompt,
@@ -1067,7 +1021,6 @@ pub async fn start_live_session(
             }
         }
         drop(audio_tx);
-        // Stop the audio source when we're done
         audio_source.stop().await;
         tracing::info!("live audio streaming stopped");
     });
@@ -1080,11 +1033,6 @@ pub async fn start_live_session(
     tokio::spawn(async move {
         let mut echo_guard = EchoGuard::new();
         while let Some(u) = utterance_rx.recv().await {
-            // Echo dedup: on Windows sessions where the user runs
-            // speakers (not headphones), the mic picks up the prospect's
-            // voice and Deepgram transcribes it twice — once per channel.
-            // Drop the Founder copy if its text overlaps substantially
-            // with a recent Prospect utterance.
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
@@ -1121,7 +1069,6 @@ pub async fn start_live_session(
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
-                // Write to SQLite
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
                 let speaker = speaker_str.to_string();
@@ -1163,7 +1110,6 @@ pub async fn start_live_session(
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
 
-            // Write to SQLite
             let db = Arc::clone(&db_for_nudges);
             let sid = sid_for_nudges.clone();
             let t_anchor = nudge.t_anchor;
@@ -1195,6 +1141,49 @@ pub async fn start_live_session(
         }
     });
 
+    Ok(())
+}
+
+/// Start a live session. `title` is optional: when present (e.g. the
+/// meeting-detected toast passes one pre-composed with the meeting
+/// name + date), it's stored verbatim. When absent or empty, we fall
+/// back to the dated default ("Apr 20, 2026 · 2:32 PM").
+#[tauri::command]
+pub async fn start_live_session(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
+) -> Result<String, String> {
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let sid_for_db = session_id.clone();
+    let started_str = now.to_rfc3339();
+    let resolved_title: String = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect())
+        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
+    let plan = sanitize_call_plan(call_plan);
+    let plan_for_db = plan.clone();
+    tokio::task::spawn_blocking(move || {
+        db_ref.create_session(
+            &sid_for_db,
+            &started_str,
+            &resolved_title,
+            if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
+            planned_duration_sec,
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
     Ok(session_id)
 }
 
@@ -1251,6 +1240,133 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
     } else {
         Err(format!("session {session_id} not found"))
     }
+}
+
+// ── Planned session commands ─────────────────────────────────────────
+
+#[tauri::command]
+pub async fn create_planned_session(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
+    prospect_context: Option<String>,
+) -> Result<String, String> {
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let resolved_title: String = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect())
+        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
+    let plan = sanitize_call_plan(call_plan);
+    let prospect_ctx: Option<String> = prospect_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let sid = session_id.clone();
+    tokio::task::spawn_blocking(move || {
+        db.create_planned_session(
+            &sid,
+            &created_at,
+            &resolved_title,
+            if plan.is_empty() { None } else { Some(plan.as_slice()) },
+            planned_duration_sec,
+            prospect_ctx.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+pub async fn update_planned_session(
+    app: tauri::AppHandle,
+    id: String,
+    title: String,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
+    prospect_context: Option<String>,
+) -> Result<(), String> {
+    let resolved_title: String = {
+        let t = title.trim();
+        if t.is_empty() {
+            return Err("title cannot be empty".to_string());
+        }
+        t.chars().take(200).collect()
+    };
+    let plan = sanitize_call_plan(call_plan);
+    let prospect_ctx: Option<String> = prospect_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || {
+        db.update_planned_session(
+            &id,
+            &resolved_title,
+            if plan.is_empty() { None } else { Some(plan.as_slice()) },
+            planned_duration_sec,
+            prospect_ctx.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn delete_planned_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.delete_session(&id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn list_planned_sessions(
+    app: tauri::AppHandle,
+) -> Result<Vec<store::PlannedSessionSummary>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.list_planned_sessions())
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+/// Transition a planned session to active recording. Updates the session's
+/// status and started_at in the DB, then spins up the same audio + coaching
+/// pipeline as start_live_session using the existing session ID.
+#[tauri::command]
+pub async fn start_recording_from_plan(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<String, String> {
+    let now = chrono::Utc::now();
+    let started_str = now.to_rfc3339();
+
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let sid_for_db = session_id.clone();
+    let (plan, planned_duration_sec, _prospect_ctx) = tokio::task::spawn_blocking(move || {
+        db_ref.transition_planned_to_recording(&sid_for_db, &started_str)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
+    Ok(session_id)
 }
 
 // ── Session query commands ───────────────────────────────────────────

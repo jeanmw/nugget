@@ -119,6 +119,11 @@ pub fn run() {
             commands::stop_live_session,
             commands::suggest_call_plan,
             commands::draft_followup_email,
+            commands::create_planned_session,
+            commands::update_planned_session,
+            commands::delete_planned_session,
+            commands::list_planned_sessions,
+            commands::start_recording_from_plan,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

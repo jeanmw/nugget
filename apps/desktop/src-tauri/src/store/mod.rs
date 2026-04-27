@@ -182,6 +182,24 @@ pub struct SessionDetail {
     pub planned_duration_sec: Option<i64>,
 }
 
+/// Summary of a session that has been planned but not yet recorded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlannedSessionSummary {
+    pub id: String,
+    pub title: String,
+    /// ISO-8601 timestamp of when the plan was created. Renamed
+    /// `started_at` in the DB for schema uniformity; semantically
+    /// it's "created at" until recording actually begins.
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(rename = "callPlan")]
+    pub call_plan: Vec<String>,
+    #[serde(rename = "plannedDurationSec")]
+    pub planned_duration_sec: Option<i64>,
+    #[serde(rename = "prospectContext")]
+    pub prospect_context: Option<String>,
+}
+
 /// Parse a stored audit JSON and compute the composite discovery score
 /// on a 0–100 scale. The formula is intentionally simple:
 ///
@@ -259,6 +277,10 @@ impl Store {
         // when the column is missing. Cheap and idempotent.
         add_column_if_missing(&conn, "sessions", "call_plan_json", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "planned_duration_sec", "INTEGER")?;
+        add_column_if_missing(&conn, "sessions", "prospect_context", "TEXT")?;
+        // Stores parallel boolean array for agenda question coverage.
+        // Unused in Pass 1 — populated and read in Pass 2/3.
+        add_column_if_missing(&conn, "sessions", "call_plan_covered_json", "TEXT")?;
         Ok(())
     }
 
@@ -674,6 +696,122 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute("DELETE FROM sessions", [])?;
         Ok(())
+    }
+
+    pub fn create_planned_session(
+        &self,
+        id: &str,
+        created_at: &str,
+        title: &str,
+        call_plan: Option<&[String]>,
+        planned_duration_sec: Option<i64>,
+        prospect_context: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = call_plan
+            .filter(|items| !items.is_empty())
+            .map(|items| serde_json::to_string(items))
+            .transpose()
+            .context("serializing call plan")?;
+        conn.execute(
+            "INSERT INTO sessions
+                (id, started_at, title, status, call_plan_json, planned_duration_sec, prospect_context)
+             VALUES (?1, ?2, ?3, 'planned', ?4, ?5, ?6)",
+            rusqlite::params![id, created_at, title, plan_json, planned_duration_sec, prospect_context],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_planned_session(
+        &self,
+        id: &str,
+        title: &str,
+        call_plan: Option<&[String]>,
+        planned_duration_sec: Option<i64>,
+        prospect_context: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = call_plan
+            .filter(|items| !items.is_empty())
+            .map(|items| serde_json::to_string(items))
+            .transpose()
+            .context("serializing call plan")?;
+        let rows = conn.execute(
+            "UPDATE sessions SET
+                title = ?2,
+                call_plan_json = ?3,
+                planned_duration_sec = ?4,
+                prospect_context = ?5
+             WHERE id = ?1 AND status = 'planned'",
+            rusqlite::params![id, title, plan_json, planned_duration_sec, prospect_context],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("planned session {id} not found or already started");
+        }
+        Ok(())
+    }
+
+    pub fn list_planned_sessions(&self) -> Result<Vec<PlannedSessionSummary>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, started_at, call_plan_json, planned_duration_sec, prospect_context
+             FROM sessions WHERE status = 'planned' ORDER BY started_at ASC",
+        )?;
+        let rows: Vec<PlannedSessionSummary> = stmt
+            .query_map([], |row| {
+                let plan_json: Option<String> = row.get(3)?;
+                let call_plan = plan_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                    .unwrap_or_default();
+                Ok(PlannedSessionSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    created_at: row.get(2)?,
+                    call_plan,
+                    planned_duration_sec: row.get(4)?,
+                    prospect_context: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Transition a planned session to 'recording' status, updating
+    /// started_at to the actual recording start time. Returns the
+    /// call_plan, planned_duration_sec, and prospect_context so the
+    /// caller can seed the audio pipeline without a second query.
+    pub fn transition_planned_to_recording(
+        &self,
+        id: &str,
+        started_at: &str,
+    ) -> Result<(Vec<String>, Option<i64>, Option<String>)> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE sessions SET status = 'recording', started_at = ?2
+             WHERE id = ?1 AND status = 'planned'",
+            rusqlite::params![id, started_at],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("planned session {id} not found or not in planned status");
+        }
+        let (plan_json, duration, prospect_ctx) = conn.query_row(
+            "SELECT call_plan_json, planned_duration_sec, prospect_context
+             FROM sessions WHERE id = ?1",
+            rusqlite::params![id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        let plan = plan_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+            .unwrap_or_default();
+        Ok((plan, duration, prospect_ctx))
     }
 
     pub fn insert_audit(&self, session_id: &str, audit_json: &str) -> Result<()> {

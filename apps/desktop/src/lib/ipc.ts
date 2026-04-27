@@ -4,6 +4,7 @@ import type {
   ApiKeyProvider,
   AskProvider,
   Audit,
+  PlannedSessionSummary,
   Session,
   SessionAskRow,
   SessionDetail,
@@ -178,4 +179,54 @@ export async function draftFollowupEmail(
     kind,
     customIntent: customIntent ?? null,
   });
+}
+
+export interface CreatePlannedSessionOptions {
+  title?: string;
+  callPlan?: string[];
+  plannedDurationSec?: number;
+  prospectContext?: string;
+}
+
+export async function createPlannedSession(
+  options: CreatePlannedSessionOptions = {},
+): Promise<string> {
+  return invoke<string>("create_planned_session", {
+    title: options.title ?? null,
+    callPlan: options.callPlan ?? null,
+    plannedDurationSec: options.plannedDurationSec ?? null,
+    prospectContext: options.prospectContext ?? null,
+  });
+}
+
+export interface UpdatePlannedSessionOptions {
+  id: string;
+  title: string;
+  callPlan?: string[];
+  plannedDurationSec?: number;
+  prospectContext?: string;
+}
+
+export async function updatePlannedSession(
+  options: UpdatePlannedSessionOptions,
+): Promise<void> {
+  await invoke("update_planned_session", {
+    id: options.id,
+    title: options.title,
+    callPlan: options.callPlan ?? null,
+    plannedDurationSec: options.plannedDurationSec ?? null,
+    prospectContext: options.prospectContext ?? null,
+  });
+}
+
+export async function deletePlannedSession(id: string): Promise<void> {
+  await invoke("delete_planned_session", { id });
+}
+
+export async function listPlannedSessions(): Promise<PlannedSessionSummary[]> {
+  return invoke<PlannedSessionSummary[]>("list_planned_sessions");
+}
+
+export async function startRecordingFromPlan(sessionId: string): Promise<string> {
+  return invoke<string>("start_recording_from_plan", { sessionId });
 }

@@ -82,6 +82,18 @@ export interface SessionDetail extends SessionSummary {
   nudges: NudgeRow[];
   guidance: GuidanceCardRow[];
   asks: SessionAskRow[];
+  callPlan: string[];
+  plannedDurationSec: number | null;
+  prospectContext: string | null;
+}
+
+export interface PlannedSessionSummary {
+  id: SessionId;
+  title: string;
+  createdAt: string;
+  callPlan: string[];
+  plannedDurationSec: number | null;
+  prospectContext: string | null;
 }
 
 export interface Utterance {

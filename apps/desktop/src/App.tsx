@@ -1,6 +1,7 @@
 import { Routes, Route, useLocation } from "react-router-dom";
 import Home from "./routes/Home";
 import Onboarding from "./routes/Onboarding";
+import Plan from "./routes/Plan";
 import Session from "./routes/Session";
 import Sessions from "./routes/Sessions";
 import Settings from "./routes/Settings";
@@ -23,6 +24,8 @@ export default function App(): JSX.Element {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/onboarding" element={<Onboarding />} />
+        <Route path="/plan" element={<Plan />} />
+        <Route path="/plan/:id" element={<Plan />} />
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/session/:id" element={<Session />} />
         <Route path="/settings" element={<Settings />} />
