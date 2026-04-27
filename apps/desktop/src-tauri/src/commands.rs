@@ -574,10 +574,12 @@ pub async fn start_file_session(
     let coach_system_prompt = crate::coach::compose_system_prompt(
         coach_loop::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        None,
     );
     let guidance_system_prompt = crate::coach::compose_system_prompt(
         guidance::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        None,
     );
 
     // Decode the audio file on a blocking thread (symphonia is sync)
@@ -827,14 +829,56 @@ async fn run_live_recording(
     let coach_model = settings.models.live_model.clone();
     let guidance_model = settings.models.guidance_model.clone();
     let coach_notifications_enabled = settings.coach.coach_notifications;
+    let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
+
+    // Generate live context summary before starting coaching loops.
+    // Runs only when the session has prospect/call context attached.
+    // If summarization fails or times out, recording continues without context.
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+
+    let live_context_summary: Option<String> = match read_api_key(app, "anthropic") {
+        Ok(key) => {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            match tokio::time::timeout(
+                Duration::from_secs(30),
+                crate::coach::context::maybe_summarize_and_save(
+                    session_id.clone(),
+                    Arc::clone(&db),
+                    key,
+                    app_data_dir,
+                ),
+            )
+            .await
+            {
+                Ok(summary) => summary,
+                Err(_) => {
+                    tracing::warn!(session_id = %session_id, "live context summarization: timed out after 30s");
+                    None
+                }
+            }
+        }
+        Err(_) => {
+            tracing::warn!(session_id = %session_id, "live context summarization: anthropic API key unavailable");
+            None
+        }
+    };
+
+    let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
+
     let coach_system_prompt = crate::coach::compose_system_prompt(
         coach_loop::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        context_for_prompts,
     );
     let guidance_system_prompt = crate::coach::compose_system_prompt(
         guidance::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        context_for_prompts,
     );
 
     let mut audio_source = PlatformAudioSource::new();
@@ -899,9 +943,6 @@ async fn run_live_recording(
         stats_tx,
         cancel_rx,
     ));
-
-    let db = app.state::<Arc<Store>>();
-    let db = Arc::clone(&db);
 
     spawn_guidance_pipeline(
         app,
@@ -1377,6 +1418,33 @@ pub async fn start_recording_from_plan(
 
     run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
     Ok(session_id)
+}
+
+// ── Live agenda editing ──────────────────────────────────────────────
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AgendaQuestionDto {
+    pub text: String,
+    pub covered: bool,
+}
+
+/// Replace the live agenda for a session. Works on any session status —
+/// edits arrive from the AgendaPanel during active recording. Non-blocking:
+/// spawned as a detached task so the transcription stream is never delayed.
+#[tauri::command]
+pub async fn update_session_agenda(
+    app: tauri::AppHandle,
+    session_id: String,
+    questions: Vec<AgendaQuestionDto>,
+) -> Result<(), String> {
+    let texts: Vec<String> = questions.iter().map(|q| q.text.trim().to_string()).collect();
+    let covered: Vec<bool> = questions.iter().map(|q| q.covered).collect();
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.update_session_agenda(&session_id, &texts, &covered))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
 }
 
 // ── Attachment commands ──────────────────────────────────────────────

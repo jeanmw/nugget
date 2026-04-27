@@ -96,11 +96,21 @@ export interface SessionDetail extends SessionSummary {
   guidance: GuidanceCardRow[];
   asks: SessionAskRow[];
   callPlan: string[];
+  /** Parallel covered-state array. Index-matched to callPlan. */
+  callPlanCovered: boolean[];
   plannedDurationSec: number | null;
   prospectContext: string | null;
   callContext: string | null;
   prospectAttachments: AttachmentRow[];
   callAttachments: AttachmentRow[];
+}
+
+/** Live agenda question as managed by AgendaPanel. */
+export interface AgendaQuestion {
+  /** Local React key — not persisted. */
+  id: string;
+  text: string;
+  covered: boolean;
 }
 
 export interface PlannedSessionSummary {

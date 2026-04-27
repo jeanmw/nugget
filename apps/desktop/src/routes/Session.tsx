@@ -13,11 +13,13 @@ import {
   updateSessionTitle,
 } from "@/lib/ipc";
 import type {
+  AgendaQuestion,
   AskProvider,
   GuidanceCardRow,
   SessionAskRow,
   SessionDetail,
 } from "@/lib/types";
+import AgendaPanel from "@/components/AgendaPanel";
 import Button from "@/components/Button";
 import ExportMenu from "@/components/ExportMenu";
 import GuidancePanel from "@/components/GuidancePanel";
@@ -214,6 +216,8 @@ export default function Session(): JSX.Element {
   // Panel starts closed on live/file; in review we keep it closed by default
   // too — the count badge on the tab signals "there's stuff in here".
   const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
+
+  const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // "Stick to bottom" flag: stays true while the user is scrolled near the
@@ -471,19 +475,27 @@ export default function Session(): JSX.Element {
     };
   }, [isReview]);
 
-  // Load the persisted title for live/file sessions once we have an id (review
-  // mode hydrates it from getSession above).
+  // Load the persisted title + agenda for live/file sessions once we have an id
+  // (review mode hydrates both from getSession above).
   useEffect(() => {
     if (isReview || !sessionId) return;
     let cancelled = false;
     getSession(sessionId)
       .then((data) => {
-        if (!cancelled && data.title) {
-          setTitle(data.title);
+        if (cancelled) return;
+        if (data.title) setTitle(data.title);
+        if (data.callPlan.length > 0) {
+          setAgendaQuestions(
+            data.callPlan.map((text, i) => ({
+              id: crypto.randomUUID(),
+              text,
+              covered: data.callPlanCovered[i] ?? false,
+            })),
+          );
         }
       })
       .catch(() => {
-        // Non-fatal: the default title is already displayed.
+        // Non-fatal: the default title and empty agenda are already displayed.
       });
     return () => {
       cancelled = true;
@@ -819,6 +831,15 @@ export default function Session(): JSX.Element {
           )}
         </div>
       </header>
+
+      {/* Live agenda panel — only visible while recording is active */}
+      {isLive && !sessionComplete && (
+        <AgendaPanel
+          questions={agendaQuestions}
+          sessionId={sessionId}
+          onQuestionsChange={setAgendaQuestions}
+        />
+      )}
 
       <div
         ref={scrollRef}

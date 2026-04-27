@@ -50,6 +50,8 @@ cpal = "0.15"
 printpdf = "0.7"
 # Cross-platform process enumeration for the meeting-detector module.
 sysinfo = { version = "0.30", default-features = false }
+base64 = "0.22"
+tracing-appender = "0.2"
 
 # Window-title enumeration for the meeting-detector's Google Meet path:
 # Meet is purely a browser tab, so we identify it by scanning all visible

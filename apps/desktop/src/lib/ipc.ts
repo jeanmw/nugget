@@ -270,3 +270,10 @@ export async function listPlannedSessions(): Promise<PlannedSessionSummary[]> {
 export async function startRecordingFromPlan(sessionId: string): Promise<string> {
   return invoke<string>("start_recording_from_plan", { sessionId });
 }
+
+export async function updateSessionAgenda(
+  sessionId: string,
+  questions: { text: string; covered: boolean }[],
+): Promise<void> {
+  await invoke("update_session_agenda", { sessionId, questions });
+}

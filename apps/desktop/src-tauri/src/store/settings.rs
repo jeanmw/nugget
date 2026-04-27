@@ -63,7 +63,15 @@ pub struct CoachConfig {
     /// govern different notification classes.
     #[serde(default)]
     pub coach_notifications: bool,
+    /// When true, the pre-summarized session context (prospect + call notes,
+    /// files, URLs) is injected into the live coach and guidance prompts.
+    /// Default ON — flip to OFF to A/B test context injection quality.
+    /// Summarization still runs and stores the result; only injection skips.
+    #[serde(default = "default_true")]
+    pub use_call_context_for_coaching: bool,
 }
+
+fn default_true() -> bool { true }
 
 impl Default for CoachConfig {
     fn default() -> Self {
@@ -71,6 +79,7 @@ impl Default for CoachConfig {
             tick_seconds: 12,
             nudge_style: "direct".into(),
             coach_notifications: false,
+            use_call_context_for_coaching: true,
         }
     }
 }

@@ -209,6 +209,9 @@ pub struct SessionDetail {
     /// the founder skipped the plan.
     #[serde(rename = "callPlan")]
     pub call_plan: Vec<String>,
+    /// Parallel covered-state array for each agenda question.
+    #[serde(rename = "callPlanCovered")]
+    pub call_plan_covered: Vec<bool>,
     /// Expected duration in seconds if the founder set one, else None.
     /// Used by the live coach for gentle pacing nudges.
     #[serde(rename = "plannedDurationSec")]
@@ -321,10 +324,11 @@ impl Store {
         add_column_if_missing(&conn, "sessions", "call_plan_json", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "planned_duration_sec", "INTEGER")?;
         add_column_if_missing(&conn, "sessions", "prospect_context", "TEXT")?;
-        // Stores parallel boolean array for agenda question coverage.
-        // Unused in Pass 1 — populated and read in Pass 2/3.
         add_column_if_missing(&conn, "sessions", "call_plan_covered_json", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "call_context", "TEXT")?;
+        // Generated once at session start from prospect/call attachments;
+        // injected into the live coach and guidance prompts each tick.
+        add_column_if_missing(&conn, "sessions", "live_context_summary", "TEXT")?;
         Ok(())
     }
 
@@ -563,26 +567,31 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let (call_plan, planned_duration_sec, prospect_context, call_context) = conn
+        let (call_plan, call_plan_covered, planned_duration_sec, prospect_context, call_context) = conn
             .query_row(
-                "SELECT call_plan_json, planned_duration_sec, prospect_context, call_context FROM sessions WHERE id = ?1",
+                "SELECT call_plan_json, call_plan_covered_json, planned_duration_sec, prospect_context, call_context FROM sessions WHERE id = ?1",
                 rusqlite::params![id],
                 |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<i64>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
             .optional()?
-            .map(|(plan_json, duration, prospect_ctx, call_ctx)| {
+            .map(|(plan_json, covered_json, duration, prospect_ctx, call_ctx)| {
                 let plan = plan_json
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
                     .unwrap_or_default();
-                (plan, duration, prospect_ctx, call_ctx)
+                let covered = covered_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<bool>>(raw).ok())
+                    .unwrap_or_default();
+                (plan, covered, duration, prospect_ctx, call_ctx)
             })
             .unwrap_or_default();
 
@@ -624,6 +633,7 @@ impl Store {
             guidance,
             asks,
             call_plan,
+            call_plan_covered,
             planned_duration_sec,
             prospect_context,
             call_context,
@@ -1002,6 +1012,29 @@ impl Store {
         if rows == 0 {
             anyhow::bail!("attachment {id} not found");
         }
+        Ok(())
+    }
+
+    /// Replace the live agenda for a session: updates both the ordered question
+    /// texts and the parallel covered-state array. Works on any session status
+    /// so mid-call edits from the AgendaPanel go through the same path.
+    pub fn update_session_agenda(&self, session_id: &str, questions: &[String], covered: &[bool]) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = serde_json::to_string(questions).context("serializing agenda questions")?;
+        let covered_json = serde_json::to_string(covered).context("serializing covered array")?;
+        conn.execute(
+            "UPDATE sessions SET call_plan_json = ?2, call_plan_covered_json = ?3 WHERE id = ?1",
+            rusqlite::params![session_id, plan_json, covered_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_live_context_summary(&self, session_id: &str, summary: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET live_context_summary = ?2 WHERE id = ?1",
+            rusqlite::params![session_id, summary],
+        )?;
         Ok(())
     }
 
