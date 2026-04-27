@@ -825,6 +825,27 @@ export default function Session(): JSX.Element {
         onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
       >
+        {/* Patch 1: read-only agenda for completed sessions that had a plan */}
+        {isReview && reviewData && reviewData.callPlan.length > 0 && (
+          <div className="mx-auto mb-6 max-w-4xl">
+            <div className="rounded-lg border border-border-subtle bg-surface-1 px-5 py-4">
+              <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[0.14em] text-text-faint">
+                Agenda
+              </h3>
+              <ol className="space-y-1.5">
+                {reviewData.callPlan.map((q, i) => (
+                  <li key={i} className="flex gap-2.5 text-sm text-text-primary">
+                    <span className="mt-px flex-shrink-0 text-[10px] font-medium text-text-faint">
+                      {i + 1}.
+                    </span>
+                    <span className="leading-snug">{q}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        )}
+
         <div className="mx-auto max-w-4xl space-y-4">
           {lines.length === 0 && !sessionComplete && !isReview && (
             <motion.div

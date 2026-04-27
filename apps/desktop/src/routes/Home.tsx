@@ -165,7 +165,7 @@ export default function Home(): JSX.Element {
           </Button>
           <Button
             size="lg"
-            variant="primary"
+            variant="outline-accent"
             disabled={disabled}
             onClick={() => navigate("/plan")}
           >

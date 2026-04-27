@@ -3,6 +3,7 @@ import type {
   AllApiKeyStatus,
   ApiKeyProvider,
   AskProvider,
+  AttachmentRow,
   Audit,
   PlannedSessionSummary,
   Session,
@@ -186,6 +187,7 @@ export interface CreatePlannedSessionOptions {
   callPlan?: string[];
   plannedDurationSec?: number;
   prospectContext?: string;
+  callContext?: string;
 }
 
 export async function createPlannedSession(
@@ -196,6 +198,7 @@ export async function createPlannedSession(
     callPlan: options.callPlan ?? null,
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
+    callContext: options.callContext ?? null,
   });
 }
 
@@ -205,6 +208,7 @@ export interface UpdatePlannedSessionOptions {
   callPlan?: string[];
   plannedDurationSec?: number;
   prospectContext?: string;
+  callContext?: string;
 }
 
 export async function updatePlannedSession(
@@ -216,7 +220,43 @@ export async function updatePlannedSession(
     callPlan: options.callPlan ?? null,
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
+    callContext: options.callContext ?? null,
   });
+}
+
+export async function attachFileToSession(
+  sessionId: string,
+  bucket: "prospect" | "call",
+  filePath: string,
+): Promise<AttachmentRow> {
+  return invoke<AttachmentRow>("attach_file_to_session", {
+    sessionId,
+    bucket,
+    filePath,
+  });
+}
+
+export async function attachUrlToSession(
+  sessionId: string,
+  bucket: "prospect" | "call",
+  url: string,
+): Promise<AttachmentRow> {
+  return invoke<AttachmentRow>("attach_url_to_session", {
+    sessionId,
+    bucket,
+    url,
+  });
+}
+
+export async function removeAttachment(attachmentId: number): Promise<void> {
+  await invoke("remove_attachment", { attachmentId });
+}
+
+export async function listAttachments(
+  sessionId: string,
+  bucket: "prospect" | "call",
+): Promise<AttachmentRow[]> {
+  return invoke<AttachmentRow[]>("list_attachments", { sessionId, bucket });
 }
 
 export async function deletePlannedSession(id: string): Promise<void> {

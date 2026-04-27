@@ -124,6 +124,10 @@ pub fn run() {
             commands::delete_planned_session,
             commands::list_planned_sessions,
             commands::start_recording_from_plan,
+            commands::attach_file_to_session,
+            commands::attach_url_to_session,
+            commands::remove_attachment,
+            commands::list_attachments,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

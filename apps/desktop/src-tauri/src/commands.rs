@@ -1251,6 +1251,7 @@ pub async fn create_planned_session(
     call_plan: Option<Vec<String>>,
     planned_duration_sec: Option<i64>,
     prospect_context: Option<String>,
+    call_context: Option<String>,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let created_at = chrono::Utc::now().to_rfc3339();
@@ -1262,6 +1263,9 @@ pub async fn create_planned_session(
         .unwrap_or_else(|| default_session_title(chrono::Local::now()));
     let plan = sanitize_call_plan(call_plan);
     let prospect_ctx: Option<String> = prospect_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let call_ctx: Option<String> = call_context
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
@@ -1276,6 +1280,7 @@ pub async fn create_planned_session(
             if plan.is_empty() { None } else { Some(plan.as_slice()) },
             planned_duration_sec,
             prospect_ctx.as_deref(),
+            call_ctx.as_deref(),
         )
     })
     .await
@@ -1293,6 +1298,7 @@ pub async fn update_planned_session(
     call_plan: Option<Vec<String>>,
     planned_duration_sec: Option<i64>,
     prospect_context: Option<String>,
+    call_context: Option<String>,
 ) -> Result<(), String> {
     let resolved_title: String = {
         let t = title.trim();
@@ -1305,6 +1311,9 @@ pub async fn update_planned_session(
     let prospect_ctx: Option<String> = prospect_context
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let call_ctx: Option<String> = call_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -1315,6 +1324,7 @@ pub async fn update_planned_session(
             if plan.is_empty() { None } else { Some(plan.as_slice()) },
             planned_duration_sec,
             prospect_ctx.as_deref(),
+            call_ctx.as_deref(),
         )
     })
     .await
@@ -1367,6 +1377,222 @@ pub async fn start_recording_from_plan(
 
     run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
     Ok(session_id)
+}
+
+// ── Attachment commands ──────────────────────────────────────────────
+
+fn infer_mime_type(filename: &str) -> String {
+    let ext = std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf".to_string(),
+        Some("txt") => "text/plain".to_string(),
+        Some("png") => "image/png".to_string(),
+        Some("jpg") | Some("jpeg") => "image/jpeg".to_string(),
+        _ => "application/octet-stream".to_string(),
+    }
+}
+
+#[tauri::command]
+pub async fn attach_file_to_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    bucket: String,
+    file_path: String,
+) -> Result<store::AttachmentRow, String> {
+    if bucket != "prospect" && bucket != "call" {
+        return Err(format!("invalid bucket: {bucket}"));
+    }
+
+    let source = std::path::Path::new(&file_path);
+    let meta = std::fs::metadata(source).map_err(|e| format!("cannot read file: {e}"))?;
+    if !meta.is_file() {
+        return Err("path is not a file".to_string());
+    }
+
+    const MAX_BYTES: u64 = 30 * 1024 * 1024;
+    if meta.len() > MAX_BYTES {
+        return Err("file exceeds 30 MB limit".to_string());
+    }
+
+    let original_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid filename")?
+        .to_string();
+    let mime_type = infer_mime_type(&original_name);
+
+    let db = app.state::<Arc<Store>>();
+    let db1 = Arc::clone(&db);
+    let sid = session_id.clone();
+    let bkt = bucket.clone();
+    let existing = tokio::task::spawn_blocking(move || {
+        db1.count_attachments_by_kind(&sid, &bkt, "file")
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    if existing >= 5 {
+        return Err("maximum 5 files per section".to_string());
+    }
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir unavailable: {e}"))?;
+    let session_dir = data_dir
+        .join("session_attachments")
+        .join(&session_id);
+    std::fs::create_dir_all(&session_dir)
+        .map_err(|e| format!("cannot create attachments dir: {e}"))?;
+
+    let unique_name = format!("{}-{}", uuid::Uuid::new_v4(), original_name);
+    let dest = session_dir.join(&unique_name);
+    std::fs::copy(source, &dest).map_err(|e| format!("cannot copy file: {e}"))?;
+
+    let relative_path = format!("{}/{}", session_id, unique_name);
+    let now = chrono::Utc::now().to_rfc3339();
+    let size_bytes = meta.len() as i64;
+
+    let db2 = Arc::clone(&db);
+    let sid2 = session_id.clone();
+    let bkt2 = bucket.clone();
+    let name2 = original_name.clone();
+    let mime2 = mime_type.clone();
+    let rel2 = relative_path.clone();
+    let now2 = now.clone();
+    let row_id = tokio::task::spawn_blocking(move || {
+        db2.create_attachment(&sid2, &bkt2, "file", &name2, &mime2, size_bytes, Some(&rel2), None, &now2)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&dest);
+        format!("db error: {e}")
+    })?;
+
+    Ok(store::AttachmentRow {
+        id: row_id,
+        session_id,
+        bucket,
+        kind: "file".to_string(),
+        name: original_name,
+        mime_type,
+        size_bytes,
+        data_path: Some(relative_path),
+        url: None,
+        created_at: now,
+    })
+}
+
+#[tauri::command]
+pub async fn attach_url_to_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    bucket: String,
+    url: String,
+) -> Result<store::AttachmentRow, String> {
+    if bucket != "prospect" && bucket != "call" {
+        return Err(format!("invalid bucket: {bucket}"));
+    }
+
+    let trimmed = url.trim().to_string();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("URL must start with http:// or https://".to_string());
+    }
+
+    let db = app.state::<Arc<Store>>();
+    let db1 = Arc::clone(&db);
+    let sid = session_id.clone();
+    let bkt = bucket.clone();
+    let existing = tokio::task::spawn_blocking(move || {
+        db1.count_attachments_by_kind(&sid, &bkt, "url")
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    if existing >= 5 {
+        return Err("maximum 5 URLs per section".to_string());
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let db2 = Arc::clone(&db);
+    let sid2 = session_id.clone();
+    let bkt2 = bucket.clone();
+    let u2 = trimmed.clone();
+    let now2 = now.clone();
+    let row_id = tokio::task::spawn_blocking(move || {
+        db2.create_attachment(&sid2, &bkt2, "url", &u2, "", 0, None, Some(&u2), &now2)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    Ok(store::AttachmentRow {
+        id: row_id,
+        session_id,
+        bucket,
+        kind: "url".to_string(),
+        name: trimmed.clone(),
+        mime_type: String::new(),
+        size_bytes: 0,
+        data_path: None,
+        url: Some(trimmed),
+        created_at: now,
+    })
+}
+
+#[tauri::command]
+pub async fn remove_attachment(
+    app: tauri::AppHandle,
+    attachment_id: i64,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+
+    let db1 = Arc::clone(&db);
+    let row = tokio::task::spawn_blocking(move || db1.get_attachment(attachment_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    let db2 = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db2.delete_attachment(attachment_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    if row.kind == "file" {
+        if let Some(rel) = row.data_path {
+            if let Ok(data_dir) = app.path().app_data_dir() {
+                let full = data_dir.join("session_attachments").join(&rel);
+                let _ = std::fs::remove_file(&full);
+                // Try to clean up session dir if empty
+                if let Some(parent) = full.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_attachments(
+    app: tauri::AppHandle,
+    session_id: String,
+    bucket: String,
+) -> Result<Vec<store::AttachmentRow>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.list_attachments(&session_id, &bucket))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
 }
 
 // ── Session query commands ───────────────────────────────────────────
@@ -1518,11 +1744,37 @@ pub async fn update_session_title(
 #[tauri::command]
 pub async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
-    let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.delete_session(&id))
+
+    // Collect file paths before deleting (cascade will remove the rows)
+    let db1 = Arc::clone(&db);
+    let id1 = id.clone();
+    let paths = tokio::task::spawn_blocking(move || db1.list_attachment_paths(&id1))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("db error: {e}"))
+        .map_err(|e| format!("db error: {e}"))?;
+
+    let db2 = Arc::clone(&db);
+    let id2 = id.clone();
+    tokio::task::spawn_blocking(move || db2.delete_session(&id2))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    // Clean up files; best-effort (non-fatal on I/O errors)
+    if !paths.is_empty() {
+        if let Ok(data_dir) = app.path().app_data_dir() {
+            let base = data_dir.join("session_attachments");
+            for rel in &paths {
+                let full = base.join(rel);
+                let _ = std::fs::remove_file(&full);
+            }
+            // Remove the per-session directory if it's now empty
+            let session_dir = base.join(&id);
+            let _ = std::fs::remove_dir(&session_dir);
+        }
+    }
+
+    Ok(())
 }
 
 // ── Existing stub commands ────────────────────────────────────────────

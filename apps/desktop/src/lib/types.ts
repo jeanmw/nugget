@@ -1,4 +1,17 @@
 export type SessionId = string;
+
+export interface AttachmentRow {
+  id: number;
+  sessionId: string;
+  bucket: "prospect" | "call";
+  kind: "file" | "url";
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataPath: string | null;
+  url: string | null;
+  createdAt: string;
+}
 export type UtteranceId = string;
 export type NudgeId = string;
 export type AuditId = string;
@@ -85,6 +98,9 @@ export interface SessionDetail extends SessionSummary {
   callPlan: string[];
   plannedDurationSec: number | null;
   prospectContext: string | null;
+  callContext: string | null;
+  prospectAttachments: AttachmentRow[];
+  callAttachments: AttachmentRow[];
 }
 
 export interface PlannedSessionSummary {
@@ -94,6 +110,7 @@ export interface PlannedSessionSummary {
   callPlan: string[];
   plannedDurationSec: number | null;
   prospectContext: string | null;
+  callContext: string | null;
 }
 
 export interface Utterance {

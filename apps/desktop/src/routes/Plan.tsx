@@ -2,14 +2,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
+  attachFileToSession,
+  attachUrlToSession,
   createPlannedSession,
   getSettings,
+  listAttachments,
   listPlannedSessions,
+  removeAttachment,
   startRecordingFromPlan,
   suggestCallPlan,
   updatePlannedSession,
 } from "@/lib/ipc";
+import type { AttachmentRow } from "@/lib/types";
 import Button from "@/components/Button";
+import ContextSection, { type PendingFile } from "@/components/ContextSection";
 
 function defaultSessionTitle(): string {
   try {
@@ -39,8 +45,20 @@ export default function Plan(): JSX.Element {
   const [title, setTitle] = useState(defaultSessionTitle());
   const [questions, setQuestions] = useState<string[]>([""]);
   const [durationStr, setDurationStr] = useState("");
-  const [prospectContext, setProspectContext] = useState("");
-  const [contextExpanded, setContextExpanded] = useState(false);
+
+  // Prospect context
+  const [prospectNotes, setProspectNotes] = useState("");
+  const [prospectExpanded, setProspectExpanded] = useState(false);
+  const [prospectSaved, setProspectSaved] = useState<AttachmentRow[]>([]);
+  const [prospectPendingFiles, setProspectPendingFiles] = useState<PendingFile[]>([]);
+  const [prospectPendingUrls, setProspectPendingUrls] = useState<string[]>([]);
+
+  // Call context
+  const [callNotes, setCallNotes] = useState("");
+  const [callExpanded, setCallExpanded] = useState(false);
+  const [callSaved, setCallSaved] = useState<AttachmentRow[]>([]);
+  const [callPendingFiles, setCallPendingFiles] = useState<PendingFile[]>([]);
+  const [callPendingUrls, setCallPendingUrls] = useState<string[]>([]);
 
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -51,7 +69,6 @@ export default function Plan(): JSX.Element {
 
   const titleRef = useRef<HTMLInputElement | null>(null);
 
-  // Load settings to know if Auto-suggest should be enabled
   useEffect(() => {
     getSettings()
       .then((raw) => {
@@ -63,7 +80,7 @@ export default function Plan(): JSX.Element {
       .catch(() => {});
   }, []);
 
-  // In edit mode: load the existing planned session
+  // Edit mode: load existing planned session and its attachments
   useEffect(() => {
     if (!editId) {
       titleRef.current?.focus();
@@ -77,20 +94,37 @@ export default function Plan(): JSX.Element {
           return;
         }
         setTitle(session.title);
-        setQuestions(
-          session.callPlan.length > 0 ? session.callPlan : [""],
-        );
+        setQuestions(session.callPlan.length > 0 ? session.callPlan : [""]);
         if (session.plannedDurationSec && session.plannedDurationSec > 0) {
           setDurationStr(String(Math.round(session.plannedDurationSec / 60)));
         }
         if (session.prospectContext) {
-          setProspectContext(session.prospectContext);
-          setContextExpanded(true);
+          setProspectNotes(session.prospectContext);
+          setProspectExpanded(true);
+        }
+        if (session.callContext) {
+          setCallNotes(session.callContext);
+          setCallExpanded(true);
         }
       })
-      .catch((e) => {
-        setLoadError(String(e));
-      });
+      .catch((e) => setLoadError(String(e)));
+
+    // Load saved attachments for both buckets
+    Promise.all([
+      listAttachments(editId, "prospect"),
+      listAttachments(editId, "call"),
+    ])
+      .then(([p, c]) => {
+        if (p.length > 0) {
+          setProspectSaved(p);
+          setProspectExpanded(true);
+        }
+        if (c.length > 0) {
+          setCallSaved(c);
+          setCallExpanded(true);
+        }
+      })
+      .catch(() => {});
   }, [editId]);
 
   function addRow(): void {
@@ -134,18 +168,37 @@ export default function Plan(): JSX.Element {
     callPlan: string[];
     plannedDurationSec: number | undefined;
     prospectContext: string | undefined;
+    callContext: string | undefined;
   } {
     const cleanPlan = questions
       .map((q) => q.trim())
       .filter((q) => q.length > 0);
     const durationMin = parseDurationMinutes(durationStr);
-    const ctx = prospectContext.trim() || undefined;
     return {
       title: title.trim() || defaultSessionTitle(),
       callPlan: cleanPlan,
       plannedDurationSec: durationMin != null ? durationMin * 60 : undefined,
-      prospectContext: ctx,
+      prospectContext: prospectNotes.trim() || undefined,
+      callContext: callNotes.trim() || undefined,
     };
+  }
+
+  /** Flush pending attachments to an already-created session. */
+  async function flushPendingAttachments(sessionId: string): Promise<void> {
+    await Promise.all([
+      ...prospectPendingFiles.map((f) =>
+        attachFileToSession(sessionId, "prospect", f.path),
+      ),
+      ...prospectPendingUrls.map((u) =>
+        attachUrlToSession(sessionId, "prospect", u),
+      ),
+      ...callPendingFiles.map((f) =>
+        attachFileToSession(sessionId, "call", f.path),
+      ),
+      ...callPendingUrls.map((u) =>
+        attachUrlToSession(sessionId, "call", u),
+      ),
+    ]);
   }
 
   const handleSavePlan = useCallback(async (): Promise<void> => {
@@ -158,11 +211,13 @@ export default function Plan(): JSX.Element {
           ...payload,
           callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
         });
+        await flushPendingAttachments(editId);
       } else {
-        await createPlannedSession({
+        const newId = await createPlannedSession({
           ...payload,
           callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
         });
+        await flushPendingAttachments(newId);
       }
       navigate("/");
     } catch (e) {
@@ -170,7 +225,7 @@ export default function Plan(): JSX.Element {
     } finally {
       setSaving(false);
     }
-  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectContext]);
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, prospectPendingFiles, prospectPendingUrls, callPendingFiles, callPendingUrls]);
 
   const handleSaveAndStart = useCallback(async (): Promise<void> => {
     setStarting(true);
@@ -183,12 +238,14 @@ export default function Plan(): JSX.Element {
           ...payload,
           callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
         });
+        await flushPendingAttachments(editId);
         sessionId = await startRecordingFromPlan(editId);
       } else {
         sessionId = await createPlannedSession({
           ...payload,
           callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
         });
+        await flushPendingAttachments(sessionId);
         sessionId = await startRecordingFromPlan(sessionId);
       }
       navigate(`/session/live?sid=${encodeURIComponent(sessionId)}`);
@@ -196,7 +253,18 @@ export default function Plan(): JSX.Element {
       console.error("Failed to save and start:", e);
       setStarting(false);
     }
-  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectContext]);
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, prospectPendingFiles, prospectPendingUrls, callPendingFiles, callPendingUrls]);
+
+  // Edit-mode: remove a saved attachment immediately via IPC
+  async function handleRemoveSavedProspect(id: number): Promise<void> {
+    await removeAttachment(id);
+    setProspectSaved((prev) => prev.filter((a) => a.id !== id));
+  }
+
+  async function handleRemoveSavedCall(id: number): Promise<void> {
+    await removeAttachment(id);
+    setCallSaved((prev) => prev.filter((a) => a.id !== id));
+  }
 
   if (loadError) {
     return (
@@ -318,6 +386,62 @@ export default function Plan(): JSX.Element {
           </div>
         </div>
 
+        {/* Prospect context */}
+        <ContextSection
+          label="Prospect context"
+          helperText="Who you're talking to — role, company, background. Discovery uses this to tailor coaching during the call."
+          notesPlaceholder="Role, company, what they care about, anything you know…"
+          notes={prospectNotes}
+          onNotesChange={setProspectNotes}
+          savedAttachments={prospectSaved}
+          onRemoveSavedAttachment={handleRemoveSavedProspect}
+          pendingFiles={prospectPendingFiles}
+          onAddPendingFile={(f) =>
+            setProspectPendingFiles((prev) => [...prev, f])
+          }
+          onRemovePendingFile={(path) =>
+            setProspectPendingFiles((prev) =>
+              prev.filter((f) => f.path !== path),
+            )
+          }
+          pendingUrls={prospectPendingUrls}
+          onAddPendingUrl={(u) =>
+            setProspectPendingUrls((prev) => [...prev, u])
+          }
+          onRemovePendingUrl={(u) =>
+            setProspectPendingUrls((prev) => prev.filter((x) => x !== u))
+          }
+          expanded={prospectExpanded}
+          onToggle={() => setProspectExpanded((v) => !v)}
+        />
+
+        {/* Call context */}
+        <ContextSection
+          label="Call context"
+          helperText="Background on the call itself — research reports, hypotheses, market context, anything Discovery should know to give better coaching. Not about the person."
+          notesPlaceholder="Market research, competitive landscape, hypothesis you're testing…"
+          notes={callNotes}
+          onNotesChange={setCallNotes}
+          savedAttachments={callSaved}
+          onRemoveSavedAttachment={handleRemoveSavedCall}
+          pendingFiles={callPendingFiles}
+          onAddPendingFile={(f) =>
+            setCallPendingFiles((prev) => [...prev, f])
+          }
+          onRemovePendingFile={(path) =>
+            setCallPendingFiles((prev) =>
+              prev.filter((f) => f.path !== path),
+            )
+          }
+          pendingUrls={callPendingUrls}
+          onAddPendingUrl={(u) => setCallPendingUrls((prev) => [...prev, u])}
+          onRemovePendingUrl={(u) =>
+            setCallPendingUrls((prev) => prev.filter((x) => x !== u))
+          }
+          expanded={callExpanded}
+          onToggle={() => setCallExpanded((v) => !v)}
+        />
+
         {/* Expected duration */}
         <div className="mt-6">
           <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
@@ -336,49 +460,6 @@ export default function Plan(): JSX.Element {
             />
             <span className="text-xs text-text-faint">minutes</span>
           </div>
-        </div>
-
-        {/* Prospect context — collapsed by default */}
-        <div className="mt-6">
-          <button
-            type="button"
-            onClick={() => setContextExpanded((v) => !v)}
-            className="flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-text-faint hover:text-text-muted"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              viewBox="0 0 16 16"
-              fill="currentColor"
-              className={`h-3 w-3 transition-transform ${contextExpanded ? "rotate-90" : ""}`}
-            >
-              <path
-                fillRule="evenodd"
-                d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z"
-                clipRule="evenodd"
-              />
-            </svg>
-            Who are you talking to? (optional)
-          </button>
-
-          {contextExpanded && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.15 }}
-            >
-              <textarea
-                value={prospectContext}
-                onChange={(e) => setProspectContext(e.target.value)}
-                placeholder="Role, company, what they care about, anything you know…"
-                rows={4}
-                className="mt-2 w-full resize-none rounded-md border border-border-subtle bg-surface-1 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-              />
-              <p className="mt-1 text-[11px] leading-relaxed text-text-faint">
-                Discovery uses this to tailor the coaching during the call.
-              </p>
-            </motion.div>
-          )}
         </div>
 
         {/* Action row */}
