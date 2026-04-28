@@ -322,6 +322,7 @@ export default function Settings(): JSX.Element {
     useState(false);
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
     useState(true);
+  const [shareMetricsEnabled, setShareMetricsEnabled] = useState(true);
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -372,6 +373,12 @@ export default function Settings(): JSX.Element {
         if (coach && typeof coach.use_call_context_for_coaching === "boolean") {
           setUseCallContextForCoaching(coach.use_call_context_for_coaching);
         }
+        const privacy = (raw as {
+          privacy?: { share_anonymized_metrics?: boolean };
+        }).privacy;
+        if (privacy && typeof privacy.share_anonymized_metrics === "boolean") {
+          setShareMetricsEnabled(privacy.share_anonymized_metrics);
+        }
         const founder = (raw as {
           founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
         }).founder;
@@ -409,6 +416,7 @@ export default function Settings(): JSX.Element {
         coach_notifications: coachNotificationsEnabled,
         use_call_context_for_coaching: useCallContextForCoaching,
       },
+      privacy: { share_anonymized_metrics: shareMetricsEnabled },
     }).catch((e) => console.error("failed to save settings", e));
   }, [
     settingsLoaded,
@@ -418,6 +426,7 @@ export default function Settings(): JSX.Element {
     meetingDetectionEnabled,
     coachNotificationsEnabled,
     useCallContextForCoaching,
+    shareMetricsEnabled,
   ]);
 
   // Founder context + name save on a short debounce so keystrokes don't produce one IPC per letter.
@@ -624,6 +633,45 @@ export default function Settings(): JSX.Element {
                   size="sm"
                   variant={!useCallContextForCoaching ? "primary" : "ghost"}
                   onClick={() => setUseCallContextForCoaching(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Privacy
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Anonymous usage metrics — counts, durations, and error
+            codes — help us prioritise what to build. Transcripts,
+            audit text, and nudge content are never sent.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Share anonymous usage metrics
+                </div>
+                <div className="text-xs text-text-faint">
+                  No transcripts, no audit text, no API keys.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={shareMetricsEnabled ? "primary" : "ghost"}
+                  onClick={() => setShareMetricsEnabled(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!shareMetricsEnabled ? "primary" : "ghost"}
+                  onClick={() => setShareMetricsEnabled(false)}
                 >
                   Off
                 </Button>

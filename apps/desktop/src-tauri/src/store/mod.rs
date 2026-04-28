@@ -372,6 +372,23 @@ impl Store {
         Ok(())
     }
 
+    /// Cheap counts used for the session_ended telemetry event. Numeric
+    /// only — never reads nudge or card text.
+    pub fn session_telemetry_counts(&self, id: &str) -> Result<(u32, u32)> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let nudge_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM nudges WHERE session_id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        let dismissed_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM guidance_cards WHERE session_id = ?1 AND dismissed = 1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        Ok((nudge_count.max(0) as u32, dismissed_count.max(0) as u32))
+    }
+
     pub fn insert_utterance(
         &self,
         session_id: &str,

@@ -5,6 +5,7 @@ pub mod commands;
 pub mod meeting_detector;
 pub mod share;
 pub mod store;
+pub mod telemetry;
 pub mod transcribe;
 
 use std::sync::Arc;
@@ -129,6 +130,25 @@ pub fn run() {
             // prompt. Gated on settings.meeting_detection.enabled.
             let settings = store::settings::load_or_default(data_dir.clone())
                 .unwrap_or_default();
+
+            // ── Telemetry ────────────────────────────────────────────
+            // Spawned eagerly so app_launched lands even if the user
+            // closes the window before opening it. Honours the
+            // share_anonymized_metrics toggle; metrics_opt_out always
+            // bypasses that flag so the backend learns about flips.
+            let install_id = settings
+                .privacy
+                .install_id
+                .clone()
+                .unwrap_or_default();
+            let telemetry = telemetry::TelemetryClient::new(
+                install_id,
+                settings.privacy.share_anonymized_metrics,
+            );
+            telemetry.emit(telemetry::Event::AppLaunched(
+                telemetry::events::AppLaunchedAttrs { first_launch: false },
+            ));
+            app.manage(telemetry);
             // Request notification permission up front if EITHER the
             // meeting detector or coach notifications can fire — the
             // plugin's `show()` is a silent no-op without permission.
