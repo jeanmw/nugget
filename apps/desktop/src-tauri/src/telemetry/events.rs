@@ -67,6 +67,28 @@ pub struct ProviderErrorAttrs {
     pub code: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ModelUsage {
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    /// Subset of `prompt_tokens` that hit the provider's prompt cache.
+    /// Useful as a COGS proxy: cached tokens are billed at ~10% of the
+    /// uncached rate on Anthropic, free on DeepSeek's automatic context
+    /// caching. Zero if the provider didn't report cache stats.
+    pub cached_tokens: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelCallCompletedAttrs {
+    pub surface: ProviderSurface,
+    pub model: String,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    pub cached_tokens: u32,
+    pub latency_ms: u32,
+    pub success: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsChangedAttrs {
     /// Snake_case key path of the toggle that changed (e.g.
@@ -87,6 +109,13 @@ pub enum Event {
     AuditGenerated(AuditGeneratedAttrs),
     ProviderError(ProviderErrorAttrs),
     SettingsChanged(SettingsChangedAttrs),
+    /// One per LLM call (live coach, guidance, audit, ask). Carries
+    /// only token counts + latency + success — never prompt or
+    /// completion text. Cached tokens are reported when the provider
+    /// gives them; zero otherwise. The COGS signal we use to spot
+    /// regressions in prompt-caching hit rate without hitting the
+    /// provider dashboard.
+    ModelCallCompleted(ModelCallCompletedAttrs),
     /// Sent once when the user disables `share_anonymized_metrics`.
     /// Bypasses the enabled-flag gate in TelemetryClient::emit so the
     /// backend learns about the opt-out.

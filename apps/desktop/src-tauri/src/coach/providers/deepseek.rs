@@ -108,7 +108,7 @@ pub async fn complete_audit_text(
     system: &str,
     user: &str,
     max_tokens: u32,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let body = serde_json::json!({
         "model": model,
         "max_tokens": max_tokens,
@@ -138,18 +138,31 @@ pub async fn complete_audit_text(
         .await
         .context("failed to parse deepseek response")?;
 
-    if let Some(usage) = resp_json.get("usage") {
-        let hit = usage
-            .get("prompt_cache_hit_tokens")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let miss = usage
-            .get("prompt_cache_miss_tokens")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+    // DeepSeek usage shape (OpenAI-compatible + cache fields):
+    //   prompt_tokens, completion_tokens,
+    //   prompt_cache_hit_tokens (subset of prompt_tokens that hit cache),
+    //   prompt_cache_miss_tokens (the rest).
+    let usage_json = resp_json.get("usage");
+    let usage = crate::telemetry::events::ModelUsage {
+        prompt_tokens: usage_json
+            .and_then(|u| u.get("prompt_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+        completion_tokens: usage_json
+            .and_then(|u| u.get("completion_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+        cached_tokens: usage_json
+            .and_then(|u| u.get("prompt_cache_hit_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+    };
+
+    if usage.prompt_tokens > 0 {
         tracing::debug!(
-            cache_hit_tokens = hit,
-            cache_miss_tokens = miss,
+            prompt_tokens = usage.prompt_tokens,
+            completion_tokens = usage.completion_tokens,
+            cached_tokens = usage.cached_tokens,
             "deepseek audit usage"
         );
     }
@@ -164,5 +177,5 @@ pub async fn complete_audit_text(
         .unwrap_or("")
         .to_string();
 
-    Ok(text)
+    Ok((text, usage))
 }

@@ -420,7 +420,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let audit_elapsed_ms = audit_started_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
         match audit {
-            Ok(audit) => {
+            Ok((audit, usage)) => {
                 // Store in SQLite
                 let audit_json = match serde_json::to_string(&audit) {
                     Ok(j) => j,
@@ -457,6 +457,17 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                         model: audit_model.clone(),
                         success: true,
                     }));
+                    t.emit(telemetry::Event::ModelCallCompleted(
+                        tel::ModelCallCompletedAttrs {
+                            surface: tel::ProviderSurface::Audit,
+                            model: audit_model.clone(),
+                            prompt_tokens: usage.prompt_tokens,
+                            completion_tokens: usage.completion_tokens,
+                            cached_tokens: usage.cached_tokens,
+                            latency_ms: audit_elapsed_ms,
+                            success: true,
+                        },
+                    ));
                 }
 
                 // Emit event to frontend
@@ -483,6 +494,17 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                         surface: tel::ProviderSurface::Audit,
                         code: classify_error(&reason),
                     }));
+                    t.emit(telemetry::Event::ModelCallCompleted(
+                        tel::ModelCallCompletedAttrs {
+                            surface: tel::ProviderSurface::Audit,
+                            model: audit_model.clone(),
+                            prompt_tokens: 0,
+                            completion_tokens: 0,
+                            cached_tokens: 0,
+                            latency_ms: audit_elapsed_ms,
+                            success: false,
+                        },
+                    ));
                 }
             }
         }
@@ -2506,7 +2528,7 @@ pub async fn regenerate_audit(
     };
 
     let client = reqwest::Client::new();
-    let audit = audit::generate_audit(
+    let (audit, _usage) = audit::generate_audit(
         &audit_provider,
         &audit_api_key,
         &client,

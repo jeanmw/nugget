@@ -122,9 +122,16 @@ interface MetricsSummary {
     wau: number;
     mau: number;
   };
+  funnel: {
+    installs: number;
+    activated: number;
+    completedOne: number;
+    returning: number;
+  };
   sessionsPerDay: DayBucketRow[];
   sessionDuration: { avgSec: number; p50Sec: number; p95Sec: number; n: number };
   audioLayout: AudioLayoutRow[];
+  audioLayoutDaily: Array<{ day: string; os: string; layout: string; n: number }>;
   audit: Array<{
     model: string;
     n: number;
@@ -132,7 +139,32 @@ interface MetricsSummary {
     p50Ms: number;
     p95Ms: number;
   }>;
+  coachEngagement: {
+    sessions: number;
+    sessionsWithNudges: number;
+    avgNudgesPerSession: number;
+    totalNudges: number;
+    totalDismissed: number;
+  };
+  tokenUsage: {
+    bySurfaceAndModel: Array<{
+      surface: string;
+      model: string;
+      n: number;
+      promptTokens: number;
+      completionTokens: number;
+      cachedTokens: number;
+      avgLatencyMs: number;
+    }>;
+    totals: {
+      calls: number;
+      promptTokens: number;
+      completionTokens: number;
+      cachedTokens: number;
+    };
+  };
   providerErrors: ProviderErrorRow[];
+  topSettingsChanged: Array<{ key: string; n: number }>;
   recentEvents: RawEventRow[];
 }
 
@@ -211,8 +243,13 @@ function buildSummary(db: DB): MetricsSummary {
       auditByModel.set(key, acc);
     }
     acc.n += 1;
-    if (r.success) acc.successes += 1;
-    if (r.duration_ms != null) acc.durations.push(r.duration_ms);
+    if (r.success) {
+      acc.successes += 1;
+      // Time only successful runs — failed audits typically fail fast
+      // (network / auth) and would skew p50/p95 toward zero, hiding the
+      // actual user-perceived audit latency.
+      if (r.duration_ms != null) acc.durations.push(r.duration_ms);
+    }
   }
   const audit = [...auditByModel.entries()]
     .map(([model, v]) => {
@@ -240,6 +277,113 @@ function buildSummary(db: DB): MetricsSummary {
     )
     .all();
 
+  // ── Activation funnel ─────────────────────────────────────────
+  const installsTotal = totalInstalls?.n ?? 0;
+  const activated = db
+    .prepare<[], CountRow>(
+      "SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE event_type = 'session_started'",
+    )
+    .get()?.n ?? 0;
+  const completedOne = db
+    .prepare<[], CountRow>(
+      "SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE event_type = 'session_ended'",
+    )
+    .get()?.n ?? 0;
+  const returning = db
+    .prepare<[], CountRow>(
+      `SELECT COUNT(*) AS n FROM (
+         SELECT install_id
+         FROM telemetry_events
+         WHERE event_type = 'session_started'
+         GROUP BY install_id, strftime('%Y-%m-%d', server_ts / 1000, 'unixepoch')
+       ) GROUP BY install_id HAVING COUNT(*) >= 2`,
+    )
+    .get()?.n ?? 0;
+
+  // ── Audio layout daily (last 14 days) ────────────────────────
+  const audioLayoutDaily = db
+    .prepare<[number], { day: string; os: string; layout: string; n: number }>(
+      `SELECT strftime('%Y-%m-%d', server_ts / 1000, 'unixepoch') AS day,
+              os,
+              json_extract(attrs_json, '$.audio_layout') AS layout,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started'
+         AND server_ts >= ?
+       GROUP BY day, os, layout
+       ORDER BY day DESC, os, layout`,
+    )
+    .all(now - 14 * dayMs);
+
+  // ── Coach engagement (from session_ended counts) ─────────────
+  const coachAggRows = db
+    .prepare<[], { nudge_count: number; dismissed_count: number }>(
+      `SELECT CAST(json_extract(attrs_json, '$.nudge_count') AS INTEGER) AS nudge_count,
+              CAST(json_extract(attrs_json, '$.dismissed_count') AS INTEGER) AS dismissed_count
+       FROM telemetry_events
+       WHERE event_type = 'session_ended'`,
+    )
+    .all();
+  const coachSessions = coachAggRows.length;
+  const sessionsWithNudges = coachAggRows.filter((r) => (r.nudge_count ?? 0) > 0).length;
+  const totalNudges = coachAggRows.reduce((s, r) => s + (r.nudge_count ?? 0), 0);
+  const totalDismissed = coachAggRows.reduce((s, r) => s + (r.dismissed_count ?? 0), 0);
+  const avgNudgesPerSession = coachSessions > 0 ? totalNudges / coachSessions : 0;
+
+  // ── Token usage by surface + model ───────────────────────────
+  const tokenRows = db
+    .prepare<[], {
+      surface: string;
+      model: string;
+      n: number;
+      pt: number;
+      ct: number;
+      cached: number;
+      avg_lat: number;
+    }>(
+      `SELECT json_extract(attrs_json, '$.surface') AS surface,
+              json_extract(attrs_json, '$.model') AS model,
+              COUNT(*) AS n,
+              COALESCE(SUM(CAST(json_extract(attrs_json, '$.prompt_tokens') AS INTEGER)), 0) AS pt,
+              COALESCE(SUM(CAST(json_extract(attrs_json, '$.completion_tokens') AS INTEGER)), 0) AS ct,
+              COALESCE(SUM(CAST(json_extract(attrs_json, '$.cached_tokens') AS INTEGER)), 0) AS cached,
+              COALESCE(AVG(CAST(json_extract(attrs_json, '$.latency_ms') AS INTEGER)), 0) AS avg_lat
+       FROM telemetry_events
+       WHERE event_type = 'model_call_completed'
+       GROUP BY surface, model
+       ORDER BY pt + ct DESC`,
+    )
+    .all();
+  const tokenUsage = {
+    bySurfaceAndModel: tokenRows.map((r) => ({
+      surface: r.surface ?? 'unknown',
+      model: r.model ?? 'unknown',
+      n: r.n,
+      promptTokens: r.pt,
+      completionTokens: r.ct,
+      cachedTokens: r.cached,
+      avgLatencyMs: Math.round(r.avg_lat),
+    })),
+    totals: {
+      calls: tokenRows.reduce((s, r) => s + r.n, 0),
+      promptTokens: tokenRows.reduce((s, r) => s + r.pt, 0),
+      completionTokens: tokenRows.reduce((s, r) => s + r.ct, 0),
+      cachedTokens: tokenRows.reduce((s, r) => s + r.cached, 0),
+    },
+  };
+
+  // ── Top settings changed ─────────────────────────────────────
+  const topSettingsChanged = db
+    .prepare<[], { key: string; n: number }>(
+      `SELECT json_extract(attrs_json, '$.key') AS key, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'settings_changed'
+       GROUP BY key
+       ORDER BY n DESC
+       LIMIT 20`,
+    )
+    .all();
+
   const recentEvents = db
     .prepare<[], RawEventRow>(
       `SELECT id, install_id, event_type, app_version, os, os_version, client_ts, server_ts, attrs_json
@@ -258,6 +402,12 @@ function buildSummary(db: DB): MetricsSummary {
       wau: activeWindow(now - 7 * dayMs),
       mau: activeWindow(now - 30 * dayMs),
     },
+    funnel: {
+      installs: installsTotal,
+      activated,
+      completedOne,
+      returning,
+    },
     sessionsPerDay,
     sessionDuration: {
       avgSec,
@@ -266,8 +416,18 @@ function buildSummary(db: DB): MetricsSummary {
       n: durations.length,
     },
     audioLayout,
+    audioLayoutDaily,
     audit,
+    coachEngagement: {
+      sessions: coachSessions,
+      sessionsWithNudges,
+      avgNudgesPerSession,
+      totalNudges,
+      totalDismissed,
+    },
+    tokenUsage,
     providerErrors,
+    topSettingsChanged,
     recentEvents,
   };
 }
@@ -310,12 +470,28 @@ function renderHtml(s: MetricsSummary): string {
     )
     .join('');
 
+  const rowsAudioDaily = s.audioLayoutDaily
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.day)}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.layout)}</td><td>${r.n}</td></tr>`,
+    )
+    .join('');
+
+  const rowsSettings = s.topSettingsChanged
+    .map((r) => `<tr><td><code>${escapeHtml(r.key)}</code></td><td>${r.n}</td></tr>`)
+    .join('');
+
+  const f = s.funnel;
+  const pctOf = (a: number, b: number): string => (b > 0 ? `${((a / b) * 100).toFixed(0)}%` : '—');
+  const ce = s.coachEngagement;
+
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>discovery telemetry</title>
 <style>
-  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; }
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
   h1 { margin: 0 0 4px; }
-  h2 { margin: 24px 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
+  h2 { margin: 28px 0 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
+  .desc { margin: 0 0 10px; font-size: 12px; color: #888; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #eee; }
   th { color: #666; font-weight: 500; }
@@ -324,10 +500,22 @@ function renderHtml(s: MetricsSummary): string {
   .totals div { padding: 12px; border: 1px solid #eee; border-radius: 6px; }
   .totals span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
   .totals strong { font-size: 22px; }
+  .funnel { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 8px 0 16px; }
+  .funnel div { padding: 12px; border: 1px solid #eee; border-radius: 6px; }
+  .funnel span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
+  .funnel strong { font-size: 22px; }
+  .funnel em { display: block; font-style: normal; color: #888; font-size: 11px; margin-top: 4px; }
   .meta { color: #888; font-size: 12px; }
   .topbar { display: flex; align-items: baseline; justify-content: space-between; }
   .topbar a { font-size: 12px; color: #666; text-decoration: none; }
   .topbar a:hover { color: #111; text-decoration: underline; }
+  .intro { background: #f6f6f6; border: 1px solid #eee; padding: 14px 16px; border-radius: 8px; margin: 16px 0 24px; font-size: 13px; line-height: 1.5; color: #333; }
+  .intro strong { color: #111; }
+  details { margin-top: 32px; padding: 12px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
+  details summary { cursor: pointer; font-weight: 500; font-size: 13px; }
+  details dl { font-size: 12px; line-height: 1.5; }
+  details dt { font-weight: 500; margin-top: 8px; color: #111; }
+  details dd { margin: 0 0 0 0; color: #555; }
 </style></head>
 <body>
 <div class="topbar">
@@ -335,6 +523,16 @@ function renderHtml(s: MetricsSummary): string {
   <a href="/admin/logout">Sign out</a>
 </div>
 <div class="meta">generated ${ts(s.generatedAt)}</div>
+
+<div class="intro">
+  <strong>What this is.</strong> Anonymous, opt-in usage metrics from the Discovery desktop app — counts, durations, and short error codes only.
+  Each install is keyed by a stable anonymous UUID; nothing identifies a user (no email, no IP retained, no device fingerprint).
+  <strong>What's never sent:</strong> transcripts, audit text, nudge content, prompts, model output, meeting titles, participant names.
+  See the Glossary at the bottom for what each section means.
+</div>
+
+<h2>Headline numbers</h2>
+<p class="desc">Total volume + active-install windows. DAU = installs that sent any event in the last 24h.</p>
 <div class="totals">
   <div><span>events</span><strong>${s.totals.events.toLocaleString()}</strong></div>
   <div><span>installs</span><strong>${s.totals.installs.toLocaleString()}</strong></div>
@@ -343,24 +541,98 @@ function renderHtml(s: MetricsSummary): string {
   <div><span>MAU</span><strong>${s.totals.mau}</strong></div>
 </div>
 
+<h2>Activation funnel</h2>
+<p class="desc">Installs → ran a session → finished a session → came back another day. The drop-offs tell you where activation is leaking.</p>
+<div class="funnel">
+  <div><span>installs</span><strong>${f.installs}</strong><em>—</em></div>
+  <div><span>activated</span><strong>${f.activated}</strong><em>${pctOf(f.activated, f.installs)} of installs ran ≥1 session</em></div>
+  <div><span>completed one</span><strong>${f.completedOne}</strong><em>${pctOf(f.completedOne, f.installs)} of installs finished ≥1 session</em></div>
+  <div><span>returning</span><strong>${f.returning}</strong><em>${pctOf(f.returning, f.installs)} of installs ran sessions on ≥2 distinct days</em></div>
+</div>
+
 <h2>Session duration (last 30d)</h2>
+<p class="desc">How long sessions actually last. Failed audits are excluded from latency stats elsewhere on this page.</p>
 <table><tr><th>n</th><th>avg sec</th><th>p50 sec</th><th>p95 sec</th></tr>
 <tr><td>${s.sessionDuration.n}</td><td>${s.sessionDuration.avgSec}</td><td>${s.sessionDuration.p50Sec}</td><td>${s.sessionDuration.p95Sec}</td></tr></table>
 
 <h2>Sessions per day (last 30d)</h2>
+<p class="desc">Server-side count of <code>session_started</code> events per calendar day, UTC.</p>
 <table><tr><th>day</th><th>started</th></tr>${rowsSessions || '<tr><td colspan="2">no data</td></tr>'}</table>
 
+<h2>Coach engagement</h2>
+<p class="desc">Are users actually getting nudged? <em>Sessions with nudges</em> measures how often the live coach found something to flag. <em>Dismissed</em> is total guidance-card dismissals across all sessions.</p>
+<table>
+<tr><th>completed sessions</th><th>with ≥1 nudge</th><th>%</th><th>avg nudges/session</th><th>total nudges</th><th>total dismissed</th></tr>
+<tr><td>${ce.sessions}</td><td>${ce.sessionsWithNudges}</td><td>${pctOf(ce.sessionsWithNudges, ce.sessions)}</td><td>${ce.avgNudgesPerSession.toFixed(1)}</td><td>${ce.totalNudges}</td><td>${ce.totalDismissed}</td></tr>
+</table>
+
 <h2>Audio layout by OS</h2>
+<p class="desc">How sessions are recorded across the install base. <em>stereo_mic_system</em> is the healthy path — mic + system audio captured separately for clean per-speaker attribution. <em>mono</em> means we fell back (most often a Bluetooth/headphone routing issue on Windows). Watch the fallback rate on Windows.</p>
 <table><tr><th>os</th><th>layout</th><th>sessions</th><th>fallback rate</th></tr>${rowsAudio || '<tr><td colspan="4">no data</td></tr>'}</table>
 
+<h2>Audio layout — daily (last 14d)</h2>
+<p class="desc">Time series of the same data above. Trending toward more <code>stereo_mic_system</code> on Windows means the eCommunications loopback fix is holding up in the wild.</p>
+<table><tr><th>day</th><th>os</th><th>layout</th><th>sessions</th></tr>${rowsAudioDaily || '<tr><td colspan="4">no data</td></tr>'}</table>
+
 <h2>Audit by model</h2>
+<p class="desc">Post-call methodology audit reliability per model. Latency stats include only successful runs (failed audits fail fast on auth/network and would skew p50/p95 toward zero).</p>
 <table><tr><th>model</th><th>n</th><th>success</th><th>p50 ms</th><th>p95 ms</th></tr>${rowsAudit || '<tr><td colspan="5">no data</td></tr>'}</table>
 
+<h2>Token usage by surface + model</h2>
+<p class="desc">Token totals for every successful (and failed) LLM call. <em>cached</em> is the subset of prompt tokens that hit the provider's prompt cache (billed at ~10% on Anthropic, free on DeepSeek's auto context cache). Cache hit rate is the COGS lever — if cached / prompt drops, prompt-cache invalidation is happening somewhere it shouldn't. Today only the audit surface emits this; live coach + guidance plumbing comes next.</p>
+<table>
+<tr><th>surface</th><th>model</th><th>calls</th><th>prompt</th><th>completion</th><th>cached</th><th>cache hit %</th><th>avg ms</th></tr>
+${
+  s.tokenUsage.bySurfaceAndModel
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.surface)}</td><td>${escapeHtml(r.model)}</td><td>${r.n}</td><td>${r.promptTokens.toLocaleString()}</td><td>${r.completionTokens.toLocaleString()}</td><td>${r.cachedTokens.toLocaleString()}</td><td>${r.promptTokens > 0 ? `${((r.cachedTokens / r.promptTokens) * 100).toFixed(0)}%` : '—'}</td><td>${r.avgLatencyMs}</td></tr>`,
+    )
+    .join('') || '<tr><td colspan="8">no data</td></tr>'
+}
+<tr style="font-weight:500;background:#fafafa">
+  <td colspan="2">total</td>
+  <td>${s.tokenUsage.totals.calls}</td>
+  <td>${s.tokenUsage.totals.promptTokens.toLocaleString()}</td>
+  <td>${s.tokenUsage.totals.completionTokens.toLocaleString()}</td>
+  <td>${s.tokenUsage.totals.cachedTokens.toLocaleString()}</td>
+  <td>${s.tokenUsage.totals.promptTokens > 0 ? `${((s.tokenUsage.totals.cachedTokens / s.tokenUsage.totals.promptTokens) * 100).toFixed(0)}%` : '—'}</td>
+  <td></td>
+</tr>
+</table>
+
 <h2>Provider errors (top 50)</h2>
+<p class="desc">Failures from upstream providers (Anthropic / Deepgram / OpenAI / DeepSeek / Google), classified into a fixed allow-list. <em>surface</em> is which feature was calling — transcribe, live coach, guidance panel, or audit.</p>
 <table><tr><th>surface</th><th>code</th><th>n</th></tr>${rowsErrors || '<tr><td colspan="3">no data</td></tr>'}</table>
 
+<h2>Settings flipped (top 20)</h2>
+<p class="desc">Which toggles users actually touch. Dotted-path key only — the value is never sent. <em>has_value</em> presence tells us whether a textarea got filled in, not what was typed.</p>
+<table><tr><th>key</th><th>flips</th></tr>${rowsSettings || '<tr><td colspan="2">no data</td></tr>'}</table>
+
 <h2>Recent events (last 200)</h2>
+<p class="desc">Raw stream for spot-checking. Install IDs are truncated to 8 chars.</p>
 <table><tr><th>server ts</th><th>type</th><th>os</th><th>version</th><th>install</th><th>attrs</th></tr>${rowsRecent || '<tr><td colspan="6">no data</td></tr>'}</table>
+
+<details>
+  <summary>Glossary</summary>
+  <dl>
+    <dt>install</dt><dd>One copy of the desktop app on one machine, identified by an anonymous UUID generated on first launch and persisted locally. Reinstalls get a new UUID.</dd>
+    <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days. Includes <code>app_launched</code>, so a user opening Discovery without running a session still counts.</dd>
+    <dt>activated</dt><dd>An install that has fired ≥1 <code>session_started</code> event ever — i.e. ran the app for real, not just opened the window.</dd>
+    <dt>returning</dt><dd>An install that ran sessions on ≥2 distinct calendar days. Coarse retention proxy.</dd>
+    <dt>session_started.source</dt><dd><code>live</code> = real call recording; <code>file</code> = MP3/WAV replay against the same coach pipeline (used for testing and dogfooding regressions).</dd>
+    <dt>audio_layout</dt><dd><code>stereo_mic_system</code> means mic + system audio were both captured, giving Deepgram clean L/R channels for per-speaker attribution. <code>mono</code> means we fell back to a single mixed stream and Deepgram is running diarisation. Watch fallback rate on Windows.</dd>
+    <dt>platform_audio_fallback</dt><dd>True on a live session whenever the platform-native audio stack didn't fully succeed (cpal mic + WASAPI loopback on Windows, or the Swift helper on macOS). Equivalent to layout=mono on a live session.</dd>
+    <dt>nudge</dt><dd>An in-call coach flag (e.g. "leading question", "fluff answer"). The count is sent; the text never is.</dd>
+    <dt>dismissed</dt><dd>Guidance cards the user explicitly closed. Signals nudge noise / false-positive rate.</dd>
+    <dt>audit</dt><dd>The post-call Methodology Audit. Fires once per session after stop. <em>success</em> means the model returned valid JSON we could parse and persist.</dd>
+    <dt>provider_error.surface</dt><dd>Which feature was making the model/transcription call when it failed: <code>transcribe</code> (Deepgram), <code>live_coach</code> (12s coach loop), <code>guidance</code> (right-gutter cards), <code>audit</code> (post-call analysis).</dd>
+    <dt>provider_error.code</dt><dd>Mapped from upstream errors to a fixed allow-list: <code>rate_limited</code>, <code>auth_failed</code>, <code>timeout</code>, <code>network_error</code>, <code>upstream_5xx</code>, <code>parse_error</code>, <code>unknown</code>. Raw upstream messages never leave the device.</dd>
+    <dt>p50 / p95</dt><dd>Median and 95th-percentile latency. p95 catches the long tail; p50 is the typical user experience.</dd>
+    <dt>token usage</dt><dd>Total prompt + completion tokens consumed by LLM calls. <em>Prompt</em> = what we sent in. <em>Completion</em> = what came back. <em>Cached</em> = subset of prompt that hit the provider's prompt cache, billed at ~10% on Anthropic and free on DeepSeek. Higher cache hit % = lower COGS without quality loss.</dd>
+    <dt>cache hit %</dt><dd>cached / prompt. A long, stable system prompt should hit ≥90% on subsequent calls within a session. Dropping over time means prompt-cache invalidation is happening somewhere and is worth investigating.</dd>
+  </dl>
+</details>
 </body></html>`;
 }
 

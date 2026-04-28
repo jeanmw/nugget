@@ -67,6 +67,18 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({ key: shortCode, has_value: z.boolean() }),
   }),
   baseEvent.extend({
+    type: z.literal('model_call_completed'),
+    attrs: z.object({
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit']),
+      model: shortCode,
+      prompt_tokens: z.number().int().nonnegative().max(2_000_000),
+      completion_tokens: z.number().int().nonnegative().max(2_000_000),
+      cached_tokens: z.number().int().nonnegative().max(2_000_000),
+      latency_ms: z.number().int().nonnegative().max(600_000),
+      success: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
     type: z.literal('metrics_opt_out'),
     attrs: z.object({}),
   }),

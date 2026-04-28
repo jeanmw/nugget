@@ -343,16 +343,17 @@ pub async fn generate_audit(
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
     ctx: &AuditContext,
-) -> Result<MethodologyAudit> {
+) -> Result<(MethodologyAudit, crate::telemetry::events::ModelUsage)> {
     tracing::info!(
         session_id = %session_id,
         utterance_count = utterances.len(),
         "audit.starting"
     );
 
+
     let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
-    let raw_text = match provider {
+    let (raw_text, usage) = match provider {
         "anthropic" => {
             call_anthropic_audit(client, api_key, model, SYSTEM_PROMPT, &user_prompt).await?
         }
@@ -406,19 +407,22 @@ pub async fn generate_audit(
     let now = chrono::Utc::now().to_rfc3339();
     let audit_id = format!("aud_{}", uuid::Uuid::new_v4());
 
-    Ok(MethodologyAudit {
-        id: audit_id,
-        session_id: session_id.to_string(),
-        created_at: now,
-        call_summary: llm_resp.call_summary,
-        headline: llm_resp.headline,
-        summary: llm_resp.summary,
-        scorecard: llm_resp.scorecard,
-        highlights: llm_resp.highlights,
-        missed_followups: llm_resp.missed_followups,
-        recommended_next_questions: llm_resp.recommended_next_questions,
-        plan_coverage: llm_resp.plan_coverage,
-    })
+    Ok((
+        MethodologyAudit {
+            id: audit_id,
+            session_id: session_id.to_string(),
+            created_at: now,
+            call_summary: llm_resp.call_summary,
+            headline: llm_resp.headline,
+            summary: llm_resp.summary,
+            scorecard: llm_resp.scorecard,
+            highlights: llm_resp.highlights,
+            missed_followups: llm_resp.missed_followups,
+            recommended_next_questions: llm_resp.recommended_next_questions,
+            plan_coverage: llm_resp.plan_coverage,
+        },
+        usage,
+    ))
 }
 
 async fn call_anthropic_audit(
@@ -427,7 +431,7 @@ async fn call_anthropic_audit(
     model: &str,
     system: &str,
     user: &str,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let body = serde_json::json!({
         "model": model,
         "max_tokens": AUDIT_MAX_TOKENS,
@@ -471,7 +475,28 @@ async fn call_anthropic_audit(
         .unwrap_or("{}")
         .to_string();
 
-    Ok(content_text)
+    // Anthropic usage shape: input_tokens, output_tokens,
+    // cache_creation_input_tokens (uncached this call but written into
+    // cache for next call), cache_read_input_tokens (the savings line).
+    // We treat cache_read as "cached_tokens" because that's what we
+    // pay 10% rate on. cache_creation is the warmup cost.
+    let usage = resp_json.get("usage");
+    let usage = crate::telemetry::events::ModelUsage {
+        prompt_tokens: usage
+            .and_then(|u| u.get("input_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+        completion_tokens: usage
+            .and_then(|u| u.get("output_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+        cached_tokens: usage
+            .and_then(|u| u.get("cache_read_input_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+    };
+
+    Ok((content_text, usage))
 }
 
 /// Which API-key slot a given audit-tier provider uses. Mirrors
