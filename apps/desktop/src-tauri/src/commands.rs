@@ -172,6 +172,7 @@ pub struct AllApiKeyStatus {
     pub anthropic: ApiKeyStatus,
     pub openai: ApiKeyStatus,
     pub google: ApiKeyStatus,
+    pub deepseek: ApiKeyStatus,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -336,17 +337,23 @@ fn fire_guidance_notification(app: &tauri::AppHandle, card: &GuidanceCard) {
 
 /// Spawn background audit generation after a session stops.
 fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
-    let anthropic_key = match read_api_key(app, "anthropic") {
+    let settings = load_settings_sync(app);
+    let audit_provider = settings.models.audit_provider.clone();
+    let audit_model = settings.models.audit_model.clone();
+    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
+
+    // Resolve the API-key slot for whichever provider is configured for
+    // the audit tier. Defaults to `anthropic` (matches the historical
+    // behavior) when the provider string isn't recognized — keeps
+    // existing installs working after the multi-provider refactor.
+    let key_slot = audit::api_key_slot(&audit_provider).unwrap_or("anthropic");
+    let audit_api_key = match read_api_key(app, key_slot) {
         Ok(k) => k,
         Err(e) => {
             tracing::warn!("skipping audit generation: {e}");
             return;
         }
     };
-
-    let settings = load_settings_sync(app);
-    let audit_model = settings.models.audit_model.clone();
-    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -386,7 +393,8 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         };
         let client = reqwest::Client::new();
         let audit = audit::generate_audit(
-            &anthropic_key,
+            &audit_provider,
+            &audit_api_key,
             &client,
             &audit_model,
             &session_id,
@@ -455,7 +463,7 @@ fn get_session_map(app: &tauri::AppHandle) -> SessionMap {
 
 // ── API key helpers ───────────────────────────────────────────────────
 
-const VALID_PROVIDERS: [&str; 4] = ["deepgram", "anthropic", "openai", "google"];
+const VALID_PROVIDERS: [&str; 5] = ["deepgram", "anthropic", "openai", "google", "deepseek"];
 
 fn key_status_from_store(
     store: &tauri_plugin_store::Store<tauri::Wry>,
@@ -527,6 +535,7 @@ pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus
         anthropic: key_status_from_store(&store, "anthropic"),
         openai: key_status_from_store(&store, "openai"),
         google: key_status_from_store(&store, "google"),
+        deepseek: key_status_from_store(&store, "deepseek"),
     })
 }
 

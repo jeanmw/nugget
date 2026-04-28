@@ -2,10 +2,12 @@ use anyhow::{Context, Result};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
+use crate::coach::providers::deepseek;
 use crate::store::{NudgeRow, UtteranceRow};
 
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
+const AUDIT_MAX_TOKENS: u32 = 4_000;
 
 const SYSTEM_PROMPT: &str = r###"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
 
@@ -280,7 +282,15 @@ fn build_user_prompt(
     lines.join("\n")
 }
 
+/// Run the audit pipeline against the configured provider for the
+/// audit tier. Dispatches on `provider` so users can pick a different
+/// flagship model for post-call analysis without affecting the live
+/// coach. `api_key` must match the provider — the caller (commands.rs)
+/// looks up the right key slot. Caching: Anthropic uses an explicit
+/// `cache_control: ephemeral` block on the system prompt; DeepSeek's
+/// context caching is automatic at the API layer, no opt-in field.
 pub async fn generate_audit(
+    provider: &str,
     api_key: &SecretString,
     client: &reqwest::Client,
     model: &str,
@@ -291,50 +301,38 @@ pub async fn generate_audit(
 ) -> Result<MethodologyAudit> {
     let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
-    let body = serde_json::json!({
-        "model": model,
-        "max_tokens": 4000,
-        "system": [
-            {
-                "type": "text",
-                "text": SYSTEM_PROMPT,
-                "cache_control": { "type": "ephemeral" }
-            }
-        ],
-        "messages": [
-            { "role": "user", "content": user_prompt }
-        ]
-    });
+    let raw_text = match provider {
+        "anthropic" => {
+            call_anthropic_audit(client, api_key, model, SYSTEM_PROMPT, &user_prompt).await?
+        }
+        "deepseek" => {
+            deepseek::complete_audit_text(
+                api_key,
+                client,
+                model,
+                SYSTEM_PROMPT,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
+        }
+        other => {
+            // Settings.json may carry an audit_provider value that the
+            // audit tier hasn't wired yet (e.g. "openai" or "google" left
+            // over from a per-tier UI experiment). Pre-multiprovider, the
+            // audit pipeline ignored the provider field entirely and
+            // always called Anthropic. Preserve that behavior to avoid
+            // regressing existing installs — log so the next change
+            // surfaces it cleanly.
+            tracing::warn!(
+                provider = other,
+                "audit provider not wired yet, falling back to anthropic"
+            );
+            call_anthropic_audit(client, api_key, model, SYSTEM_PROMPT, &user_prompt).await?
+        }
+    };
 
-    let resp = client
-        .post(ANTHROPIC_API_URL)
-        .header("x-api-key", api_key.expose_secret())
-        .header("anthropic-version", "2023-06-01")
-        .header("content-type", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .context("anthropic request failed")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        anyhow::bail!("anthropic API error {status}: {text}");
-    }
-
-    let resp_json: serde_json::Value =
-        resp.json().await.context("failed to parse anthropic response")?;
-
-    let content_text = resp_json
-        .get("content")
-        .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|block| block.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("{}");
-
-    // Strip markdown code fences if present
-    let trimmed = content_text.trim();
+    let trimmed = raw_text.trim();
     let cleaned = if trimmed.starts_with("```") {
         trimmed
             .trim_start_matches("```json")
@@ -363,4 +361,68 @@ pub async fn generate_audit(
         recommended_next_questions: llm_resp.recommended_next_questions,
         plan_coverage: llm_resp.plan_coverage,
     })
+}
+
+async fn call_anthropic_audit(
+    client: &reqwest::Client,
+    api_key: &SecretString,
+    model: &str,
+    system: &str,
+    user: &str,
+) -> Result<String> {
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": AUDIT_MAX_TOKENS,
+        "system": [
+            {
+                "type": "text",
+                "text": system,
+                "cache_control": { "type": "ephemeral" }
+            }
+        ],
+        "messages": [
+            { "role": "user", "content": user }
+        ]
+    });
+
+    let resp = client
+        .post(ANTHROPIC_API_URL)
+        .header("x-api-key", api_key.expose_secret())
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .context("anthropic request failed")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("anthropic API error {status}: {text}");
+    }
+
+    let resp_json: serde_json::Value =
+        resp.json().await.context("failed to parse anthropic response")?;
+
+    let content_text = resp_json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("{}")
+        .to_string();
+
+    Ok(content_text)
+}
+
+/// Which API-key slot a given audit-tier provider uses. Mirrors
+/// `coach::ask::api_key_slot` so the same store entry serves both
+/// surfaces when the user picks the same provider.
+pub fn api_key_slot(provider: &str) -> Option<&'static str> {
+    match provider {
+        "anthropic" => Some("anthropic"),
+        "deepseek" => Some("deepseek"),
+        _ => None,
+    }
 }

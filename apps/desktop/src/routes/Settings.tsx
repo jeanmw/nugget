@@ -15,9 +15,10 @@ const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; sig
   { id: "anthropic", label: "Anthropic", required: true, signUpUrl: "https://console.anthropic.com/" },
   { id: "openai", label: "OpenAI", required: false, signUpUrl: "https://platform.openai.com/" },
   { id: "google", label: "Google Gemini", required: false, signUpUrl: "https://aistudio.google.com/" },
+  { id: "deepseek", label: "DeepSeek", required: false, signUpUrl: "https://platform.deepseek.com/" },
 ];
 
-type ModelProvider = "anthropic" | "openai" | "google";
+type ModelProvider = "anthropic" | "openai" | "google" | "deepseek";
 
 const MODEL_OPTIONS: Record<ModelProvider, { id: string; label: string }[]> = {
   anthropic: [
@@ -34,7 +35,19 @@ const MODEL_OPTIONS: Record<ModelProvider, { id: string; label: string }[]> = {
     { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
     { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
   ],
+  deepseek: [
+    { id: "deepseek-v4", label: "DeepSeek-V4" },
+  ],
 };
+
+/// Providers actually wired for the audit tier today. The Methodology
+/// Audit row exposes a provider picker; live + guidance stay locked to
+/// Anthropic for now (prompt caching + response-shape constraints —
+/// see CLAUDE.md "Things that will burn you").
+const AUDIT_PROVIDER_OPTIONS: { id: ModelProvider; label: string }[] = [
+  { id: "anthropic", label: "Anthropic" },
+  { id: "deepseek", label: "DeepSeek" },
+];
 
 interface LayerConfig {
   provider: ModelProvider;
@@ -219,21 +232,28 @@ function ModelLayerRow({
   config,
   onChange,
   lockProvider = true,
+  providerOptions,
 }: {
   label: string;
   description: string;
   config: LayerConfig;
   onChange: (c: LayerConfig) => void;
-  /** When true (the default), render only a model dropdown — the coach,
-   *  guidance and audit loops are all Anthropic-only today because they
-   *  require prompt caching / specific response shapes. Unlock only when
-   *  multi-provider support is actually wired for the layer. */
+  /** When true (the default), render only a model dropdown — live and
+   *  guidance loops stay Anthropic-only today because they require
+   *  prompt caching / specific response shapes. The audit row passes
+   *  `lockProvider={false}` and an explicit `providerOptions` list. */
   lockProvider?: boolean;
+  /** Provider choices to expose when `lockProvider` is false. Required
+   *  in that case. Ignored when `lockProvider` is true. */
+  providerOptions?: { id: ModelProvider; label: string }[];
 }): JSX.Element {
   const models = MODEL_OPTIONS[config.provider];
-  const providerOptions = (Object.keys(MODEL_OPTIONS) as ModelProvider[]).map(
-    (p) => ({ id: p, label: p.charAt(0).toUpperCase() + p.slice(1) }),
-  );
+  const resolvedProviderOptions =
+    providerOptions ??
+    (Object.keys(MODEL_OPTIONS) as ModelProvider[]).map((p) => ({
+      id: p,
+      label: p.charAt(0).toUpperCase() + p.slice(1),
+    }));
 
   return (
     <div className="px-6 py-4">
@@ -249,7 +269,7 @@ function ModelLayerRow({
             </label>
             <Dropdown
               value={config.provider}
-              options={providerOptions}
+              options={resolvedProviderOptions}
               onChange={(provider) => {
                 const firstModel = MODEL_OPTIONS[provider]?.[0]?.id ?? "";
                 onChange({ provider, model: firstModel });
@@ -434,11 +454,12 @@ export default function Settings(): JSX.Element {
             Models
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            Three layers, three different latency/quality tradeoffs. These
-            are Anthropic-only for now because they require prompt caching
-            to keep live-coaching cost sane — multi-provider support for
-            these layers is on the roadmap. To ask ad-hoc questions with
-            Gemini or OpenAI, use the guidance panel's provider picker.
+            Three layers, three different latency/quality tradeoffs. Live
+            and guidance stay Anthropic-only because they require prompt
+            caching to keep live-coaching cost sane. The post-call audit
+            isn't on the hot path, so you can pick Anthropic or DeepSeek
+            there. To ask ad-hoc questions with Gemini or OpenAI, use the
+            guidance panel's provider picker.
           </p>
           <Card className="mt-3 divide-y divide-border-subtle">
             <ModelLayerRow
@@ -455,9 +476,11 @@ export default function Settings(): JSX.Element {
             />
             <ModelLayerRow
               label="Methodology Audit"
-              description="Runs once after the call on the full transcript. Latency doesn't matter here; quality does. Sonnet or Opus."
+              description="Runs once after the call on the full transcript. Latency doesn't matter; quality does. Anthropic Sonnet/Opus or DeepSeek-V4."
               config={auditConfig}
               onChange={setAuditConfig}
+              lockProvider={false}
+              providerOptions={AUDIT_PROVIDER_OPTIONS}
             />
           </Card>
         </section>

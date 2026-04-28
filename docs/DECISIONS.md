@@ -438,3 +438,58 @@ toast at root; Settings gains a "Meeting detection" section.
   Meet notification and overwrote the Meet event in the frontend
   toast (last-write-wins). See `has_active_meeting_window` in
   `meeting_detector/mod.rs`.
+
+### 2026-04-27 — added DeepSeek-V4 as an audit-tier provider option
+
+DeepSeek-V4 is now selectable for the post-call Methodology Audit
+alongside Anthropic. Live and guidance loops remain Anthropic-only —
+those surfaces are gated on prompt caching and bespoke response
+shapes, and per CLAUDE.md prompt caching is non-negotiable on the
+hot live path. The audit isn't on the hot path, so the cost / quality
+tradeoff is the only constraint; DeepSeek-V4 is an attractive
+flagship-grade option for a once-per-call analysis pass.
+
+**Implementation:**
+
+- New provider module `coach/providers/deepseek.rs` exposing
+  `complete_text` (mirrors the existing `ask`-tier signature for
+  symmetry) and `complete_audit_text` (carries an explicit
+  `max_tokens`, used by `audit::generate_audit`).
+- `audit::generate_audit` now takes a `provider: &str` and dispatches
+  internally. Anthropic still gets the `cache_control: ephemeral`
+  marker on the `SYSTEM_PROMPT`; DeepSeek doesn't need an explicit
+  marker because their context caching is automatic at the API layer
+  and reports `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`
+  in the `usage` block (logged at debug for visibility).
+- `audit::api_key_slot(provider)` mirrors `coach::ask::api_key_slot`
+  so the same store entry serves both surfaces when the user picks
+  the same provider.
+- `commands::spawn_audit_generation` reads `audit_provider` from
+  settings, looks up the matching key slot, and falls back to the
+  `anthropic` slot when an unknown provider is configured. Existing
+  installs upgrade cleanly because `audit_provider` defaults to
+  `"anthropic"` in `ModelsConfig::default`.
+- API key wiring: `deepseek` joins `VALID_PROVIDERS` and
+  `AllApiKeyStatus`, and the React Settings screen exposes a
+  matching key-entry row (`https://platform.deepseek.com/`) plus a
+  provider dropdown on the Methodology Audit row only. Live and
+  guidance rows still pass `lockProvider` (the default).
+- DeepSeek auth is OpenAI-style `Authorization: Bearer <key>` against
+  `https://api.deepseek.com/v1/chat/completions`, so no special
+  header beyond what we already do for OpenAI.
+
+**What we did NOT do (deliberately):**
+
+- DeepSeek is not exposed for the live coach or guidance loops. The
+  user only asked for "analysis," and adding it to the live tier would
+  require validating its caching behavior under the rapid-fire 12s
+  tick pattern — a separate exercise.
+- We did not introduce a streaming variant. The audit is a
+  single-shot, fire-and-forget pass; the existing non-streaming JSON
+  parse path matches the Anthropic call shape exactly.
+
+**If we ever migrate the live tier to DeepSeek**, the prerequisite is
+checking the practical cache hit rate on the ~2–4K-token live SYSTEM
+prompt cycling at 12-second ticks. Since DeepSeek caching is automatic
+on common prefix matches, it should work without code changes — but
+it must be measured before relying on it for COGS.

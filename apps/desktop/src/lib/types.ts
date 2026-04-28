@@ -165,6 +165,7 @@ export interface AllApiKeyStatus {
   anthropic: SingleKeyStatus;
   openai: SingleKeyStatus;
   google: SingleKeyStatus;
+  deepseek: SingleKeyStatus;
 }
 
 export type ApiKeyProvider = keyof AllApiKeyStatus;
