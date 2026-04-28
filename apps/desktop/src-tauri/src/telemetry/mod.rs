@@ -76,7 +76,15 @@ impl TelemetryClient {
 
         let endpoint = format!("{}/telemetry/events", base_url.trim_end_matches('/'));
 
-        tokio::spawn(async move {
+        // tauri::async_runtime::spawn (not tokio::spawn) — TelemetryClient::new
+        // is called from Tauri's setup() callback, which runs from inside the
+        // Cocoa applicationDidFinishLaunching notification. Tauri's tokio
+        // runtime is not in thread-local context there, so a bare
+        // tokio::spawn panics with "must be called from the context of a Tokio
+        // 1.x runtime", which can't unwind through Objective-C frames and
+        // aborts the whole app. This was the macOS-26.3 startup crash from
+        // 2026-04-27.
+        tauri::async_runtime::spawn(async move {
             let mut buf: Vec<Envelope> = Vec::with_capacity(MAX_BATCH);
             let mut next_flush = Instant::now() + FLUSH_INTERVAL;
             loop {
