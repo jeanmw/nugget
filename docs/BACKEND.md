@@ -18,15 +18,17 @@ pnpm backend:dev
 
 Runs `tsx watch src/server.ts` on port 8787. SQLite lives at `services/backend/data/discovery.db`. Migrations run on every boot.
 
-The desktop app's telemetry client falls back to `http://localhost:8787` when `DISCOVERY_TELEMETRY_URL` isn't set at compile time, so `pnpm dev` and `pnpm backend:dev` in two terminals "just work."
+The desktop app's telemetry client falls back to **the live Fly URL** (`https://discovery-backend.fly.dev`) when `DISCOVERY_TELEMETRY_URL` isn't set at compile time, so dogfooding sessions land in the same telemetry stream as distributable builds without any per-shell config.
 
-To point a local desktop build at the live Fly backend instead:
+To exercise a local `pnpm backend:dev` instead of the deployed backend:
 
 ```bash
-DISCOVERY_TELEMETRY_URL="https://discovery-backend.fly.dev" pnpm dev
+DISCOVERY_TELEMETRY_URL="http://localhost:8787" pnpm dev
 ```
 
-To bake a backend URL into a release build, export the same variable before `pnpm build`. Add this to CI when a CI pipeline lands.
+Setting `DISCOVERY_TELEMETRY_URL=""` (empty string) disables the telemetry client entirely.
+
+For release builds, the same compile-time env var works — typically pinned in CI when a CI pipeline lands.
 
 ---
 
