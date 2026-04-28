@@ -1,10 +1,18 @@
 import { Hono } from 'hono';
+import { zValidator } from '@hono/zod-validator';
+import { z } from 'zod';
 import { timingSafeEqual } from 'node:crypto';
 import type { DB } from '../db/index.js';
+import {
+  ALLOWED_PROVIDERS,
+  isProvider,
+  type ProviderKeyService,
+} from '../services/provider_key.service.js';
 
 export interface AdminRouteDeps {
   db: DB;
   adminToken: string;
+  providerKeys: ProviderKeyService;
 }
 
 interface CountRow {
@@ -315,8 +323,16 @@ function renderHtml(s: MetricsSummary): string {
 </body></html>`;
 }
 
+const setKeyBody = z.object({
+  value: z.string().min(8).max(512),
+});
+
+const providerParam = z.object({
+  provider: z.enum(ALLOWED_PROVIDERS),
+});
+
 export function createAdminRoutes(deps: AdminRouteDeps): Hono {
-  const { db, adminToken } = deps;
+  const { db, adminToken, providerKeys } = deps;
   const app = new Hono();
 
   app.use('*', async (c, next) => {
@@ -337,6 +353,34 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
   app.get('/metrics.json', (c) => {
     const summary = buildSummary(db);
     return c.json(summary);
+  });
+
+  // ── Provider API keys ──────────────────────────────────────────
+  // Admin-managed, server-held keys for the future model proxy. The
+  // value field is write-only — there is intentionally no GET that
+  // returns it. The proxy reads keys via the ProviderKeyService.
+
+  app.get('/keys', (c) => {
+    return c.json({
+      allowed: ALLOWED_PROVIDERS,
+      keys: providerKeys.list(),
+    });
+  });
+
+  app.put('/keys/:provider', zValidator('param', providerParam), zValidator('json', setKeyBody), (c) => {
+    const { provider } = c.req.valid('param');
+    if (!isProvider(provider)) {
+      return c.json({ error: 'unknown_provider' }, 400);
+    }
+    const { value } = c.req.valid('json');
+    const meta = providerKeys.set(provider, value);
+    return c.json(meta, 200);
+  });
+
+  app.delete('/keys/:provider', zValidator('param', providerParam), (c) => {
+    const { provider } = c.req.valid('param');
+    const ok = providerKeys.remove(provider);
+    return c.json({ removed: ok });
   });
 
   return app;
