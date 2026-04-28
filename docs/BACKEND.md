@@ -148,6 +148,25 @@ fly ssh console -C "sqlite3 /data/discovery.db 'SELECT event_type, COUNT(*) FROM
 
 The bearer-token routes give better day-to-day visibility; SSH is the escape hatch.
 
+### Wipe the metrics dashboard
+
+There is intentionally no HTTP route that deletes telemetry — the dashboard at `/admin/metrics` is a render over the `telemetry_events` table, so clearing rows on the Fly volume empties the dashboard on the next refresh. Useful before a public launch to drop accumulated dogfooding noise without touching `provider_keys` or the auth scaffold.
+
+```bash
+# nuke everything
+fly ssh console -C "sqlite3 /data/discovery.db 'DELETE FROM telemetry_events; VACUUM;'"
+
+# wipe only events older than a cutoff (unix-epoch ms — match the schema)
+fly ssh console -C "sqlite3 /data/discovery.db \"DELETE FROM telemetry_events WHERE server_ts < 1735689600000\""
+
+# drop a single install (e.g. your own dev UUID, copied from the recent-events table on the dashboard)
+fly ssh console -C "sqlite3 /data/discovery.db \"DELETE FROM telemetry_events WHERE install_id = '<uuid>'\""
+```
+
+Don't `DROP TABLE` — the schema is recreated on boot by `runMigrations()`, but a dropped index won't come back unless the migration re-runs. Plain `DELETE` is safe.
+
+For a full reset (telemetry **and** provider keys, e.g. spinning up a clean staging env), destroy and recreate the Fly volume instead — `fly volumes destroy <id> && fly volumes create discovery_data --region iad --size 1 && fly deploy`. Migrations rebuild empty tables on the next boot; you'll need to re-`PUT` provider keys after.
+
 ---
 
 ## Privacy posture
