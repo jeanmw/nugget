@@ -13,6 +13,8 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
 import { createHealthRoutes } from './routes/health.js';
+import { createTelemetryRoutes } from './routes/telemetry.js';
+import { createAdminRoutes } from './routes/admin.js';
 import { loadMasterKey } from './lib/crypto.js';
 
 export interface AppDeps {
@@ -81,6 +83,8 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
 
   app.route('/health', createHealthRoutes(version));
   app.route('/auth', createAuthRoutes({ authService, mailer, log }));
+  app.route('/telemetry', createTelemetryRoutes({ db, log }));
+  app.route('/admin', createAdminRoutes({ db, adminToken: config.ADMIN_TOKEN }));
 
   const authed = new Hono<{ Variables: AuthVariables }>();
   authed.use(

@@ -1,0 +1,155 @@
+import { Hono } from 'hono';
+import { zValidator } from '@hono/zod-validator';
+import { z } from 'zod';
+import type { DB } from '../db/index.js';
+import type { Logger } from '../logger.js';
+import { generateId } from '../lib/crypto.js';
+
+export interface TelemetryRouteDeps {
+  db: DB;
+  log: Logger;
+}
+
+const osEnum = z.enum(['macos', 'windows', 'linux']);
+
+// Provider/model strings are kept loose at the backend so adding a new
+// provider on the desktop client doesn't require a backend deploy. Bounds
+// here only protect against absurd payload sizes.
+const shortCode = z.string().min(1).max(64).regex(/^[a-z0-9_-]+$/);
+
+const baseEvent = z.object({
+  install_id: z.string().uuid(),
+  app_version: z.string().min(1).max(32),
+  os: osEnum,
+  os_version: z.string().max(64).optional(),
+  client_ts: z.number().int().nonnegative(),
+});
+
+const eventSchema = z.discriminatedUnion('type', [
+  baseEvent.extend({
+    type: z.literal('app_launched'),
+    attrs: z.object({ first_launch: z.boolean() }),
+  }),
+  baseEvent.extend({
+    type: z.literal('session_started'),
+    attrs: z.object({
+      source: z.enum(['live', 'file']),
+      audio_layout: z.enum(['stereo_mic_system', 'mono']),
+      platform_audio_fallback: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('session_ended'),
+    attrs: z.object({
+      duration_sec: z.number().int().nonnegative().max(86_400),
+      nudge_count: z.number().int().nonnegative().max(10_000),
+      dismissed_count: z.number().int().nonnegative().max(10_000),
+      completed: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('audit_generated'),
+    attrs: z.object({
+      duration_ms: z.number().int().nonnegative().max(600_000),
+      model: shortCode,
+      success: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('provider_error'),
+    attrs: z.object({
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit']),
+      code: shortCode,
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('settings_changed'),
+    attrs: z.object({ key: shortCode, has_value: z.boolean() }),
+  }),
+  baseEvent.extend({
+    type: z.literal('metrics_opt_out'),
+    attrs: z.object({}),
+  }),
+]);
+
+const batchSchema = z.object({
+  events: z.array(eventSchema).min(1).max(100),
+});
+
+// Token-bucket rate limiter keyed by install_id. In-memory is fine for a
+// single Fly machine; if we ever scale horizontally we'll move to a shared
+// store. Limit is intentionally loose — the desktop client batches every
+// 30s, so a healthy install will burn 1–3 tokens/min.
+const RATE_CAPACITY = 120;
+const RATE_REFILL_PER_SEC = 2;
+
+interface Bucket {
+  tokens: number;
+  lastRefill: number;
+}
+
+function makeRateLimiter() {
+  const buckets = new Map<string, Bucket>();
+  return function take(installId: string, n: number): boolean {
+    const now = Date.now();
+    let b = buckets.get(installId);
+    if (!b) {
+      b = { tokens: RATE_CAPACITY, lastRefill: now };
+      buckets.set(installId, b);
+    }
+    const elapsedSec = (now - b.lastRefill) / 1000;
+    b.tokens = Math.min(RATE_CAPACITY, b.tokens + elapsedSec * RATE_REFILL_PER_SEC);
+    b.lastRefill = now;
+    if (b.tokens < n) return false;
+    b.tokens -= n;
+    return true;
+  };
+}
+
+export function createTelemetryRoutes(deps: TelemetryRouteDeps): Hono {
+  const { db, log } = deps;
+  const app = new Hono();
+  const rateLimit = makeRateLimiter();
+
+  const insert = db.prepare(
+    `INSERT INTO telemetry_events
+       (id, install_id, event_type, app_version, os, os_version, client_ts, server_ts, attrs_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  app.post('/events', zValidator('json', batchSchema), (c) => {
+    const { events } = c.req.valid('json');
+
+    // Rate-limit on the first install_id in the batch (clients send a batch
+    // from one install at a time). Reject the whole batch if over budget —
+    // the client drops on failure rather than retrying. Zod's min(1)
+    // guarantees events[0] exists; the non-null assertion is just for TS.
+    const installId = events[0]!.install_id;
+    if (!rateLimit(installId, events.length)) {
+      log.warn({ installId, count: events.length }, 'telemetry rate-limit hit');
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+
+    const serverTs = Date.now();
+    const tx = db.transaction((batch: typeof events) => {
+      for (const ev of batch) {
+        insert.run(
+          generateId('tev'),
+          ev.install_id,
+          ev.type,
+          ev.app_version,
+          ev.os,
+          ev.os_version ?? null,
+          ev.client_ts,
+          serverTs,
+          JSON.stringify(ev.attrs),
+        );
+      }
+    });
+    tx(events);
+
+    return c.json({ accepted: events.length }, 202);
+  });
+
+  return app;
+}

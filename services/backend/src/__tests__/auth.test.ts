@@ -13,6 +13,7 @@ const testConfig: Config = {
   DATABASE_URL: ':memory:',
   SESSION_SECRET: randomBytes(48).toString('base64'),
   ARTIFACT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+  ADMIN_TOKEN: randomBytes(32).toString('base64url'),
   RESEND_API_KEY: undefined,
   FROM_EMAIL: 'test@example.com',
   APP_BASE_URL: 'http://localhost:1420',
