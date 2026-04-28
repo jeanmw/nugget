@@ -1,0 +1,529 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { motion, AnimatePresence } from "framer-motion";
+import {
+  attachFileToSession,
+  attachUrlToSession,
+  createPlannedSession,
+  listAttachments,
+  listPlannedSessions,
+  removeAttachment,
+  startRecordingFromPlan,
+  suggestCallPlan,
+  updatePlannedSession,
+} from "@/lib/ipc";
+import type { AttachmentRow } from "@/lib/types";
+import Button from "@/components/Button";
+import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
+
+function defaultSessionTitle(): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleString();
+  }
+}
+
+function parseDurationMinutes(raw: string): number | null {
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n) || n <= 0 || n > 240) return null;
+  return n;
+}
+
+export default function Plan(): JSX.Element {
+  const navigate = useNavigate();
+  const { id: editId } = useParams<{ id?: string }>();
+  const isEditMode = Boolean(editId);
+
+  const [title, setTitle] = useState(defaultSessionTitle());
+  const [questions, setQuestions] = useState<string[]>([""]);
+  const [durationStr, setDurationStr] = useState("");
+
+  // Unified context state
+  const [prospectNotes, setProspectNotes] = useState("");
+  const [callNotes, setCallNotes] = useState("");
+  const [contextExpanded, setContextExpanded] = useState(true);
+  const [savedAttachments, setSavedAttachments] = useState<AttachmentRow[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [pendingUrls, setPendingUrls] = useState<string[]>([]);
+
+  const [saving, setSaving] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestHint, setSuggestHint] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const titleRef = useRef<HTMLInputElement | null>(null);
+  const questionRefs = useRef<Map<number, HTMLInputElement>>(new Map());
+
+  // Auto-suggest enabled when any context is present
+  const hasContext =
+    prospectNotes.trim().length > 0 ||
+    callNotes.trim().length > 0 ||
+    savedAttachments.length > 0 ||
+    pendingFiles.length > 0 ||
+    pendingUrls.length > 0;
+
+  // Edit mode: load existing planned session and its attachments
+  useEffect(() => {
+    if (!editId) {
+      titleRef.current?.focus();
+      return;
+    }
+    listPlannedSessions()
+      .then((sessions) => {
+        const session = sessions.find((s) => s.id === editId);
+        if (!session) {
+          setLoadError("Plan not found — it may have already started recording.");
+          return;
+        }
+        setTitle(session.title);
+        setQuestions(session.callPlan.length > 0 ? session.callPlan : [""]);
+        if (session.plannedDurationSec && session.plannedDurationSec > 0) {
+          setDurationStr(String(Math.round(session.plannedDurationSec / 60)));
+        }
+        if (session.prospectContext) {
+          setProspectNotes(session.prospectContext);
+        }
+        if (session.callContext) {
+          setCallNotes(session.callContext);
+        }
+      })
+      .catch((e) => setLoadError(String(e)));
+
+    listAttachments(editId)
+      .then((attachments) => {
+        if (attachments.length > 0) {
+          setSavedAttachments(attachments);
+        }
+      })
+      .catch(() => {});
+  }, [editId]);
+
+  function addRow(): void {
+    if (questions.length >= 12) return;
+    setQuestions((prev) => [...prev, ""]);
+  }
+
+  function updateRow(idx: number, value: string): void {
+    setQuestions((prev) => prev.map((q, i) => (i === idx ? value : q)));
+  }
+
+  function deleteRow(idx: number): void {
+    const next = questions.filter((_, i) => i !== idx);
+    setQuestions(next.length > 0 ? next : [""]);
+  }
+
+  function clearAll(): void {
+    setQuestions([""]);
+  }
+
+  async function handleAutoSuggest(): Promise<void> {
+    if (!hasContext || suggesting) return;
+    setSuggesting(true);
+    setSuggestHint(null);
+    try {
+      const result = await suggestCallPlan(prospectNotes, callNotes);
+      if (result.insufficientContext) {
+        setSuggestHint(result.message ?? "Add more context and try again.");
+      } else if (result.questions.length > 0) {
+        setQuestions(result.questions);
+        setSuggestHint(null);
+      } else {
+        setSuggestHint("Got an empty draft back — try again.");
+      }
+    } catch (e) {
+      setSuggestHint(String(e));
+    } finally {
+      setSuggesting(false);
+    }
+  }
+
+  function collectPayload(): {
+    title: string;
+    callPlan: string[];
+    plannedDurationSec: number | undefined;
+    prospectContext: string | undefined;
+    callContext: string | undefined;
+  } {
+    const cleanPlan = questions
+      .map((q) => q.trim())
+      .filter((q) => q.length > 0);
+    const durationMin = parseDurationMinutes(durationStr);
+    return {
+      title: title.trim() || defaultSessionTitle(),
+      callPlan: cleanPlan,
+      plannedDurationSec: durationMin != null ? durationMin * 60 : undefined,
+      prospectContext: prospectNotes.trim() || undefined,
+      callContext: callNotes.trim() || undefined,
+    };
+  }
+
+  async function flushPendingAttachments(sessionId: string): Promise<void> {
+    await Promise.all([
+      ...pendingFiles.map((f) => attachFileToSession(sessionId, f.path)),
+      ...pendingUrls.map((u) => attachUrlToSession(sessionId, u)),
+    ]);
+  }
+
+  const handleSavePlan = useCallback(async (): Promise<void> => {
+    setSaving(true);
+    const payload = collectPayload();
+    try {
+      if (isEditMode && editId) {
+        await updatePlannedSession({
+          id: editId,
+          ...payload,
+          callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
+        });
+        await flushPendingAttachments(editId);
+      } else {
+        const newId = await createPlannedSession({
+          ...payload,
+          callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
+        });
+        await flushPendingAttachments(newId);
+      }
+      navigate("/");
+    } catch (e) {
+      console.error("Failed to save plan:", e);
+    } finally {
+      setSaving(false);
+    }
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls]);
+
+  const handleSaveAndStart = useCallback(async (): Promise<void> => {
+    setStarting(true);
+    const payload = collectPayload();
+    try {
+      let sessionId: string;
+      if (isEditMode && editId) {
+        await updatePlannedSession({
+          id: editId,
+          ...payload,
+          callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
+        });
+        await flushPendingAttachments(editId);
+        sessionId = await startRecordingFromPlan(editId);
+      } else {
+        sessionId = await createPlannedSession({
+          ...payload,
+          callPlan: payload.callPlan.length > 0 ? payload.callPlan : undefined,
+        });
+        await flushPendingAttachments(sessionId);
+        sessionId = await startRecordingFromPlan(sessionId);
+      }
+      navigate(`/session/live?sid=${encodeURIComponent(sessionId)}`);
+    } catch (e) {
+      console.error("Failed to save and start:", e);
+      setStarting(false);
+    }
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls]);
+
+  async function handleRemoveSaved(id: number): Promise<void> {
+    await removeAttachment(id);
+    setSavedAttachments((prev) => prev.filter((a) => a.id !== id));
+  }
+
+  // Build context section count text for collapsed state
+  function contextCountText(): string {
+    const hasNotes = prospectNotes.trim().length > 0 || callNotes.trim().length > 0;
+    const fileCount = savedAttachments.filter((a) => a.kind === "file").length + pendingFiles.length;
+    const urlCount = savedAttachments.filter((a) => a.kind === "url").length + pendingUrls.length;
+    const parts: string[] = [];
+    if (hasNotes) parts.push("notes");
+    if (fileCount > 0) parts.push(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+    if (urlCount > 0) parts.push(`${urlCount} ${urlCount === 1 ? "link" : "links"}`);
+    return parts.length > 0 ? parts.join(", ") : "";
+  }
+
+  if (loadError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
+        <p className="text-sm text-signal-error">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => navigate("/")}
+          className="mt-4 text-xs text-text-faint hover:text-text-muted"
+        >
+          ← Back to home
+        </button>
+      </div>
+    );
+  }
+
+  const countText = contextCountText();
+
+  return (
+    <div className="flex min-h-screen flex-col items-center bg-surface-0 px-8 pt-12 pb-24">
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.3, ease: [0.2, 0.8, 0.2, 1] }}
+        className="w-full max-w-lg"
+      >
+        <h1 className="font-serif text-3xl leading-tight text-text-primary">
+          Plan your call
+        </h1>
+        <p className="mt-2 text-sm leading-relaxed text-text-muted">
+          Build your agenda now. Start recording when you're ready — could be
+          later, could be right now.
+        </p>
+
+        {/* Title */}
+        <div className="mt-8">
+          <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+            Title
+          </label>
+          <input
+            ref={titleRef}
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={200}
+            className="mt-1 w-full rounded-md border border-border-subtle bg-surface-1 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+          />
+        </div>
+
+        {/* Context section */}
+        <div className="mt-6">
+          <button
+            type="button"
+            onClick={() => setContextExpanded((v) => !v)}
+            className="flex w-full items-center justify-between rounded-lg border border-border-subtle bg-surface-1 px-4 py-2.5 text-left transition-colors hover:bg-surface-2"
+            style={{ minHeight: "40px" }}
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-text-primary">
+                Context
+              </span>
+              {countText && !contextExpanded && (
+                <span className="text-[11px] text-text-faint">· {countText}</span>
+              )}
+            </div>
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              className={`h-3.5 w-3.5 flex-shrink-0 text-text-faint transition-transform duration-150 ${
+                contextExpanded ? "rotate-90" : ""
+              }`}
+            >
+              <path
+                fillRule="evenodd"
+                d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z"
+                clipRule="evenodd"
+              />
+            </svg>
+          </button>
+
+          <AnimatePresence initial={false}>
+            {contextExpanded && (
+              <motion.div
+                key="context-body"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.15 }}
+                className="overflow-hidden"
+              >
+                <div className="mt-2 space-y-4 rounded-lg border border-border-subtle bg-surface-1 p-4">
+                  {/* About the prospect */}
+                  <div>
+                    <label className="text-[11px] font-medium text-text-faint">
+                      About the prospect
+                    </label>
+                    <textarea
+                      value={prospectNotes}
+                      onChange={(e) => setProspectNotes(e.target.value)}
+                      placeholder="Who is this person? Their role, company, what you already know about them…"
+                      rows={3}
+                      className="mt-1.5 w-full resize-none rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Context for this call */}
+                  <div>
+                    <label className="text-[11px] font-medium text-text-faint">
+                      Context for this call
+                    </label>
+                    <textarea
+                      value={callNotes}
+                      onChange={(e) => setCallNotes(e.target.value)}
+                      placeholder="What is this call about? Specific topics, deep research, market analysis…"
+                      rows={3}
+                      className="mt-1.5 w-full resize-none rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Shared attachments */}
+                  <div className="border-t border-border-subtle pt-4">
+                    <AttachmentsSection
+                      savedAttachments={savedAttachments}
+                      onRemoveSavedAttachment={handleRemoveSaved}
+                      pendingFiles={pendingFiles}
+                      onAddPendingFile={(f) =>
+                        setPendingFiles((prev) => [...prev, f])
+                      }
+                      onRemovePendingFile={(path) =>
+                        setPendingFiles((prev) =>
+                          prev.filter((f) => f.path !== path),
+                        )
+                      }
+                      pendingUrls={pendingUrls}
+                      onAddPendingUrl={(u) =>
+                        setPendingUrls((prev) => [...prev, u])
+                      }
+                      onRemovePendingUrl={(u) =>
+                        setPendingUrls((prev) => prev.filter((x) => x !== u))
+                      }
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Agenda */}
+        <div className="mt-6">
+          <div className="flex items-baseline justify-between">
+            <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+              Agenda
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleAutoSuggest()}
+              disabled={!hasContext || suggesting}
+              title={
+                !hasContext
+                  ? "Add prospect or call context above to auto-suggest agenda questions."
+                  : undefined
+              }
+              className="text-[11px] font-medium text-accent transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {suggesting ? "Drafting…" : "Auto-suggest"}
+            </button>
+          </div>
+          {suggestHint && (
+            <p className="mt-1 text-[11px] text-text-muted">{suggestHint}</p>
+          )}
+          <div className="mt-2 space-y-1.5">
+            {questions.map((q, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                <span className="w-5 flex-shrink-0 text-right text-xs text-text-faint">
+                  {idx + 1}.
+                </span>
+                <input
+                  type="text"
+                  value={q}
+                  onChange={(e) => updateRow(idx, e.target.value)}
+                  placeholder="What do you want to learn from this call?"
+                  maxLength={300}
+                  ref={(el) => {
+                    if (el) questionRefs.current.set(idx, el);
+                    else questionRefs.current.delete(idx);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      if (q.trim().length > 0 && questions.length < 12) {
+                        const newIdx = questions.length;
+                        addRow();
+                        requestAnimationFrame(() => {
+                          questionRefs.current.get(newIdx)?.focus();
+                        });
+                      }
+                    }
+                  }}
+                  className="flex-1 rounded-md border border-border-subtle bg-surface-1 px-3 py-1.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => deleteRow(idx)}
+                  className="text-text-faint transition-colors hover:text-signal-error"
+                  title="Remove"
+                  aria-label="Remove question"
+                >
+                  &#x2715;
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 flex items-center gap-4">
+            <button
+              type="button"
+              onClick={addRow}
+              disabled={questions.length >= 12}
+              className="text-[11px] text-text-muted hover:text-text-primary disabled:opacity-40"
+            >
+              + Add another
+            </button>
+            {questions.some((q) => q.trim().length > 0) && (
+              <button
+                type="button"
+                onClick={clearAll}
+                className="text-[11px] text-text-faint hover:text-text-muted"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Expected duration */}
+        <div className="mt-6">
+          <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+            Expected duration (optional)
+          </label>
+          <div className="mt-1 flex items-center gap-2">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={240}
+              value={durationStr}
+              onChange={(e) => setDurationStr(e.target.value)}
+              placeholder="e.g. 30"
+              className="w-20 rounded-md border border-border-subtle bg-surface-1 px-3 py-1.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+            />
+            <span className="text-xs text-text-faint">minutes</span>
+          </div>
+        </div>
+
+        {/* Action row */}
+        <div className="mt-10 flex items-center gap-3">
+          <Button
+            size="md"
+            variant="primary"
+            disabled={starting || saving}
+            onClick={() => void handleSaveAndStart()}
+          >
+            {starting ? "Starting…" : "Save & start recording"}
+          </Button>
+          <Button
+            size="md"
+            variant="secondary"
+            disabled={saving || starting}
+            onClick={() => void handleSavePlan()}
+          >
+            {saving ? "Saving…" : "Save plan"}
+          </Button>
+          <button
+            type="button"
+            onClick={() => navigate("/")}
+            className="text-sm text-text-faint transition-colors hover:text-text-muted"
+          >
+            Cancel
+          </button>
+        </div>
+      </motion.div>
+    </div>
+  );
+}

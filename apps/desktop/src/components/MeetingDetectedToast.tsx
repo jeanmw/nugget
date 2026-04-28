@@ -2,10 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getSettings, startLiveSession } from "@/lib/ipc";
-import PreCallDialog, {
-  type PreCallResult,
-} from "@/components/PreCallDialog";
+import { startLiveSession } from "@/lib/ipc";
 
 type MeetingApp = "zoom" | "teams" | "meet";
 
@@ -79,8 +76,6 @@ export default function MeetingDetectedToast(): JSX.Element {
   const navigate = useNavigate();
   const [visible, setVisible] = useState<MeetingDetectedEvent | null>(null);
   const [starting, setStarting] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [founderContextIsSet, setFounderContextIsSet] = useState(false);
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
@@ -101,33 +96,12 @@ export default function MeetingDetectedToast(): JSX.Element {
     };
   }, []);
 
-  // Read founder-context presence once per mount so the pre-call
-  // dialog knows whether to enable Auto-suggest.
-  useEffect(() => {
-    getSettings()
-      .then((raw) => {
-        const ctx = (
-          raw as { founder?: { what_youre_working_on?: string | null } }
-        ).founder?.what_youre_working_on;
-        setFounderContextIsSet(Boolean(ctx && ctx.trim().length > 0));
-      })
-      .catch(() => {});
-  }, []);
-
-  function handleOpenDialog(): void {
+  async function handleStart(): Promise<void> {
     if (!visible || starting) return;
-    setDialogOpen(true);
-  }
-
-  async function handleDialogStart(result: PreCallResult): Promise<void> {
-    if (!visible || starting) return;
-    setDialogOpen(false);
     setStarting(true);
     try {
       const sid = await startLiveSession({
-        title: result.title,
-        callPlan: result.callPlan.length > 0 ? result.callPlan : undefined,
-        plannedDurationSec: result.plannedDurationSec ?? undefined,
+        title: composeTitle(visible.meeting_title),
       });
       setVisible(null);
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
@@ -171,7 +145,7 @@ export default function MeetingDetectedToast(): JSX.Element {
             <div className="mt-3 flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleOpenDialog}
+                onClick={() => void handleStart()}
                 disabled={starting}
                 className="rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-[#0a0b0d] transition-opacity hover:opacity-90 disabled:opacity-60"
               >
@@ -188,15 +162,6 @@ export default function MeetingDetectedToast(): JSX.Element {
           </div>
         </motion.div>
       )}
-      <PreCallDialog
-        open={dialogOpen && visible !== null}
-        defaultTitle={
-          (visible && composeTitle(visible.meeting_title)) ?? ""
-        }
-        founderContextIsSet={founderContextIsSet}
-        onStart={handleDialogStart}
-        onCancel={() => setDialogOpen(false)}
-      />
     </AnimatePresence>
   );
 }

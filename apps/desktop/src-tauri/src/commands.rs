@@ -381,12 +381,17 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         };
 
         if session_data.utterances.is_empty() {
-            tracing::info!(session_id, "no utterances, skipping audit generation");
+            tracing::info!(session_id = %session_id, reason = "no_transcript", "audit.skipped");
+            let _ = app_handle.emit(
+                "session:audit_skipped",
+                serde_json::json!({ "session_id": session_id, "reason": "no_transcript" }),
+            );
             return;
         }
 
         let audit_ctx = audit::AuditContext {
-            founder_context: founder_context_for_audit,
+            prospect_context: session_data.prospect_context.clone(),
+            call_context: session_data.call_context.clone(),
             call_plan: session_data.call_plan.clone(),
             planned_duration_sec: session_data.planned_duration_sec,
             actual_duration_sec: Some(session_data.session.duration_sec),
@@ -410,7 +415,11 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 let audit_json = match serde_json::to_string(&audit) {
                     Ok(j) => j,
                     Err(e) => {
-                        tracing::error!(session_id, "failed to serialize audit: {e}");
+                        tracing::error!(session_id = %session_id, error = %e, "failed to serialize audit");
+                        let _ = app_handle.emit(
+                            "session:audit_failed",
+                            serde_json::json!({ "session_id": session_id, "reason": "serialization error" }),
+                        );
                         return;
                     }
                 };
@@ -423,9 +432,15 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 })
                 .await
                 {
-                    tracing::error!(session_id, "failed to persist audit: {e}");
+                    tracing::error!(session_id = %session_id, error = %e, "failed to persist audit");
+                    let _ = app_handle.emit(
+                        "session:audit_failed",
+                        serde_json::json!({ "session_id": session_id, "reason": "database error" }),
+                    );
                     return;
                 }
+
+                tracing::info!(session_id = %session_id, "audit.persisted");
 
                 // Emit event to frontend
                 let event = AuditReadyEvent {
@@ -433,10 +448,14 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                     audit,
                 };
                 let _ = app_handle.emit("session:audit_ready", &event);
-                tracing::info!(session_id, "audit generated and stored");
             }
             Err(e) => {
-                tracing::error!(session_id, "audit generation failed: {e}");
+                let reason = e.to_string();
+                tracing::error!(session_id = %session_id, error = %reason, "audit generation failed");
+                let _ = app_handle.emit(
+                    "session:audit_failed",
+                    serde_json::json!({ "session_id": session_id, "reason": reason }),
+                );
             }
         }
     });
@@ -583,10 +602,12 @@ pub async fn start_file_session(
     let coach_system_prompt = crate::coach::compose_system_prompt(
         coach_loop::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        None,
     );
     let guidance_system_prompt = crate::coach::compose_system_prompt(
         guidance::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        None,
     );
 
     // Decode the audio file on a blocking thread (symphonia is sync)
@@ -818,74 +839,76 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 
 // ── Live session pipeline ────────────────────────────────────────────
 
-/// Start a live session. `title` is optional: when present (e.g. the
-/// meeting-detected toast passes one pre-composed with the meeting
-/// name + date), it's stored verbatim. When absent or empty, we fall
-/// back to the dated default ("Apr 20, 2026 · 2:32 PM").
-#[tauri::command]
-pub async fn start_live_session(
-    app: tauri::AppHandle,
-    title: Option<String>,
-    call_plan: Option<Vec<String>>,
+/// Shared pipeline for every live session: starts audio capture, connects to
+/// Deepgram, and spawns all forwarding + coaching loops against an existing
+/// session row. Called by `start_live_session` (fresh session) and
+/// `start_recording_from_plan` (planned session transitioning to active).
+async fn run_live_recording(
+    app: &tauri::AppHandle,
+    session_id: String,
+    plan: Vec<String>,
     planned_duration_sec: Option<i64>,
-) -> Result<String, String> {
-    let session_id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now();
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), String> {
+    let dg_key = read_api_key(app, "deepgram")?;
+    let anthropic_key = read_api_key(app, "anthropic")?;
 
-    // Persist session to SQLite
-    let db = app.state::<Arc<Store>>();
-    let db_ref = Arc::clone(&db);
-    let sid_for_db = session_id.clone();
-    let started_str = now.to_rfc3339();
-    let resolved_title: String = title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(200).collect())
-        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
-    let plan = sanitize_call_plan(call_plan);
-    let plan_for_db = plan.clone();
-    tokio::task::spawn_blocking(move || {
-        db_ref.create_session(
-            &sid_for_db,
-            &started_str,
-            &resolved_title,
-            if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
-            planned_duration_sec,
-        )
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("db error: {e}"))?;
-
-    let dg_key = read_api_key(&app, "deepgram")?;
-    let anthropic_key = read_api_key(&app, "anthropic")?;
-
-    // Per-layer model configuration (defaults apply on first run until the
-    // user opens Settings and saves).
-    let settings = load_settings_sync(&app);
+    let settings = load_settings_sync(app);
     let coach_model = settings.models.live_model.clone();
     let guidance_model = settings.models.guidance_model.clone();
-    // Snapshotted at session start — toggling the setting mid-call
-    // won't change behavior until the next session. Avoids re-reading
-    // settings.json on every coach event.
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    // Compose the effective system prompts once per session. Stable
-    // across all ticks within the session, so cache still hits after
-    // the first tick.
+    let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
+
+    // Generate live context summary before starting coaching loops.
+    // Runs only when the session has prospect/call context attached.
+    // If summarization fails or times out, recording continues without context.
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+
+    let live_context_summary: Option<String> = match read_api_key(app, "anthropic") {
+        Ok(key) => {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            match tokio::time::timeout(
+                Duration::from_secs(30),
+                crate::coach::context::maybe_summarize_and_save(
+                    session_id.clone(),
+                    Arc::clone(&db),
+                    key,
+                    app_data_dir,
+                ),
+            )
+            .await
+            {
+                Ok(summary) => summary,
+                Err(_) => {
+                    tracing::warn!(session_id = %session_id, "live context summarization: timed out after 30s");
+                    None
+                }
+            }
+        }
+        Err(_) => {
+            tracing::warn!(session_id = %session_id, "live context summarization: anthropic API key unavailable");
+            None
+        }
+    };
+
+    let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
+
     let coach_system_prompt = crate::coach::compose_system_prompt(
         coach_loop::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        context_for_prompts,
     );
     let guidance_system_prompt = crate::coach::compose_system_prompt(
         guidance::SYSTEM_PROMPT,
         founder_context.as_deref(),
+        context_for_prompts,
     );
 
-    // Start audio capture. On macOS this runs mic + system audio simultaneously
-    // when both are available so we can feed Deepgram a stereo stream with
-    // per-channel speaker attribution.
     let mut audio_source = PlatformAudioSource::new();
     let started = audio_source
         .start()
@@ -899,7 +922,6 @@ pub async fn start_live_session(
         AudioLayout::Mono => ChannelLayout::Mono,
     };
 
-    // Connect to Deepgram
     let mut dg = DeepgramStream::connect(&dg_key, "nova-3", dg_layout)
         .await
         .map_err(|e| format!("deepgram connect failed: {e}"))?;
@@ -909,13 +931,11 @@ pub async fn start_live_session(
         .take_utterance_rx()
         .ok_or_else(|| "utterance receiver already taken".to_string())?;
 
-    // Cancellation
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
 
-    // Track this session
-    let session_map = get_session_map(&app);
+    let session_map = get_session_map(app);
     {
         let mut map = session_map.lock().await;
         map.insert(
@@ -927,9 +947,6 @@ pub async fn start_live_session(
         );
     }
 
-    // Shared transcript buffer for the coach — preload the per-session
-    // context so the coach and guidance loops see the founder's
-    // pre-call plan + pacing state from their very first tick.
     let mut initial_buffer = TranscriptBuffer::new();
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
@@ -942,11 +959,9 @@ pub async fn start_live_session(
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
-    // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
 
-    // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         anthropic_key.clone(),
         coach_model,
@@ -957,9 +972,8 @@ pub async fn start_live_session(
         cancel_rx,
     ));
 
-    // Spawn guidance loop (slower cadence, side-panel cards)
     spawn_guidance_pipeline(
-        &app,
+        app,
         anthropic_key,
         guidance_model,
         guidance_system_prompt,
@@ -1076,7 +1090,6 @@ pub async fn start_live_session(
             }
         }
         drop(audio_tx);
-        // Stop the audio source when we're done
         audio_source.stop().await;
         tracing::info!("live audio streaming stopped");
     });
@@ -1089,11 +1102,6 @@ pub async fn start_live_session(
     tokio::spawn(async move {
         let mut echo_guard = EchoGuard::new();
         while let Some(u) = utterance_rx.recv().await {
-            // Echo dedup: on Windows sessions where the user runs
-            // speakers (not headphones), the mic picks up the prospect's
-            // voice and Deepgram transcribes it twice — once per channel.
-            // Drop the Founder copy if its text overlaps substantially
-            // with a recent Prospect utterance.
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
@@ -1130,7 +1138,6 @@ pub async fn start_live_session(
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
-                // Write to SQLite
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
                 let speaker = speaker_str.to_string();
@@ -1172,7 +1179,6 @@ pub async fn start_live_session(
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
 
-            // Write to SQLite
             let db = Arc::clone(&db_for_nudges);
             let sid = sid_for_nudges.clone();
             let t_anchor = nudge.t_anchor;
@@ -1204,6 +1210,49 @@ pub async fn start_live_session(
         }
     });
 
+    Ok(())
+}
+
+/// Start a live session. `title` is optional: when present (e.g. the
+/// meeting-detected toast passes one pre-composed with the meeting
+/// name + date), it's stored verbatim. When absent or empty, we fall
+/// back to the dated default ("Apr 20, 2026 · 2:32 PM").
+#[tauri::command]
+pub async fn start_live_session(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
+) -> Result<String, String> {
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let sid_for_db = session_id.clone();
+    let started_str = now.to_rfc3339();
+    let resolved_title: String = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect())
+        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
+    let plan = sanitize_call_plan(call_plan);
+    let plan_for_db = plan.clone();
+    tokio::task::spawn_blocking(move || {
+        db_ref.create_session(
+            &sid_for_db,
+            &started_str,
+            &resolved_title,
+            if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
+            planned_duration_sec,
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
     Ok(session_id)
 }
 
@@ -1260,6 +1309,371 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
     } else {
         Err(format!("session {session_id} not found"))
     }
+}
+
+// ── Planned session commands ─────────────────────────────────────────
+
+#[tauri::command]
+pub async fn create_planned_session(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
+    prospect_context: Option<String>,
+    call_context: Option<String>,
+) -> Result<String, String> {
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let resolved_title: String = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect())
+        .unwrap_or_else(|| default_session_title(chrono::Local::now()));
+    let plan = sanitize_call_plan(call_plan);
+    let prospect_ctx: Option<String> = prospect_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let call_ctx: Option<String> = call_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let sid = session_id.clone();
+    tokio::task::spawn_blocking(move || {
+        db.create_planned_session(
+            &sid,
+            &created_at,
+            &resolved_title,
+            if plan.is_empty() { None } else { Some(plan.as_slice()) },
+            planned_duration_sec,
+            prospect_ctx.as_deref(),
+            call_ctx.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+pub async fn update_planned_session(
+    app: tauri::AppHandle,
+    id: String,
+    title: String,
+    call_plan: Option<Vec<String>>,
+    planned_duration_sec: Option<i64>,
+    prospect_context: Option<String>,
+    call_context: Option<String>,
+) -> Result<(), String> {
+    let resolved_title: String = {
+        let t = title.trim();
+        if t.is_empty() {
+            return Err("title cannot be empty".to_string());
+        }
+        t.chars().take(200).collect()
+    };
+    let plan = sanitize_call_plan(call_plan);
+    let prospect_ctx: Option<String> = prospect_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let call_ctx: Option<String> = call_context
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || {
+        db.update_planned_session(
+            &id,
+            &resolved_title,
+            if plan.is_empty() { None } else { Some(plan.as_slice()) },
+            planned_duration_sec,
+            prospect_ctx.as_deref(),
+            call_ctx.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn delete_planned_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.delete_session(&id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn list_planned_sessions(
+    app: tauri::AppHandle,
+) -> Result<Vec<store::PlannedSessionSummary>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.list_planned_sessions())
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+/// Transition a planned session to active recording. Updates the session's
+/// status and started_at in the DB, then spins up the same audio + coaching
+/// pipeline as start_live_session using the existing session ID.
+#[tauri::command]
+pub async fn start_recording_from_plan(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<String, String> {
+    let now = chrono::Utc::now();
+    let started_str = now.to_rfc3339();
+
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let sid_for_db = session_id.clone();
+    let (plan, planned_duration_sec, _prospect_ctx) = tokio::task::spawn_blocking(move || {
+        db_ref.transition_planned_to_recording(&sid_for_db, &started_str)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
+    Ok(session_id)
+}
+
+// ── Live agenda editing ──────────────────────────────────────────────
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AgendaQuestionDto {
+    pub text: String,
+    pub covered: bool,
+}
+
+/// Replace the live agenda for a session. Works on any session status —
+/// edits arrive from the AgendaPanel during active recording. Non-blocking:
+/// spawned as a detached task so the transcription stream is never delayed.
+#[tauri::command]
+pub async fn update_session_agenda(
+    app: tauri::AppHandle,
+    session_id: String,
+    questions: Vec<AgendaQuestionDto>,
+) -> Result<(), String> {
+    let texts: Vec<String> = questions.iter().map(|q| q.text.trim().to_string()).collect();
+    let covered: Vec<bool> = questions.iter().map(|q| q.covered).collect();
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.update_session_agenda(&session_id, &texts, &covered))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+// ── Attachment commands ──────────────────────────────────────────────
+
+fn infer_mime_type(filename: &str) -> String {
+    let ext = std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf".to_string(),
+        Some("txt") => "text/plain".to_string(),
+        Some("png") => "image/png".to_string(),
+        Some("jpg") | Some("jpeg") => "image/jpeg".to_string(),
+        _ => "application/octet-stream".to_string(),
+    }
+}
+
+#[tauri::command]
+pub async fn attach_file_to_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    file_path: String,
+) -> Result<store::AttachmentRow, String> {
+    let source = std::path::Path::new(&file_path);
+    let meta = std::fs::metadata(source).map_err(|e| format!("cannot read file: {e}"))?;
+    if !meta.is_file() {
+        return Err("path is not a file".to_string());
+    }
+
+    const MAX_BYTES: u64 = 30 * 1024 * 1024;
+    if meta.len() > MAX_BYTES {
+        return Err("file exceeds 30 MB limit".to_string());
+    }
+
+    let original_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid filename")?
+        .to_string();
+    let mime_type = infer_mime_type(&original_name);
+
+    let db = app.state::<Arc<Store>>();
+    let db1 = Arc::clone(&db);
+    let sid = session_id.clone();
+    let existing = tokio::task::spawn_blocking(move || {
+        db1.count_attachments_by_kind(&sid, "file")
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    if existing >= 10 {
+        return Err("maximum 10 files per session".to_string());
+    }
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir unavailable: {e}"))?;
+    let session_dir = data_dir
+        .join("session_attachments")
+        .join(&session_id);
+    std::fs::create_dir_all(&session_dir)
+        .map_err(|e| format!("cannot create attachments dir: {e}"))?;
+
+    let unique_name = format!("{}-{}", uuid::Uuid::new_v4(), original_name);
+    let dest = session_dir.join(&unique_name);
+    std::fs::copy(source, &dest).map_err(|e| format!("cannot copy file: {e}"))?;
+
+    let relative_path = format!("{}/{}", session_id, unique_name);
+    let now = chrono::Utc::now().to_rfc3339();
+    let size_bytes = meta.len() as i64;
+
+    let db2 = Arc::clone(&db);
+    let sid2 = session_id.clone();
+    let name2 = original_name.clone();
+    let mime2 = mime_type.clone();
+    let rel2 = relative_path.clone();
+    let now2 = now.clone();
+    let row_id = tokio::task::spawn_blocking(move || {
+        db2.create_attachment(&sid2, "file", &name2, &mime2, size_bytes, Some(&rel2), None, &now2)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&dest);
+        format!("db error: {e}")
+    })?;
+
+    Ok(store::AttachmentRow {
+        id: row_id,
+        session_id,
+        bucket: String::new(),
+        kind: "file".to_string(),
+        name: original_name,
+        mime_type,
+        size_bytes,
+        data_path: Some(relative_path),
+        url: None,
+        created_at: now,
+    })
+}
+
+#[tauri::command]
+pub async fn attach_url_to_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    url: String,
+) -> Result<store::AttachmentRow, String> {
+    let trimmed = url.trim().to_string();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("URL must start with http:// or https://".to_string());
+    }
+
+    let db = app.state::<Arc<Store>>();
+    let db1 = Arc::clone(&db);
+    let sid = session_id.clone();
+    let existing = tokio::task::spawn_blocking(move || {
+        db1.count_attachments_by_kind(&sid, "url")
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    if existing >= 10 {
+        return Err("maximum 10 URLs per session".to_string());
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let db2 = Arc::clone(&db);
+    let sid2 = session_id.clone();
+    let u2 = trimmed.clone();
+    let now2 = now.clone();
+    let row_id = tokio::task::spawn_blocking(move || {
+        db2.create_attachment(&sid2, "url", &u2, "", 0, None, Some(&u2), &now2)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+
+    Ok(store::AttachmentRow {
+        id: row_id,
+        session_id,
+        bucket: String::new(),
+        kind: "url".to_string(),
+        name: trimmed.clone(),
+        mime_type: String::new(),
+        size_bytes: 0,
+        data_path: None,
+        url: Some(trimmed),
+        created_at: now,
+    })
+}
+
+#[tauri::command]
+pub async fn remove_attachment(
+    app: tauri::AppHandle,
+    attachment_id: i64,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+
+    let db1 = Arc::clone(&db);
+    let row = tokio::task::spawn_blocking(move || db1.get_attachment(attachment_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    let db2 = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db2.delete_attachment(attachment_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    if row.kind == "file" {
+        if let Some(rel) = row.data_path {
+            if let Ok(data_dir) = app.path().app_data_dir() {
+                let full = data_dir.join("session_attachments").join(&rel);
+                let _ = std::fs::remove_file(&full);
+                // Try to clean up session dir if empty
+                if let Some(parent) = full.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_attachments(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Vec<store::AttachmentRow>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.list_attachments(&session_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
 }
 
 // ── Session query commands ───────────────────────────────────────────
@@ -1411,11 +1825,37 @@ pub async fn update_session_title(
 #[tauri::command]
 pub async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
-    let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.delete_session(&id))
+
+    // Collect file paths before deleting (cascade will remove the rows)
+    let db1 = Arc::clone(&db);
+    let id1 = id.clone();
+    let paths = tokio::task::spawn_blocking(move || db1.list_attachment_paths(&id1))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("db error: {e}"))
+        .map_err(|e| format!("db error: {e}"))?;
+
+    let db2 = Arc::clone(&db);
+    let id2 = id.clone();
+    tokio::task::spawn_blocking(move || db2.delete_session(&id2))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    // Clean up files; best-effort (non-fatal on I/O errors)
+    if !paths.is_empty() {
+        if let Ok(data_dir) = app.path().app_data_dir() {
+            let base = data_dir.join("session_attachments");
+            for rel in &paths {
+                let full = base.join(rel);
+                let _ = std::fs::remove_file(&full);
+            }
+            // Remove the per-session directory if it's now empty
+            let session_dir = base.join(&id);
+            let _ = std::fs::remove_dir(&session_dir);
+        }
+    }
+
+    Ok(())
 }
 
 // ── Existing stub commands ────────────────────────────────────────────
@@ -1847,6 +2287,68 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyA
     Ok(audit)
 }
 
+/// Re-run the full audit for a session. Used by the review page "Generate
+/// summary" button for sessions recorded before callSummary fields were added.
+/// Stores the new audit JSON over the old one and returns the updated audit.
+#[tauri::command]
+pub async fn regenerate_audit(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<MethodologyAudit, String> {
+    let settings = load_settings_sync(&app);
+    let audit_provider = settings.models.audit_provider.clone();
+    let audit_model = settings.models.audit_model.clone();
+    let key_slot = audit::api_key_slot(&audit_provider).unwrap_or("anthropic");
+    let audit_api_key = read_api_key(&app, key_slot)?;
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let sid = session_id.clone();
+    let session_data = tokio::task::spawn_blocking(move || db.get_session_with_data(&sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("load session: {e}"))?;
+
+    if session_data.utterances.is_empty() {
+        return Err("no transcript to summarize".to_string());
+    }
+
+    let audit_ctx = audit::AuditContext {
+        prospect_context: session_data.prospect_context.clone(),
+        call_context: session_data.call_context.clone(),
+        call_plan: session_data.call_plan.clone(),
+        planned_duration_sec: session_data.planned_duration_sec,
+        actual_duration_sec: Some(session_data.session.duration_sec),
+    };
+
+    let client = reqwest::Client::new();
+    let audit = audit::generate_audit(
+        &audit_provider,
+        &audit_api_key,
+        &client,
+        &audit_model,
+        &session_id,
+        &session_data.utterances,
+        &session_data.nudges,
+        &audit_ctx,
+    )
+    .await
+    .map_err(|e| format!("audit generation failed: {e}"))?;
+
+    let audit_json =
+        serde_json::to_string(&audit).map_err(|e| format!("serialize audit: {e}"))?;
+
+    let db2 = app.state::<Arc<Store>>();
+    let db2 = Arc::clone(&db2);
+    let sid2 = session_id.clone();
+    tokio::task::spawn_blocking(move || db2.insert_audit(&sid2, &audit_json))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("insert audit: {e}"))?;
+
+    Ok(audit)
+}
+
 #[tauri::command]
 pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app
@@ -1889,42 +2391,89 @@ pub async fn update_settings(
     .map_err(|e| format!("save settings: {e}"))
 }
 
-/// Generate a 4–6 question starter plan from the founder's Settings
-/// context. Called from the Pre-call dialog's "Auto-suggest" button.
-/// Returns a Vec<String> the frontend drops into the editable list.
-/// Errors if the founder context is empty (the UI should disable the
-/// button in that case, but this is a belt-and-suspenders check).
-#[tauri::command]
-pub async fn suggest_call_plan(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let settings = load_settings_sync(&app);
-    let founder_context = settings
-        .founder
-        .what_youre_working_on
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "fill in Settings → Founder context first".to_string())?
-        .to_string();
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SuggestCallPlanResult {
+    pub questions: Vec<String>,
+    #[serde(rename = "insufficientContext")]
+    pub insufficient_context: bool,
+    pub message: Option<String>,
+}
 
+/// Generate 4–6 Mom-Test-aligned discovery questions from the session
+/// context the founder has already entered. Gated on prospect/call context
+/// content (not founder context). Returns either a list of questions or
+/// an insufficient-context signal when the provided context is too thin.
+#[tauri::command]
+pub async fn suggest_call_plan(
+    app: tauri::AppHandle,
+    prospect_context: Option<String>,
+    call_context: Option<String>,
+) -> Result<SuggestCallPlanResult, String> {
+    let settings = load_settings_sync(&app);
     let anthropic_key = read_api_key(&app, "anthropic")?;
     let model = settings.models.live_model.clone();
 
-    let system = r#"You are drafting a short customer-discovery interview plan for a founder. Output ONLY a JSON array of 4–6 question strings, nothing else. Each question should:
-- Be written first-person as the founder will literally ask it.
-- Favor PAST behavior over hypotheticals ("tell me about the last time…" > "would you…").
-- Target pain, workarounds, cost, decision-makers, prior attempts, real-vs-fake commitments.
-- Be 10–25 words each.
-Return RAW JSON ARRAY. No markdown fences, no preamble."#;
+    let system = r#"You generate Mom-Test-aligned discovery questions for a customer interview.
+You receive: prospect context (who they are) and call context (what this call is about).
+YOUR JOB: produce 4-6 questions the founder can ask this prospect on this call.
+QUESTION QUALITY RULES:
+- Mom Test methodology. Questions must be about specific past events, not hypotheticals.
+  GOOD: "Tell me about the last time you ran customer discovery and it didn't go well."
+  BAD: "Would you use a tool that helps with customer discovery?"
+- Questions must be grounded in the provided context. If the prospect is described as a CFO at a manufacturing company, do NOT ask "what do you do?" — you already know.
 
-    let user = format!(
-        "## What the founder is working on\n{}\n\nDraft 4–6 tailored past-behavior questions for the next discovery call.",
-        founder_context
-    );
+SUFFICIENCY RULE:
+You receive prospect_context (who they are) and call_context (what this call is about).
+Generate questions if EITHER of the following is true:
+(a) call_context contains at least one full sentence describing a topic, hypothesis, research question, market, or domain. A name or single descriptor in prospect_context is acceptable when call_context is substantive.
+(b) prospect_context contains role + organization or role + domain (e.g., "CFO at mid-market manufacturer", "PhD researcher at Stanford", "owner of a 3-location restaurant chain"). Empty call_context is acceptable when prospect_context provides this level of detail.
+Return insufficient_context ONLY if BOTH fields are nonsense, single characters, placeholder words ("hello", "test", "asdf"), or genuinely empty.
+Examples that MUST trigger generation:
+- prospect: "Bob" / call: "Coffee shops have thin margins. My hypothesis is that there is a technological solution for improving margins through supply chain optimization." → Generate questions about coffee shop margins, supply chain, and current operational practices.
+- prospect: "Jane the PhD" / call: "Researching whether PhDs are willing to pay more for software than their income implies." → Generate questions about software purchase history.
+- prospect: "Stan" / call: "CFO at mid-market manufacturer." → Generate questions about manufacturing finance pain.
+- prospect: "CFO at mid-market manufacturer" / call: empty → Generate questions about manufacturing finance pain.
+Examples that SHOULD trigger insufficient_context:
+- prospect: "b" / call: empty → Insufficient.
+- prospect: "hello" / call: "test" → Insufficient.
+- prospect: empty / call: empty → Insufficient.
+When generating questions with thin prospect context but rich call context: ground questions in the call topic. Questions remain Mom-Test-aligned (specific past events, not hypotheticals) — but they're about the topic, not the specific prospect.
+If returning the fallback, return:
+{"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're talking to or what this call is about, and try again."}
+
+OUTPUT FORMAT:
+Return JSON only. Either:
+{"questions": ["...", "...", ...]} with 4-6 questions
+OR
+{"insufficient_context": true, "message": "..."}
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#;
+
+    let mut user_parts: Vec<String> = Vec::new();
+
+    let pc = prospect_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let cc = call_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(p) = pc {
+        user_parts.push(format!("## About the prospect\n{p}"));
+    }
+    if let Some(c) = cc {
+        user_parts.push(format!("## Context for this call\n{c}"));
+    }
+
+    if user_parts.is_empty() {
+        return Ok(SuggestCallPlanResult {
+            questions: vec![],
+            insufficient_context: true,
+            message: Some("Add prospect or call context above to auto-suggest agenda questions.".to_string()),
+        });
+    }
+
+    let user = user_parts.join("\n\n");
 
     let client = reqwest::Client::new();
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": 800,
+        "max_tokens": 1000,
         "system": [{"type": "text", "text": system}],
         "messages": [{"role": "user", "content": user}],
     });
@@ -1955,16 +2504,37 @@ Return RAW JSON ARRAY. No markdown fences, no preamble."#;
         .and_then(|arr| arr.first())
         .and_then(|block| block.get("text"))
         .and_then(|t| t.as_str())
-        .unwrap_or("[]")
+        .unwrap_or("{}")
         .trim();
     let cleaned = content_text
         .trim_start_matches("```json")
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    let raw: Vec<String> = serde_json::from_str(cleaned)
-        .map_err(|e| format!("model didn't return a JSON array: {e} (got: {content_text})"))?;
-    Ok(sanitize_call_plan(Some(raw)))
+
+    let val: serde_json::Value = serde_json::from_str(cleaned)
+        .map_err(|e| format!("model didn't return valid JSON: {e} (got: {content_text})"))?;
+
+    if val.get("insufficient_context").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("Not enough context to generate questions.").to_string();
+        return Ok(SuggestCallPlanResult {
+            questions: vec![],
+            insufficient_context: true,
+            message: Some(msg),
+        });
+    }
+
+    let raw: Vec<String> = val
+        .get("questions")
+        .and_then(|q| q.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+
+    Ok(SuggestCallPlanResult {
+        questions: sanitize_call_plan(Some(raw)),
+        insufficient_context: false,
+        message: None,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1973,12 +2543,56 @@ pub struct FollowupEmailDraft {
     pub body: String,
 }
 
+/// Persisted email draft stored in `sessions.last_email_draft`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EmailDraftPersisted {
+    pub kind: String,
+    pub subject: String,
+    pub body: String,
+    #[serde(rename = "generatedAt")]
+    pub generated_at: String,
+}
+
+#[tauri::command]
+pub async fn save_email_draft(
+    app: tauri::AppHandle,
+    session_id: String,
+    kind: String,
+    subject: String,
+    body: String,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let now = chrono::Utc::now().to_rfc3339();
+    let draft = EmailDraftPersisted { kind, subject, body, generated_at: now };
+    let json = serde_json::to_string(&draft).map_err(|e| format!("serialize draft: {e}"))?;
+    let db_clone = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db_clone.save_email_draft(&session_id, &json))
+        .await
+        .map_err(|e| format!("db join: {e}"))?
+        .map_err(|e| format!("save draft: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_email_draft(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Option<EmailDraftPersisted>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db_clone = Arc::clone(&db);
+    let raw = tokio::task::spawn_blocking(move || db_clone.get_email_draft(&session_id))
+        .await
+        .map_err(|e| format!("db join: {e}"))?
+        .map_err(|e| format!("get draft: {e}"))?;
+    Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
 /// Map the UI's kind string to a short guidance line the LLM uses to
 /// shape the email. Kept backend-side (not embedded in the SYSTEM
 /// prompt) so we can tune per-kind tone without paying a cache miss
 /// on every draft.
 fn followup_intent_for(kind: &str, custom_intent: Option<&str>) -> Result<String, String> {
     let base = match kind {
+        "address_next_steps" => "The call ended with explicit next steps that were discussed and agreed on. This email is a brief follow-through on those commitments. Reference each next step naturally as a commitment you're acting on — not as a list, but woven into the body. If there are more than 2 next steps, bundle related ones into a single sentence rather than enumerating each separately. Keep the email to ~6 sentences total. Do not add asks beyond what was already agreed on the call.",
         "simple_thanks" => "A short, sincere thank-you for their time. Reference one specific thing the prospect shared during the call (a pain, a story, a named tool) so it doesn't read as generic. Do NOT ask for anything — no next-step pitch, no calendar ask. 4–6 sentences max.",
         "intro_request" => "The prospect mentioned or implied someone else worth talking to during the call. Reference that person by name or role if the transcript gives it, and ask for an intro with a specific framing (what you want to learn from them in one sentence). Offer a short blurb the prospect can forward. Warm, direct, 6–8 sentences.",
         "follow_up_info" => "The founder promised or implied they'd send more info/context. The body is the info delivery — keep the framing natural (\"here's what I mentioned on the call\") and reference the specific thing the prospect was curious about. Leave a `[deck / link / doc]` placeholder for the founder to fill in. 5–7 sentences.",
@@ -2012,9 +2626,9 @@ pub async fn draft_followup_email(
 
     let settings = load_settings_sync(&app);
     let model = settings.models.live_model.clone();
-    let founder_context = settings
+    let founder_name = settings
         .founder
-        .what_youre_working_on
+        .founder_name
         .clone()
         .and_then(|s| {
             let t = s.trim().to_string();
@@ -2048,26 +2662,100 @@ pub async fn draft_followup_email(
     let transcript = render_transcript_for_email(&session_data.utterances);
     let user_prompt = build_followup_user_prompt(
         &intent_block,
-        founder_context.as_deref(),
         &session_data.call_plan,
         &transcript,
         audit_json.as_deref(),
     );
 
-    let system = r###"You draft short, professional follow-up emails for a founder who just ran a customer-discovery call. The founder will paste the output straight into their email client.
+    // Build the sign-off rule at prompt-construction time so the model
+    // never has to decide whether to invent a name.
+    let sign_off_rule = match founder_name.as_deref() {
+        Some(name) => format!(
+            "SIGN-OFF RULE:\nSign off with exactly:\n\"Thanks,\n{name}\"\nOn two lines. \
+             No last name. No title. No company. Just \"Thanks,\" then the name."
+        ),
+        None => "SIGN-OFF RULE:\nSign off with exactly:\n\"Thanks,\"\nOn a single line, \
+                 with NO name following. Do NOT invent a name. Do NOT use a placeholder \
+                 like \"[Your name]\" or \"[Name]\". Leave the sign-off blank for the user \
+                 to fill in. The user is aware they will need to add their name manually."
+            .to_string(),
+    };
 
-Constraints:
-- Reference something specific from the transcript so the email doesn't read as boilerplate. Pull the prospect's first name, pain points, or stories verbatim where it fits.
-- Match the founder's domain (from "## Founder context" when present).
-- No em-dashes. No generic "I really enjoyed our chat" filler. No sales language ("excited to share", "truly believe", "game-changer").
-- Plain text. No markdown formatting in the body.
-- End the body with a two-line close:
-    Best,
-    [Your name]
-  Always include that `[Your name]` placeholder exactly — the founder fills it in. Never invent a name.
+    let system = format!(
+        r###"OUTPUT FORMAT — STRICT:
+Return ONLY a JSON object with exactly two keys: "subject" and "body".
+Return NOTHING before the opening {{ and NOTHING after the closing }}.
+Do NOT include explanations, "why this works" notes, markdown code fences, commentary, preamble, or any prose outside the JSON.
+The JSON object is the entire response. Anything else breaks the application.
 
-Output RAW JSON ONLY (no markdown fences), matching exactly:
-{"subject":"<under 60 chars>","body":"<plain text with \n line breaks>"}"###;
+CONTEXT BOUNDARY:
+You receive the transcript and audit summary for THIS specific call. You do NOT receive:
+- Background about the founder
+- Notes from other calls
+- Prep materials or research documents
+You write only about what happened on THIS call. If the transcript is brief or the prospect said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
+
+Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
+
+Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.
+
+HARD RULES — ABSOLUTE:
+- Maximum ~6 short body sentences. Count them. If your draft has 7+, strongly consider a rewrite.
+- Subject line: 6 words MAXIMUM, sentence case, no colons or em-dashes.
+- BANNED PHRASES (do not use any of these or close variants): "I hope this email finds you well", "circle back", "touch base", "leverage", "synergize", "table stakes", "at the end of the day", "to be honest", "sync up", "reach out".
+
+{sign_off}
+
+CRITICAL — METHODOLOGY ISOLATION:
+You are drafting a follow-up email FROM the founder TO the prospect. The prospect was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
+- Self-criticism about the founder's questioning style ("I realize I should have asked...", "my initial pitch wasn't the right angle")
+- References to questions the founder didn't ask but wishes they had
+- Meta-commentary about the structure of the call ("looking back at our conversation", "in retrospect")
+- Apologies for the founder's approach
+
+The email should sound like what a normal professional would write the day after a meeting. Direct, warm, brief. No performance of self-awareness. If you find yourself writing coaching reflections, STOP and rewrite without them.
+
+POSITIVE FRAMING — WHAT TO WRITE ABOUT:
+Write only about things the prospect would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
+If the prospect agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
+If the prospect committed to a follow-up call: confirm the time or propose specific times.
+If the prospect provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
+The prospect's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
+
+If your draft includes ANY of the following, rewrite it to remove them:
+- Statements that interpret or characterize the prospect's situation ("It sounds like...", "That tells me...", "I get why...")
+- Questions to the prospect about their experience, their decisions, their company, or their work
+- Suggestions about what they might want to think about or share next
+- Reflective language about the call itself ("Looking back...", "I was struck by...", "What stuck with me...")
+- Any sentence whose purpose is to sound thoughtful or insightful
+
+BREVITY FLOOR:
+There is no minimum length. A 1-sentence email is not lazy if 1 sentence is what the situation calls for. Most professionals' real follow-up emails are 1-3 sentences. Yours should be too.
+If you find yourself padding to seem thoughtful, STOP. Cut.
+
+Additional rules:
+- Short sentences in the body. Short over long, always.
+- No "I hope this email finds you well" or any similar opener or pleasantry.
+- One concrete ask or one next thing — not a list of asks.
+- Plain text only. No markdown in the body.
+
+SELF-CHECK before returning:
+1. Count body sentences. Ideally ≤6?
+2. Count subject words. ≤6?
+3. Scan for banned phrases. Any present? Rewrite.
+4. Scan for methodology/coaching content. Any present? Rewrite.
+5. Does any sentence characterize, interpret, or reflect on what the prospect said? If yes, remove it.
+6. Does any sentence ask the prospect a question? If yes, was that question agreed to on the call? If not, remove it.
+7. Could this email be shorter? If yes, shorten it.
+8. Would a normal professional, on autopilot the day after a meeting, write this email? If it sounds like a craft project, rewrite plainly.
+9. Did you use a name in the sign-off? If yes, was that name explicitly provided to you in this prompt? If you used a name that was NOT in the prompt, you hallucinated it. Remove it.
+
+Subject line: 6 words or fewer. Specific and direct ("Pricing breakdown", "Quick follow-up", "Intro request"). Avoid "Following up on our call today" or similar.
+
+Output RAW JSON ONLY (no markdown fences):
+{{"subject":"<string>","body":"<plain text with \n line breaks>"}}"###,
+        sign_off = sign_off_rule
+    );
 
     let client = reqwest::Client::new();
     let body = serde_json::json!({
@@ -2111,7 +2799,8 @@ Output RAW JSON ONLY (no markdown fences), matching exactly:
         .trim_end_matches("```")
         .trim();
     let draft: FollowupEmailDraft = serde_json::from_str(cleaned).map_err(|e| {
-        format!("model didn't return {{subject, body}}: {e} (got: {content_text})")
+        tracing::error!("[email parse] failed: {e}\nraw response: {content_text}");
+        "email_parse_failure".to_string()
     })?;
     Ok(draft)
 }
@@ -2141,16 +2830,12 @@ fn render_transcript_for_email(utterances: &[store::UtteranceRow]) -> String {
 
 fn build_followup_user_prompt(
     intent: &str,
-    founder_context: Option<&str>,
     call_plan: &[String],
     transcript: &str,
     audit_json: Option<&str>,
 ) -> String {
     let mut sections = Vec::new();
     sections.push(format!("## Goal of this email\n{intent}"));
-    if let Some(fc) = founder_context {
-        sections.push(format!("## Founder context\n{fc}"));
-    }
     if !call_plan.is_empty() {
         let mut block = String::from("## Questions the founder planned to ask\n");
         for (i, q) in call_plan.iter().enumerate() {
@@ -2160,6 +2845,24 @@ fn build_followup_user_prompt(
     }
     if let Some(aj) = audit_json {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(aj) {
+            // Include next steps so the address_next_steps email type can reference them.
+            if let Some(next_steps) = val
+                .get("callSummary")
+                .and_then(|cs| cs.get("nextSteps"))
+                .and_then(|ns| ns.as_array())
+            {
+                let items: Vec<&str> = next_steps
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect();
+                if !items.is_empty() {
+                    let mut block = String::from("## Agreed next steps from the call\n");
+                    for item in &items {
+                        block.push_str(&format!("- {item}\n"));
+                    }
+                    sections.push(block.trim_end().to_string());
+                }
+            }
             if let Some(summary) = val.get("summary").and_then(|v| v.as_str()) {
                 sections.push(format!("## Post-call audit summary (for color)\n{summary}"));
             }

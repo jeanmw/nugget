@@ -12,14 +12,70 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
+/// Compute the platform-specific log directory before Tauri initializes,
+/// matching the path Tauri would return from `app_data_dir()`.
+fn app_log_dir() -> std::path::PathBuf {
+    const APP_ID: &str = "com.discovery.app";
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("HOME")
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".local")
+                .join("share")
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    base.join(APP_ID).join("logs")
+}
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,discovery_lib=debug".into()),
-        )
-        .init();
+    let log_dir = app_log_dir();
+    std::fs::create_dir_all(&log_dir).ok();
+
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,discovery_lib=debug".into());
+
+    let file_appender = tracing_appender::rolling::RollingFileAppender::builder()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("discovery")
+        .filename_suffix("log")
+        .max_log_files(7)
+        .build(&log_dir)
+        .ok();
+
+    // Keep the WorkerGuard alive for the lifetime of run() so the file
+    // writer thread is not torn down while the app is running.
+    let _file_guard = if let Some(appender) = file_appender {
+        let (non_blocking, guard) = tracing_appender::non_blocking(appender);
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer())
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(non_blocking)
+                    .with_ansi(false),
+            )
+            .with(env_filter)
+            .init();
+        Some(guard)
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .init();
+        None
+    };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -109,6 +165,7 @@ pub fn run() {
             commands::copy_session_export,
             commands::share_session,
             commands::get_audit,
+            commands::regenerate_audit,
             commands::get_settings,
             commands::update_settings,
             commands::save_api_key,
@@ -119,6 +176,18 @@ pub fn run() {
             commands::stop_live_session,
             commands::suggest_call_plan,
             commands::draft_followup_email,
+            commands::save_email_draft,
+            commands::get_email_draft,
+            commands::create_planned_session,
+            commands::update_planned_session,
+            commands::delete_planned_session,
+            commands::list_planned_sessions,
+            commands::start_recording_from_plan,
+            commands::attach_file_to_session,
+            commands::attach_url_to_session,
+            commands::remove_attachment,
+            commands::list_attachments,
+            commands::update_session_agenda,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

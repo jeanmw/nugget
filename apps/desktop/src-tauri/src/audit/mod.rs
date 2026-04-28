@@ -48,10 +48,28 @@ If the founder ended the call with fake commitments and no real advance, say so 
 - What follow-ups should the founder have asked and didn't? Prefer past-tense, specific-episode questions.
 - What was the speaker time ratio?
 
+## Content summary (callSummary) — separate from methodology
+
+These three fields capture *what was learned* about the prospect's world. They are about content only — not the founder's performance.
+
+- **callSummary.headline** — one sentence, max ~40 words. The single most important thing learned about the prospect's situation or needs. Do not mention methodology.
+- **callSummary.keyTakeaways** — array of 3–5 short bullets, max ~25 words each. One substantive fact or signal per bullet about the prospect's world (their pain, workflow, constraints, priorities, concrete evidence they gave). No methodology observations.
+- **callSummary.nextSteps** — array of 0–5 action items as short imperative phrases. ONLY include items explicitly discussed and agreed on during the call (e.g., "Send pricing breakdown by Friday", "Intro to their VP of Engineering"). Empty array if no next steps were explicitly discussed — do NOT invent items.
+
+Hard separation rules:
+- `callSummary.*` fields = content (what the prospect said, did, or needs). Never use "you asked", "you accepted", "you talked" in these fields.
+- All other fields (`headline`, `summary`, `scorecard`, `highlights`, `missedFollowups`, `recommendedNextQuestions`) = methodology (how the founder performed). Keep these in the methodology fields only.
+- Bullets in `keyTakeaways` should each be one line. The `callSummary.headline` is one sentence.
+
 ## Output format
 Return ONLY valid JSON (no markdown fences):
 {
-  "headline": "One sentence summary of the biggest takeaway",
+  "callSummary": {
+    "headline": "One sentence about the most important thing learned about the prospect.",
+    "keyTakeaways": ["Bullet about prospect's world (max ~25 words)", "..."],
+    "nextSteps": ["Imperative phrase for agreed next step", "..."]
+  },
+  "headline": "One sentence summary of the biggest methodology takeaway",
   "summary": "2-3 paragraph narrative assessment in second person ('you'). Cite quotes. Call out fake vs real commitments explicitly. Note if the call was dominated by hypotheticals/speculation.",
   "scorecard": {
     "specificityScore": 0.0-1.0 (fraction of the conversation that was about specific past events vs generics/future),
@@ -92,6 +110,15 @@ If the user prompt contains a "## Questions the founder wanted to cover" section
 - Never repeat the original question back verbatim.
 
 If there is no "## Questions" section in the user prompt, set `planCoverage` to null. Do NOT penalize the founder in `scorecard` dimensions for plan coverage — report it separately and let the user judge."###;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallSummary {
+    pub headline: String,
+    #[serde(rename = "keyTakeaways")]
+    pub key_takeaways: Vec<String>,
+    #[serde(rename = "nextSteps")]
+    pub next_steps: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scorecard {
@@ -148,6 +175,8 @@ pub struct PlanCoverageEntry {
 /// Raw shape returned by the LLM (camelCase keys matching the prompt schema)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AuditLlmResponse {
+    #[serde(default, rename = "callSummary")]
+    call_summary: Option<CallSummary>,
     headline: String,
     summary: String,
     scorecard: Scorecard,
@@ -167,6 +196,8 @@ pub struct MethodologyAudit {
     pub session_id: String,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    #[serde(default, rename = "callSummary", skip_serializing_if = "Option::is_none")]
+    pub call_summary: Option<CallSummary>,
     pub headline: String,
     pub summary: String,
     pub scorecard: Scorecard,
@@ -180,14 +211,17 @@ pub struct MethodologyAudit {
 }
 
 /// Extra per-session context plumbed into the audit user prompt.
-/// `founder_context` — the Settings-level "what are you working on".
+/// `prospect_context` / `call_context` — original notes from the pre-call
+/// plan (full text, not the live summary). The audit runs once and benefits
+/// from the full original content.
 /// `call_plan` — question checklist the founder set pre-call (may be empty).
 /// `planned_duration_sec` / `actual_duration_sec` — feed a one-liner
 /// pacing callout into the audit narrative when the founder set an
 /// expected duration.
 #[derive(Debug, Default, Clone)]
 pub struct AuditContext {
-    pub founder_context: Option<String>,
+    pub prospect_context: Option<String>,
+    pub call_context: Option<String>,
     pub call_plan: Vec<String>,
     pub planned_duration_sec: Option<i64>,
     pub actual_duration_sec: Option<i64>,
@@ -200,14 +234,25 @@ fn build_user_prompt(
 ) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
 
-    if let Some(fc) = ctx
-        .founder_context
+    if let Some(pc) = ctx
+        .prospect_context
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        lines.push("## Founder context".to_string());
-        lines.push(fc.to_string());
+        lines.push("## About the prospect".to_string());
+        lines.push(pc.to_string());
+        lines.push(String::new());
+    }
+
+    if let Some(cc) = ctx
+        .call_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push("## Context for this call".to_string());
+        lines.push(cc.to_string());
         lines.push(String::new());
     }
 
@@ -299,6 +344,12 @@ pub async fn generate_audit(
     nudges: &[NudgeRow],
     ctx: &AuditContext,
 ) -> Result<MethodologyAudit> {
+    tracing::info!(
+        session_id = %session_id,
+        utterance_count = utterances.len(),
+        "audit.starting"
+    );
+
     let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
     let raw_text = match provider {
@@ -343,8 +394,14 @@ pub async fn generate_audit(
         trimmed
     };
 
-    let llm_resp: AuditLlmResponse =
-        serde_json::from_str(cleaned).context("failed to parse audit JSON from LLM")?;
+    let llm_resp: AuditLlmResponse = serde_json::from_str(cleaned).map_err(|e| {
+        tracing::error!(
+            session_id = %session_id,
+            error = %e,
+            "audit.parse_error"
+        );
+        anyhow::anyhow!("failed to parse audit JSON from LLM: {e}")
+    })?;
 
     let now = chrono::Utc::now().to_rfc3339();
     let audit_id = format!("aud_{}", uuid::Uuid::new_v4());
@@ -353,6 +410,7 @@ pub async fn generate_audit(
         id: audit_id,
         session_id: session_id.to_string(),
         created_at: now,
+        call_summary: llm_resp.call_summary,
         headline: llm_resp.headline,
         summary: llm_resp.summary,
         scorecard: llm_resp.scorecard,

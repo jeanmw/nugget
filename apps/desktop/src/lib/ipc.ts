@@ -3,7 +3,9 @@ import type {
   AllApiKeyStatus,
   ApiKeyProvider,
   AskProvider,
+  AttachmentRow,
   Audit,
+  PlannedSessionSummary,
   Session,
   SessionAskRow,
   SessionDetail,
@@ -124,6 +126,10 @@ export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }
 
+export async function regenerateAudit(sessionId: string): Promise<Audit> {
+  return invoke<Audit>("regenerate_audit", { sessionId });
+}
+
 export async function startFileSession(filePath: string): Promise<string> {
   return invoke<string>("start_file_session", { filePath });
 }
@@ -152,11 +158,24 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
 }
 
-export async function suggestCallPlan(): Promise<string[]> {
-  return invoke<string[]>("suggest_call_plan");
+export interface SuggestCallPlanResult {
+  questions: string[];
+  insufficientContext: boolean;
+  message: string | null;
+}
+
+export async function suggestCallPlan(
+  prospectContext: string,
+  callContext: string,
+): Promise<SuggestCallPlanResult> {
+  return invoke<SuggestCallPlanResult>("suggest_call_plan", {
+    prospectContext: prospectContext || null,
+    callContext: callContext || null,
+  });
 }
 
 export type FollowupEmailKind =
+  | "address_next_steps"
   | "simple_thanks"
   | "intro_request"
   | "follow_up_info"
@@ -178,4 +197,117 @@ export async function draftFollowupEmail(
     kind,
     customIntent: customIntent ?? null,
   });
+}
+
+export interface EmailDraftPersisted {
+  kind: FollowupEmailKind;
+  subject: string;
+  body: string;
+  generatedAt: string;
+}
+
+export async function saveEmailDraft(
+  sessionId: string,
+  kind: FollowupEmailKind,
+  subject: string,
+  body: string,
+): Promise<void> {
+  await invoke("save_email_draft", { sessionId, kind, subject, body });
+}
+
+export async function getEmailDraft(
+  sessionId: string,
+): Promise<EmailDraftPersisted | null> {
+  return invoke<EmailDraftPersisted | null>("get_email_draft", { sessionId });
+}
+
+export interface CreatePlannedSessionOptions {
+  title?: string;
+  callPlan?: string[];
+  plannedDurationSec?: number;
+  prospectContext?: string;
+  callContext?: string;
+}
+
+export async function createPlannedSession(
+  options: CreatePlannedSessionOptions = {},
+): Promise<string> {
+  return invoke<string>("create_planned_session", {
+    title: options.title ?? null,
+    callPlan: options.callPlan ?? null,
+    plannedDurationSec: options.plannedDurationSec ?? null,
+    prospectContext: options.prospectContext ?? null,
+    callContext: options.callContext ?? null,
+  });
+}
+
+export interface UpdatePlannedSessionOptions {
+  id: string;
+  title: string;
+  callPlan?: string[];
+  plannedDurationSec?: number;
+  prospectContext?: string;
+  callContext?: string;
+}
+
+export async function updatePlannedSession(
+  options: UpdatePlannedSessionOptions,
+): Promise<void> {
+  await invoke("update_planned_session", {
+    id: options.id,
+    title: options.title,
+    callPlan: options.callPlan ?? null,
+    plannedDurationSec: options.plannedDurationSec ?? null,
+    prospectContext: options.prospectContext ?? null,
+    callContext: options.callContext ?? null,
+  });
+}
+
+export async function attachFileToSession(
+  sessionId: string,
+  filePath: string,
+): Promise<AttachmentRow> {
+  return invoke<AttachmentRow>("attach_file_to_session", {
+    sessionId,
+    filePath,
+  });
+}
+
+export async function attachUrlToSession(
+  sessionId: string,
+  url: string,
+): Promise<AttachmentRow> {
+  return invoke<AttachmentRow>("attach_url_to_session", {
+    sessionId,
+    url,
+  });
+}
+
+export async function removeAttachment(attachmentId: number): Promise<void> {
+  await invoke("remove_attachment", { attachmentId });
+}
+
+export async function listAttachments(
+  sessionId: string,
+): Promise<AttachmentRow[]> {
+  return invoke<AttachmentRow[]>("list_attachments", { sessionId });
+}
+
+export async function deletePlannedSession(id: string): Promise<void> {
+  await invoke("delete_planned_session", { id });
+}
+
+export async function listPlannedSessions(): Promise<PlannedSessionSummary[]> {
+  return invoke<PlannedSessionSummary[]>("list_planned_sessions");
+}
+
+export async function startRecordingFromPlan(sessionId: string): Promise<string> {
+  return invoke<string>("start_recording_from_plan", { sessionId });
+}
+
+export async function updateSessionAgenda(
+  sessionId: string,
+  questions: { text: string; covered: boolean }[],
+): Promise<void> {
+  await invoke("update_session_agenda", { sessionId, questions });
 }

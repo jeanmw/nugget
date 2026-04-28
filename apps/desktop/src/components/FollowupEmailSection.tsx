@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   draftFollowupEmail,
+  getEmailDraft,
+  saveEmailDraft,
   type FollowupEmailDraft,
   type FollowupEmailKind,
 } from "@/lib/ipc";
@@ -9,9 +11,12 @@ import Card from "@/components/Card";
 
 interface FollowupEmailSectionProps {
   sessionId: string;
+  /** Next steps from the call summary. When non-empty, defaults to "address_next_steps". */
+  nextSteps?: string[];
 }
 
 const KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
+  { value: "address_next_steps", label: "Address next steps" },
   { value: "simple_thanks", label: "Simple thanks" },
   { value: "intro_request", label: "Intro request" },
   { value: "follow_up_info", label: "Send info / recap" },
@@ -24,12 +29,42 @@ const KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
  *  copies into their email client. One LLM call per "Draft" click. */
 export default function FollowupEmailSection({
   sessionId,
+  nextSteps,
 }: FollowupEmailSectionProps): JSX.Element {
-  const [kind, setKind] = useState<FollowupEmailKind>("simple_thanks");
+  // Default: "address_next_steps" when next steps exist, otherwise "follow_up_call".
+  const defaultKind = (nextSteps?.length ?? 0) > 0 ? "address_next_steps" : "follow_up_call";
+  const [kind, setKind] = useState<FollowupEmailKind>(defaultKind);
+  // Once the user explicitly clicks a type or drafts an email, lock the selection
+  // so the audit-landing useEffect can't overwrite it.
+  const [userTouchedKind, setUserTouchedKind] = useState(false);
+
+  // Update the default when the audit loads asynchronously (nextSteps arrives after mount),
+  // but only if the user hasn't made an explicit choice yet.
+  useEffect(() => {
+    if (userTouchedKind) return;
+    if (nextSteps !== undefined) {
+      setKind((nextSteps.length > 0) ? "address_next_steps" : "follow_up_call");
+    }
+  }, [nextSteps, userTouchedKind]);
   const [customIntent, setCustomIntent] = useState("");
   const [draft, setDraft] = useState<FollowupEmailDraft | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // On mount, hydrate from the most-recent saved draft for this session.
+  useEffect(() => {
+    getEmailDraft(sessionId)
+      .then((saved) => {
+        if (!saved) return;
+        setDraft({ subject: saved.subject, body: saved.body });
+        setKind(saved.kind);
+        setUserTouchedKind(true);
+      })
+      .catch(() => {
+        // No saved draft or unreadable — start with empty state.
+      });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
   const [copiedSubject, setCopiedSubject] = useState(false);
   const [copiedBody, setCopiedBody] = useState(false);
 
@@ -40,6 +75,7 @@ export default function FollowupEmailSection({
   async function handleDraft(): Promise<void> {
     if (loading) return;
     if (!customIntentReady) return;
+    setUserTouchedKind(true);
     setLoading(true);
     setError(null);
     try {
@@ -49,8 +85,19 @@ export default function FollowupEmailSection({
         kindNeedsIntent ? customIntent.trim() : undefined,
       );
       setDraft(result);
+      // Fire-and-forget persistence. Don't block the UI on the save.
+      saveEmailDraft(sessionId, kind, result.subject, result.body).catch((e) => {
+        console.error("[email draft] save failed:", e);
+      });
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      // Friendly message for model parse failures; don't surface raw response.
+      if (msg.includes("email_parse_failure")) {
+        console.error("[email parse] failed:", msg);
+        setError("Couldn't draft email — the model returned an unexpected format. Click Regenerate to try again.");
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -75,28 +122,27 @@ export default function FollowupEmailSection({
   }
 
   return (
-    <section className="mt-20">
-      <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-        Follow-up email
+    <section>
+      <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
+        Email draft
       </div>
       <p className="mb-4 text-sm text-text-muted">
-        Optional. Pick a kind and Discovery will draft a short email
-        grounded in what actually happened on the call. Edit it, then
-        copy into your email client.
+        Pick a follow-up type and Discovery will draft a short email grounded
+        in what actually happened on the call.
       </p>
 
       <Card>
         <div className="flex flex-col gap-4 px-6 py-5">
           <div>
             <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-              Kind
+              Follow-up type
             </label>
             <div className="mt-2 flex flex-wrap gap-2">
               {KIND_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setKind(opt.value)}
+                  onClick={() => { setKind(opt.value); setUserTouchedKind(true); }}
                   className={`rounded-md border px-3 py-1.5 text-xs transition-colors ${
                     kind === opt.value
                       ? "border-accent bg-accent/10 text-accent"

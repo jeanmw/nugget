@@ -3,30 +3,16 @@ import { Link, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   deleteSession,
+  deletePlannedSession,
   getApiKeyStatus,
-  getSettings,
+  listPlannedSessions,
   listSessions,
   startLiveSession,
+  startRecordingFromPlan,
 } from "@/lib/ipc";
-import type { SessionSummary } from "@/lib/types";
+import type { PlannedSessionSummary, SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
-import PreCallDialog, {
-  type PreCallResult,
-} from "@/components/PreCallDialog";
-
-function defaultSessionTitle(): string {
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(new Date());
-  } catch {
-    return new Date().toLocaleString();
-  }
-}
+import UpcomingSessionCard from "@/components/UpcomingSessionCard";
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -51,11 +37,17 @@ export default function Home(): JSX.Element {
   const navigate = useNavigate();
   const [missingKeys, setMissingKeys] = useState<string[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [planned, setPlanned] = useState<PlannedSessionSummary[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
 
   const loadSessions = useCallback(() => {
     listSessions()
       .then(setSessions)
+      .catch(() => {});
+    listPlannedSessions()
+      .then(setPlanned)
       .catch(() => {});
   }, []);
 
@@ -72,7 +64,6 @@ export default function Home(): JSX.Element {
     loadSessions();
   }, [loadSessions]);
 
-  // Refresh session list when window regains focus (returning from a session)
   useEffect(() => {
     const onFocus = (): void => {
       loadSessions();
@@ -81,40 +72,36 @@ export default function Home(): JSX.Element {
     return () => window.removeEventListener("focus", onFocus);
   }, [loadSessions]);
 
-  const [starting, setStarting] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [founderContextIsSet, setFounderContextIsSet] = useState(false);
-
-  // Hydrate the founder-context presence so the dialog knows whether
-  // the Auto-suggest button should be enabled. Cheap one-shot read.
-  useEffect(() => {
-    getSettings()
-      .then((raw) => {
-        const ctx = (
-          raw as { founder?: { what_youre_working_on?: string | null } }
-        ).founder?.what_youre_working_on;
-        setFounderContextIsSet(Boolean(ctx && ctx.trim().length > 0));
-      })
-      .catch(() => {});
-  }, []);
-
-  function handleOpenDialog(): void {
-    setDialogOpen(true);
-  }
-
-  async function handleDialogStart(result: PreCallResult): Promise<void> {
-    setDialogOpen(false);
+  async function handleStartSession(): Promise<void> {
+    if (starting) return;
     setStarting(true);
     try {
-      const sid = await startLiveSession({
-        title: result.title,
-        callPlan: result.callPlan.length > 0 ? result.callPlan : undefined,
-        plannedDurationSec: result.plannedDurationSec ?? undefined,
-      });
+      const sid = await startLiveSession();
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
       setStarting(false);
       console.error("Failed to start live session:", e);
+    }
+  }
+
+  async function handleStartRecordingFromPlan(id: string): Promise<void> {
+    if (startingPlanId) return;
+    setStartingPlanId(id);
+    try {
+      const sid = await startRecordingFromPlan(id);
+      navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
+    } catch (e) {
+      setStartingPlanId(null);
+      console.error("Failed to start recording from plan:", e);
+    }
+  }
+
+  async function handleDeletePlanned(id: string): Promise<void> {
+    try {
+      await deletePlannedSession(id);
+      setPlanned((prev) => prev.filter((s) => s.id !== id));
+    } catch (e) {
+      console.error("Failed to delete planned session:", e);
     }
   }
 
@@ -128,6 +115,8 @@ export default function Home(): JSX.Element {
       setConfirmDelete(null);
     }
   }
+
+  const disabled = missingKeys.length > 0 || starting;
 
   return (
     <div className="flex min-h-screen flex-col items-center bg-surface-0 px-8 pt-16">
@@ -148,8 +137,7 @@ export default function Home(): JSX.Element {
         </h1>
         <p className="mt-4 text-sm leading-relaxed text-text-muted">
           Start a session before your call. Discovery listens silently, coaches
-          you on discovery best practices in real time, and produces a
-          Methodology Audit when you hang up.
+          you in real time, and audits your methodology when you hang up.
         </p>
 
         {missingKeys.length > 0 && (
@@ -170,10 +158,18 @@ export default function Home(): JSX.Element {
           <Button
             size="lg"
             variant="primary"
-            disabled={missingKeys.length > 0 || starting}
-            onClick={handleOpenDialog}
+            disabled={disabled}
+            onClick={() => void handleStartSession()}
           >
-            {starting ? "Starting..." : "Start session"}
+            {starting ? "Starting…" : "Start session"}
+          </Button>
+          <Button
+            size="lg"
+            variant="outline-accent"
+            disabled={disabled}
+            onClick={() => navigate("/plan")}
+          >
+            Plan upcoming call
           </Button>
         </div>
         {missingKeys.length > 0 && (
@@ -198,13 +194,46 @@ export default function Home(): JSX.Element {
         </div>
       </motion.div>
 
+      {/* Upcoming planned sessions */}
+      {planned.length > 0 && (
+        <div className="mt-10 w-full max-w-md">
+          <div className="mb-3">
+            <h2 className="text-xs uppercase tracking-[0.12em] text-text-faint">
+              Upcoming
+            </h2>
+          </div>
+          <div className="space-y-2">
+            <AnimatePresence>
+              {planned.map((s) => (
+                <motion.div
+                  key={s.id}
+                  layout
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, x: -40 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <UpcomingSessionCard
+                    session={s}
+                    starting={startingPlanId === s.id}
+                    onStartRecording={handleStartRecordingFromPlan}
+                    onEdit={(id) => navigate(`/plan/${id}`)}
+                    onDelete={handleDeletePlanned}
+                  />
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </div>
+        </div>
+      )}
+
       {/* Session history */}
-      <div className="mt-12 w-full max-w-md">
-        {sessions.length === 0 ? (
+      <div className="mt-10 w-full max-w-md">
+        {sessions.length === 0 && planned.length === 0 ? (
           <p className="py-8 text-center text-xs text-text-faint">
             No sessions yet
           </p>
-        ) : (
+        ) : sessions.length > 0 ? (
           <>
             <div className="mb-3 flex items-baseline justify-between">
               <h2 className="text-xs uppercase tracking-[0.12em] text-text-faint">
@@ -295,16 +324,8 @@ export default function Home(): JSX.Element {
               </AnimatePresence>
             </div>
           </>
-        )}
+        ) : null}
       </div>
-
-      <PreCallDialog
-        open={dialogOpen}
-        defaultTitle={defaultSessionTitle()}
-        founderContextIsSet={founderContextIsSet}
-        onStart={handleDialogStart}
-        onCancel={() => setDialogOpen(false)}
-      />
     </div>
   );
 }

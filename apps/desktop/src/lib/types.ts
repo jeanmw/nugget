@@ -1,4 +1,18 @@
 export type SessionId = string;
+
+export interface AttachmentRow {
+  id: number;
+  sessionId: string;
+  /** Deprecated: empty string for new attachments; legacy rows keep their value. */
+  bucket: string;
+  kind: "file" | "url";
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataPath: string | null;
+  url: string | null;
+  createdAt: string;
+}
 export type UtteranceId = string;
 export type NudgeId = string;
 export type AuditId = string;
@@ -82,6 +96,32 @@ export interface SessionDetail extends SessionSummary {
   nudges: NudgeRow[];
   guidance: GuidanceCardRow[];
   asks: SessionAskRow[];
+  callPlan: string[];
+  /** Parallel covered-state array. Index-matched to callPlan. */
+  callPlanCovered: boolean[];
+  plannedDurationSec: number | null;
+  prospectContext: string | null;
+  callContext: string | null;
+  /** All session attachments (merged; legacy bucket field ignored). */
+  attachments: AttachmentRow[];
+}
+
+/** Live agenda question as managed by AgendaPanel. */
+export interface AgendaQuestion {
+  /** Local React key — not persisted. */
+  id: string;
+  text: string;
+  covered: boolean;
+}
+
+export interface PlannedSessionSummary {
+  id: SessionId;
+  title: string;
+  createdAt: string;
+  callPlan: string[];
+  plannedDurationSec: number | null;
+  prospectContext: string | null;
+  callContext: string | null;
 }
 
 export interface Utterance {
@@ -142,10 +182,19 @@ export interface PlanCoverageEntry {
   betterVersion?: string | null;
 }
 
+export interface CallSummary {
+  headline: string;
+  keyTakeaways: string[];
+  nextSteps: string[];
+}
+
 export interface Audit {
   id: AuditId;
   sessionId: SessionId;
   createdAt: string;
+  /** Content summary — what was learned from the call. Absent on audits
+   *  generated before Pass 3; show "Generate summary" button when null. */
+  callSummary?: CallSummary | null;
   headline: string;
   summary: string;
   scorecard: Scorecard;

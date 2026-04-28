@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
@@ -320,8 +320,11 @@ export default function Settings(): JSX.Element {
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
   const [coachNotificationsEnabled, setCoachNotificationsEnabled] =
     useState(false);
+  const [useCallContextForCoaching, setUseCallContextForCoaching] =
+    useState(true);
   const [founderContext, setFounderContext] = useState<string>("");
-  const settingsLoadedRef = useRef(false);
+  const [founderName, setFounderName] = useState<string>("");
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   function refreshKeys(): void {
     getApiKeyStatus().then(setKeyStatus).catch(console.error);
@@ -361,28 +364,37 @@ export default function Settings(): JSX.Element {
           setMeetingDetectionEnabled(md.enabled);
         }
         const coach = (raw as {
-          coach?: { coach_notifications?: boolean };
+          coach?: { coach_notifications?: boolean; use_call_context_for_coaching?: boolean };
         }).coach;
         if (coach && typeof coach.coach_notifications === "boolean") {
           setCoachNotificationsEnabled(coach.coach_notifications);
         }
+        if (coach && typeof coach.use_call_context_for_coaching === "boolean") {
+          setUseCallContextForCoaching(coach.use_call_context_for_coaching);
+        }
         const founder = (raw as {
-          founder?: { what_youre_working_on?: string | null };
+          founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
         }).founder;
         if (founder && typeof founder.what_youre_working_on === "string") {
           setFounderContext(founder.what_youre_working_on);
         }
+        if (founder && typeof founder.founder_name === "string") {
+          setFounderName(founder.founder_name);
+        }
       })
       .catch(console.error)
       .finally(() => {
-        settingsLoadedRef.current = true;
+        setSettingsLoaded(true);
       });
   }, []);
 
   // Persist settings changes after initial hydration. Model picks and
   // the meeting-detection toggle go through the same save endpoint.
+  // settingsLoaded is in the dep array so this also fires once after
+  // hydration, ensuring every field (including use_call_context_for_coaching)
+  // is written explicitly to settings.json even if the user never toggles it.
   useEffect(() => {
-    if (!settingsLoadedRef.current) return;
+    if (!settingsLoaded) return;
     updateSettings({
       models: {
         live_provider: liveConfig.provider,
@@ -393,27 +405,41 @@ export default function Settings(): JSX.Element {
         audit_model: auditConfig.model,
       },
       meeting_detection: { enabled: meetingDetectionEnabled },
-      coach: { coach_notifications: coachNotificationsEnabled },
+      coach: {
+        coach_notifications: coachNotificationsEnabled,
+        use_call_context_for_coaching: useCallContextForCoaching,
+      },
     }).catch((e) => console.error("failed to save settings", e));
   }, [
+    settingsLoaded,
     liveConfig,
     guidanceConfig,
     auditConfig,
     meetingDetectionEnabled,
     coachNotificationsEnabled,
+    useCallContextForCoaching,
   ]);
 
-  // Founder context saves on a short debounce so a textarea's keystrokes
-  // don't produce one IPC per letter.
+  // Founder context + name save on a short debounce so keystrokes don't produce one IPC per letter.
   useEffect(() => {
-    if (!settingsLoadedRef.current) return;
+    if (!settingsLoaded) return;
     const h = window.setTimeout(() => {
       updateSettings({
         founder: { what_youre_working_on: founderContext.trim() || null },
       }).catch((e) => console.error("failed to save founder context", e));
     }, 400);
     return () => window.clearTimeout(h);
-  }, [founderContext]);
+  }, [settingsLoaded, founderContext]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const h = window.setTimeout(() => {
+      updateSettings({
+        founder: { founder_name: founderName.trim() || null },
+      }).catch((e) => console.error("failed to save founder name", e));
+    }, 400);
+    return () => window.clearTimeout(h);
+  }, [settingsLoaded, founderName]);
 
   return (
     <div className="min-h-screen bg-surface-0 px-10 py-8">
@@ -567,6 +593,47 @@ export default function Settings(): JSX.Element {
 
         <section className="mt-10">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Call context coaching
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            When you attach prospect notes, files, or URLs to a planned session,
+            Discovery summarizes them once at session start and feeds the summary
+            to the live coach and guidance loops. Turn this off to A/B test
+            coaching quality without context — the summary is still generated
+            and stored, it just won't be injected into prompts.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Use call context for live coaching
+                </div>
+                <div className="text-xs text-text-faint">
+                  Injects the pre-call summary into each nudge and guidance tick.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={useCallContextForCoaching ? "primary" : "ghost"}
+                  onClick={() => setUseCallContextForCoaching(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!useCallContextForCoaching ? "primary" : "ghost"}
+                  onClick={() => setUseCallContextForCoaching(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
             Founder context
           </h2>
           <p className="mt-1 text-xs text-text-faint">
@@ -575,16 +642,34 @@ export default function Settings(): JSX.Element {
             session. Helps the coach tailor its flags and suggested
             follow-ups to your domain instead of generic advice.
           </p>
-          <Card className="mt-3">
+          <Card className="mt-3 divide-y divide-border-subtle">
             <div className="px-6 py-4">
+              <label className="text-xs text-text-faint">Your first name</label>
+              <p className="mt-0.5 text-[11px] text-text-faint">
+                Used in email sign-offs. Leave blank and the draft will end with "Thanks," — no invented name.
+              </p>
+              <input
+                type="text"
+                value={founderName}
+                onChange={(e) => setFounderName(e.target.value)}
+                placeholder="e.g. Aylon"
+                maxLength={60}
+                className="mt-2 w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              />
+            </div>
+            <div className="px-6 py-4">
+              <label className="text-xs text-text-faint">What you're working on</label>
               <textarea
                 value={founderContext}
                 onChange={(e) => setFounderContext(e.target.value)}
                 placeholder="e.g. Tool for SMB ops managers juggling payroll across 3 systems. Currently validating whether they actually keep a running spreadsheet workaround today."
                 rows={4}
                 maxLength={800}
-                className="w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
               />
+              <p className="mt-1.5 text-[11px] text-text-faint">
+                Background about you and your domain expertise. Used to calibrate question depth and recognize jargon during live coaching. Not used in email drafts.
+              </p>
               <div className="mt-1 text-right text-[10px] text-text-faint">
                 {founderContext.length}/800
               </div>

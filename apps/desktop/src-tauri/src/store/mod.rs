@@ -22,6 +22,21 @@ CREATE TABLE IF NOT EXISTS sessions (
     nudge_count INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS session_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    -- Deprecated: no longer written for new attachments; old rows keep their value harmlessly.
+    bucket TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    data_path TEXT,
+    url TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_session ON session_attachments(session_id);
+
 CREATE TABLE IF NOT EXISTS utterances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -79,6 +94,25 @@ CREATE INDEX IF NOT EXISTS idx_session_asks_session ON session_asks(session_id);
 "#;
 
 // ── DTOs returned from Store queries ─────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentRow {
+    pub id: i64,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub bucket: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(rename = "mimeType")]
+    pub mime_type: String,
+    #[serde(rename = "sizeBytes")]
+    pub size_bytes: i64,
+    #[serde(rename = "dataPath")]
+    pub data_path: Option<String>,
+    pub url: Option<String>,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -176,10 +210,39 @@ pub struct SessionDetail {
     /// the founder skipped the plan.
     #[serde(rename = "callPlan")]
     pub call_plan: Vec<String>,
+    /// Parallel covered-state array for each agenda question.
+    #[serde(rename = "callPlanCovered")]
+    pub call_plan_covered: Vec<bool>,
     /// Expected duration in seconds if the founder set one, else None.
     /// Used by the live coach for gentle pacing nudges.
     #[serde(rename = "plannedDurationSec")]
     pub planned_duration_sec: Option<i64>,
+    #[serde(rename = "prospectContext")]
+    pub prospect_context: Option<String>,
+    #[serde(rename = "callContext")]
+    pub call_context: Option<String>,
+    /// All session attachments regardless of legacy bucket value.
+    pub attachments: Vec<AttachmentRow>,
+}
+
+/// Summary of a session that has been planned but not yet recorded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlannedSessionSummary {
+    pub id: String,
+    pub title: String,
+    /// ISO-8601 timestamp of when the plan was created. Renamed
+    /// `started_at` in the DB for schema uniformity; semantically
+    /// it's "created at" until recording actually begins.
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(rename = "callPlan")]
+    pub call_plan: Vec<String>,
+    #[serde(rename = "plannedDurationSec")]
+    pub planned_duration_sec: Option<i64>,
+    #[serde(rename = "prospectContext")]
+    pub prospect_context: Option<String>,
+    #[serde(rename = "callContext")]
+    pub call_context: Option<String>,
 }
 
 /// Parse a stored audit JSON and compute the composite discovery score
@@ -259,6 +322,15 @@ impl Store {
         // when the column is missing. Cheap and idempotent.
         add_column_if_missing(&conn, "sessions", "call_plan_json", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "planned_duration_sec", "INTEGER")?;
+        add_column_if_missing(&conn, "sessions", "prospect_context", "TEXT")?;
+        add_column_if_missing(&conn, "sessions", "call_plan_covered_json", "TEXT")?;
+        add_column_if_missing(&conn, "sessions", "call_context", "TEXT")?;
+        // Generated once at session start from prospect/call attachments;
+        // injected into the live coach and guidance prompts each tick.
+        add_column_if_missing(&conn, "sessions", "live_context_summary", "TEXT")?;
+        // Most-recent email draft per session: JSON blob {kind, subject, body, generated_at}.
+        // Nullable; sessions without a draft show empty state.
+        add_column_if_missing(&conn, "sessions", "last_email_draft", "TEXT")?;
         Ok(())
     }
 
@@ -497,25 +569,54 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let (call_plan, planned_duration_sec) = conn
+        let (call_plan, call_plan_covered, planned_duration_sec, prospect_context, call_context) = conn
             .query_row(
-                "SELECT call_plan_json, planned_duration_sec FROM sessions WHERE id = ?1",
+                "SELECT call_plan_json, call_plan_covered_json, planned_duration_sec, prospect_context, call_context FROM sessions WHERE id = ?1",
                 rusqlite::params![id],
                 |row| {
-                    let plan_json: Option<String> = row.get(0)?;
-                    let duration: Option<i64> = row.get(1)?;
-                    Ok((plan_json, duration))
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
                 },
             )
             .optional()?
-            .map(|(plan_json, duration)| {
+            .map(|(plan_json, covered_json, duration, prospect_ctx, call_ctx)| {
                 let plan = plan_json
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
                     .unwrap_or_default();
-                (plan, duration)
+                let covered = covered_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<bool>>(raw).ok())
+                    .unwrap_or_default();
+                (plan, covered, duration, prospect_ctx, call_ctx)
             })
             .unwrap_or_default();
+
+        let mut att_stmt = conn.prepare(
+            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
+             FROM session_attachments WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let all_attachments: Vec<AttachmentRow> = att_stmt
+            .query_map(rusqlite::params![id], |row| {
+                Ok(AttachmentRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    bucket: row.get(2)?,
+                    kind: row.get(3)?,
+                    name: row.get(4)?,
+                    mime_type: row.get(5)?,
+                    size_bytes: row.get(6)?,
+                    data_path: row.get(7)?,
+                    url: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
 
         Ok(SessionDetail {
             session,
@@ -524,7 +625,11 @@ impl Store {
             guidance,
             asks,
             call_plan,
+            call_plan_covered,
             planned_duration_sec,
+            prospect_context,
+            call_context,
+            attachments: all_attachments,
         })
     }
 
@@ -676,6 +781,126 @@ impl Store {
         Ok(())
     }
 
+    pub fn create_planned_session(
+        &self,
+        id: &str,
+        created_at: &str,
+        title: &str,
+        call_plan: Option<&[String]>,
+        planned_duration_sec: Option<i64>,
+        prospect_context: Option<&str>,
+        call_context: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = call_plan
+            .filter(|items| !items.is_empty())
+            .map(|items| serde_json::to_string(items))
+            .transpose()
+            .context("serializing call plan")?;
+        conn.execute(
+            "INSERT INTO sessions
+                (id, started_at, title, status, call_plan_json, planned_duration_sec, prospect_context, call_context)
+             VALUES (?1, ?2, ?3, 'planned', ?4, ?5, ?6, ?7)",
+            rusqlite::params![id, created_at, title, plan_json, planned_duration_sec, prospect_context, call_context],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_planned_session(
+        &self,
+        id: &str,
+        title: &str,
+        call_plan: Option<&[String]>,
+        planned_duration_sec: Option<i64>,
+        prospect_context: Option<&str>,
+        call_context: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = call_plan
+            .filter(|items| !items.is_empty())
+            .map(|items| serde_json::to_string(items))
+            .transpose()
+            .context("serializing call plan")?;
+        let rows = conn.execute(
+            "UPDATE sessions SET
+                title = ?2,
+                call_plan_json = ?3,
+                planned_duration_sec = ?4,
+                prospect_context = ?5,
+                call_context = ?6
+             WHERE id = ?1 AND status = 'planned'",
+            rusqlite::params![id, title, plan_json, planned_duration_sec, prospect_context, call_context],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("planned session {id} not found or already started");
+        }
+        Ok(())
+    }
+
+    pub fn list_planned_sessions(&self) -> Result<Vec<PlannedSessionSummary>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, started_at, call_plan_json, planned_duration_sec, prospect_context, call_context
+             FROM sessions WHERE status = 'planned' ORDER BY started_at ASC",
+        )?;
+        let rows: Vec<PlannedSessionSummary> = stmt
+            .query_map([], |row| {
+                let plan_json: Option<String> = row.get(3)?;
+                let call_plan = plan_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                    .unwrap_or_default();
+                Ok(PlannedSessionSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    created_at: row.get(2)?,
+                    call_plan,
+                    planned_duration_sec: row.get(4)?,
+                    prospect_context: row.get(5)?,
+                    call_context: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Transition a planned session to 'recording' status, updating
+    /// started_at to the actual recording start time. Returns the
+    /// call_plan, planned_duration_sec, and prospect_context so the
+    /// caller can seed the audio pipeline without a second query.
+    pub fn transition_planned_to_recording(
+        &self,
+        id: &str,
+        started_at: &str,
+    ) -> Result<(Vec<String>, Option<i64>, Option<String>)> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE sessions SET status = 'recording', started_at = ?2
+             WHERE id = ?1 AND status = 'planned'",
+            rusqlite::params![id, started_at],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("planned session {id} not found or not in planned status");
+        }
+        let (plan_json, duration, prospect_ctx) = conn.query_row(
+            "SELECT call_plan_json, planned_duration_sec, prospect_context
+             FROM sessions WHERE id = ?1",
+            rusqlite::params![id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        let plan = plan_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+            .unwrap_or_default();
+        Ok((plan, duration, prospect_ctx))
+    }
+
     pub fn insert_audit(&self, session_id: &str, audit_json: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let id = format!("aud_{}", uuid::Uuid::new_v4());
@@ -696,5 +921,156 @@ impl Store {
             .query_row(rusqlite::params![session_id], |row| row.get::<_, String>(0))
             .optional()?;
         Ok(result)
+    }
+
+    pub fn create_attachment(
+        &self,
+        session_id: &str,
+        kind: &str,
+        name: &str,
+        mime_type: &str,
+        size_bytes: i64,
+        data_path: Option<&str>,
+        url: Option<&str>,
+        created_at: &str,
+    ) -> Result<i64> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO session_attachments
+                (session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at)
+             VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![session_id, kind, name, mime_type, size_bytes, data_path, url, created_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
+             FROM session_attachments WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows: Vec<AttachmentRow> = stmt
+            .query_map(rusqlite::params![session_id], |row| {
+                Ok(AttachmentRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    bucket: row.get(2)?,
+                    kind: row.get(3)?,
+                    name: row.get(4)?,
+                    mime_type: row.get(5)?,
+                    size_bytes: row.get(6)?,
+                    data_path: row.get(7)?,
+                    url: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_attachment(&self, id: i64) -> Result<AttachmentRow> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.query_row(
+            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
+             FROM session_attachments WHERE id = ?1",
+            rusqlite::params![id],
+            |row| {
+                Ok(AttachmentRow {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    bucket: row.get(2)?,
+                    kind: row.get(3)?,
+                    name: row.get(4)?,
+                    mime_type: row.get(5)?,
+                    size_bytes: row.get(6)?,
+                    data_path: row.get(7)?,
+                    url: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("attachment {id} not found: {e}"))
+    }
+
+    pub fn delete_attachment(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "DELETE FROM session_attachments WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("attachment {id} not found");
+        }
+        Ok(())
+    }
+
+    /// Replace the live agenda for a session: updates both the ordered question
+    /// texts and the parallel covered-state array. Works on any session status
+    /// so mid-call edits from the AgendaPanel go through the same path.
+    pub fn update_session_agenda(&self, session_id: &str, questions: &[String], covered: &[bool]) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let plan_json = serde_json::to_string(questions).context("serializing agenda questions")?;
+        let covered_json = serde_json::to_string(covered).context("serializing covered array")?;
+        conn.execute(
+            "UPDATE sessions SET call_plan_json = ?2, call_plan_covered_json = ?3 WHERE id = ?1",
+            rusqlite::params![session_id, plan_json, covered_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_live_context_summary(&self, session_id: &str, summary: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET live_context_summary = ?2 WHERE id = ?1",
+            rusqlite::params![session_id, summary],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_email_draft(&self, session_id: &str, draft_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET last_email_draft = ?2 WHERE id = ?1",
+            rusqlite::params![session_id, draft_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_email_draft(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let result = conn
+            .query_row(
+                "SELECT last_email_draft FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(result)
+    }
+
+    pub fn count_attachments_by_kind(&self, session_id: &str, kind: &str) -> Result<i64> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM session_attachments WHERE session_id = ?1 AND kind = ?2",
+            rusqlite::params![session_id, kind],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    /// Returns all data_paths (file attachments only) for a session, used to
+    /// clean up files from disk when a session is deleted.
+    pub fn list_attachment_paths(&self, session_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT data_path FROM session_attachments WHERE session_id = ?1 AND kind = 'file' AND data_path IS NOT NULL",
+        )?;
+        let paths: Vec<String> = stmt
+            .query_map(rusqlite::params![session_id], |row| row.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(paths)
     }
 }
