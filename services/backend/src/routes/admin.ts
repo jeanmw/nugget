@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { DB } from '../db/index.js';
 import {
   ALLOWED_PROVIDERS,
@@ -12,8 +13,12 @@ import {
 export interface AdminRouteDeps {
   db: DB;
   adminToken: string;
+  sessionSecret: string;
   providerKeys: ProviderKeyService;
 }
+
+const COOKIE_NAME = 'discovery_admin';
+const COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 
 interface CountRow {
   n: number;
@@ -61,6 +66,36 @@ function bearerEquals(provided: string | null, expected: string): boolean {
   const b = Buffer.from(expected);
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+function signCookie(payload: string, secret: string): string {
+  return createHmac('sha256', secret).update(payload).digest('base64url');
+}
+
+function issueCookieValue(secret: string): string {
+  const exp = Date.now() + COOKIE_MAX_AGE_SEC * 1000;
+  const payload = Buffer.from(JSON.stringify({ v: 1, exp }), 'utf8').toString('base64url');
+  return `${payload}.${signCookie(payload, secret)}`;
+}
+
+function verifyCookieValue(value: string | undefined, secret: string): boolean {
+  if (!value) return false;
+  const dot = value.lastIndexOf('.');
+  if (dot === -1) return false;
+  const payload = value.slice(0, dot);
+  const sig = value.slice(dot + 1);
+  const expected = signCookie(payload, secret);
+  if (sig.length !== expected.length) return false;
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      v: number;
+      exp: number;
+    };
+    return typeof decoded.exp === 'number' && decoded.exp > Date.now();
+  } catch {
+    return false;
+  }
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -290,9 +325,15 @@ function renderHtml(s: MetricsSummary): string {
   .totals span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
   .totals strong { font-size: 22px; }
   .meta { color: #888; font-size: 12px; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
 </style></head>
 <body>
-<h1>Discovery telemetry</h1>
+<div class="topbar">
+  <h1>Discovery telemetry</h1>
+  <a href="/admin/logout">Sign out</a>
+</div>
 <div class="meta">generated ${ts(s.generatedAt)}</div>
 <div class="totals">
   <div><span>events</span><strong>${s.totals.events.toLocaleString()}</strong></div>
@@ -323,6 +364,36 @@ function renderHtml(s: MetricsSummary): string {
 </body></html>`;
 }
 
+function renderLogin(opts: { error: string | null; next: string }): string {
+  const errorBlock = opts.error
+    ? `<p class="error">${escapeHtml(opts.error)}</p>`
+    : '';
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — admin sign in</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #fafafa; color: #111; }
+  .card { width: 380px; background: white; padding: 28px; border: 1px solid #eee; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
+  h1 { margin: 0 0 4px; font-size: 18px; }
+  p { margin: 0 0 16px; color: #666; font-size: 13px; }
+  label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #666; margin-bottom: 6px; }
+  input[type=password] { width: 100%; padding: 10px 12px; font: inherit; font-size: 13px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; }
+  button { margin-top: 16px; width: 100%; padding: 10px; background: #111; color: white; font: inherit; font-weight: 500; border: 0; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #333; }
+  .error { color: #b00; font-size: 12px; margin-top: 12px; }
+</style></head>
+<body>
+<form class="card" method="POST" action="/admin/login">
+  <h1>Discovery admin</h1>
+  <p>Paste the admin token to continue. The session lasts 7 days on this device.</p>
+  <label for="token">Admin token</label>
+  <input id="token" name="token" type="password" autocomplete="current-password" required autofocus />
+  <input type="hidden" name="next" value="${escapeHtml(opts.next)}" />
+  <button type="submit">Sign in</button>
+  ${errorBlock}
+</form>
+</body></html>`;
+}
+
 const setKeyBody = z.object({
   value: z.string().min(8).max(512),
 });
@@ -332,17 +403,78 @@ const providerParam = z.object({
 });
 
 export function createAdminRoutes(deps: AdminRouteDeps): Hono {
-  const { db, adminToken, providerKeys } = deps;
+  const { db, adminToken, sessionSecret, providerKeys } = deps;
   const app = new Hono();
 
-  app.use('*', async (c, next) => {
-    const header = c.req.header('Authorization') ?? '';
-    const provided = header.startsWith('Bearer ') ? header.slice(7) : null;
-    if (!bearerEquals(provided, adminToken)) {
-      return c.json({ error: 'unauthorized' }, 401);
+  // ── Login / logout (HTML-form friendly, public) ────────────────
+  // Browsers don't have a native bearer-token prompt, so a non-
+  // technical cofounder hits /admin/login, pastes the token once,
+  // and gets a 7-day signed cookie. curl with the Authorization
+  // header continues to work unchanged via the auth middleware
+  // below.
+
+  app.get('/login', (c) => {
+    if (verifyCookieValue(getCookie(c, COOKIE_NAME), sessionSecret)) {
+      return c.redirect('/admin/metrics');
     }
-    await next();
-    return;
+    const next = c.req.query('next') ?? '/admin/metrics';
+    return c.html(renderLogin({ error: null, next }));
+  });
+
+  app.post('/login', async (c) => {
+    const form = await c.req.parseBody();
+    const provided =
+      typeof form.token === 'string' ? form.token.trim() : '';
+    const next =
+      typeof form.next === 'string' && form.next.startsWith('/admin/')
+        ? form.next
+        : '/admin/metrics';
+
+    if (!bearerEquals(provided, adminToken)) {
+      return c.html(renderLogin({ error: 'Invalid token.', next }), 401);
+    }
+
+    setCookie(c, COOKIE_NAME, issueCookieValue(sessionSecret), {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Lax',
+      path: '/admin',
+      maxAge: COOKIE_MAX_AGE_SEC,
+    });
+    return c.redirect(next);
+  });
+
+  app.get('/logout', (c) => {
+    deleteCookie(c, COOKIE_NAME, { path: '/admin' });
+    return c.redirect('/admin/login');
+  });
+
+  // ── Auth gate for everything else ──────────────────────────────
+  // Accepts EITHER a valid signed cookie (browser) OR an
+  // Authorization: Bearer <ADMIN_TOKEN> header (curl / scripts).
+  // HTML routes redirect unauthenticated requests to /admin/login;
+  // JSON / mutation routes return 401.
+
+  app.use('*', async (c, next) => {
+    const cookieOk = verifyCookieValue(
+      getCookie(c, COOKIE_NAME),
+      sessionSecret,
+    );
+    const header = c.req.header('Authorization') ?? '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7) : null;
+    const headerOk = bearerEquals(bearer, adminToken);
+
+    if (cookieOk || headerOk) {
+      await next();
+      return;
+    }
+
+    const wantsHtml = c.req.method === 'GET' && (c.req.header('Accept') ?? '').includes('text/html');
+    if (wantsHtml) {
+      const here = c.req.path + (c.req.url.includes('?') ? `?${c.req.url.split('?')[1]}` : '');
+      return c.redirect(`/admin/login?next=${encodeURIComponent(here)}`);
+    }
+    return c.json({ error: 'unauthorized' }, 401);
   });
 
   app.get('/metrics', (c) => {

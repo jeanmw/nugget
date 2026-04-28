@@ -48,6 +48,9 @@ Thumbs.db
 *.iml
 .zed/
 
+# Claude Code per-project state (local settings + agent worktrees)
+.claude/
+
 # Logs
 *.log
 logs/

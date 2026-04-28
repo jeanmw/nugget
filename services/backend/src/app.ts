@@ -89,6 +89,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
     createAdminRoutes({
       db,
       adminToken: config.ADMIN_TOKEN,
+      sessionSecret: config.SESSION_SECRET,
       providerKeys: providerKeyService,
     }),
   );

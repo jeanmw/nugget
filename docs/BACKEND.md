@@ -100,9 +100,20 @@ All examples below assume `ADMIN_TOKEN` is exported in your shell.
 
 ### View metrics
 
-Browser: `https://discovery-backend.fly.dev/admin/metrics` (paste the bearer in your browser's auth prompt or use `curl --header`). Renders HTML with DAU/WAU/MAU, sessions/day, audio-layout breakdown by OS (the validation signal for the Windows `eCommunications` loopback fix), audit success + p50/p95 timing by model, top provider error codes, and the last 200 raw events.
+**Browser (recommended for non-technical viewers):**
 
-JSON: `GET /admin/metrics.json` for ad-hoc scripting.
+1. Visit `https://discovery-backend.fly.dev/admin/login`.
+2. Paste the `ADMIN_TOKEN` once. A signed `HttpOnly` cookie is set with a 7-day TTL — bookmark `https://discovery-backend.fly.dev/admin/metrics` and just click it from then on.
+3. The dashboard renders DAU/WAU/MAU, sessions/day, audio-layout breakdown by OS (the validation signal for the Windows `eCommunications` loopback fix), audit success + p50/p95 timing by model, top provider error codes, and the last 200 raw events. A "Sign out" link in the header clears the cookie.
+
+To grant a viewer access (e.g. a non-technical cofounder), share the `ADMIN_TOKEN` over a secure channel (1Password, Signal). They paste it into the login form once. **Note:** today's token grants full admin (read metrics + rotate provider keys + delete keys). If they shouldn't have key-rotation power, rotate the token if their access goes bad: `fly secrets set ADMIN_TOKEN=...`.
+
+**Curl / scripts:** the existing bearer-header flow still works unchanged.
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://discovery-backend.fly.dev/admin/metrics.json
+```
 
 ### Set or rotate a provider key
 

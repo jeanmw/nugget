@@ -140,10 +140,20 @@ describe('GET /admin/metrics', () => {
     await initCrypto();
   });
 
-  it('rejects without bearer token', async () => {
+  it('rejects JSON requests without bearer token', async () => {
     const { db, app } = makeApp();
     const res = await app.request('/admin/metrics.json');
     expect(res.status).toBe(401);
+    db.close();
+  });
+
+  it('redirects HTML requests to /admin/login when unauthenticated', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/admin/metrics', {
+      headers: { Accept: 'text/html' },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toContain('/admin/login');
     db.close();
   });
 
@@ -153,6 +163,37 @@ describe('GET /admin/metrics', () => {
       headers: { Authorization: 'Bearer wrong-token-of-correct-length-xxxxxxx' },
     });
     expect(res.status).toBe(401);
+    db.close();
+  });
+
+  it('login form rejects a bad token', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/admin/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'token=not-the-right-one&next=%2Fadmin%2Fmetrics',
+    });
+    expect(res.status).toBe(401);
+    db.close();
+  });
+
+  it('login form accepts the admin token, sets a cookie, and authenticates subsequent calls', async () => {
+    const { db, app } = makeApp();
+    const login = await app.request('/admin/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `token=${encodeURIComponent(ADMIN_TOKEN)}&next=%2Fadmin%2Fmetrics`,
+    });
+    expect(login.status).toBe(302);
+    const setCookieHeader = login.headers.get('set-cookie') ?? '';
+    expect(setCookieHeader).toContain('discovery_admin=');
+    expect(setCookieHeader).toContain('HttpOnly');
+
+    const cookieValue = setCookieHeader.split(';')[0] ?? '';
+    const protect = await app.request('/admin/metrics.json', {
+      headers: { Cookie: cookieValue },
+    });
+    expect(protect.status).toBe(200);
     db.close();
   });
 
