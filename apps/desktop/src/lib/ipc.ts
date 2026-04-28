@@ -158,11 +158,24 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
 }
 
-export async function suggestCallPlan(): Promise<string[]> {
-  return invoke<string[]>("suggest_call_plan");
+export interface SuggestCallPlanResult {
+  questions: string[];
+  insufficientContext: boolean;
+  message: string | null;
+}
+
+export async function suggestCallPlan(
+  prospectContext: string,
+  callContext: string,
+): Promise<SuggestCallPlanResult> {
+  return invoke<SuggestCallPlanResult>("suggest_call_plan", {
+    prospectContext: prospectContext || null,
+    callContext: callContext || null,
+  });
 }
 
 export type FollowupEmailKind =
+  | "address_next_steps"
   | "simple_thanks"
   | "intro_request"
   | "follow_up_info"
@@ -184,6 +197,28 @@ export async function draftFollowupEmail(
     kind,
     customIntent: customIntent ?? null,
   });
+}
+
+export interface EmailDraftPersisted {
+  kind: FollowupEmailKind;
+  subject: string;
+  body: string;
+  generatedAt: string;
+}
+
+export async function saveEmailDraft(
+  sessionId: string,
+  kind: FollowupEmailKind,
+  subject: string,
+  body: string,
+): Promise<void> {
+  await invoke("save_email_draft", { sessionId, kind, subject, body });
+}
+
+export async function getEmailDraft(
+  sessionId: string,
+): Promise<EmailDraftPersisted | null> {
+  return invoke<EmailDraftPersisted | null>("get_email_draft", { sessionId });
 }
 
 export interface CreatePlannedSessionOptions {
@@ -230,24 +265,20 @@ export async function updatePlannedSession(
 
 export async function attachFileToSession(
   sessionId: string,
-  bucket: "prospect" | "call",
   filePath: string,
 ): Promise<AttachmentRow> {
   return invoke<AttachmentRow>("attach_file_to_session", {
     sessionId,
-    bucket,
     filePath,
   });
 }
 
 export async function attachUrlToSession(
   sessionId: string,
-  bucket: "prospect" | "call",
   url: string,
 ): Promise<AttachmentRow> {
   return invoke<AttachmentRow>("attach_url_to_session", {
     sessionId,
-    bucket,
     url,
   });
 }
@@ -258,9 +289,8 @@ export async function removeAttachment(attachmentId: number): Promise<void> {
 
 export async function listAttachments(
   sessionId: string,
-  bucket: "prospect" | "call",
 ): Promise<AttachmentRow[]> {
-  return invoke<AttachmentRow[]>("list_attachments", { sessionId, bucket });
+  return invoke<AttachmentRow[]>("list_attachments", { sessionId });
 }
 
 export async function deletePlannedSession(id: string): Promise<void> {

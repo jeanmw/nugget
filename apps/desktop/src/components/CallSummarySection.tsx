@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { regenerateAudit } from "@/lib/ipc";
 import type { Audit as AuditType } from "@/lib/types";
 
@@ -7,27 +6,25 @@ interface CallSummarySectionProps {
   audit: AuditType | null;
   /** True while audit generation is running (just stopped session). */
   loading: boolean;
+  /** True when audit was skipped because there was no transcript. Terminal state. */
+  skipped?: boolean;
+  /** Non-null when audit generation failed. Shows error + retry. */
+  auditError?: string | null;
   sessionId: string;
-  /** Founder context string from settings. Empty/null → show settings hint. */
-  founderContext: string | null;
   onAuditRegenerated: (audit: AuditType) => void;
+  /** Called when user clicks Retry after a failed audit. */
+  onRetryAudit?: () => void;
 }
 
-/** Renders the Call Summary section of the post-call review page.
- *
- *  Three states:
- *  - loading: audit generation in progress ("Summary in progress…")
- *  - ready with callSummary: shows headline + bullets + next steps
- *  - audit exists but no callSummary: shows "Generate summary" button
- */
 export default function CallSummarySection({
   audit,
   loading,
+  skipped,
+  auditError,
   sessionId,
-  founderContext,
   onAuditRegenerated,
+  onRetryAudit,
 }: CallSummarySectionProps): JSX.Element {
-  const navigate = useNavigate();
   const [regenerating, setRegenerating] = useState(false);
   const [regenError, setRegenError] = useState<string | null>(null);
 
@@ -53,10 +50,30 @@ export default function CallSummarySection({
         Call Summary
       </div>
 
-      {loading ? (
+      {skipped ? (
+        <p className="py-2 text-sm text-text-muted">
+          No transcript captured — nothing to summarize.
+        </p>
+      ) : loading ? (
         <div className="flex items-center gap-3 py-4 text-sm text-text-muted">
           <div className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-          Summary in progress…
+          Summary in progress… (typically takes about 30 seconds)
+        </div>
+      ) : auditError ? (
+        <div className="py-2">
+          <p className="text-sm text-signal-error">
+            Couldn't generate summary — {auditError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              onRetryAudit?.();
+              void handleRegenerate();
+            }}
+            className="mt-3 rounded-md border border-border-subtle px-4 py-1.5 text-sm text-text-muted transition-colors hover:border-text-faint hover:text-text-primary"
+          >
+            Retry
+          </button>
         </div>
       ) : callSummary !== null ? (
         <div>
@@ -87,20 +104,6 @@ export default function CallSummarySection({
                 ))}
               </ul>
             </div>
-          )}
-
-          {!founderContext && (
-            <p className="mt-5 text-xs text-text-faint">
-              Add your background in{" "}
-              <button
-                type="button"
-                onClick={() => navigate("/settings")}
-                className="text-text-muted underline-offset-2 hover:underline"
-              >
-                Settings
-              </button>{" "}
-              to make summaries sharper. →
-            </p>
           )}
         </div>
       ) : audit !== null ? (

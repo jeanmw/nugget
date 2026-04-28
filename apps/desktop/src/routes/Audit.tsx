@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getAudit, getSession } from "@/lib/ipc";
+import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
 import ExportMenu from "@/components/ExportMenu";
 import type { Audit as AuditType } from "@/lib/types";
 
-type LoadState = "loading" | "ready" | "generating" | "error";
+type LoadState = "loading" | "ready" | "generating" | "no_transcript" | "error";
 
 export default function Audit(): JSX.Element {
   const { id } = useParams<{ id: string }>();
@@ -28,7 +28,13 @@ export default function Audit(): JSX.Element {
         setLoadState("ready");
       })
       .catch(() => {
-        setLoadState("generating");
+        // No audit yet — check if there's even a transcript to generate one from.
+        getSession(id)
+          .then((session) => {
+            const hasTranscript = session.utterances.some((u) => u.isFinal);
+            setLoadState(hasTranscript ? "generating" : "no_transcript");
+          })
+          .catch(() => setLoadState("generating"));
       });
 
     getSession(id)
@@ -36,11 +42,11 @@ export default function Audit(): JSX.Element {
       .catch(() => setSessionTitle(null));
   }, [id]);
 
-  // Listen for audit_ready in case the audit finishes while we're on this page
+  // Listen for audit terminal events in case they fire while we're on this page
   useEffect(() => {
-    if (loadState === "ready") return;
+    if (loadState === "ready" || loadState === "no_transcript") return;
 
-    let unlisten: UnlistenFn | undefined;
+    const unlisteners: UnlistenFn[] = [];
 
     listen<{ session_id: string; audit: AuditType }>(
       "session:audit_ready",
@@ -50,9 +56,25 @@ export default function Audit(): JSX.Element {
           setLoadState("ready");
         }
       },
-    ).then((u) => {
-      unlisten = u;
-    });
+    ).then((u) => unlisteners.push(u));
+
+    listen<{ session_id: string; reason: string }>(
+      "session:audit_skipped",
+      (event) => {
+        if (event.payload.session_id === id) {
+          setLoadState("no_transcript");
+        }
+      },
+    ).then((u) => unlisteners.push(u));
+
+    listen<{ session_id: string; reason: string }>(
+      "session:audit_failed",
+      (event) => {
+        if (event.payload.session_id === id) {
+          setLoadState("error");
+        }
+      },
+    ).then((u) => unlisteners.push(u));
 
     // Poll every 3 seconds in case we missed the event
     const interval = setInterval(() => {
@@ -67,7 +89,7 @@ export default function Audit(): JSX.Element {
     }, 3000);
 
     return () => {
-      unlisten?.();
+      unlisteners.forEach((u) => u());
       clearInterval(interval);
     };
   }, [id, loadState]);
@@ -105,24 +127,61 @@ export default function Audit(): JSX.Element {
     );
   }
 
-  if (loadState === "error" || !audit) {
+  if (loadState === "no_transcript") {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
         <div className="max-w-md text-center">
           <h2 className="text-lg font-medium text-text-primary">
-            Audit not available
+            No transcript captured — nothing to summarize.
           </h2>
-          <p className="mt-2 text-sm text-text-muted">
-            Could not load the methodology audit for this session.
-          </p>
           <Button
             size="sm"
-            variant="secondary"
+            variant="ghost"
             className="mt-6"
             onClick={() => navigate(-1)}
           >
             Go back
           </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadState === "error" || !audit) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
+        <div className="max-w-md text-center">
+          <h2 className="text-lg font-medium text-text-primary">
+            Couldn't load coaching report
+          </h2>
+          <p className="mt-2 text-sm text-text-muted">
+            The audit may have failed or the data is incomplete.
+          </p>
+          <div className="mt-6 flex items-center justify-center gap-3">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                if (!id) return;
+                setLoadState("loading");
+                regenerateAudit(id)
+                  .then((data) => {
+                    setAudit(data);
+                    setLoadState("ready");
+                  })
+                  .catch(() => setLoadState("error"));
+              }}
+            >
+              Retry
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => navigate(-1)}
+            >
+              Go back
+            </Button>
+          </div>
         </div>
       </div>
     );

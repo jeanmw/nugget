@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import {
   attachFileToSession,
   attachUrlToSession,
   createPlannedSession,
-  getSettings,
   listAttachments,
   listPlannedSessions,
   removeAttachment,
@@ -15,7 +14,7 @@ import {
 } from "@/lib/ipc";
 import type { AttachmentRow } from "@/lib/types";
 import Button from "@/components/Button";
-import ContextSection, { type PendingFile } from "@/components/ContextSection";
+import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
 
 function defaultSessionTitle(): string {
   try {
@@ -46,40 +45,30 @@ export default function Plan(): JSX.Element {
   const [questions, setQuestions] = useState<string[]>([""]);
   const [durationStr, setDurationStr] = useState("");
 
-  // Prospect context
+  // Unified context state
   const [prospectNotes, setProspectNotes] = useState("");
-  const [prospectExpanded, setProspectExpanded] = useState(false);
-  const [prospectSaved, setProspectSaved] = useState<AttachmentRow[]>([]);
-  const [prospectPendingFiles, setProspectPendingFiles] = useState<PendingFile[]>([]);
-  const [prospectPendingUrls, setProspectPendingUrls] = useState<string[]>([]);
-
-  // Call context
   const [callNotes, setCallNotes] = useState("");
-  const [callExpanded, setCallExpanded] = useState(false);
-  const [callSaved, setCallSaved] = useState<AttachmentRow[]>([]);
-  const [callPendingFiles, setCallPendingFiles] = useState<PendingFile[]>([]);
-  const [callPendingUrls, setCallPendingUrls] = useState<string[]>([]);
+  const [contextExpanded, setContextExpanded] = useState(true);
+  const [savedAttachments, setSavedAttachments] = useState<AttachmentRow[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [pendingUrls, setPendingUrls] = useState<string[]>([]);
 
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
-  const [suggestError, setSuggestError] = useState<string | null>(null);
-  const [founderContextIsSet, setFounderContextIsSet] = useState(false);
+  const [suggestHint, setSuggestHint] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const titleRef = useRef<HTMLInputElement | null>(null);
   const questionRefs = useRef<Map<number, HTMLInputElement>>(new Map());
 
-  useEffect(() => {
-    getSettings()
-      .then((raw) => {
-        const ctx = (
-          raw as { founder?: { what_youre_working_on?: string | null } }
-        ).founder?.what_youre_working_on;
-        setFounderContextIsSet(Boolean(ctx && ctx.trim().length > 0));
-      })
-      .catch(() => {});
-  }, []);
+  // Auto-suggest enabled when any context is present
+  const hasContext =
+    prospectNotes.trim().length > 0 ||
+    callNotes.trim().length > 0 ||
+    savedAttachments.length > 0 ||
+    pendingFiles.length > 0 ||
+    pendingUrls.length > 0;
 
   // Edit mode: load existing planned session and its attachments
   useEffect(() => {
@@ -101,28 +90,17 @@ export default function Plan(): JSX.Element {
         }
         if (session.prospectContext) {
           setProspectNotes(session.prospectContext);
-          setProspectExpanded(true);
         }
         if (session.callContext) {
           setCallNotes(session.callContext);
-          setCallExpanded(true);
         }
       })
       .catch((e) => setLoadError(String(e)));
 
-    // Load saved attachments for both buckets
-    Promise.all([
-      listAttachments(editId, "prospect"),
-      listAttachments(editId, "call"),
-    ])
-      .then(([p, c]) => {
-        if (p.length > 0) {
-          setProspectSaved(p);
-          setProspectExpanded(true);
-        }
-        if (c.length > 0) {
-          setCallSaved(c);
-          setCallExpanded(true);
+    listAttachments(editId)
+      .then((attachments) => {
+        if (attachments.length > 0) {
+          setSavedAttachments(attachments);
         }
       })
       .catch(() => {});
@@ -147,18 +125,21 @@ export default function Plan(): JSX.Element {
   }
 
   async function handleAutoSuggest(): Promise<void> {
-    if (!founderContextIsSet || suggesting) return;
+    if (!hasContext || suggesting) return;
     setSuggesting(true);
-    setSuggestError(null);
+    setSuggestHint(null);
     try {
-      const draft = await suggestCallPlan();
-      if (draft.length > 0) {
-        setQuestions(draft);
+      const result = await suggestCallPlan(prospectNotes, callNotes);
+      if (result.insufficientContext) {
+        setSuggestHint(result.message ?? "Add more context and try again.");
+      } else if (result.questions.length > 0) {
+        setQuestions(result.questions);
+        setSuggestHint(null);
       } else {
-        setSuggestError("Got an empty draft back — try again.");
+        setSuggestHint("Got an empty draft back — try again.");
       }
     } catch (e) {
-      setSuggestError(String(e));
+      setSuggestHint(String(e));
     } finally {
       setSuggesting(false);
     }
@@ -184,21 +165,10 @@ export default function Plan(): JSX.Element {
     };
   }
 
-  /** Flush pending attachments to an already-created session. */
   async function flushPendingAttachments(sessionId: string): Promise<void> {
     await Promise.all([
-      ...prospectPendingFiles.map((f) =>
-        attachFileToSession(sessionId, "prospect", f.path),
-      ),
-      ...prospectPendingUrls.map((u) =>
-        attachUrlToSession(sessionId, "prospect", u),
-      ),
-      ...callPendingFiles.map((f) =>
-        attachFileToSession(sessionId, "call", f.path),
-      ),
-      ...callPendingUrls.map((u) =>
-        attachUrlToSession(sessionId, "call", u),
-      ),
+      ...pendingFiles.map((f) => attachFileToSession(sessionId, f.path)),
+      ...pendingUrls.map((u) => attachUrlToSession(sessionId, u)),
     ]);
   }
 
@@ -226,7 +196,7 @@ export default function Plan(): JSX.Element {
     } finally {
       setSaving(false);
     }
-  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, prospectPendingFiles, prospectPendingUrls, callPendingFiles, callPendingUrls]);
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls]);
 
   const handleSaveAndStart = useCallback(async (): Promise<void> => {
     setStarting(true);
@@ -254,17 +224,23 @@ export default function Plan(): JSX.Element {
       console.error("Failed to save and start:", e);
       setStarting(false);
     }
-  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, prospectPendingFiles, prospectPendingUrls, callPendingFiles, callPendingUrls]);
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls]);
 
-  // Edit-mode: remove a saved attachment immediately via IPC
-  async function handleRemoveSavedProspect(id: number): Promise<void> {
+  async function handleRemoveSaved(id: number): Promise<void> {
     await removeAttachment(id);
-    setProspectSaved((prev) => prev.filter((a) => a.id !== id));
+    setSavedAttachments((prev) => prev.filter((a) => a.id !== id));
   }
 
-  async function handleRemoveSavedCall(id: number): Promise<void> {
-    await removeAttachment(id);
-    setCallSaved((prev) => prev.filter((a) => a.id !== id));
+  // Build context section count text for collapsed state
+  function contextCountText(): string {
+    const hasNotes = prospectNotes.trim().length > 0 || callNotes.trim().length > 0;
+    const fileCount = savedAttachments.filter((a) => a.kind === "file").length + pendingFiles.length;
+    const urlCount = savedAttachments.filter((a) => a.kind === "url").length + pendingUrls.length;
+    const parts: string[] = [];
+    if (hasNotes) parts.push("notes");
+    if (fileCount > 0) parts.push(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+    if (urlCount > 0) parts.push(`${urlCount} ${urlCount === 1 ? "link" : "links"}`);
+    return parts.length > 0 ? parts.join(", ") : "";
   }
 
   if (loadError) {
@@ -281,6 +257,8 @@ export default function Plan(): JSX.Element {
       </div>
     );
   }
+
+  const countText = contextCountText();
 
   return (
     <div className="flex min-h-screen flex-col items-center bg-surface-0 px-8 pt-12 pb-24">
@@ -313,28 +291,129 @@ export default function Plan(): JSX.Element {
           />
         </div>
 
+        {/* Context section */}
+        <div className="mt-6">
+          <button
+            type="button"
+            onClick={() => setContextExpanded((v) => !v)}
+            className="flex w-full items-center justify-between rounded-lg border border-border-subtle bg-surface-1 px-4 py-2.5 text-left transition-colors hover:bg-surface-2"
+            style={{ minHeight: "40px" }}
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-text-primary">
+                Context
+              </span>
+              {countText && !contextExpanded && (
+                <span className="text-[11px] text-text-faint">· {countText}</span>
+              )}
+            </div>
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              className={`h-3.5 w-3.5 flex-shrink-0 text-text-faint transition-transform duration-150 ${
+                contextExpanded ? "rotate-90" : ""
+              }`}
+            >
+              <path
+                fillRule="evenodd"
+                d="M6.22 4.22a.75.75 0 0 1 1.06 0l3.25 3.25a.75.75 0 0 1 0 1.06l-3.25 3.25a.75.75 0 0 1-1.06-1.06L8.94 8 6.22 5.28a.75.75 0 0 1 0-1.06Z"
+                clipRule="evenodd"
+              />
+            </svg>
+          </button>
+
+          <AnimatePresence initial={false}>
+            {contextExpanded && (
+              <motion.div
+                key="context-body"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.15 }}
+                className="overflow-hidden"
+              >
+                <div className="mt-2 space-y-4 rounded-lg border border-border-subtle bg-surface-1 p-4">
+                  {/* About the prospect */}
+                  <div>
+                    <label className="text-[11px] font-medium text-text-faint">
+                      About the prospect
+                    </label>
+                    <textarea
+                      value={prospectNotes}
+                      onChange={(e) => setProspectNotes(e.target.value)}
+                      placeholder="Who is this person? Their role, company, what you already know about them…"
+                      rows={3}
+                      className="mt-1.5 w-full resize-none rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Context for this call */}
+                  <div>
+                    <label className="text-[11px] font-medium text-text-faint">
+                      Context for this call
+                    </label>
+                    <textarea
+                      value={callNotes}
+                      onChange={(e) => setCallNotes(e.target.value)}
+                      placeholder="What is this call about? Specific topics, deep research, market analysis…"
+                      rows={3}
+                      className="mt-1.5 w-full resize-none rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Shared attachments */}
+                  <div className="border-t border-border-subtle pt-4">
+                    <AttachmentsSection
+                      savedAttachments={savedAttachments}
+                      onRemoveSavedAttachment={handleRemoveSaved}
+                      pendingFiles={pendingFiles}
+                      onAddPendingFile={(f) =>
+                        setPendingFiles((prev) => [...prev, f])
+                      }
+                      onRemovePendingFile={(path) =>
+                        setPendingFiles((prev) =>
+                          prev.filter((f) => f.path !== path),
+                        )
+                      }
+                      pendingUrls={pendingUrls}
+                      onAddPendingUrl={(u) =>
+                        setPendingUrls((prev) => [...prev, u])
+                      }
+                      onRemovePendingUrl={(u) =>
+                        setPendingUrls((prev) => prev.filter((x) => x !== u))
+                      }
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
         {/* Agenda */}
         <div className="mt-6">
           <div className="flex items-baseline justify-between">
             <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
               Agenda
             </label>
-            <div className="flex items-center gap-3">
-              {!founderContextIsSet && (
-                <span className="text-[10px] text-text-faint">
-                  Fill Settings → Founder context to auto-suggest
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleAutoSuggest()}
-                disabled={!founderContextIsSet || suggesting}
-                className="text-[11px] font-medium text-accent transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {suggesting ? "Drafting…" : "Auto-suggest"}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleAutoSuggest()}
+              disabled={!hasContext || suggesting}
+              title={
+                !hasContext
+                  ? "Add prospect or call context above to auto-suggest agenda questions."
+                  : undefined
+              }
+              className="text-[11px] font-medium text-accent transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {suggesting ? "Drafting…" : "Auto-suggest"}
+            </button>
           </div>
+          {suggestHint && (
+            <p className="mt-1 text-[11px] text-text-muted">{suggestHint}</p>
+          )}
           <div className="mt-2 space-y-1.5">
             {questions.map((q, idx) => (
               <div key={idx} className="flex items-center gap-2">
@@ -395,67 +474,8 @@ export default function Plan(): JSX.Element {
                 Clear all
               </button>
             )}
-            {suggestError && (
-              <span className="text-[11px] text-signal-error">
-                {suggestError}
-              </span>
-            )}
           </div>
         </div>
-
-        {/* Prospect context */}
-        <ContextSection
-          label="Prospect context"
-          notesPlaceholder="Role, company, what they care about, anything you know…"
-          notes={prospectNotes}
-          onNotesChange={setProspectNotes}
-          savedAttachments={prospectSaved}
-          onRemoveSavedAttachment={handleRemoveSavedProspect}
-          pendingFiles={prospectPendingFiles}
-          onAddPendingFile={(f) =>
-            setProspectPendingFiles((prev) => [...prev, f])
-          }
-          onRemovePendingFile={(path) =>
-            setProspectPendingFiles((prev) =>
-              prev.filter((f) => f.path !== path),
-            )
-          }
-          pendingUrls={prospectPendingUrls}
-          onAddPendingUrl={(u) =>
-            setProspectPendingUrls((prev) => [...prev, u])
-          }
-          onRemovePendingUrl={(u) =>
-            setProspectPendingUrls((prev) => prev.filter((x) => x !== u))
-          }
-          expanded={prospectExpanded}
-          onToggle={() => setProspectExpanded((v) => !v)}
-        />
-
-        {/* Call context */}
-        <ContextSection
-          label="Call context"
-          notesPlaceholder="Market research, competitive landscape, hypothesis you're testing…"
-          notes={callNotes}
-          onNotesChange={setCallNotes}
-          savedAttachments={callSaved}
-          onRemoveSavedAttachment={handleRemoveSavedCall}
-          pendingFiles={callPendingFiles}
-          onAddPendingFile={(f) =>
-            setCallPendingFiles((prev) => [...prev, f])
-          }
-          onRemovePendingFile={(path) =>
-            setCallPendingFiles((prev) =>
-              prev.filter((f) => f.path !== path),
-            )
-          }
-          pendingUrls={callPendingUrls}
-          onAddPendingUrl={(u) => setCallPendingUrls((prev) => [...prev, u])}
-          onRemovePendingUrl={(u) =>
-            setCallPendingUrls((prev) => prev.filter((x) => x !== u))
-          }
-          expanded={callExpanded}
-          onToggle={() => setCallExpanded((v) => !v)}
-        />
 
         {/* Expected duration */}
         <div className="mt-6">

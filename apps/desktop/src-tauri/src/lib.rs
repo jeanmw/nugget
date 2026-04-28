@@ -176,6 +176,8 @@ pub fn run() {
             commands::stop_live_session,
             commands::suggest_call_plan,
             commands::draft_followup_email,
+            commands::save_email_draft,
+            commands::get_email_draft,
             commands::create_planned_session,
             commands::update_planned_session,
             commands::delete_planned_session,

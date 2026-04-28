@@ -209,7 +209,6 @@ pub struct MethodologyAudit {
 }
 
 /// Extra per-session context plumbed into the audit user prompt.
-/// `founder_context` — the Settings-level "what are you working on".
 /// `prospect_context` / `call_context` — original notes from the pre-call
 /// plan (full text, not the live summary). The audit runs once and benefits
 /// from the full original content.
@@ -219,7 +218,6 @@ pub struct MethodologyAudit {
 /// expected duration.
 #[derive(Debug, Default, Clone)]
 pub struct AuditContext {
-    pub founder_context: Option<String>,
     pub prospect_context: Option<String>,
     pub call_context: Option<String>,
     pub call_plan: Vec<String>,
@@ -233,17 +231,6 @@ fn build_user_prompt(
     ctx: &AuditContext,
 ) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
-
-    if let Some(fc) = ctx
-        .founder_context
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        lines.push("## Founder context".to_string());
-        lines.push(fc.to_string());
-        lines.push(String::new());
-    }
 
     if let Some(pc) = ctx
         .prospect_context
@@ -347,11 +334,19 @@ pub async fn generate_audit(
     nudges: &[NudgeRow],
     ctx: &AuditContext,
 ) -> Result<MethodologyAudit> {
+    const MAX_TOKENS: u32 = 4500;
+
+    tracing::info!(
+        session_id = %session_id,
+        utterance_count = utterances.len(),
+        "audit.starting"
+    );
+
     let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": 4500,
+        "max_tokens": MAX_TOKENS,
         "system": [
             {
                 "type": "text",
@@ -364,6 +359,14 @@ pub async fn generate_audit(
         ]
     });
 
+    tracing::info!(
+        session_id = %session_id,
+        model = %model,
+        max_tokens = MAX_TOKENS,
+        "audit.api_request_sent"
+    );
+
+    let t0 = std::time::Instant::now();
     let resp = client
         .post(ANTHROPIC_API_URL)
         .header("x-api-key", api_key.expose_secret())
@@ -377,11 +380,30 @@ pub async fn generate_audit(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        tracing::error!(
+            session_id = %session_id,
+            status_code = status.as_u16(),
+            error = %text,
+            "audit.api_error"
+        );
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
     let resp_json: serde_json::Value =
         resp.json().await.context("failed to parse anthropic response")?;
+
+    let latency_ms = t0.elapsed().as_millis() as u64;
+    let output_tokens = resp_json
+        .get("usage")
+        .and_then(|u| u.get("output_tokens"))
+        .and_then(|t| t.as_u64())
+        .unwrap_or(0);
+    tracing::info!(
+        session_id = %session_id,
+        latency_ms,
+        output_token_count = output_tokens,
+        "audit.api_response_received"
+    );
 
     let content_text = resp_json
         .get("content")
@@ -403,8 +425,14 @@ pub async fn generate_audit(
         trimmed
     };
 
-    let llm_resp: AuditLlmResponse =
-        serde_json::from_str(cleaned).context("failed to parse audit JSON from LLM")?;
+    let llm_resp: AuditLlmResponse = serde_json::from_str(cleaned).map_err(|e| {
+        tracing::error!(
+            session_id = %session_id,
+            error = %e,
+            "audit.parse_error"
+        );
+        anyhow::anyhow!("failed to parse audit JSON from LLM: {e}")
+    })?;
 
     let now = chrono::Utc::now().to_rfc3339();
     let audit_id = format!("aud_{}", uuid::Uuid::new_v4());

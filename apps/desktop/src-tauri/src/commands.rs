@@ -346,7 +346,6 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
 
     let settings = load_settings_sync(app);
     let audit_model = settings.models.audit_model.clone();
-    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -374,12 +373,15 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         };
 
         if session_data.utterances.is_empty() {
-            tracing::info!(session_id, "no utterances, skipping audit generation");
+            tracing::info!(session_id = %session_id, reason = "no_transcript", "audit.skipped");
+            let _ = app_handle.emit(
+                "session:audit_skipped",
+                serde_json::json!({ "session_id": session_id, "reason": "no_transcript" }),
+            );
             return;
         }
 
         let audit_ctx = audit::AuditContext {
-            founder_context: founder_context_for_audit,
             prospect_context: session_data.prospect_context.clone(),
             call_context: session_data.call_context.clone(),
             call_plan: session_data.call_plan.clone(),
@@ -404,7 +406,11 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 let audit_json = match serde_json::to_string(&audit) {
                     Ok(j) => j,
                     Err(e) => {
-                        tracing::error!(session_id, "failed to serialize audit: {e}");
+                        tracing::error!(session_id = %session_id, error = %e, "failed to serialize audit");
+                        let _ = app_handle.emit(
+                            "session:audit_failed",
+                            serde_json::json!({ "session_id": session_id, "reason": "serialization error" }),
+                        );
                         return;
                     }
                 };
@@ -417,9 +423,15 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 })
                 .await
                 {
-                    tracing::error!(session_id, "failed to persist audit: {e}");
+                    tracing::error!(session_id = %session_id, error = %e, "failed to persist audit");
+                    let _ = app_handle.emit(
+                        "session:audit_failed",
+                        serde_json::json!({ "session_id": session_id, "reason": "database error" }),
+                    );
                     return;
                 }
+
+                tracing::info!(session_id = %session_id, "audit.persisted");
 
                 // Emit event to frontend
                 let event = AuditReadyEvent {
@@ -427,10 +439,14 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                     audit,
                 };
                 let _ = app_handle.emit("session:audit_ready", &event);
-                tracing::info!(session_id, "audit generated and stored");
             }
             Err(e) => {
-                tracing::error!(session_id, "audit generation failed: {e}");
+                let reason = e.to_string();
+                tracing::error!(session_id = %session_id, error = %reason, "audit generation failed");
+                let _ = app_handle.emit(
+                    "session:audit_failed",
+                    serde_json::json!({ "session_id": session_id, "reason": reason }),
+                );
             }
         }
     });
@@ -1469,13 +1485,8 @@ fn infer_mime_type(filename: &str) -> String {
 pub async fn attach_file_to_session(
     app: tauri::AppHandle,
     session_id: String,
-    bucket: String,
     file_path: String,
 ) -> Result<store::AttachmentRow, String> {
-    if bucket != "prospect" && bucket != "call" {
-        return Err(format!("invalid bucket: {bucket}"));
-    }
-
     let source = std::path::Path::new(&file_path);
     let meta = std::fs::metadata(source).map_err(|e| format!("cannot read file: {e}"))?;
     if !meta.is_file() {
@@ -1497,16 +1508,15 @@ pub async fn attach_file_to_session(
     let db = app.state::<Arc<Store>>();
     let db1 = Arc::clone(&db);
     let sid = session_id.clone();
-    let bkt = bucket.clone();
     let existing = tokio::task::spawn_blocking(move || {
-        db1.count_attachments_by_kind(&sid, &bkt, "file")
+        db1.count_attachments_by_kind(&sid, "file")
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    if existing >= 5 {
-        return Err("maximum 5 files per section".to_string());
+    if existing >= 10 {
+        return Err("maximum 10 files per session".to_string());
     }
 
     let data_dir = app
@@ -1529,13 +1539,12 @@ pub async fn attach_file_to_session(
 
     let db2 = Arc::clone(&db);
     let sid2 = session_id.clone();
-    let bkt2 = bucket.clone();
     let name2 = original_name.clone();
     let mime2 = mime_type.clone();
     let rel2 = relative_path.clone();
     let now2 = now.clone();
     let row_id = tokio::task::spawn_blocking(move || {
-        db2.create_attachment(&sid2, &bkt2, "file", &name2, &mime2, size_bytes, Some(&rel2), None, &now2)
+        db2.create_attachment(&sid2, "file", &name2, &mime2, size_bytes, Some(&rel2), None, &now2)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -1547,7 +1556,7 @@ pub async fn attach_file_to_session(
     Ok(store::AttachmentRow {
         id: row_id,
         session_id,
-        bucket,
+        bucket: String::new(),
         kind: "file".to_string(),
         name: original_name,
         mime_type,
@@ -1562,13 +1571,8 @@ pub async fn attach_file_to_session(
 pub async fn attach_url_to_session(
     app: tauri::AppHandle,
     session_id: String,
-    bucket: String,
     url: String,
 ) -> Result<store::AttachmentRow, String> {
-    if bucket != "prospect" && bucket != "call" {
-        return Err(format!("invalid bucket: {bucket}"));
-    }
-
     let trimmed = url.trim().to_string();
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err("URL must start with http:// or https://".to_string());
@@ -1577,26 +1581,24 @@ pub async fn attach_url_to_session(
     let db = app.state::<Arc<Store>>();
     let db1 = Arc::clone(&db);
     let sid = session_id.clone();
-    let bkt = bucket.clone();
     let existing = tokio::task::spawn_blocking(move || {
-        db1.count_attachments_by_kind(&sid, &bkt, "url")
+        db1.count_attachments_by_kind(&sid, "url")
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    if existing >= 5 {
-        return Err("maximum 5 URLs per section".to_string());
+    if existing >= 10 {
+        return Err("maximum 10 URLs per session".to_string());
     }
 
     let now = chrono::Utc::now().to_rfc3339();
     let db2 = Arc::clone(&db);
     let sid2 = session_id.clone();
-    let bkt2 = bucket.clone();
     let u2 = trimmed.clone();
     let now2 = now.clone();
     let row_id = tokio::task::spawn_blocking(move || {
-        db2.create_attachment(&sid2, &bkt2, "url", &u2, "", 0, None, Some(&u2), &now2)
+        db2.create_attachment(&sid2, "url", &u2, "", 0, None, Some(&u2), &now2)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -1605,7 +1607,7 @@ pub async fn attach_url_to_session(
     Ok(store::AttachmentRow {
         id: row_id,
         session_id,
-        bucket,
+        bucket: String::new(),
         kind: "url".to_string(),
         name: trimmed.clone(),
         mime_type: String::new(),
@@ -1655,11 +1657,10 @@ pub async fn remove_attachment(
 pub async fn list_attachments(
     app: tauri::AppHandle,
     session_id: String,
-    bucket: String,
 ) -> Result<Vec<store::AttachmentRow>, String> {
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.list_attachments(&session_id, &bucket))
+    tokio::task::spawn_blocking(move || db.list_attachments(&session_id))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))
@@ -2287,7 +2288,6 @@ pub async fn regenerate_audit(
     let anthropic_key = read_api_key(&app, "anthropic")?;
     let settings = load_settings_sync(&app);
     let audit_model = settings.models.audit_model.clone();
-    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -2302,7 +2302,6 @@ pub async fn regenerate_audit(
     }
 
     let audit_ctx = audit::AuditContext {
-        founder_context: founder_context_for_audit,
         prospect_context: session_data.prospect_context.clone(),
         call_context: session_data.call_context.clone(),
         call_plan: session_data.call_plan.clone(),
@@ -2379,42 +2378,89 @@ pub async fn update_settings(
     .map_err(|e| format!("save settings: {e}"))
 }
 
-/// Generate a 4–6 question starter plan from the founder's Settings
-/// context. Called from the Pre-call dialog's "Auto-suggest" button.
-/// Returns a Vec<String> the frontend drops into the editable list.
-/// Errors if the founder context is empty (the UI should disable the
-/// button in that case, but this is a belt-and-suspenders check).
-#[tauri::command]
-pub async fn suggest_call_plan(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let settings = load_settings_sync(&app);
-    let founder_context = settings
-        .founder
-        .what_youre_working_on
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "fill in Settings → Founder context first".to_string())?
-        .to_string();
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SuggestCallPlanResult {
+    pub questions: Vec<String>,
+    #[serde(rename = "insufficientContext")]
+    pub insufficient_context: bool,
+    pub message: Option<String>,
+}
 
+/// Generate 4–6 Mom-Test-aligned discovery questions from the session
+/// context the founder has already entered. Gated on prospect/call context
+/// content (not founder context). Returns either a list of questions or
+/// an insufficient-context signal when the provided context is too thin.
+#[tauri::command]
+pub async fn suggest_call_plan(
+    app: tauri::AppHandle,
+    prospect_context: Option<String>,
+    call_context: Option<String>,
+) -> Result<SuggestCallPlanResult, String> {
+    let settings = load_settings_sync(&app);
     let anthropic_key = read_api_key(&app, "anthropic")?;
     let model = settings.models.live_model.clone();
 
-    let system = r#"You are drafting a short customer-discovery interview plan for a founder. Output ONLY a JSON array of 4–6 question strings, nothing else. Each question should:
-- Be written first-person as the founder will literally ask it.
-- Favor PAST behavior over hypotheticals ("tell me about the last time…" > "would you…").
-- Target pain, workarounds, cost, decision-makers, prior attempts, real-vs-fake commitments.
-- Be 10–25 words each.
-Return RAW JSON ARRAY. No markdown fences, no preamble."#;
+    let system = r#"You generate Mom-Test-aligned discovery questions for a customer interview.
+You receive: prospect context (who they are) and call context (what this call is about).
+YOUR JOB: produce 4-6 questions the founder can ask this prospect on this call.
+QUESTION QUALITY RULES:
+- Mom Test methodology. Questions must be about specific past events, not hypotheticals.
+  GOOD: "Tell me about the last time you ran customer discovery and it didn't go well."
+  BAD: "Would you use a tool that helps with customer discovery?"
+- Questions must be grounded in the provided context. If the prospect is described as a CFO at a manufacturing company, do NOT ask "what do you do?" — you already know.
 
-    let user = format!(
-        "## What the founder is working on\n{}\n\nDraft 4–6 tailored past-behavior questions for the next discovery call.",
-        founder_context
-    );
+SUFFICIENCY RULE:
+You receive prospect_context (who they are) and call_context (what this call is about).
+Generate questions if EITHER of the following is true:
+(a) call_context contains at least one full sentence describing a topic, hypothesis, research question, market, or domain. A name or single descriptor in prospect_context is acceptable when call_context is substantive.
+(b) prospect_context contains role + organization or role + domain (e.g., "CFO at mid-market manufacturer", "PhD researcher at Stanford", "owner of a 3-location restaurant chain"). Empty call_context is acceptable when prospect_context provides this level of detail.
+Return insufficient_context ONLY if BOTH fields are nonsense, single characters, placeholder words ("hello", "test", "asdf"), or genuinely empty.
+Examples that MUST trigger generation:
+- prospect: "Bob" / call: "Coffee shops have thin margins. My hypothesis is that there is a technological solution for improving margins through supply chain optimization." → Generate questions about coffee shop margins, supply chain, and current operational practices.
+- prospect: "Jane the PhD" / call: "Researching whether PhDs are willing to pay more for software than their income implies." → Generate questions about software purchase history.
+- prospect: "Stan" / call: "CFO at mid-market manufacturer." → Generate questions about manufacturing finance pain.
+- prospect: "CFO at mid-market manufacturer" / call: empty → Generate questions about manufacturing finance pain.
+Examples that SHOULD trigger insufficient_context:
+- prospect: "b" / call: empty → Insufficient.
+- prospect: "hello" / call: "test" → Insufficient.
+- prospect: empty / call: empty → Insufficient.
+When generating questions with thin prospect context but rich call context: ground questions in the call topic. Questions remain Mom-Test-aligned (specific past events, not hypotheticals) — but they're about the topic, not the specific prospect.
+If returning the fallback, return:
+{"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're talking to or what this call is about, and try again."}
+
+OUTPUT FORMAT:
+Return JSON only. Either:
+{"questions": ["...", "...", ...]} with 4-6 questions
+OR
+{"insufficient_context": true, "message": "..."}
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#;
+
+    let mut user_parts: Vec<String> = Vec::new();
+
+    let pc = prospect_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let cc = call_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(p) = pc {
+        user_parts.push(format!("## About the prospect\n{p}"));
+    }
+    if let Some(c) = cc {
+        user_parts.push(format!("## Context for this call\n{c}"));
+    }
+
+    if user_parts.is_empty() {
+        return Ok(SuggestCallPlanResult {
+            questions: vec![],
+            insufficient_context: true,
+            message: Some("Add prospect or call context above to auto-suggest agenda questions.".to_string()),
+        });
+    }
+
+    let user = user_parts.join("\n\n");
 
     let client = reqwest::Client::new();
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": 800,
+        "max_tokens": 1000,
         "system": [{"type": "text", "text": system}],
         "messages": [{"role": "user", "content": user}],
     });
@@ -2445,16 +2491,37 @@ Return RAW JSON ARRAY. No markdown fences, no preamble."#;
         .and_then(|arr| arr.first())
         .and_then(|block| block.get("text"))
         .and_then(|t| t.as_str())
-        .unwrap_or("[]")
+        .unwrap_or("{}")
         .trim();
     let cleaned = content_text
         .trim_start_matches("```json")
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    let raw: Vec<String> = serde_json::from_str(cleaned)
-        .map_err(|e| format!("model didn't return a JSON array: {e} (got: {content_text})"))?;
-    Ok(sanitize_call_plan(Some(raw)))
+
+    let val: serde_json::Value = serde_json::from_str(cleaned)
+        .map_err(|e| format!("model didn't return valid JSON: {e} (got: {content_text})"))?;
+
+    if val.get("insufficient_context").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("Not enough context to generate questions.").to_string();
+        return Ok(SuggestCallPlanResult {
+            questions: vec![],
+            insufficient_context: true,
+            message: Some(msg),
+        });
+    }
+
+    let raw: Vec<String> = val
+        .get("questions")
+        .and_then(|q| q.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+
+    Ok(SuggestCallPlanResult {
+        questions: sanitize_call_plan(Some(raw)),
+        insufficient_context: false,
+        message: None,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2463,12 +2530,56 @@ pub struct FollowupEmailDraft {
     pub body: String,
 }
 
+/// Persisted email draft stored in `sessions.last_email_draft`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EmailDraftPersisted {
+    pub kind: String,
+    pub subject: String,
+    pub body: String,
+    #[serde(rename = "generatedAt")]
+    pub generated_at: String,
+}
+
+#[tauri::command]
+pub async fn save_email_draft(
+    app: tauri::AppHandle,
+    session_id: String,
+    kind: String,
+    subject: String,
+    body: String,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let now = chrono::Utc::now().to_rfc3339();
+    let draft = EmailDraftPersisted { kind, subject, body, generated_at: now };
+    let json = serde_json::to_string(&draft).map_err(|e| format!("serialize draft: {e}"))?;
+    let db_clone = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db_clone.save_email_draft(&session_id, &json))
+        .await
+        .map_err(|e| format!("db join: {e}"))?
+        .map_err(|e| format!("save draft: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_email_draft(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Option<EmailDraftPersisted>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db_clone = Arc::clone(&db);
+    let raw = tokio::task::spawn_blocking(move || db_clone.get_email_draft(&session_id))
+        .await
+        .map_err(|e| format!("db join: {e}"))?
+        .map_err(|e| format!("get draft: {e}"))?;
+    Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
 /// Map the UI's kind string to a short guidance line the LLM uses to
 /// shape the email. Kept backend-side (not embedded in the SYSTEM
 /// prompt) so we can tune per-kind tone without paying a cache miss
 /// on every draft.
 fn followup_intent_for(kind: &str, custom_intent: Option<&str>) -> Result<String, String> {
     let base = match kind {
+        "address_next_steps" => "The call ended with explicit next steps that were discussed and agreed on. This email is a brief follow-through on those commitments. Reference each next step naturally as a commitment you're acting on — not as a list, but woven into the body. If there are more than 2 next steps, bundle related ones into a single sentence rather than enumerating each separately. Keep the email to ~6 sentences total. Do not add asks beyond what was already agreed on the call.",
         "simple_thanks" => "A short, sincere thank-you for their time. Reference one specific thing the prospect shared during the call (a pain, a story, a named tool) so it doesn't read as generic. Do NOT ask for anything — no next-step pitch, no calendar ask. 4–6 sentences max.",
         "intro_request" => "The prospect mentioned or implied someone else worth talking to during the call. Reference that person by name or role if the transcript gives it, and ask for an intro with a specific framing (what you want to learn from them in one sentence). Offer a short blurb the prospect can forward. Warm, direct, 6–8 sentences.",
         "follow_up_info" => "The founder promised or implied they'd send more info/context. The body is the info delivery — keep the framing natural (\"here's what I mentioned on the call\") and reference the specific thing the prospect was curious about. Leave a `[deck / link / doc]` placeholder for the founder to fill in. 5–7 sentences.",
@@ -2502,9 +2613,9 @@ pub async fn draft_followup_email(
 
     let settings = load_settings_sync(&app);
     let model = settings.models.live_model.clone();
-    let founder_context = settings
+    let founder_name = settings
         .founder
-        .what_youre_working_on
+        .founder_name
         .clone()
         .and_then(|s| {
             let t = s.trim().to_string();
@@ -2538,31 +2649,100 @@ pub async fn draft_followup_email(
     let transcript = render_transcript_for_email(&session_data.utterances);
     let user_prompt = build_followup_user_prompt(
         &intent_block,
-        founder_context.as_deref(),
         &session_data.call_plan,
         &transcript,
         audit_json.as_deref(),
     );
 
-    let system = r###"Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
+    // Build the sign-off rule at prompt-construction time so the model
+    // never has to decide whether to invent a name.
+    let sign_off_rule = match founder_name.as_deref() {
+        Some(name) => format!(
+            "SIGN-OFF RULE:\nSign off with exactly:\n\"Thanks,\n{name}\"\nOn two lines. \
+             No last name. No title. No company. Just \"Thanks,\" then the name."
+        ),
+        None => "SIGN-OFF RULE:\nSign off with exactly:\n\"Thanks,\"\nOn a single line, \
+                 with NO name following. Do NOT invent a name. Do NOT use a placeholder \
+                 like \"[Your name]\" or \"[Name]\". Leave the sign-off blank for the user \
+                 to fill in. The user is aware they will need to add their name manually."
+            .to_string(),
+    };
+
+    let system = format!(
+        r###"OUTPUT FORMAT — STRICT:
+Return ONLY a JSON object with exactly two keys: "subject" and "body".
+Return NOTHING before the opening {{ and NOTHING after the closing }}.
+Do NOT include explanations, "why this works" notes, markdown code fences, commentary, preamble, or any prose outside the JSON.
+The JSON object is the entire response. Anything else breaks the application.
+
+CONTEXT BOUNDARY:
+You receive the transcript and audit summary for THIS specific call. You do NOT receive:
+- Background about the founder
+- Notes from other calls
+- Prep materials or research documents
+You write only about what happened on THIS call. If the transcript is brief or the prospect said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
+
+Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
 
 Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.
 
-Hard rules:
+HARD RULES — ABSOLUTE:
+- Maximum ~6 short body sentences. Count them. If your draft has 7+, strongly consider a rewrite.
+- Subject line: 6 words MAXIMUM, sentence case, no colons or em-dashes.
+- BANNED PHRASES (do not use any of these or close variants): "I hope this email finds you well", "circle back", "touch base", "leverage", "synergize", "table stakes", "at the end of the day", "to be honest", "sync up", "reach out".
+
+{sign_off}
+
+CRITICAL — METHODOLOGY ISOLATION:
+You are drafting a follow-up email FROM the founder TO the prospect. The prospect was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
+- Self-criticism about the founder's questioning style ("I realize I should have asked...", "my initial pitch wasn't the right angle")
+- References to questions the founder didn't ask but wishes they had
+- Meta-commentary about the structure of the call ("looking back at our conversation", "in retrospect")
+- Apologies for the founder's approach
+
+The email should sound like what a normal professional would write the day after a meeting. Direct, warm, brief. No performance of self-awareness. If you find yourself writing coaching reflections, STOP and rewrite without them.
+
+POSITIVE FRAMING — WHAT TO WRITE ABOUT:
+Write only about things the prospect would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
+If the prospect agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
+If the prospect committed to a follow-up call: confirm the time or propose specific times.
+If the prospect provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
+The prospect's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
+
+If your draft includes ANY of the following, rewrite it to remove them:
+- Statements that interpret or characterize the prospect's situation ("It sounds like...", "That tells me...", "I get why...")
+- Questions to the prospect about their experience, their decisions, their company, or their work
+- Suggestions about what they might want to think about or share next
+- Reflective language about the call itself ("Looking back...", "I was struck by...", "What stuck with me...")
+- Any sentence whose purpose is to sound thoughtful or insightful
+
+BREVITY FLOOR:
+There is no minimum length. A 1-sentence email is not lazy if 1 sentence is what the situation calls for. Most professionals' real follow-up emails are 1-3 sentences. Yours should be too.
+If you find yourself padding to seem thoughtful, STOP. Cut.
+
+Additional rules:
 - Short sentences in the body. Short over long, always.
 - No "I hope this email finds you well" or any similar opener or pleasantry.
-- No corporate filler: "circle back", "touch base", "leverage", "sync up", "reach out".
 - One concrete ask or one next thing — not a list of asks.
-- Match the founder's domain if "## Founder context" is present.
 - Plain text only. No markdown in the body.
-- Sign off with the founder's first name only. If a name cannot be inferred from context, end the body without any sign-off. Never write a placeholder like "[Your name]".
 
-The email should read like it took 90 seconds to write.
+SELF-CHECK before returning:
+1. Count body sentences. Ideally ≤6?
+2. Count subject words. ≤6?
+3. Scan for banned phrases. Any present? Rewrite.
+4. Scan for methodology/coaching content. Any present? Rewrite.
+5. Does any sentence characterize, interpret, or reflect on what the prospect said? If yes, remove it.
+6. Does any sentence ask the prospect a question? If yes, was that question agreed to on the call? If not, remove it.
+7. Could this email be shorter? If yes, shorten it.
+8. Would a normal professional, on autopilot the day after a meeting, write this email? If it sounds like a craft project, rewrite plainly.
+9. Did you use a name in the sign-off? If yes, was that name explicitly provided to you in this prompt? If you used a name that was NOT in the prompt, you hallucinated it. Remove it.
 
-Subject line: 6 words or fewer when possible. Specific and direct ("Pricing breakdown", "Quick follow-up", "Intro request"). Avoid "Following up on our call today" or similar.
+Subject line: 6 words or fewer. Specific and direct ("Pricing breakdown", "Quick follow-up", "Intro request"). Avoid "Following up on our call today" or similar.
 
 Output RAW JSON ONLY (no markdown fences):
-{"subject":"<string>","body":"<plain text with \n line breaks>"}"###;
+{{"subject":"<string>","body":"<plain text with \n line breaks>"}}"###,
+        sign_off = sign_off_rule
+    );
 
     let client = reqwest::Client::new();
     let body = serde_json::json!({
@@ -2606,7 +2786,8 @@ Output RAW JSON ONLY (no markdown fences):
         .trim_end_matches("```")
         .trim();
     let draft: FollowupEmailDraft = serde_json::from_str(cleaned).map_err(|e| {
-        format!("model didn't return {{subject, body}}: {e} (got: {content_text})")
+        tracing::error!("[email parse] failed: {e}\nraw response: {content_text}");
+        "email_parse_failure".to_string()
     })?;
     Ok(draft)
 }
@@ -2636,16 +2817,12 @@ fn render_transcript_for_email(utterances: &[store::UtteranceRow]) -> String {
 
 fn build_followup_user_prompt(
     intent: &str,
-    founder_context: Option<&str>,
     call_plan: &[String],
     transcript: &str,
     audit_json: Option<&str>,
 ) -> String {
     let mut sections = Vec::new();
     sections.push(format!("## Goal of this email\n{intent}"));
-    if let Some(fc) = founder_context {
-        sections.push(format!("## Founder context\n{fc}"));
-    }
     if !call_plan.is_empty() {
         let mut block = String::from("## Questions the founder planned to ask\n");
         for (i, q) in call_plan.iter().enumerate() {
@@ -2655,6 +2832,24 @@ fn build_followup_user_prompt(
     }
     if let Some(aj) = audit_json {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(aj) {
+            // Include next steps so the address_next_steps email type can reference them.
+            if let Some(next_steps) = val
+                .get("callSummary")
+                .and_then(|cs| cs.get("nextSteps"))
+                .and_then(|ns| ns.as_array())
+            {
+                let items: Vec<&str> = next_steps
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect();
+                if !items.is_empty() {
+                    let mut block = String::from("## Agreed next steps from the call\n");
+                    for item in &items {
+                        block.push_str(&format!("- {item}\n"));
+                    }
+                    sections.push(block.trim_end().to_string());
+                }
+            }
             if let Some(summary) = val.get("summary").and_then(|v| v.as_str()) {
                 sections.push(format!("## Post-call audit summary (for color)\n{summary}"));
             }

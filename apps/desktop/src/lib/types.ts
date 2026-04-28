@@ -3,7 +3,8 @@ export type SessionId = string;
 export interface AttachmentRow {
   id: number;
   sessionId: string;
-  bucket: "prospect" | "call";
+  /** Deprecated: empty string for new attachments; legacy rows keep their value. */
+  bucket: string;
   kind: "file" | "url";
   name: string;
   mimeType: string;
@@ -101,8 +102,8 @@ export interface SessionDetail extends SessionSummary {
   plannedDurationSec: number | null;
   prospectContext: string | null;
   callContext: string | null;
-  prospectAttachments: AttachmentRow[];
-  callAttachments: AttachmentRow[];
+  /** All session attachments (merged; legacy bucket field ignored). */
+  attachments: AttachmentRow[];
 }
 
 /** Live agenda question as managed by AgendaPanel. */

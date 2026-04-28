@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS session_attachments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    bucket TEXT NOT NULL,
+    -- Deprecated: no longer written for new attachments; old rows keep their value harmlessly.
+    bucket TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
     mime_type TEXT NOT NULL DEFAULT '',
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS session_attachments (
     url TEXT,
     created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_attachments_session_bucket ON session_attachments(session_id, bucket);
+CREATE INDEX IF NOT EXISTS idx_attachments_session ON session_attachments(session_id);
 
 CREATE TABLE IF NOT EXISTS utterances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,10 +221,8 @@ pub struct SessionDetail {
     pub prospect_context: Option<String>,
     #[serde(rename = "callContext")]
     pub call_context: Option<String>,
-    #[serde(rename = "prospectAttachments")]
-    pub prospect_attachments: Vec<AttachmentRow>,
-    #[serde(rename = "callAttachments")]
-    pub call_attachments: Vec<AttachmentRow>,
+    /// All session attachments regardless of legacy bucket value.
+    pub attachments: Vec<AttachmentRow>,
 }
 
 /// Summary of a session that has been planned but not yet recorded.
@@ -329,6 +328,9 @@ impl Store {
         // Generated once at session start from prospect/call attachments;
         // injected into the live coach and guidance prompts each tick.
         add_column_if_missing(&conn, "sessions", "live_context_summary", "TEXT")?;
+        // Most-recent email draft per session: JSON blob {kind, subject, body, generated_at}.
+        // Nullable; sessions without a draft show empty state.
+        add_column_if_missing(&conn, "sessions", "last_email_draft", "TEXT")?;
         Ok(())
     }
 
@@ -616,16 +618,6 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        let prospect_attachments: Vec<AttachmentRow> = all_attachments
-            .iter()
-            .filter(|a| a.bucket == "prospect")
-            .cloned()
-            .collect();
-        let call_attachments: Vec<AttachmentRow> = all_attachments
-            .into_iter()
-            .filter(|a| a.bucket == "call")
-            .collect();
-
         Ok(SessionDetail {
             session,
             utterances,
@@ -637,8 +629,7 @@ impl Store {
             planned_duration_sec,
             prospect_context,
             call_context,
-            prospect_attachments,
-            call_attachments,
+            attachments: all_attachments,
         })
     }
 
@@ -935,7 +926,6 @@ impl Store {
     pub fn create_attachment(
         &self,
         session_id: &str,
-        bucket: &str,
         kind: &str,
         name: &str,
         mime_type: &str,
@@ -948,20 +938,20 @@ impl Store {
         conn.execute(
             "INSERT INTO session_attachments
                 (session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at],
+             VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![session_id, kind, name, mime_type, size_bytes, data_path, url, created_at],
         )?;
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn list_attachments(&self, session_id: &str, bucket: &str) -> Result<Vec<AttachmentRow>> {
+    pub fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
-             FROM session_attachments WHERE session_id = ?1 AND bucket = ?2 ORDER BY id ASC",
+             FROM session_attachments WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let rows: Vec<AttachmentRow> = stmt
-            .query_map(rusqlite::params![session_id, bucket], |row| {
+            .query_map(rusqlite::params![session_id], |row| {
                 Ok(AttachmentRow {
                     id: row.get(0)?,
                     session_id: row.get(1)?,
@@ -1038,11 +1028,33 @@ impl Store {
         Ok(())
     }
 
-    pub fn count_attachments_by_kind(&self, session_id: &str, bucket: &str, kind: &str) -> Result<i64> {
+    pub fn save_email_draft(&self, session_id: &str, draft_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET last_email_draft = ?2 WHERE id = ?1",
+            rusqlite::params![session_id, draft_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_email_draft(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let result = conn
+            .query_row(
+                "SELECT last_email_draft FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(result)
+    }
+
+    pub fn count_attachments_by_kind(&self, session_id: &str, kind: &str) -> Result<i64> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM session_attachments WHERE session_id = ?1 AND bucket = ?2 AND kind = ?3",
-            rusqlite::params![session_id, bucket, kind],
+            "SELECT COUNT(*) FROM session_attachments WHERE session_id = ?1 AND kind = ?2",
+            rusqlite::params![session_id, kind],
             |row| row.get(0),
         )?;
         Ok(count)

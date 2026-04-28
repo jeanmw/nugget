@@ -303,6 +303,7 @@ export default function Settings(): JSX.Element {
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
     useState(true);
   const [founderContext, setFounderContext] = useState<string>("");
+  const [founderName, setFounderName] = useState<string>("");
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   function refreshKeys(): void {
@@ -352,10 +353,13 @@ export default function Settings(): JSX.Element {
           setUseCallContextForCoaching(coach.use_call_context_for_coaching);
         }
         const founder = (raw as {
-          founder?: { what_youre_working_on?: string | null };
+          founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
         }).founder;
         if (founder && typeof founder.what_youre_working_on === "string") {
           setFounderContext(founder.what_youre_working_on);
+        }
+        if (founder && typeof founder.founder_name === "string") {
+          setFounderName(founder.founder_name);
         }
       })
       .catch(console.error)
@@ -396,8 +400,7 @@ export default function Settings(): JSX.Element {
     useCallContextForCoaching,
   ]);
 
-  // Founder context saves on a short debounce so a textarea's keystrokes
-  // don't produce one IPC per letter.
+  // Founder context + name save on a short debounce so keystrokes don't produce one IPC per letter.
   useEffect(() => {
     if (!settingsLoaded) return;
     const h = window.setTimeout(() => {
@@ -407,6 +410,16 @@ export default function Settings(): JSX.Element {
     }, 400);
     return () => window.clearTimeout(h);
   }, [settingsLoaded, founderContext]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const h = window.setTimeout(() => {
+      updateSettings({
+        founder: { founder_name: founderName.trim() || null },
+      }).catch((e) => console.error("failed to save founder name", e));
+    }, 400);
+    return () => window.clearTimeout(h);
+  }, [settingsLoaded, founderName]);
 
   return (
     <div className="min-h-screen bg-surface-0 px-10 py-8">
@@ -606,16 +619,34 @@ export default function Settings(): JSX.Element {
             session. Helps the coach tailor its flags and suggested
             follow-ups to your domain instead of generic advice.
           </p>
-          <Card className="mt-3">
+          <Card className="mt-3 divide-y divide-border-subtle">
             <div className="px-6 py-4">
+              <label className="text-xs text-text-faint">Your first name</label>
+              <p className="mt-0.5 text-[11px] text-text-faint">
+                Used in email sign-offs. Leave blank and the draft will end with "Thanks," — no invented name.
+              </p>
+              <input
+                type="text"
+                value={founderName}
+                onChange={(e) => setFounderName(e.target.value)}
+                placeholder="e.g. Aylon"
+                maxLength={60}
+                className="mt-2 w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              />
+            </div>
+            <div className="px-6 py-4">
+              <label className="text-xs text-text-faint">What you're working on</label>
               <textarea
                 value={founderContext}
                 onChange={(e) => setFounderContext(e.target.value)}
                 placeholder="e.g. Tool for SMB ops managers juggling payroll across 3 systems. Currently validating whether they actually keep a running spreadsheet workaround today."
                 rows={4}
                 maxLength={800}
-                className="w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
               />
+              <p className="mt-1.5 text-[11px] text-text-faint">
+                Background about you and your domain expertise. Used to calibrate question depth and recognize jargon during live coaching. Not used in email drafts.
+              </p>
               <div className="mt-1 text-right text-[10px] text-text-faint">
                 {founderContext.length}/800
               </div>

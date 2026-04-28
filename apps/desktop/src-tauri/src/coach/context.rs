@@ -45,20 +45,16 @@ pub struct AttachedDocument {
 pub struct SessionContextBundle {
     pub prospect_notes: String,
     pub call_notes: String,
-    pub prospect_files: Vec<AttachedDocument>,
-    pub call_files: Vec<AttachedDocument>,
-    pub prospect_urls: Vec<String>,
-    pub call_urls: Vec<String>,
+    pub files: Vec<AttachedDocument>,
+    pub urls: Vec<String>,
 }
 
 impl SessionContextBundle {
     pub fn is_empty(&self) -> bool {
         self.prospect_notes.is_empty()
             && self.call_notes.is_empty()
-            && self.prospect_files.is_empty()
-            && self.call_files.is_empty()
-            && self.prospect_urls.is_empty()
-            && self.call_urls.is_empty()
+            && self.files.is_empty()
+            && self.urls.is_empty()
     }
 }
 
@@ -82,46 +78,24 @@ pub fn load_session_context(
         .trim()
         .to_string();
 
-    let mut prospect_files = Vec::new();
-    let mut call_files = Vec::new();
-    let mut prospect_urls = Vec::new();
-    let mut call_urls = Vec::new();
+    let mut files = Vec::new();
+    let mut urls = Vec::new();
 
-    for att in &session_detail.prospect_attachments {
+    for att in &session_detail.attachments {
         if att.kind == "url" {
             if let Some(url) = &att.url {
-                prospect_urls.push(url.clone());
+                urls.push(url.clone());
             }
         } else if att.kind == "file" {
             if let Some(rel) = &att.data_path {
                 let full = app_data_dir.join("session_attachments").join(rel);
                 match std::fs::read(&full) {
-                    Ok(data) => prospect_files.push(AttachedDocument {
+                    Ok(data) => files.push(AttachedDocument {
                         name: att.name.clone(),
                         mime_type: att.mime_type.clone(),
                         data,
                     }),
-                    Err(e) => tracing::warn!(path = %full.display(), "could not read prospect attachment: {e}"),
-                }
-            }
-        }
-    }
-
-    for att in &session_detail.call_attachments {
-        if att.kind == "url" {
-            if let Some(url) = &att.url {
-                call_urls.push(url.clone());
-            }
-        } else if att.kind == "file" {
-            if let Some(rel) = &att.data_path {
-                let full = app_data_dir.join("session_attachments").join(rel);
-                match std::fs::read(&full) {
-                    Ok(data) => call_files.push(AttachedDocument {
-                        name: att.name.clone(),
-                        mime_type: att.mime_type.clone(),
-                        data,
-                    }),
-                    Err(e) => tracing::warn!(path = %full.display(), "could not read call attachment: {e}"),
+                    Err(e) => tracing::warn!(path = %full.display(), "could not read attachment: {e}"),
                 }
             }
         }
@@ -130,10 +104,8 @@ pub fn load_session_context(
     SessionContextBundle {
         prospect_notes,
         call_notes,
-        prospect_files,
-        call_files,
-        prospect_urls,
-        call_urls,
+        files,
+        urls,
     }
 }
 
@@ -150,22 +122,17 @@ pub async fn generate_live_context_summary(
     let mut text_parts = String::new();
 
     if !bundle.prospect_notes.is_empty() {
-        text_parts.push_str("## Prospect Notes\n");
+        text_parts.push_str("## About the prospect\n");
         text_parts.push_str(&bundle.prospect_notes);
         text_parts.push_str("\n\n");
     }
-    for url in &bundle.prospect_urls {
-        text_parts.push_str("## Prospect URL\n");
-        text_parts.push_str(url);
-        text_parts.push_str("\n\n");
-    }
     if !bundle.call_notes.is_empty() {
-        text_parts.push_str("## Call Context Notes\n");
+        text_parts.push_str("## Context for this call\n");
         text_parts.push_str(&bundle.call_notes);
         text_parts.push_str("\n\n");
     }
-    for url in &bundle.call_urls {
-        text_parts.push_str("## Call URL\n");
+    for url in &bundle.urls {
+        text_parts.push_str("## Attached URL\n");
         text_parts.push_str(url);
         text_parts.push_str("\n\n");
     }
@@ -185,17 +152,15 @@ pub async fn generate_live_context_summary(
         f.mime_type.starts_with("text/") || f.mime_type == "application/json"
     };
     let total_text_bytes: usize = bundle
-        .prospect_files
+        .files
         .iter()
-        .chain(bundle.call_files.iter())
         .filter(|f| is_text_file(f))
         .map(|f| f.data.len())
         .sum();
     let truncate: Option<(&str, usize)> = if total_text_bytes > MAX_SUMMARY_TEXT_BYTES {
         bundle
-            .prospect_files
+            .files
             .iter()
-            .chain(bundle.call_files.iter())
             .filter(|f| is_text_file(f))
             .max_by_key(|f| f.data.len())
             .map(|largest| {
@@ -216,17 +181,11 @@ pub async fn generate_live_context_summary(
     };
 
     // Add file documents. PDFs always full-size; text files respect the cap.
-    for file in &bundle.prospect_files {
+    for file in &bundle.files {
         let cap = truncate
             .filter(|(name, _)| *name == file.name)
             .map(|(_, n)| n);
-        add_file_block(&mut content_blocks, file, "Prospect document", cap);
-    }
-    for file in &bundle.call_files {
-        let cap = truncate
-            .filter(|(name, _)| *name == file.name)
-            .map(|(_, n)| n);
-        add_file_block(&mut content_blocks, file, "Call context document", cap);
+        add_file_block(&mut content_blocks, file, "Context document", cap);
     }
 
     // Final instruction
@@ -359,10 +318,8 @@ pub async fn maybe_summarize_and_save(
 
     tracing::info!(
         session_id = %session_id,
-        prospect_files = %bundle.prospect_files.len(),
-        call_files = %bundle.call_files.len(),
-        prospect_url_count = %bundle.prospect_urls.len(),
-        call_url_count = %bundle.call_urls.len(),
+        file_count = %bundle.files.len(),
+        url_count = %bundle.urls.len(),
         prospect_notes_chars = %bundle.prospect_notes.len(),
         call_notes_chars = %bundle.call_notes.len(),
         "live context summarization: input loaded"

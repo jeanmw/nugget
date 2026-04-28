@@ -78,9 +78,11 @@ export default function PreCallDialog({
     setSuggesting(true);
     setSuggestError(null);
     try {
-      const draft = await suggestCallPlan();
-      if (draft.length > 0) {
-        setQuestions(draft);
+      const result = await suggestCallPlan("", "");
+      if (result.insufficientContext) {
+        setSuggestError(result.message ?? "Add prospect context on the /plan page for better suggestions.");
+      } else if (result.questions.length > 0) {
+        setQuestions(result.questions);
       } else {
         setSuggestError("Got an empty draft back — try again.");
       }

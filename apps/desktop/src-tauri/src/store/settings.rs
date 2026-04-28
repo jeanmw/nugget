@@ -129,6 +129,10 @@ pub struct MeetingDetectionConfig {
 pub struct FounderConfig {
     #[serde(default)]
     pub what_youre_working_on: Option<String>,
+    /// First name shown in email sign-offs. When None, sign-off is "Thanks,"
+    /// with no name — the model must not invent one.
+    #[serde(default)]
+    pub founder_name: Option<String>,
 }
 
 impl Default for MeetingDetectionConfig {

@@ -7,7 +7,6 @@ import {
   dismissGuidanceCard,
   getAudit,
   getSession,
-  getSettings,
   startFileSession,
   stopFileSession,
   stopLiveSession,
@@ -198,6 +197,11 @@ export default function Session(): JSX.Element {
   const [currentInterim, setCurrentInterim] = useState<UtteranceEvent | null>(null);
   const [sessionComplete, setSessionComplete] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  // For live sessions, we verify the session is still actively recording before
+  // showing the recording UI. Prevents back-navigation from /audit/:id rendering
+  // the recording branch for an already-complete session (the history URL still
+  // carries ?sid= even though recording has stopped).
+  const [liveSessionVerified, setLiveSessionVerified] = useState(!isLive);
   const [error, setError] = useState<string | null>(null);
   const [reviewData, setReviewData] = useState<SessionDetail | null>(null);
 
@@ -214,8 +218,10 @@ export default function Session(): JSX.Element {
   const [audit, setAudit] = useState<AuditType | null>(null);
   /** True while audit generation is in progress (immediately after Stop). */
   const [summaryLoading, setSummaryLoading] = useState(false);
-  /** Founder context from settings — controls the "Add your background" hint. */
-  const [founderContext, setFounderContext] = useState<string | null>(null);
+  /** Set when session:audit_skipped fires — no transcript to summarize. */
+  const [summarySkipped, setSummarySkipped] = useState(false);
+  /** Set when session:audit_failed fires — surface error + retry in UI. */
+  const [auditError, setAuditError] = useState<string | null>(null);
   /** Controlled open state for the Transcript collapsible (so nudge-jump can expand it). */
   const [transcriptOpen, setTranscriptOpen] = useState(false);
 
@@ -239,20 +245,10 @@ export default function Session(): JSX.Element {
   const timerRef = useRef<ReturnType<typeof setInterval>>();
   const nudgeTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
-  // Load founder context once for the settings hint in CallSummarySection.
-  useEffect(() => {
-    getSettings()
-      .then((s) => {
-        const founder = s["founder"] as { what_youre_working_on?: string } | undefined;
-        const fc = founder?.what_youre_working_on?.trim();
-        setFounderContext(fc || null);
-      })
-      .catch(() => {});
-  }, []);
-
   // Review mode: load session data from SQLite
   useEffect(() => {
     if (!isReview || !id) return;
+    console.log("[Session effect:reviewLoad] triggered", { id, isReview });
 
     // Review routes don't carry `?sid=` in the URL, but we still need
     // the session id for mutations like renaming the title, so mirror
@@ -261,6 +257,7 @@ export default function Session(): JSX.Element {
 
     getSession(id)
       .then((data) => {
+        console.log("[Session effect:reviewLoad] getSession resolved", { id, status: data.status, utteranceCount: data.utterances.length });
         setReviewData(data);
         setTitle(data.title || DEFAULT_SESSION_TITLE);
         setLines(annotateNudgedLines(data));
@@ -294,11 +291,11 @@ export default function Session(): JSX.Element {
       });
   }, [isReview, id]);
 
-  // Listen for session:audit_ready in all modes — fires when background audit
-  // generation completes, regardless of whether we're live or in review.
+  // Listen for audit terminal events in all modes.
   useEffect(() => {
     if (!sessionId) return;
-    let unlisten: UnlistenFn | undefined;
+    const unlisteners: UnlistenFn[] = [];
+
     listen<{ session_id: string; audit: AuditType }>(
       "session:audit_ready",
       (event) => {
@@ -308,11 +305,30 @@ export default function Session(): JSX.Element {
           setSummaryLoading(false);
         }
       },
-    ).then((u) => {
-      unlisten = u;
-    });
+    ).then((u) => unlisteners.push(u));
+
+    listen<{ session_id: string; reason: string }>(
+      "session:audit_skipped",
+      (event) => {
+        if (event.payload.session_id === sessionId) {
+          setSummaryLoading(false);
+          setSummarySkipped(true);
+        }
+      },
+    ).then((u) => unlisteners.push(u));
+
+    listen<{ session_id: string; reason: string }>(
+      "session:audit_failed",
+      (event) => {
+        if (event.payload.session_id === sessionId) {
+          setSummaryLoading(false);
+          setAuditError(event.payload.reason);
+        }
+      },
+    ).then((u) => unlisteners.push(u));
+
     return () => {
-      unlisten?.();
+      unlisteners.forEach((u) => u());
     };
   }, [sessionId]);
 
@@ -480,6 +496,7 @@ export default function Session(): JSX.Element {
     }).then((u) => unlisteners.push(u));
 
     listen<string>("session:complete", (event) => {
+      console.log("[Session event:session:complete]", { payload: event.payload, sessionId });
       setSessionComplete(true);
       clearInterval(timerRef.current);
       // Hydrate the post-session review layout in-place so the user doesn't
@@ -489,6 +506,7 @@ export default function Session(): JSX.Element {
       if (!sid) return;
       getSession(sid)
         .then((data) => {
+          console.log("[Session event:session:complete] getSession resolved", { sid, status: data.status, utteranceCount: data.utterances.length });
           setReviewData(data);
           setReviewNudges(
             data.nudges.map((n) => ({
@@ -528,6 +546,7 @@ export default function Session(): JSX.Element {
   // Load the persisted title + agenda for live/file sessions once we have an id
   // (review mode hydrates both from getSession above).
   useEffect(() => {
+    console.log("[Session effect:liveTitleLoad] triggered", { sessionId, isReview });
     if (isReview || !sessionId) return;
     let cancelled = false;
     getSession(sessionId)
@@ -543,9 +562,31 @@ export default function Session(): JSX.Element {
             })),
           );
         }
+        // If the session is already complete (e.g. back-navigation from /audit/:id
+        // via a history URL that still carries ?sid=), switch to review mode.
+        if (data.status === "complete") {
+          setReviewData(data);
+          setSessionComplete(true);
+          setLines(annotateNudgedLines(data));
+          setReviewNudges(
+            data.nudges.map((n) => ({
+              emoji: n.emoji,
+              text: n.text,
+              severity: n.severity,
+              rule: n.rule,
+              evidenceQuote: n.evidenceQuote,
+              tAnchor: n.tAnchor,
+            })),
+          );
+          setGuidanceCards(data.guidance ?? []);
+          setAsks(data.asks ?? []);
+          setElapsed(data.durationSec);
+        }
+        setLiveSessionVerified(true);
       })
       .catch(() => {
-        // Non-fatal: the default title and empty agenda are already displayed.
+        // Non-fatal: show recording UI anyway.
+        setLiveSessionVerified(true);
       });
     return () => {
       cancelled = true;
@@ -781,6 +822,17 @@ export default function Session(): JSX.Element {
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
 
+  // Task 3 diagnosis: log component render state on every render so we can
+  // capture the exact sequence during the back-from-Coaching-Report repro.
+  const renderBranch = reviewData !== null ? "review" : sessionComplete ? "post-stop-loading" : "recording";
+  console.log("[Session render]", {
+    sessionId: id ?? liveSid ?? "(none)",
+    sessionStatus: sessionComplete ? "complete" : "recording",
+    hasReviewData: Boolean(reviewData),
+    isRecording: !sessionComplete && !isReview,
+    branch: renderBranch,
+  });
+
   if (error) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-surface-0 px-8">
@@ -951,17 +1003,23 @@ export default function Session(): JSX.Element {
             <CallSummarySection
               audit={audit}
               loading={summaryLoading}
+              skipped={summarySkipped}
+              auditError={auditError}
               sessionId={activeSessionId}
-              founderContext={founderContext}
               onAuditRegenerated={(newAudit) => {
                 setAudit(newAudit);
                 setHasAudit(true);
+                setAuditError(null);
               }}
+              onRetryAudit={() => setAuditError(null)}
             />
 
             {/* 2. Email draft — expanded */}
             <div className="mt-10">
-              <FollowupEmailSection sessionId={activeSessionId} />
+              <FollowupEmailSection
+                sessionId={activeSessionId}
+                nextSteps={audit?.callSummary?.nextSteps}
+              />
             </div>
 
             {/* 3. Agenda — collapsed */}
@@ -1045,6 +1103,17 @@ export default function Session(): JSX.Element {
           onAsk={handleAsk}
           readOnly={true}
         />
+      </div>
+    );
+  }
+
+  // For live sessions, hold on a loading state until getSession confirms the
+  // mode. This prevents the recording UI from flashing for sessions that are
+  // already complete (e.g. back-navigation from /audit/:id with ?sid= in URL).
+  if (!isReview && !liveSessionVerified) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface-0">
+        <p className="text-sm text-text-faint">Loading session...</p>
       </div>
     );
   }

@@ -46,9 +46,12 @@ pub fn compose_system_prompt(
 
     let founder = founder_context.map(|s| s.trim()).filter(|s| !s.is_empty());
     if let Some(ctx) = founder {
-        prompt.push_str(
-            "\n\n## Founder context\nThe founder is working on this. Keep it in mind when judging evidence and deciding which questions are worth asking:\n",
-        );
+        prompt.push_str("\n\n## Founder context\n");
+        prompt.push_str("The following is background about the founder running this call. Use it ONLY to:\n");
+        prompt.push_str("- Recognize when the founder is speaking from domain expertise vs. pitching\n");
+        prompt.push_str("- Interpret jargon the founder uses naturally\n");
+        prompt.push_str("- Calibrate which nudges to fire (a founder who's a domain expert needs different nudges than a novice in the same domain)\n");
+        prompt.push_str("Do NOT use this to fill gaps in what's known about the prospect. Do NOT generate nudges based on the founder's identity. The call is about THE PROSPECT, not the founder.\n\n");
         prompt.push_str(ctx);
     }
 
