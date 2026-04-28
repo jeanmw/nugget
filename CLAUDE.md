@@ -19,9 +19,11 @@ discovery/
 │           ├── coach/         # Live nudge loop + ModelProvider trait
 │           ├── audit/         # Post-call Methodology Audit pipeline
 │           ├── store/         # SQLite + field-level encryption
+│           ├── telemetry/     # Anonymous metrics-only client → backend
 │           └── share/         # Backend client for sharing artifacts
-├── services/backend/          # Hono backend scaffolding (not deployed; see DECISIONS.md)
+├── services/backend/          # Hono backend (telemetry + admin metrics + provider keys; deploy via docs/BACKEND.md)
 └── docs/
+    ├── BACKEND.md             # Backend env vars, Fly stand-up, admin endpoints, key rotation
     ├── DECISIONS.md           # Full decision log — read this before big changes
     ├── DEVELOPMENT.md         # macOS + Windows local setup, permissions, gotchas
     ├── DISTRIBUTION.md        # Signing, notarization, auto-update, release pipeline
@@ -36,7 +38,7 @@ pnpm build               # build signed desktop binaries
 pnpm test                # unit tests (frontend + Rust)
 pnpm typecheck           # TS typecheck across workspaces
 pnpm lint                # lint across workspaces
-pnpm backend:dev         # run thin backend locally (scaffolding, not deployed)
+pnpm backend:dev         # run backend locally on :8787 (telemetry + admin)
 cargo test -p discovery  # Rust-only tests
 ```
 
@@ -44,7 +46,7 @@ cargo test -p discovery  # Rust-only tests
 
 - **Rust:** `anyhow` for app-level errors, `thiserror` for library errors, `tokio` for async, `tracing` for logs. Never `println!` in library code.
 - **TypeScript:** strict mode on. No `any`. Framer Motion for animation. Tailwind for styles. Prefer explicit return types on exported functions.
-- **Secrets:** never in the React layer. API keys live in tauri-plugin-store (file-based, app data dir), accessed only from Rust. All model/transcription calls originate in the Rust backend, not the webview.
+- **Secrets:** never in the React layer. User-entered API keys live in tauri-plugin-store (file-based, app data dir), accessed only from Rust. Server-held provider keys (post-distribution) live in the Hono backend's `provider_keys` table, encrypted with `ARTIFACT_ENCRYPTION_KEY` and accessed via `ProviderKeyService.reveal()` — never returned over HTTP. All model/transcription calls originate in the Rust backend, not the webview.
 - **Prompts:** live inline as `SYSTEM_PROMPT` constants in the Rust module that owns the surface — `coach/loop.rs` (live violations), `coach/guidance.rs` (guidance cards), `coach/ask.rs` (user-driven Q&A), `audit/mod.rs` (post-call audit). Note meaningful changes in the commit message (what rule shifted, why). There's no eval harness today; see `docs/DECISIONS.md` on why the earlier `packages/prompts/` package was removed.
 - **Commit messages:** conventional commits (`feat:`, `fix:`, `chore:`, `docs:`). One logical change per commit.
 - **Files:** no new `*.md` files outside `docs/` unless the user explicitly asks. No comments that describe WHAT the code does — only non-obvious WHY.
@@ -63,6 +65,8 @@ cargo test -p discovery  # Rust-only tests
 - **The floating pill** must be a separate Tauri window, not a component inside the main window. Only separate windows can have the screen-capture-exclusion flags applied cleanly.
 - **Windows Node version must be 22 LTS.** `better-sqlite3` ships prebuilt binaries for Node LTS versions only. Node 24 has no prebuilt and falls back to compiling from source, which fails if VS 2026 Insiders is installed (node-gyp reports `unknown version "undefined"`). Use nvm-windows and `nvm install 22 && nvm use 22`.
 - **Windows audio echo on stereo mode** is solved via the `eCommunications` WASAPI endpoint (AEC). Do not revert to cpal default input for the mic — it has no AEC and causes the founder's voice to appear on the prospect's channel when using laptop speakers.
+- **Telemetry events must never carry transcript / audit / nudge / prompt content.** The Rust `Event` enum in `apps/desktop/src-tauri/src/telemetry/events.rs` has no `String` content fields by construction; the backend Zod schema in `services/backend/src/routes/telemetry.ts` is the second line of defense. If you need a new event, keep attrs to numbers, enums, or short snake_case error codes that *we* choose — never raw upstream error messages or anything user-typed. `share_anonymized_metrics` defaults to `true` behind a one-time `metrics_disclosure_acknowledged` modal; flipping the default to opt-in is allowed but flag it in the PR.
+- **`DISCOVERY_TELEMETRY_URL` is read at compile time** by the Rust telemetry client (`apps/desktop/src-tauri/src/telemetry/mod.rs`) — local dev falls back to `http://localhost:8787`, distributable builds must export the live Fly URL before `tauri build`. Empty string disables the client entirely. See `docs/BACKEND.md` for the full setup.
 - **macOS Screen Recording permission gates two features:** (1) ScreenCaptureKit system-audio capture (so sessions without permission record mic only), and (2) `kCGWindowName` readability on macOS 15+, which is what the meeting detector relies on for Google Meet detection. `meeting_detector::ensure_os_prerequisites()` calls `CGRequestScreenCaptureAccess` at startup, but the user must fully quit and relaunch after granting for the permission to apply to the running process.
 
 ## Audio capture — two modes
@@ -99,6 +103,13 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 1. Edit the relevant `SYSTEM_PROMPT` inline in the Rust module that owns the surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`)
 2. Run the app and dogfood against a real call or an `audio/file_source.rs` replay — there's no eval harness right now
 3. Commit with a message that names which rule shifted and why. If behavior around a Mom Test flag changes meaningfully, mirror the reasoning in `docs/DECISIONS.md`
+
+## When changing the backend
+
+- Migrations live in `services/backend/migrations/` and are applied on boot in numeric order via `runMigrations()`. Add `NNNN_<name>.sql` and don't edit existing files. Timestamps are unix-epoch ms (`INTEGER`), not ISO strings — match the existing convention.
+- New routes go in `services/backend/src/routes/` and wire into `app.ts`. Admin-only routes mount under `/admin` and reuse the bearer middleware in `routes/admin.ts` (gated by `ADMIN_TOKEN`).
+- Adding a new env var? Add it to the Zod schema in `src/config.ts` (so the server fails fast on misconfig) and to the table in `docs/BACKEND.md`.
+- Don't add a route that returns a `provider_keys.value` plaintext. The proxy reads keys via `ProviderKeyService.reveal()` in-process; HTTP exposure of a key value is a security regression.
 
 ## When changing repo layout or adding a new convention
 

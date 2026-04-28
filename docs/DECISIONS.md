@@ -493,3 +493,42 @@ checking the practical cache hit rate on the ~2–4K-token live SYSTEM
 prompt cycling at 12-second ticks. Since DeepSeek caching is automatic
 on common prefix matches, it should work without code changes — but
 it must be measured before relying on it for COGS.
+
+### 2026-04-27 — metrics-only telemetry + admin-managed provider keys
+
+The Hono backend gets two new responsibilities in this PR:
+
+1. **Anonymous metrics-only telemetry.** `POST /telemetry/events` ingests
+   a strict allow-list of event types (`app_launched`, `session_started/ended`,
+   `audit_generated`, `provider_error`, `settings_changed`, `metrics_opt_out`).
+   The desktop `Event` enum has no `String` content fields by construction
+   so transcript / audit / nudge content cannot be sent — backend Zod schemas
+   are the second line of defense. Aggregations live at `GET /admin/metrics`
+   (HTML) / `/admin/metrics.json`, bearer-gated by a new `ADMIN_TOKEN`.
+   `share_anonymized_metrics` defaults to `true` behind a one-time
+   first-launch disclosure modal so users can flip it before any event is
+   sent.
+
+2. **Admin-managed provider API key store.** New `provider_keys` table,
+   encrypted at rest with the existing `ARTIFACT_ENCRYPTION_KEY`. Admin
+   surfaces (`PUT/DELETE /admin/keys/:provider`, `GET /admin/keys`) handle
+   set/rotate/list/forget. There is intentionally no HTTP route that
+   returns plaintext — the future model proxy reads keys via
+   `ProviderKeyService.reveal()` in-process.
+
+**Why now, even though the proxy isn't built yet:** the proxy is the
+gate to public distribution (see ROADMAP "Pre-distribution: managed
+model proxy"). Landing the key store + telemetry install_id now means
+the proxy work is purely route additions, not schema + auth + storage
+all at once. Telemetry is independently useful for dogfooding (the
+audio-layout signal validates the Windows headphone fix in the wild).
+
+**Why one master key for both `shared_artifacts` and `provider_keys`:**
+operational simplicity for v1. Rotating the master invalidates both,
+which is acceptable while neither table is widely populated. Splitting
+into two keys is a one-migration job when stakes go up.
+
+**Privacy posture preserved:** TLS everywhere, no raw transcripts on
+the backend, telemetry events strictly numeric/enum/short-code. Pino
+request logger captures method/path/status/ms only — no bodies. See
+`docs/BACKEND.md` for the full data-flow audit.

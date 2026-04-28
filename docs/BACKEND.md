@@ -1,0 +1,163 @@
+# Backend
+
+The Hono service in `services/backend/` handles three things today:
+
+1. **Magic-link auth + workspace invites + shared-artifact storage** (originally for the cloud-share path; gated by login, currently unused by the desktop client — `share/mod.rs` stubs are still `unimplemented!()`).
+2. **Anonymous metrics-only telemetry** ingested at `POST /telemetry/events` with strict allow-listed event types. Aggregations are exposed at `GET /admin/metrics` (HTML) / `GET /admin/metrics.json` for the admin/owner.
+3. **Admin-managed provider API key store** at `PUT/DELETE /admin/keys/:provider`, encrypted at rest with the existing master key. Reserved for the future model proxy (see `docs/ROADMAP.md` → "Pre-distribution: managed model proxy"); there is intentionally no HTTP route that returns a key's plaintext.
+
+All admin routes are bearer-gated by `ADMIN_TOKEN`. Telemetry ingest has no auth — it's anonymous, scoped only by `install_id`, and rate-limited per install.
+
+---
+
+## Local development
+
+```bash
+pnpm backend:dev
+```
+
+Runs `tsx watch src/server.ts` on port 8787. SQLite lives at `services/backend/data/discovery.db`. Migrations run on every boot.
+
+The desktop app's telemetry client falls back to `http://localhost:8787` when `DISCOVERY_TELEMETRY_URL` isn't set at compile time, so `pnpm dev` and `pnpm backend:dev` in two terminals "just work."
+
+To point a local desktop build at the live Fly backend instead:
+
+```bash
+DISCOVERY_TELEMETRY_URL="https://discovery-backend.fly.dev" pnpm dev
+```
+
+To bake a backend URL into a release build, export the same variable before `pnpm build`. Add this to CI when a CI pipeline lands.
+
+---
+
+## Required environment variables
+
+Validated by `services/backend/src/config.ts` (Zod). The server fails to boot if any required var is missing or wrong-length.
+
+| Var | Required | What it's for |
+|---|---|---|
+| `SESSION_SECRET` | yes | JWT signing for desktop sessions. ≥ 32 chars. |
+| `ARTIFACT_ENCRYPTION_KEY` | yes | AES-256 master key (base64, 32 bytes). Encrypts `shared_artifacts` ciphertext **and** `provider_keys` ciphertext. Rotating this invalidates both — acceptable for v1; revisit when stakes are higher. |
+| `ADMIN_TOKEN` | yes | Bearer for `/admin/*`. ≥ 24 chars. |
+| `DATABASE_URL` | no, defaults to `./data/discovery.db` | SQLite file path. On Fly we override to `/data/discovery.db` (mounted volume). |
+| `RESEND_API_KEY` | no | Magic-link email delivery. Leave unset to fall back to the console mailer. Not needed for telemetry or admin-keys flows. |
+| `APP_BASE_URL`, `WEB_BASE_URL` | no, dev defaults provided | CORS allowlist + magic-link URL composition. |
+| `MAGIC_LINK_TTL_MINUTES`, `INVITE_TOKEN_TTL_HOURS`, `FROM_EMAIL`, `NODE_ENV`, `PORT` | no | Sensible defaults. |
+
+Generators:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"      # SESSION_SECRET
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"      # ARTIFACT_ENCRYPTION_KEY
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"   # ADMIN_TOKEN
+```
+
+---
+
+## Deploying to Fly.io
+
+The repo ships a working `fly.toml` (`app = "discovery-backend"`, region `iad`, 256MB shared-CPU VM, persistent volume `discovery_data` mounted at `/data`, auto-stop, health check on `GET /health`). First-time stand-up:
+
+```bash
+brew install flyctl
+fly auth signup           # or: fly auth login
+
+cd services/backend
+fly apps create discovery-backend
+fly volumes create discovery_data --region iad --size 1
+
+fly secrets set \
+  SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('base64'))")" \
+  ARTIFACT_ENCRYPTION_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" \
+  ADMIN_TOKEN="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")" \
+  APP_BASE_URL="https://discovery-backend.fly.dev" \
+  WEB_BASE_URL="https://discovery-backend.fly.dev"
+
+fly deploy
+```
+
+Save the generated `ADMIN_TOKEN` — you'll need it to read metrics or rotate keys.
+
+Smoke test:
+
+```bash
+curl https://discovery-backend.fly.dev/health
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://discovery-backend.fly.dev/admin/metrics.json
+```
+
+Subsequent deploys are just `fly deploy` from `services/backend/`. Migrations apply automatically on boot via `runMigrations(db)` in `server.ts`.
+
+Cost at dogfooding scale: ~$0–5/month (auto-stop VM, 1 GB volume). Fly requires a credit card on file even for free-tier.
+
+---
+
+## Admin operations
+
+All examples below assume `ADMIN_TOKEN` is exported in your shell.
+
+### View metrics
+
+Browser: `https://discovery-backend.fly.dev/admin/metrics` (paste the bearer in your browser's auth prompt or use `curl --header`). Renders HTML with DAU/WAU/MAU, sessions/day, audio-layout breakdown by OS (the validation signal for the Windows `eCommunications` loopback fix), audit success + p50/p95 timing by model, top provider error codes, and the last 200 raw events.
+
+JSON: `GET /admin/metrics.json` for ad-hoc scripting.
+
+### Set or rotate a provider key
+
+```bash
+curl -X PUT https://discovery-backend.fly.dev/admin/keys/anthropic \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"value":"sk-ant-..."}'
+```
+
+Allowed providers: `anthropic`, `openai`, `deepgram`, `deepseek`, `google`. The same `PUT` works for both initial set and rotation — `rotated_at` gets stamped on every overwrite.
+
+### List keys (metadata only — never plaintext)
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://discovery-backend.fly.dev/admin/keys
+```
+
+### Forget a key
+
+```bash
+curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://discovery-backend.fly.dev/admin/keys/anthropic
+```
+
+### Inspect raw telemetry rows
+
+```bash
+fly ssh console -C "sqlite3 /data/discovery.db 'SELECT event_type, COUNT(*) FROM telemetry_events GROUP BY event_type'"
+```
+
+The bearer-token routes give better day-to-day visibility; SSH is the escape hatch.
+
+---
+
+## Privacy posture
+
+The backend stores **only** what's listed below. Anything outside this list is a bug.
+
+- `shared_artifacts.ciphertext` — explicitly-shared scorecards (and optionally transcripts) that the user clicked "share" on. Encrypted with the master key. Empty in practice today (the desktop share client is stubbed).
+- `telemetry_events.attrs_json` — numeric counters, enums, and short snake_case error codes. The desktop `Event` enum has no `String` content fields by construction (see `apps/desktop/src-tauri/src/telemetry/events.rs`); the Zod schema in `routes/telemetry.ts` is the second line of defense.
+- `provider_keys.ciphertext` — server-held provider API keys, encrypted with the master key. Set only via `PUT /admin/keys/:provider`.
+- `users` / `sessions` / `workspaces` / `magic_links` / `invites` — the existing auth + sharing scaffold. Email and a JWT session, nothing else.
+
+The backend never stores raw transcripts, audit text, nudge content, prompts, or model output. TLS is enforced everywhere by `fly.toml`'s `force_https = true`.
+
+---
+
+## When the future model proxy lands
+
+The provider-key admin store and the telemetry install_id are deliberately the foundations of the proxy described in `docs/ROADMAP.md`. When that work starts:
+
+1. Add `POST /proxy/anthropic/messages` (and equivalents) gated by per-install bearer auth.
+2. Read keys via `ProviderKeyService.reveal()` — there is intentionally no HTTP path that exposes a plaintext key, and the proxy reads them in-process.
+3. Pin each `install_id` to a single key (consistent hashing) so prompt caching survives.
+4. Add a per-install daily quota table; reject over budget.
+5. Hide the BYO-key UI in distributable builds.
+
+Don't ship a public distributable until that work is done. See the [feedback memory](../.claude/projects/-Users-jeanbot-discovery/memory/feedback_distribution_gate.md) and the ROADMAP entry for context.
