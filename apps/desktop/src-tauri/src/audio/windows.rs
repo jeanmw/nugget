@@ -7,14 +7,19 @@ use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, StartedAudio};
 
 /// Windows audio capture.
 ///
-/// Mic: uses the `eCommunications` WASAPI endpoint, which has driver-level
-/// AEC (acoustic echo cancellation) applied automatically by Windows for
-/// communication use cases. This eliminates the echo path that caused the
-/// founder's voice to appear on the prospect's channel when using laptop
-/// speakers. Falls back to cpal default input if the COM approach fails.
+/// Mic: uses the `eCommunications` WASAPI capture endpoint, which has
+/// driver-level AEC (acoustic echo cancellation) applied automatically by
+/// Windows for communication use cases. This eliminates the echo path that
+/// caused the founder's voice to appear on the prospect's channel when
+/// using laptop speakers. Falls back to cpal default input if the COM
+/// approach fails.
 ///
-/// Loopback: cpal on the default render device (WASAPI loopback mode).
-/// Captures the remote party's audio as played through the system.
+/// Loopback: WASAPI loopback on the `eCommunications` render endpoint —
+/// the same role Windows uses to route call audio. This matters when the
+/// user has a Bluetooth/USB headset in comms mode: its render endpoint is
+/// distinct from the default multimedia output, so a loopback bound to
+/// the multimedia output captures silence and we lose the prospect side.
+/// Falls back to cpal on the default output device.
 ///
 /// Together these give clean L/R stereo for Deepgram channel attribution
 /// regardless of whether the user is on headphones or laptop speakers.
@@ -38,7 +43,7 @@ impl WindowsAudioSource {
     }
 
     fn start_aec_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let stop_tx = spawn_aec_mic_capture(chunk_tx)?;
+        let stop_tx = spawn_wasapi_capture(false, chunk_tx)?;
         self.mic_stop_tx = Some(stop_tx);
         Ok(())
     }
@@ -50,22 +55,44 @@ impl WindowsAudioSource {
     }
 
     fn start_loopback_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let stop_tx = spawn_cpal_loopback_or_mic(chunk_tx, true)?;
+        // Try WASAPI loopback on the eCommunications render endpoint first
+        // — it tracks wherever Windows is routing call audio (laptop
+        // speakers, wired headphones, or a Bluetooth comms headset). Fall
+        // back to cpal on the default multimedia output if that endpoint
+        // refuses our format request.
+        let stop_tx = match spawn_wasapi_capture(true, chunk_tx.clone()) {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::warn!("WASAPI loopback failed ({e}), falling back to cpal default output");
+                spawn_cpal_loopback_or_mic(chunk_tx, true)?
+            }
+        };
         self.sys_stop_tx = Some(stop_tx);
         Ok(())
     }
 }
 
-// ── AEC microphone via Windows eCommunications endpoint ───────────────────────
+// ── WASAPI capture (mic AEC + render loopback) ────────────────────────────────
 
-/// Capture the microphone using the `eCommunications` WASAPI endpoint.
-/// Windows automatically applies AEC, noise suppression, and AGC on this
-/// endpoint for hardware/drivers that support it (most modern laptops do).
+/// Capture from the `eCommunications` endpoint of the requested data flow.
+///
+/// `loopback = false` → mic AEC: Windows automatically applies AEC, noise
+/// suppression, and AGC on the eCommunications capture endpoint for
+/// hardware/drivers that support it (most modern laptops do).
+///
+/// `loopback = true` → WASAPI loopback on the eCommunications render
+/// endpoint. Matches wherever call audio is being routed, including
+/// Bluetooth/USB comms headsets whose render endpoint is distinct from
+/// the default multimedia output.
+///
 /// Audio is delivered at 16 kHz mono f32 via AUDCLNT auto-conversion.
-fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sender<()>> {
+fn spawn_wasapi_capture(
+    loopback: bool,
+    chunk_tx: Sender<AudioChunk>,
+) -> Result<std_mpsc::Sender<()>> {
     use windows::{
         Win32::Media::Audio::{
-            eCapture, eCommunications, IAudioCaptureClient, IAudioClient,
+            eCapture, eCommunications, eRender, IAudioCaptureClient, IAudioClient,
             IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
             WAVEFORMATEX,
         },
@@ -76,8 +103,31 @@ fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sende
     // AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000 — lets Windows handle
     //   sample-rate and channel-count conversion to our requested format.
     // AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000 — high-quality SRC.
+    // AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000 — capture the render mix.
+    // AUDCLNT_BUFFERFLAGS_SILENT = 0x2 — buffer flag meaning "silence; the
+    //   data pointer may be null".
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
-    const FLAGS: u32 = 0x80000000 | 0x08000000;
+    const BASE_FLAGS: u32 = 0x80000000 | 0x08000000;
+    const LOOPBACK_FLAG: u32 = 0x00020000;
+    const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 0x2;
+
+    let (data_flow, channel_tag, stream_flags, label) = if loopback {
+        // Loopback always reads from the render side, even on the
+        // eCommunications role.
+        (
+            eRender,
+            AudioChannel::SystemOutput,
+            BASE_FLAGS | LOOPBACK_FLAG,
+            "WASAPI loopback",
+        )
+    } else {
+        (
+            eCapture,
+            AudioChannel::Microphone,
+            BASE_FLAGS,
+            "AEC mic",
+        )
+    };
 
     let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
     let (err_tx, err_rx) = std_mpsc::channel::<String>();
@@ -90,11 +140,11 @@ fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sende
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
 
-            let device = enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications)?;
+            let device = enumerator.GetDefaultAudioEndpoint(data_flow, eCommunications)?;
             let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
 
             // Request 16 kHz mono f32. Windows converts from the device's
-            // native format automatically via the FLAGS above.
+            // native format automatically via the stream flags above.
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
                 nChannels: 1,
@@ -107,7 +157,7 @@ fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sende
 
             audio_client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                FLAGS,
+                stream_flags,
                 10_000_000, // 1-second buffer (units: 100 ns)
                 0,
                 &format,
@@ -121,7 +171,7 @@ fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sende
 
         match init {
             Err(e) => {
-                let _ = err_tx.send(format!("AEC mic init: {e}"));
+                let _ = err_tx.send(format!("{label} init: {e}"));
             }
             Ok((audio_client, capture)) => {
                 let _ = err_tx.send(String::new()); // signal success to caller
@@ -143,18 +193,27 @@ fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sende
 
                     let mut data: *mut u8 = std::ptr::null_mut();
                     let mut frames: u32 = 0;
-                    let mut flags: u32 = 0;
+                    let mut buf_flags: u32 = 0;
 
                     if capture
-                        .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                        .GetBuffer(&mut data, &mut frames, &mut buf_flags, None, None)
                         .is_err()
                     {
                         break;
                     }
 
-                    // Format is mono f32 at 16 kHz (we requested it).
-                    let pcm =
-                        std::slice::from_raw_parts(data as *const f32, frames as usize).to_vec();
+                    // Some drivers (notably certain Bluetooth headset stacks)
+                    // hand back AUDCLNT_BUFFERFLAGS_SILENT with a null data
+                    // pointer; reading from it is undefined behaviour and has
+                    // crashed sessions on those headsets. Skip the read but
+                    // always release so the WASAPI ring keeps draining.
+                    let silent = buf_flags & AUDCLNT_BUFFERFLAGS_SILENT != 0;
+                    let pcm = if silent || data.is_null() || frames == 0 {
+                        Vec::new()
+                    } else {
+                        // Format is mono f32 at 16 kHz (we requested it).
+                        std::slice::from_raw_parts(data as *const f32, frames as usize).to_vec()
+                    };
 
                     let _ = capture.ReleaseBuffer(frames);
 
@@ -162,24 +221,24 @@ fn spawn_aec_mic_capture(chunk_tx: Sender<AudioChunk>) -> Result<std_mpsc::Sende
                         let _ = chunk_tx.try_send(AudioChunk {
                             pcm,
                             sample_rate: 16_000,
-                            channel: AudioChannel::Microphone,
+                            channel: channel_tag,
                         });
                     }
                 }
 
                 let _ = audio_client.Stop();
-                tracing::info!("AEC mic capture stopped");
+                tracing::info!("{label} capture stopped");
             }
         }
     });
 
     let msg = err_rx
         .recv()
-        .unwrap_or_else(|_| "AEC mic thread died before reporting status".into());
+        .unwrap_or_else(|_| format!("{label} thread died before reporting status"));
     if !msg.is_empty() {
         anyhow::bail!(msg);
     }
-    tracing::info!("AEC mic capture started (eCommunications endpoint)");
+    tracing::info!("{label} capture started (eCommunications endpoint)");
     Ok(stop_tx)
 }
 
