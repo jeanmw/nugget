@@ -11,6 +11,8 @@ import { createWorkspaceService } from './services/workspace.service.js';
 import { createArtifactService } from './services/artifact.service.js';
 import { createProviderKeyService } from './services/provider_key.service.js';
 import { createSurfaceModelService } from './services/surface_model.service.js';
+import { createInstallService } from './services/install.service.js';
+import { createMinVersionService } from './services/min_version.service.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
@@ -46,6 +48,8 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const artifactService = createArtifactService({ db, masterKey });
   const providerKeyService = createProviderKeyService({ db, masterKey });
   const surfaceModelService = createSurfaceModelService(db);
+  const installService = createInstallService(db);
+  const minVersionService = createMinVersionService(db);
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
@@ -95,6 +99,8 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       sessionSecret: config.SESSION_SECRET,
       providerKeys: providerKeyService,
       surfaceModels: surfaceModelService,
+      installs: installService,
+      minVersion: minVersionService,
     }),
   );
   app.route(
@@ -102,6 +108,9 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
     createProxyRoutes({
       providerKeys: providerKeyService,
       surfaceModels: surfaceModelService,
+      installs: installService,
+      minVersion: minVersionService,
+      proxySecret: config.DISCOVERY_PROXY_SECRET ?? null,
       log,
     }),
   );

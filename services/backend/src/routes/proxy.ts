@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Logger } from '../logger.js';
 import {
   ALLOWED_PROVIDERS,
@@ -11,16 +12,26 @@ import {
   ALLOWED_SURFACES,
   type SurfaceModelService,
 } from '../services/surface_model.service.js';
+import type { InstallService } from '../services/install.service.js';
+import {
+  compareSemver,
+  type MinVersionService,
+} from '../services/min_version.service.js';
 
 export interface ProxyRouteDeps {
   providerKeys: ProviderKeyService;
   surfaceModels: SurfaceModelService;
+  installs: InstallService;
+  minVersion: MinVersionService;
+  /// Shared HMAC secret baked into desktop builds. When unset, every
+  /// request is accepted unsigned (dev mode + the existing dogfood
+  /// builds without the secret yet). When set, every proxy call must
+  /// carry a matching X-Discovery-Sig + X-Discovery-Ts within the
+  /// freshness window.
+  proxySecret: string | null;
   log: Logger;
 }
 
-// Per-install rate limit. The desktop app only makes a few LLM calls
-// per minute per session (live coach every 12s, guidance every 15s);
-// 120/min keeps a comfortable headroom while capping a runaway client.
 const RATE_CAPACITY = 120;
 const RATE_REFILL_PER_SEC = 2;
 
@@ -48,13 +59,37 @@ function makeRateLimiter(): (installId: string) => boolean {
 }
 
 const installIdSchema = z.string().uuid();
+const semverSchema = z.string().regex(/^\d+\.\d+\.\d+(-[\w.]+)?$/);
 
-// Reusable upstream config per provider. Only fields that differ are here;
-// the proxy logic itself is shared.
+/// Allowable clock skew for the HMAC envelope (±5 min). Wide enough
+/// that a laptop with a slightly off clock still works; narrow enough
+/// that a leaked signature is unusable after lunch.
+const HMAC_SKEW_MS = 5 * 60 * 1000;
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function verifyHmac(
+  secret: string,
+  installId: string,
+  ts: string,
+  sig: string,
+): boolean {
+  const tsNum = Number.parseInt(ts, 10);
+  if (!Number.isFinite(tsNum)) return false;
+  if (Math.abs(Date.now() - tsNum) > HMAC_SKEW_MS) return false;
+  const expected = createHmac('sha256', secret)
+    .update(`${installId}.${ts}`)
+    .digest('hex');
+  return constantTimeEquals(sig, expected);
+}
+
 interface UpstreamSpec {
-  url: (path: string, model: string | null, apiKey: string) => string;
-  // Returns the headers that authenticate to the upstream. The desktop's
-  // request body is forwarded as-is.
+  url: (model: string | null, apiKey: string) => string;
   authHeaders: (apiKey: string) => Record<string, string>;
 }
 
@@ -82,9 +117,7 @@ const UPSTREAMS: Record<Provider, UpstreamSpec> = {
     }),
   },
   google: {
-    // Gemini uses model-in-URL + ?key= query param. The desktop encodes
-    // the model name in the URL path; the api key goes in the query.
-    url: (_path, model, apiKey) =>
+    url: (model, apiKey) =>
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model ?? '',
       )}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -92,9 +125,6 @@ const UPSTREAMS: Record<Provider, UpstreamSpec> = {
       'content-type': 'application/json',
     }),
   },
-  // Deepgram streams audio over a WebSocket and is intentionally NOT
-  // proxied here — that is a separate piece of work. Desktop continues
-  // to hold the user's Deepgram key locally.
   deepgram: {
     url: () => '',
     authHeaders: () => ({}),
@@ -102,29 +132,26 @@ const UPSTREAMS: Record<Provider, UpstreamSpec> = {
 };
 
 export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
-  const { providerKeys, surfaceModels, log } = deps;
+  const { providerKeys, surfaceModels, installs, minVersion, proxySecret, log } = deps;
   const app = new Hono();
   const rateLimit = makeRateLimiter();
 
-  // ── Public surface-model config ─────────────────────────────────
-  // The desktop fetches this at session start to learn which model to
-  // use for each surface. Returns plain JSON; no auth needed because
-  // the assignments themselves aren't sensitive — only the upstream
-  // keys are, and those never leave the server.
+  // ── Public: surface-model config ───────────────────────────────
   app.get('/models/config', (c) => {
     const list = surfaceModels.list();
     const byKey: Record<string, { provider: string; model: string; updatedAt: number }> = {};
     for (const a of list) {
-      byKey[a.surface] = {
-        provider: a.provider,
-        model: a.model,
-        updatedAt: a.updatedAt,
-      };
+      byKey[a.surface] = { provider: a.provider, model: a.model, updatedAt: a.updatedAt };
     }
-    return c.json({
-      surfaces: byKey,
-      allowed: ALLOWED_SURFACES,
-    });
+    return c.json({ surfaces: byKey, allowed: ALLOWED_SURFACES });
+  });
+
+  // ── Public: minimum-version pin ────────────────────────────────
+  // The desktop polls this on launch (and on every 426 from /proxy/*)
+  // to decide whether to force the user into the Update modal.
+  app.get('/version/min', (c) => {
+    const r = minVersion.get();
+    return c.json({ min: r.value, updatedAt: r.updatedAt });
   });
 
   // ── Provider proxy ─────────────────────────────────────────────
@@ -144,9 +171,48 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     if (!installIdSchema.safeParse(installId).success) {
       return c.json({ error: 'missing_install_id' }, 401);
     }
+
+    // Rate limit BEFORE allowlist + HMAC so a flood of bogus installs
+    // can't burn DB lookups or HMAC compute.
     if (!rateLimit(installId)) {
       log.warn({ installId, provider }, 'proxy rate-limit hit');
       return c.json({ error: 'rate_limited' }, 429);
+    }
+
+    // Optional HMAC envelope. Production builds bake DISCOVERY_PROXY_SECRET
+    // and sign every request; dogfood / pre-baked builds skip the check.
+    if (proxySecret) {
+      const sig = c.req.header('x-discovery-sig') ?? '';
+      const ts = c.req.header('x-discovery-ts') ?? '';
+      if (!sig || !ts || !verifyHmac(proxySecret, installId, ts, sig)) {
+        log.warn({ installId, provider }, 'proxy hmac mismatch');
+        return c.json({ error: 'invalid_signature' }, 401);
+      }
+    }
+
+    // Min-version gate. Desktop sends X-Discovery-Version on every call.
+    // 426 (Upgrade Required) is what the desktop catches and uses to
+    // pop the Update modal. A missing/garbled header is treated as below
+    // the floor — old builds before this header existed won't have it,
+    // and forcing those installs to update is the entire point.
+    const versionHeader = c.req.header('x-discovery-version') ?? '';
+    if (semverSchema.safeParse(versionHeader).success) {
+      const floor = minVersion.get().value;
+      if (compareSemver(versionHeader, floor) < 0) {
+        return c.json({ error: 'upgrade_required', min: floor }, 426);
+      }
+    } else {
+      // No / malformed version header → force update.
+      const floor = minVersion.get().value;
+      return c.json({ error: 'upgrade_required', min: floor }, 426);
+    }
+
+    // Allowlist gate. Unknown installs and explicitly-revoked installs
+    // both 403; the only difference is the audit trail row in the
+    // install_allowlist table for the latter.
+    if (!installs.isAllowed(installId)) {
+      log.warn({ installId, provider }, 'proxy install not on allowlist');
+      return c.json({ error: 'install_not_authorized' }, 403);
     }
 
     const apiKey = providerKeys.reveal(provider);
@@ -163,7 +229,7 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     let bodyBytes: ArrayBuffer;
     try {
       bodyBytes = await c.req.arrayBuffer();
-    } catch (e) {
+    } catch {
       return c.json({ error: 'invalid_body' }, 400);
     }
 
@@ -193,8 +259,6 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       'proxy.upstream',
     );
 
-    // Pass through verbatim. Strip hop-by-hop / encoding headers so
-    // Hono can set the right ones for the client connection.
     const passHeaders = new Headers();
     upstream.headers.forEach((value, key) => {
       const k = key.toLowerCase();
@@ -214,8 +278,6 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     });
   });
 
-  // Provider list — lets the admin UI (and a future CLI) know which
-  // upstream slugs the proxy understands. Read-only; not sensitive.
   app.get('/proxy/providers', (c) => {
     return c.json({
       providers: ALLOWED_PROVIDERS.filter((p) => p !== 'deepgram'),
