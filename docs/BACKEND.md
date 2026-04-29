@@ -1,12 +1,13 @@
 # Backend
 
-The Hono service in `services/backend/` handles three things today:
+The Hono service in `services/backend/` handles four things today:
 
 1. **Magic-link auth + workspace invites + shared-artifact storage** (originally for the cloud-share path; gated by login, currently unused by the desktop client — `share/mod.rs` stubs are still `unimplemented!()`).
 2. **Anonymous metrics-only telemetry** ingested at `POST /telemetry/events` with strict allow-listed event types. Aggregations are exposed at `GET /admin/metrics` (HTML) / `GET /admin/metrics.json` for the admin/owner.
-3. **Admin-managed provider API key store** at `PUT/DELETE /admin/keys/:provider`, encrypted at rest with the existing master key. Reserved for the future model proxy (see `docs/ROADMAP.md` → "Pre-distribution: managed model proxy"); there is intentionally no HTTP route that returns a key's plaintext.
+3. **Admin-managed provider API key store** at `PUT/DELETE /admin/keys/:provider`, encrypted at rest with the existing master key. Read in-process by the model proxy (see #4); there is intentionally no HTTP route that returns a key's plaintext.
+4. **Managed model proxy + per-surface model assignments.** The desktop fetches `/v1/models/config` at session start to learn which (provider, model) pair to use for each surface (`live`, `guidance`, `audit`, `ask`), and routes every LLM call through `/v1/proxy/<provider>`. The proxy reveals the upstream key from `provider_keys` and forwards the request body verbatim. Admins edit assignments via `/admin/models-ui` (HTML form) or `PUT /admin/models/:surface` (JSON).
 
-All admin routes are bearer-gated by `ADMIN_TOKEN`. Telemetry ingest has no auth — it's anonymous, scoped only by `install_id`, and rate-limited per install.
+All admin routes are bearer-gated by `ADMIN_TOKEN`. Telemetry ingest and the proxy have no bearer auth — both are scoped by `install_id` (UUID) and rate-limited per install.
 
 ---
 
@@ -140,6 +141,32 @@ curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
   https://discovery-backend.fly.dev/admin/keys/anthropic
 ```
 
+### Configure which model is used for each surface
+
+**Browser:** sign in at `/admin/login`, then visit `/admin/models-ui`. One row per surface (`live`, `guidance`, `audit`, `ask`); pick the upstream provider from the dropdown and type the exact model id. Save. Edits take effect on the next session start in any running desktop client (the desktop refreshes the config with a 60s in-process TTL).
+
+**Curl:**
+
+```bash
+# read current assignments + the allowed surface/provider lists
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://discovery-backend.fly.dev/admin/models
+
+# point the live coach at Haiku 4.6 instead
+curl -X PUT https://discovery-backend.fly.dev/admin/models/live \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"anthropic","model":"claude-haiku-4-6"}'
+```
+
+Surfaces:
+- `live` — 12s coach loop (Haiku-class). Plan suggestions and email drafts piggyback on this.
+- `guidance` — 15s side-panel cards (Sonnet-class).
+- `audit` — post-call methodology audit. Anthropic or DeepSeek.
+- `ask` — user-driven session Q&A.
+
+Allowed providers: `anthropic`, `openai`, `deepseek`, `google`. The corresponding key must be set under `/admin/keys/<provider>` first; otherwise the proxy returns `503 provider_key_missing`.
+
 ### Inspect raw telemetry rows
 
 ```bash
@@ -182,14 +209,26 @@ The backend never stores raw transcripts, audit text, nudge content, prompts, or
 
 ---
 
-## When the future model proxy lands
+## Model proxy — how it works
 
-The provider-key admin store and the telemetry install_id are deliberately the foundations of the proxy described in `docs/ROADMAP.md`. When that work starts:
+`POST /v1/proxy/:provider` forwards the desktop's request body verbatim to the upstream provider. The desktop sends:
 
-1. Add `POST /proxy/anthropic/messages` (and equivalents) gated by per-install bearer auth.
-2. Read keys via `ProviderKeyService.reveal()` — there is intentionally no HTTP path that exposes a plaintext key, and the proxy reads them in-process.
-3. Pin each `install_id` to a single key (consistent hashing) so prompt caching survives.
-4. Add a per-install daily quota table; reject over budget.
-5. Hide the BYO-key UI in distributable builds.
+- `X-Install-Id: <uuid>` — anonymous install identifier; used for rate limiting (120 req/min refilled at 2/sec).
+- `X-Discovery-Model: <model>` — Gemini only, since Gemini's REST shape puts the model in the URL path.
+- The same JSON body the desktop would have sent direct (Anthropic `/v1/messages`, OpenAI / DeepSeek `/v1/chat/completions`, Gemini `:generateContent`).
 
-Don't ship a public distributable until that work is done. See the [feedback memory](../.claude/projects/-Users-jeanbot-discovery/memory/feedback_distribution_gate.md) and the ROADMAP entry for context.
+The proxy injects the upstream auth header from `ProviderKeyService.reveal()` and streams the response back unchanged. Anthropic `cache_control` blocks pass through verbatim, so prompt caching is preserved — and because every install hits with the same backend-held key, the cache hit rate should improve vs. the old per-install BYO-key model.
+
+`GET /v1/models/config` returns the current per-surface (provider, model) assignments. Public — no auth — because the assignments themselves aren't sensitive; only the upstream keys are, and those never leave the server.
+
+### Trust model
+
+The proxy is **not** bearer-authenticated today. Trust is install-id + rate limit, matching the telemetry channel. Anyone with a Discovery binary can hit it; the rate limit caps blast radius. If a runaway client appears, kill it via:
+
+```bash
+# evict a single install from the in-memory rate-limit bucket — restart the
+# Fly machine to clear all buckets:
+fly apps restart discovery-backend
+```
+
+A future hardening step is per-install signed envelopes (HMAC over a baked shared secret + timestamp). Tracked alongside the public-distribution gate in `docs/ROADMAP.md`.

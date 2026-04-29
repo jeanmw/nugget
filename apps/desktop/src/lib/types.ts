@@ -209,12 +209,14 @@ export interface SingleKeyStatus {
   hint: string | null;
 }
 
+/**
+ * Only Deepgram still needs a desktop-held API key (for the streaming
+ * transcription WebSocket). LLM provider keys live on the backend in
+ * `provider_keys`; the desktop calls the backend proxy with its install
+ * id and never sees those keys.
+ */
 export interface AllApiKeyStatus {
   deepgram: SingleKeyStatus;
-  anthropic: SingleKeyStatus;
-  openai: SingleKeyStatus;
-  google: SingleKeyStatus;
-  deepseek: SingleKeyStatus;
 }
 
 export type ApiKeyProvider = keyof AllApiKeyStatus;

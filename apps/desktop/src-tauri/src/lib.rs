@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod audit;
+pub mod backend;
 pub mod coach;
 pub mod commands;
 pub mod meeting_detector;
@@ -149,6 +150,11 @@ pub fn run() {
                 telemetry::events::AppLaunchedAttrs { first_launch: false },
             ));
             app.manage(telemetry);
+
+            // ── Backend models cache ─────────────────────────────────
+            // Holds the latest /v1/models/config snapshot; refreshed at
+            // session start so admin edits take effect on the next call.
+            app.manage(backend::SurfaceModelsCache::new());
             // Request notification permission up front if EITHER the
             // meeting detector or coach notifications can fire — the
             // plugin's `show()` is a silent no-op without permission.

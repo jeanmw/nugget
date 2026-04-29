@@ -9,12 +9,18 @@ import {
   isProvider,
   type ProviderKeyService,
 } from '../services/provider_key.service.js';
+import {
+  ALLOWED_SURFACES,
+  isSurface,
+  type SurfaceModelService,
+} from '../services/surface_model.service.js';
 
 export interface AdminRouteDeps {
   db: DB;
   adminToken: string;
   sessionSecret: string;
   providerKeys: ProviderKeyService;
+  surfaceModels: SurfaceModelService;
 }
 
 const COOKIE_NAME = 'discovery_admin';
@@ -520,7 +526,11 @@ function renderHtml(s: MetricsSummary): string {
 <body>
 <div class="topbar">
   <h1>Discovery telemetry</h1>
-  <a href="/admin/logout">Sign out</a>
+  <div>
+    <a href="/admin/models-ui">Configure models</a>
+    &nbsp;·&nbsp;
+    <a href="/admin/logout">Sign out</a>
+  </div>
 </div>
 <div class="meta">generated ${ts(s.generatedAt)}</div>
 
@@ -674,8 +684,17 @@ const providerParam = z.object({
   provider: z.enum(ALLOWED_PROVIDERS),
 });
 
+const setModelBody = z.object({
+  provider: z.string().min(1).max(64),
+  model: z.string().min(1).max(128),
+});
+
+const surfaceParam = z.object({
+  surface: z.enum(ALLOWED_SURFACES),
+});
+
 export function createAdminRoutes(deps: AdminRouteDeps): Hono {
-  const { db, adminToken, sessionSecret, providerKeys } = deps;
+  const { db, adminToken, sessionSecret, providerKeys, surfaceModels } = deps;
   const app = new Hono();
 
   // ── Login / logout (HTML-form friendly, public) ────────────────
@@ -787,5 +806,118 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.json({ removed: ok });
   });
 
+  // ── Per-surface model assignments ──────────────────────────────
+  // The desktop fetches /v1/models/config at session start and routes
+  // every LLM call through /v1/proxy with the (provider, model) chosen
+  // here. Editing a surface takes effect on the next session start.
+
+  app.get('/models', (c) => {
+    return c.json({
+      surfaces: surfaceModels.list(),
+      allowed: ALLOWED_SURFACES,
+      providers: ALLOWED_PROVIDERS.filter((p) => p !== 'deepgram'),
+    });
+  });
+
+  app.put('/models/:surface', zValidator('param', surfaceParam), zValidator('json', setModelBody), (c) => {
+    const { surface } = c.req.valid('param');
+    if (!isSurface(surface)) {
+      return c.json({ error: 'unknown_surface' }, 400);
+    }
+    const { provider, model } = c.req.valid('json');
+    if (!isProvider(provider) || provider === 'deepgram') {
+      return c.json({ error: 'unsupported_provider' }, 400);
+    }
+    const updated = surfaceModels.set(surface, provider, model);
+    return c.json(updated);
+  });
+
+  // HTML form for /admin/models — same login as the metrics page,
+  // posts back to itself, no JS needed.
+  app.get('/models-ui', (c) => {
+    return c.html(renderModelsForm(surfaceModels.list()));
+  });
+
+  app.post('/models-ui', async (c) => {
+    const form = await c.req.parseBody();
+    for (const surface of ALLOWED_SURFACES) {
+      const provider = form[`${surface}__provider`];
+      const model = form[`${surface}__model`];
+      if (typeof provider === 'string' && typeof model === 'string') {
+        const p = provider.trim();
+        const m = model.trim();
+        if (p && m && isProvider(p) && p !== 'deepgram') {
+          surfaceModels.set(surface, p, m);
+        }
+      }
+    }
+    return c.redirect('/admin/models-ui?saved=1');
+  });
+
   return app;
+}
+
+function renderModelsForm(
+  current: ReturnType<SurfaceModelService['list']>,
+): string {
+  const proxyProviders = ALLOWED_PROVIDERS.filter((p) => p !== 'deepgram');
+  const byKey = new Map(current.map((a) => [a.surface, a]));
+  const rows = ALLOWED_SURFACES.map((surface) => {
+    const a = byKey.get(surface);
+    const provider = a?.provider ?? '';
+    const model = a?.model ?? '';
+    const providerOptions = proxyProviders
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p)}"${p === provider ? ' selected' : ''}>${escapeHtml(p)}</option>`,
+      )
+      .join('');
+    return `<tr>
+      <td><code>${escapeHtml(surface)}</code></td>
+      <td><select name="${escapeHtml(surface)}__provider">${providerOptions}</select></td>
+      <td><input name="${escapeHtml(surface)}__model" value="${escapeHtml(model)}" size="32" /></td>
+      <td>${a ? new Date(a.updatedAt).toISOString() : '—'}</td>
+    </tr>`;
+  }).join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — model assignments</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 900px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  select, input { font: inherit; padding: 4px 6px; }
+  button { margin-top: 16px; padding: 8px 14px; background: #111; color: white; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
+  button:hover { background: #333; }
+  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .saved { color: #0a7c2f; font-size: 12px; margin-top: 6px; }
+</style></head>
+<body>
+<div class="toolbar">
+  <h1>Model assignments</h1>
+  <a href="/admin/metrics">← back to metrics</a>
+</div>
+<p class="desc">
+  Each surface picks a (provider, model) pair. The desktop reads this at
+  session start and routes every LLM call through the backend proxy —
+  desktop never sees provider keys. Surface meanings:
+  <strong>live</strong> = 12s coach loop;
+  <strong>guidance</strong> = 15s side-panel cards;
+  <strong>audit</strong> = post-call methodology audit;
+  <strong>ask</strong> = user-driven session Q&amp;A.
+  Plan suggestions and follow-up email drafts piggyback on <code>live</code>.
+</p>
+<form method="POST" action="/admin/models-ui">
+<table>
+  <tr><th>surface</th><th>provider</th><th>model</th><th>last updated</th></tr>
+  ${rows}
+</table>
+<button type="submit">Save</button>
+</form>
+</body></html>`;
 }

@@ -56,7 +56,6 @@ export default function Home(): JSX.Element {
       .then((status) => {
         const missing: string[] = [];
         if (!status.deepgram.set) missing.push("Deepgram");
-        if (!status.anthropic.set) missing.push("Anthropic");
         setMissingKeys(missing);
       })
       .catch(() => {});

@@ -1,11 +1,10 @@
 use anyhow::{Context, Result};
-use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
+use crate::backend;
 use crate::coach::providers::deepseek;
 use crate::store::{NudgeRow, UtteranceRow};
 
-const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
 const AUDIT_MAX_TOKENS: u32 = 4_000;
 
@@ -328,15 +327,16 @@ fn build_user_prompt(
 }
 
 /// Run the audit pipeline against the configured provider for the
-/// audit tier. Dispatches on `provider` so users can pick a different
-/// flagship model for post-call analysis without affecting the live
-/// coach. `api_key` must match the provider — the caller (commands.rs)
-/// looks up the right key slot. Caching: Anthropic uses an explicit
-/// `cache_control: ephemeral` block on the system prompt; DeepSeek's
-/// context caching is automatic at the API layer, no opt-in field.
+/// audit tier. Dispatches on `provider` so the admin can pick a
+/// different flagship model for post-call analysis without affecting
+/// the live coach. Routes through the backend proxy — the desktop
+/// passes its `install_id`, the backend reveals the upstream key.
+/// Caching: Anthropic uses an explicit `cache_control: ephemeral`
+/// block on the system prompt; DeepSeek's context caching is automatic
+/// at the API layer, no opt-in field.
 pub async fn generate_audit(
     provider: &str,
-    api_key: &SecretString,
+    install_id: &str,
     client: &reqwest::Client,
     model: &str,
     session_id: &str,
@@ -355,11 +355,11 @@ pub async fn generate_audit(
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
-            call_anthropic_audit(client, api_key, model, SYSTEM_PROMPT, &user_prompt).await?
+            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt).await?
         }
         "deepseek" => {
             deepseek::complete_audit_text(
-                api_key,
+                install_id,
                 client,
                 model,
                 SYSTEM_PROMPT,
@@ -369,18 +369,11 @@ pub async fn generate_audit(
             .await?
         }
         other => {
-            // Settings.json may carry an audit_provider value that the
-            // audit tier hasn't wired yet (e.g. "openai" or "google" left
-            // over from a per-tier UI experiment). Pre-multiprovider, the
-            // audit pipeline ignored the provider field entirely and
-            // always called Anthropic. Preserve that behavior to avoid
-            // regressing existing installs — log so the next change
-            // surfaces it cleanly.
             tracing::warn!(
                 provider = other,
                 "audit provider not wired yet, falling back to anthropic"
             );
-            call_anthropic_audit(client, api_key, model, SYSTEM_PROMPT, &user_prompt).await?
+            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt).await?
         }
     };
 
@@ -427,7 +420,7 @@ pub async fn generate_audit(
 
 async fn call_anthropic_audit(
     client: &reqwest::Client,
-    api_key: &SecretString,
+    install_id: &str,
     model: &str,
     system: &str,
     user: &str,
@@ -447,10 +440,10 @@ async fn call_anthropic_audit(
         ]
     });
 
+    let url = backend::proxy_url("anthropic")?;
     let resp = client
-        .post(ANTHROPIC_API_URL)
-        .header("x-api-key", api_key.expose_secret())
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -499,13 +492,3 @@ async fn call_anthropic_audit(
     Ok((content_text, usage))
 }
 
-/// Which API-key slot a given audit-tier provider uses. Mirrors
-/// `coach::ask::api_key_slot` so the same store entry serves both
-/// surfaces when the user picks the same provider.
-pub fn api_key_slot(provider: &str) -> Option<&'static str> {
-    match provider {
-        "anthropic" => Some("anthropic"),
-        "deepseek" => Some("deepseek"),
-        _ => None,
-    }
-}

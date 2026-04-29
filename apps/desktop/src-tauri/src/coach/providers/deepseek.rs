@@ -1,21 +1,18 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use secrecy::{ExposeSecret, SecretString};
 
+use crate::backend;
 use crate::coach::ModelProvider;
 
-const API_URL: &str = "https://api.deepseek.com/v1/chat/completions";
 const ASK_MAX_TOKENS: u32 = 1_024;
 
 pub struct DeepSeekProvider {
-    _api_key: SecretString,
     _model: String,
 }
 
 impl DeepSeekProvider {
-    pub fn new(api_key: SecretString, model: impl Into<String>) -> Self {
+    pub fn new(model: impl Into<String>) -> Self {
         Self {
-            _api_key: api_key,
             _model: model.into(),
         }
     }
@@ -34,15 +31,13 @@ impl ModelProvider for DeepSeekProvider {
 }
 
 /// Non-streaming text completion via DeepSeek's OpenAI-compatible Chat
-/// Completions endpoint. Wired for the post-call audit surface today;
-/// not on the live-coach hot path. DeepSeek's context caching is
-/// automatic at the API layer (no header / field opt-in), so common
-/// prefixes — including the audit `SYSTEM_PROMPT` — are cached server
-/// side without changes here. Cache hit/miss is reported via
-/// `usage.prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` if we
-/// ever want to log it.
+/// Completions endpoint. Routed through the backend proxy. DeepSeek's
+/// context caching is automatic at the API layer (no header / field
+/// opt-in), so common prefixes are cached server side without changes
+/// here. Cache hit/miss is reported via `usage.prompt_cache_hit_tokens`
+/// / `prompt_cache_miss_tokens` if we ever want to log it.
 pub async fn complete_text(
-    api_key: &SecretString,
+    install_id: &str,
     model: &str,
     system: &str,
     user: &str,
@@ -52,6 +47,7 @@ pub async fn complete_text(
         .build()
         .context("build deepseek http client")?;
 
+    let url = backend::proxy_url("deepseek")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": ASK_MAX_TOKENS,
@@ -62,8 +58,8 @@ pub async fn complete_text(
     });
 
     let resp = client
-        .post(API_URL)
-        .header("authorization", format!("Bearer {}", api_key.expose_secret()))
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -102,13 +98,14 @@ pub async fn complete_text(
 /// side context caching means the long `SYSTEM_PROMPT` is cached
 /// across calls without explicit cache_control markers.
 pub async fn complete_audit_text(
-    api_key: &SecretString,
+    install_id: &str,
     client: &reqwest::Client,
     model: &str,
     system: &str,
     user: &str,
     max_tokens: u32,
 ) -> Result<(String, crate::telemetry::events::ModelUsage)> {
+    let url = backend::proxy_url("deepseek")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": max_tokens,
@@ -119,8 +116,8 @@ pub async fn complete_audit_text(
     });
 
     let resp = client
-        .post(API_URL)
-        .header("authorization", format!("Bearer {}", api_key.expose_secret()))
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -138,10 +135,6 @@ pub async fn complete_audit_text(
         .await
         .context("failed to parse deepseek response")?;
 
-    // DeepSeek usage shape (OpenAI-compatible + cache fields):
-    //   prompt_tokens, completion_tokens,
-    //   prompt_cache_hit_tokens (subset of prompt_tokens that hit cache),
-    //   prompt_cache_miss_tokens (the rest).
     let usage_json = resp_json.get("usage");
     let usage = crate::telemetry::events::ModelUsage {
         prompt_tokens: usage_json

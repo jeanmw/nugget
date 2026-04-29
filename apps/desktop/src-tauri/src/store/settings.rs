@@ -1,38 +1,16 @@
 //! User-facing configuration persisted as JSON in the app data dir.
 //!
-//! Three-tier model config intentionally: `live` is the hot-loop Haiku
-//! coach; `guidance` is the slower side-panel pass; `audit` runs once
-//! post-call. Different latency/quality/cost envelopes per tier — see
-//! docs/DECISIONS.md for the rationale.
+//! Per-surface model assignments used to live here; they now live on the
+//! backend (admin-managed via `/admin/models`) and the desktop fetches
+//! them via `/v1/models/config` at session start. Settings.json keeps
+//! only behavior toggles and the founder profile — nothing about which
+//! LLM gets called or any API keys (Deepgram key is in tauri-plugin-store).
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const SETTINGS_FILENAME: &str = "settings.json";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelsConfig {
-    pub live_provider: String,
-    pub live_model: String,
-    pub guidance_provider: String,
-    pub guidance_model: String,
-    pub audit_provider: String,
-    pub audit_model: String,
-}
-
-impl Default for ModelsConfig {
-    fn default() -> Self {
-        Self {
-            live_provider: "anthropic".into(),
-            live_model: "claude-haiku-4-5".into(),
-            guidance_provider: "anthropic".into(),
-            guidance_model: "claude-sonnet-4-6".into(),
-            audit_provider: "anthropic".into(),
-            audit_model: "claude-sonnet-4-6".into(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptionConfig {
@@ -159,15 +137,13 @@ impl Default for MeetingDetectionConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
-    pub models: ModelsConfig,
     pub transcription: TranscriptionConfig,
     pub coach: CoachConfig,
     pub ui: UiConfig,
     pub privacy: PrivacyConfig,
-    #[serde(default)]
     pub meeting_detection: MeetingDetectionConfig,
-    #[serde(default)]
     pub founder: FounderConfig,
 }
 

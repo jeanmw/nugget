@@ -46,7 +46,7 @@ cargo test -p discovery  # Rust-only tests
 
 - **Rust:** `anyhow` for app-level errors, `thiserror` for library errors, `tokio` for async, `tracing` for logs. Never `println!` in library code.
 - **TypeScript:** strict mode on. No `any`. Framer Motion for animation. Tailwind for styles. Prefer explicit return types on exported functions.
-- **Secrets:** never in the React layer. User-entered API keys live in tauri-plugin-store (file-based, app data dir), accessed only from Rust. Server-held provider keys (post-distribution) live in the Hono backend's `provider_keys` table, encrypted with `ARTIFACT_ENCRYPTION_KEY` and accessed via `ProviderKeyService.reveal()` — never returned over HTTP. All model/transcription calls originate in the Rust backend, not the webview.
+- **Secrets:** never in the React layer. The only desktop-held key is the Deepgram one (transcription WebSocket), in tauri-plugin-store, accessed only from Rust. **All LLM provider keys live on the Hono backend** in the `provider_keys` table, encrypted with `ARTIFACT_ENCRYPTION_KEY` and accessed via `ProviderKeyService.reveal()` — never returned over HTTP. Every LLM call from the desktop routes through `/v1/proxy/<provider>` with `X-Install-Id`; the proxy injects the upstream key. All model/transcription calls originate in the Rust backend, not the webview.
 - **Prompts:** live inline as `SYSTEM_PROMPT` constants in the Rust module that owns the surface — `coach/loop.rs` (live violations), `coach/guidance.rs` (guidance cards), `coach/ask.rs` (user-driven Q&A), `audit/mod.rs` (post-call audit). Note meaningful changes in the commit message (what rule shifted, why). There's no eval harness today; see `docs/DECISIONS.md` on why the earlier `packages/prompts/` package was removed.
 - **Commit messages:** conventional commits (`feat:`, `fix:`, `chore:`, `docs:`). One logical change per commit.
 - **Files:** no new `*.md` files outside `docs/` unless the user explicitly asks. No comments that describe WHAT the code does — only non-obvious WHY.
@@ -66,7 +66,7 @@ cargo test -p discovery  # Rust-only tests
 - **Windows Node version must be 22 LTS.** `better-sqlite3` ships prebuilt binaries for Node LTS versions only. Node 24 has no prebuilt and falls back to compiling from source, which fails if VS 2026 Insiders is installed (node-gyp reports `unknown version "undefined"`). Use nvm-windows and `nvm install 22 && nvm use 22`.
 - **Windows audio echo on stereo mode** is solved via the `eCommunications` WASAPI endpoint (AEC). Do not revert to cpal default input for the mic — it has no AEC and causes the founder's voice to appear on the prospect's channel when using laptop speakers.
 - **Telemetry events must never carry transcript / audit / nudge / prompt content.** The Rust `Event` enum in `apps/desktop/src-tauri/src/telemetry/events.rs` has no `String` content fields by construction; the backend Zod schema in `services/backend/src/routes/telemetry.ts` is the second line of defense. If you need a new event, keep attrs to numbers, enums, or short snake_case error codes that *we* choose — never raw upstream error messages or anything user-typed. `share_anonymized_metrics` defaults to `true` behind a one-time `metrics_disclosure_acknowledged` modal; flipping the default to opt-in is allowed but flag it in the PR.
-- **`DISCOVERY_TELEMETRY_URL` is read at compile time** by the Rust telemetry client (`apps/desktop/src-tauri/src/telemetry/mod.rs`). When unset, both local dev and distributable builds default to the deployed Fly backend (`https://discovery-backend.fly.dev`) so dogfooding lands in the same stream as released builds. Set it to `http://localhost:8787` to test against `pnpm backend:dev`, or `""` (empty string) to disable telemetry entirely. See `docs/BACKEND.md`.
+- **`DISCOVERY_TELEMETRY_URL` is read at compile time** by the Rust telemetry client (`apps/desktop/src-tauri/src/telemetry/mod.rs`) AND by the model-proxy client (`apps/desktop/src-tauri/src/backend/mod.rs`) — they share the same Fly app. When unset, both local dev and distributable builds default to the deployed Fly backend (`https://discovery-backend.fly.dev`) so dogfooding lands in the same stream as released builds and so the proxy works out of the box. Set it to `http://localhost:8787` to test against `pnpm backend:dev`, or `""` (empty string) to disable telemetry — note: an empty URL also disables the model proxy, which means LLM calls will fail. See `docs/BACKEND.md`.
 - **macOS Screen Recording permission gates two features:** (1) ScreenCaptureKit system-audio capture (so sessions without permission record mic only), and (2) `kCGWindowName` readability on macOS 15+, which is what the meeting detector relies on for Google Meet detection. `meeting_detector::ensure_os_prerequisites()` calls `CGRequestScreenCaptureAccess` at startup, but the user must fully quit and relaunch after granting for the permission to apply to the running process.
 
 ## Audio capture — two modes
@@ -93,10 +93,11 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 
 ## When adding a new model provider
 
-1. Add a `complete_text` (or streaming) function in `apps/desktop/src-tauri/src/coach/providers/<name>.rs`
-2. If the provider is on the hot live-coach path, verify its prompt-caching behavior before wiring it there — caching is NOT optional for the live surfaces (COGS balloons 4–5× without it)
-3. Add settings schema entry in `apps/desktop/src-tauri/src/store/settings.rs` if the user picks per layer
-4. Document the provider in `docs/DECISIONS.md` with a dated entry explaining why it was added and which surface uses it
+1. Add the upstream URL + auth-header shape to `services/backend/src/routes/proxy.ts` (`UPSTREAMS` map). Add the provider slug to `ALLOWED_PROVIDERS` in `services/backend/src/services/provider_key.service.ts` if it's a new one.
+2. Add a `complete_text` (or streaming) function in `apps/desktop/src-tauri/src/coach/providers/<name>.rs` that calls `backend::proxy_url("<provider>")` — do NOT hit the upstream URL directly from the desktop.
+3. Verify prompt-caching behavior before wiring it onto a live surface (`live` / `guidance`) — caching is NOT optional for those (COGS balloons 4–5× without it). The proxy forwards the request body verbatim, so any cache_control / cache_id field the upstream supports passes through.
+4. Set the provider's API key with `PUT /admin/keys/<provider>`, then assign it to a surface via `/admin/models-ui` or `PUT /admin/models/:surface`.
+5. Document the provider in `docs/DECISIONS.md` with a dated entry explaining why it was added and which surface uses it.
 
 ## When changing a Mom Test prompt
 
