@@ -39,7 +39,6 @@ pub async fn complete_text(
     user: &str,
 ) -> Result<String> {
     let client = reqwest::Client::new();
-    let url = backend::proxy_url("anthropic")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": ASK_MAX_TOKENS,
@@ -49,10 +48,7 @@ pub async fn complete_text(
         ]
     });
 
-    let resp = client
-        .post(&url)
-        .header("x-install-id", install_id)
-        .header("content-type", "application/json")
+    let resp = backend::proxy_post(&client, "anthropic", install_id)?
         .json(&body)
         .send()
         .await

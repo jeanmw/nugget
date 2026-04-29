@@ -13,13 +13,29 @@
 //! the same stream as released builds.
 
 use anyhow::{Context, Result};
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
+use sha2::Sha256;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
 const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
+
+/// Shared HMAC secret for the /v1/proxy/* envelope. Baked into release
+/// builds at compile time; absent in dev. When absent, requests go out
+/// unsigned and the backend accepts them only if its DISCOVERY_PROXY_SECRET
+/// is also unset (dogfood / pre-distribution mode). Once both sides have
+/// the secret set, every request must carry a valid signature.
+const COMPILE_TIME_PROXY_SECRET: Option<&str> = option_env!("DISCOVERY_PROXY_SECRET");
+
+/// Current desktop version, exposed to the proxy as X-Discovery-Version.
+/// The backend's min_version gate reads this header and returns 426 for
+/// builds below the floor.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// Resolve the backend base URL. Returns `None` when explicitly disabled
 /// (compile-time empty string), in which case all proxy calls fail fast
@@ -37,6 +53,52 @@ pub fn base_url() -> Option<String> {
 pub fn proxy_url(provider: &str) -> Result<String> {
     let base = base_url().context("backend URL disabled at build time")?;
     Ok(format!("{}/v1/proxy/{}", base, provider))
+}
+
+/// Construct an authenticated POST builder for the proxy. Sets the
+/// canonical headers every call needs: install_id, current desktop
+/// version (for the min-version gate), and — when `DISCOVERY_PROXY_SECRET`
+/// was baked at compile time — an HMAC envelope (X-Discovery-Sig +
+/// X-Discovery-Ts). Caller is responsible for the body and any
+/// route-specific headers (e.g. X-Discovery-Model for Gemini).
+///
+/// Use this everywhere instead of constructing URLs and headers by
+/// hand — it's the single point that knows about the envelope, so a
+/// future rotation of the signing scheme touches one function instead
+/// of every call site.
+pub fn proxy_post(
+    client: &reqwest::Client,
+    provider: &str,
+    install_id: &str,
+) -> Result<reqwest::RequestBuilder> {
+    let url = proxy_url(provider)?;
+    let mut req = client
+        .post(&url)
+        .header("x-install-id", install_id)
+        .header("x-discovery-version", APP_VERSION)
+        .header("content-type", "application/json");
+
+    if let Some(secret) = COMPILE_TIME_PROXY_SECRET.filter(|s| !s.is_empty()) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+            .to_string();
+        // hmac::new_from_slice can't fail for sha256 with any key length;
+        // we still bubble the error out instead of unwrap so a future
+        // algo swap with stricter key requirements doesn't panic.
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+            .map_err(|e| anyhow::anyhow!("hmac key invalid: {e}"))?;
+        mac.update(install_id.as_bytes());
+        mac.update(b".");
+        mac.update(ts.as_bytes());
+        let sig = hex::encode(mac.finalize().into_bytes());
+        req = req
+            .header("x-discovery-sig", sig)
+            .header("x-discovery-ts", ts);
+    }
+
+    Ok(req)
 }
 
 /// Surface name → (provider, model) returned by /v1/models/config.
@@ -161,6 +223,165 @@ pub fn default_surface_models() -> HashMap<String, SurfaceAssignment> {
         },
     );
     m
+}
+
+// ── Min-version gate ───────────────────────────────────────────
+//
+// The backend's /v1/version/min returns the lowest desktop version it
+// will serve. The desktop polls it on launch + on every 426 from the
+// proxy and stores the result here. The frontend reads `is_stale()`
+// to decide whether to surface the Update modal and refuse to start
+// a session.
+
+#[derive(Debug, Default)]
+struct MinVersionState {
+    floor: Option<String>,
+    last_fetched: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct MinVersionGate {
+    state: RwLock<MinVersionState>,
+}
+
+const MIN_VERSION_TTL: Duration = Duration::from_secs(300);
+
+impl MinVersionGate {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// True when the cached floor is set AND the running version is
+    /// strictly below it. Returns false in the absence of a cached
+    /// floor (fail-open: if we never reached the backend, don't lock
+    /// the user out).
+    pub fn is_stale(&self) -> bool {
+        let state = self.state.read().unwrap();
+        match state.floor.as_deref() {
+            Some(floor) => semver_less(APP_VERSION, floor),
+            None => false,
+        }
+    }
+
+    /// The cached floor. None until the first refresh succeeds.
+    pub fn current_floor(&self) -> Option<String> {
+        self.state.read().unwrap().floor.clone()
+    }
+
+    pub fn current_version() -> &'static str {
+        APP_VERSION
+    }
+
+    /// Refresh from /v1/version/min if the cached value is stale or
+    /// absent. Returns the new floor (if any). Failures are logged
+    /// and fall through to the cached value — a flaky backend doesn't
+    /// strand the user.
+    pub async fn refresh(&self) -> Option<String> {
+        let needs_fetch = {
+            let s = self.state.read().unwrap();
+            s.last_fetched
+                .map(|t| t.elapsed() >= MIN_VERSION_TTL)
+                .unwrap_or(true)
+        };
+        if !needs_fetch {
+            return self.current_floor();
+        }
+        match fetch_min_version().await {
+            Ok(v) => {
+                let mut s = self.state.write().unwrap();
+                s.floor = Some(v.clone());
+                s.last_fetched = Some(Instant::now());
+                Some(v)
+            }
+            Err(e) => {
+                tracing::warn!("min_version fetch failed: {e}");
+                self.current_floor()
+            }
+        }
+    }
+
+    /// Force a refresh on the next call by clearing the cache. Called
+    /// after a 426 response from the proxy so the desktop catches the
+    /// new floor immediately instead of waiting for the TTL.
+    pub fn invalidate(&self) {
+        let mut s = self.state.write().unwrap();
+        s.last_fetched = None;
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MinVersionResponse {
+    min: String,
+}
+
+async fn fetch_min_version() -> Result<String> {
+    let base = base_url().context("backend URL disabled")?;
+    let url = format!("{}/v1/version/min", base);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .context("build http client")?;
+    let resp = client.get(&url).send().await.context("fetch version/min")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("version/min returned {}", resp.status());
+    }
+    let body: MinVersionResponse = resp.json().await.context("parse version/min")?;
+    Ok(body.min)
+}
+
+/// Lexicographic-numeric semver compare matching the backend's
+/// compareSemver in min_version.service.ts. Returns true iff `a < b`.
+fn semver_less(a: &str, b: &str) -> bool {
+    fn parse(s: &str) -> (Vec<u32>, Option<String>) {
+        let (head, pre) = match s.split_once('-') {
+            Some((h, p)) => (h, Some(p.to_string())),
+            None => (s, None),
+        };
+        let mut nums: Vec<u32> = head
+            .split('.')
+            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .collect();
+        while nums.len() < 3 {
+            nums.push(0);
+        }
+        (nums, pre)
+    }
+    let (an, ap) = parse(a);
+    let (bn, bp) = parse(b);
+    for i in 0..3 {
+        let av = *an.get(i).unwrap_or(&0);
+        let bv = *bn.get(i).unwrap_or(&0);
+        if av != bv {
+            return av < bv;
+        }
+    }
+    // Pre-release < release (semver §11): "1.2.3-x" < "1.2.3"
+    match (ap, bp) {
+        (None, None) => false,
+        (None, Some(_)) => false,
+        (Some(_), None) => true,
+        (Some(ap), Some(bp)) => ap < bp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::semver_less;
+
+    #[test]
+    fn semver_less_handles_numeric_ordering() {
+        assert!(semver_less("0.1.0", "0.2.0"));
+        assert!(semver_less("0.1.0", "0.1.1"));
+        assert!(!semver_less("0.2.0", "0.1.9"));
+        assert!(!semver_less("1.0.0", "1.0.0"));
+    }
+
+    #[test]
+    fn semver_less_handles_prerelease() {
+        assert!(semver_less("1.0.0-rc.1", "1.0.0"));
+        assert!(!semver_less("1.0.0", "1.0.0-rc.1"));
+        assert!(semver_less("1.0.0-alpha", "1.0.0-beta"));
+    }
 }
 
 /// Resolve a single surface from a snapshot, falling back to the

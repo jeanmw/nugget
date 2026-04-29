@@ -1,0 +1,226 @@
+# Release pipeline.
+#
+# Triggers on `v*` tags. Builds a signed + notarized universal macOS
+# DMG and a signed Windows MSI in parallel, then publishes both to a
+# GitHub Release. The publish step also re-emits the updater manifest
+# pointing at the new artifacts so installed clients pick up the new
+# version on their next poll.
+#
+# Cross-compilation: there is no Mac → Windows or Windows → Mac path.
+# The two platform jobs run on their respective hosted runners
+# (macos-14, windows-2022). Pushing a tag from a Mac is enough — CI
+# does the Windows build for you.
+#
+# Required GitHub Actions secrets (configure in repo settings → secrets):
+#
+#   APPLE_CERTIFICATE             — base64 of the Developer ID Application .p12
+#   APPLE_CERTIFICATE_PASSWORD    — password for the .p12
+#   APPLE_SIGNING_IDENTITY        — full identity string from `security find-identity`
+#   APPLE_ID                      — Apple Developer account email
+#   APPLE_TEAM_ID                 — 10-char team id
+#   APPLE_APP_SPECIFIC_PASSWORD   — app-specific password (NOT main account pw)
+#
+#   AZURE_TENANT_ID               — Azure Trusted Signing tenant
+#   AZURE_CLIENT_ID               — service principal client id
+#   AZURE_CLIENT_SECRET           — service principal secret
+#   AZURE_TRUSTED_SIGNING_ACCOUNT — account name on the Azure side
+#   AZURE_CERT_PROFILE_NAME       — cert profile inside the account
+#
+#   TAURI_SIGNING_PRIVATE_KEY     — minisign ed25519 private key (Tauri updater)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD — passphrase
+#   DISCOVERY_PROXY_SECRET        — HMAC secret baked into the binary so
+#                                    /v1/proxy/* envelopes verify on the backend
+#
+#   R2_ACCOUNT_ID                 — Cloudflare account id
+#   R2_ACCESS_KEY_ID              — R2 API token id
+#   R2_SECRET_ACCESS_KEY          — R2 API token secret
+#   R2_BUCKET                     — bucket name (e.g. discovery-releases)
+#   CLOUDFLARE_API_TOKEN          — for cache-purge on the manifest
+#   CLOUDFLARE_ZONE_ID            — zone hosting releases.<domain>
+#
+# DISCOVERY_TELEMETRY_URL is *not* a CI secret — it bakes the public
+# Fly URL via a default in the desktop's telemetry crate.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag to build (e.g. v0.2.0). Leave empty to use the current commit.'
+        required: false
+
+jobs:
+  # ── macOS universal DMG ────────────────────────────────────────
+  build-macos:
+    name: Build macOS (universal)
+    runs-on: macos-14
+    timeout-minutes: 60
+    env:
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      DISCOVERY_PROXY_SECRET: ${{ secrets.DISCOVERY_PROXY_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
+
+      - name: Install pnpm deps
+        run: pnpm install --frozen-lockfile
+
+      - name: tauri-action (build, sign, notarize, package)
+        uses: tauri-apps/tauri-action@v0
+        with:
+          # Tauri 2 universal-darwin builds twice (once per arch) and
+          # lipos the Rust binary. Our build.rs always emits a fat
+          # Swift helper, so the externalBin is universal both passes.
+          args: --target universal-apple-darwin
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          includeUpdaterJson: true
+
+  # ── Windows MSI ────────────────────────────────────────────────
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+      AZURE_CERT_PROFILE_NAME: ${{ secrets.AZURE_CERT_PROFILE_NAME }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      DISCOVERY_PROXY_SECRET: ${{ secrets.DISCOVERY_PROXY_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Node 22 is the only Node LTS with prebuilt better-sqlite3 (used
+      # transitively by the workspace tooling); see CLAUDE.md.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: 'x86_64-pc-windows-msvc'
+
+      - name: Install pnpm deps
+        run: pnpm install --frozen-lockfile
+
+      # Azure Trusted Signing requires the AzureSignTool helper. Tauri
+      # 2's bundle.windows.signCommand wires this up; we just need the
+      # tool on PATH and the AZURE_* env vars set.
+      - name: Install AzureSignTool
+        run: dotnet tool install --global AzureSignTool
+
+      - name: tauri-action (build, sign, package)
+        uses: tauri-apps/tauri-action@v0
+        with:
+          args: --target x86_64-pc-windows-msvc
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          includeUpdaterJson: true
+
+  # ── Publish to R2 + GitHub Release ─────────────────────────────
+  publish:
+    name: Publish to R2 + flip the GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { data: rels } = await github.rest.repos.listReleases({ owner: context.repo.owner, repo: context.repo.repo });
+            const tag = context.ref.replace('refs/tags/', '');
+            const rel = rels.find((r) => r.tag_name === tag);
+            if (!rel) throw new Error(`no release for tag ${tag}`);
+            fs.mkdirSync('release-artifacts', { recursive: true });
+            for (const a of rel.assets) {
+              const r = await github.rest.repos.getReleaseAsset({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                asset_id: a.id,
+                headers: { accept: 'application/octet-stream' },
+              });
+              fs.writeFileSync(path.join('release-artifacts', a.name), Buffer.from(r.data));
+            }
+
+      - name: Upload to Cloudflare R2
+        uses: ryand56/r2-upload-action@v1
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT_ID }}
+          r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: release-artifacts
+          destination-dir: ${{ github.ref_name }}
+
+      - name: Upload latest updater manifest to R2
+        # tauri-action emits latest.json inside release-artifacts/ already.
+        uses: ryand56/r2-upload-action@v1
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT_ID }}
+          r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: release-artifacts
+          destination-dir: updater
+          keep-file-from-source: latest.json
+
+      - name: Purge Cloudflare cache for updater manifest
+        run: |
+          curl -X POST "https://api.cloudflare.com/client/v4/zones/${{ secrets.CLOUDFLARE_ZONE_ID }}/purge_cache" \
+            -H "Authorization: Bearer ${{ secrets.CLOUDFLARE_API_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            --data '{"files":["https://releases.discovery.app/updater/latest.json"]}'
+
+      - name: Promote draft release to published
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = context.ref.replace('refs/tags/', '');
+            const { data: rels } = await github.rest.repos.listReleases({ owner: context.repo.owner, repo: context.repo.repo });
+            const rel = rels.find((r) => r.tag_name === tag);
+            if (!rel) throw new Error(`no release for tag ${tag}`);
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: rel.id,
+              draft: false,
+            });

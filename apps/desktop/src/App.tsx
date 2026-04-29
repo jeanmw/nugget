@@ -9,6 +9,7 @@ import Audit from "./routes/Audit";
 import PillWindow from "./routes/PillWindow";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
 import MetricsDisclosure from "./components/MetricsDisclosure";
+import UpdateBanner from "./components/UpdateBanner";
 
 export default function App(): JSX.Element {
   const location = useLocation();
@@ -35,6 +36,7 @@ export default function App(): JSX.Element {
       </Routes>
       {showDetector && <MeetingDetectedToast />}
       {!isPill && <MetricsDisclosure />}
+      {!isPill && <UpdateBanner />}
     </>
   );
 }

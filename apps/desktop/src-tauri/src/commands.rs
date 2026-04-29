@@ -2562,6 +2562,42 @@ pub async fn regenerate_audit(
     Ok(audit)
 }
 
+/// Snapshot of the backend min-version gate. The frontend polls this
+/// on launch (and every few minutes thereafter) to decide whether to
+/// show the "please update" banner. Fail-open: if the gate has never
+/// reached the backend, `update_required` is false.
+#[derive(Debug, Serialize)]
+pub struct UpdateStatus {
+    pub current: String,
+    pub min_required: Option<String>,
+    pub update_required: bool,
+}
+
+#[tauri::command]
+pub async fn get_update_status(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
+    let gate = app
+        .try_state::<Arc<backend::MinVersionGate>>()
+        .map(|s| Arc::clone(&*s));
+    match gate {
+        Some(g) => {
+            // Refresh opportunistically — cheap (cached for 5 min) and
+            // means the frontend can poll this without us needing a
+            // separate scheduler.
+            g.refresh().await;
+            Ok(UpdateStatus {
+                current: backend::MinVersionGate::current_version().to_string(),
+                min_required: g.current_floor(),
+                update_required: g.is_stale(),
+            })
+        }
+        None => Ok(UpdateStatus {
+            current: backend::MinVersionGate::current_version().to_string(),
+            min_required: None,
+            update_required: false,
+        }),
+    }
+}
+
 #[tauri::command]
 pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app
@@ -2748,12 +2784,8 @@ Return NOTHING outside the JSON object. No commentary, no markdown, no preamble.
         "messages": [{"role": "user", "content": user}],
     });
 
-    let url = backend::proxy_url("anthropic")
-        .map_err(|e| format!("backend url: {e}"))?;
-    let resp = client
-        .post(&url)
-        .header("x-install-id", &install_id_str)
-        .header("content-type", "application/json")
+    let resp = backend::proxy_post(&client, "anthropic", &install_id_str)
+        .map_err(|e| format!("backend post: {e}"))?
         .json(&body)
         .send()
         .await
@@ -3038,12 +3070,8 @@ Output RAW JSON ONLY (no markdown fences):
         "messages": [{"role": "user", "content": user_prompt}],
     });
 
-    let url = backend::proxy_url("anthropic")
-        .map_err(|e| format!("backend url: {e}"))?;
-    let resp = client
-        .post(&url)
-        .header("x-install-id", &install_id_str)
-        .header("content-type", "application/json")
+    let resp = backend::proxy_post(&client, "anthropic", &install_id_str)
+        .map_err(|e| format!("backend post: {e}"))?
         .json(&body)
         .send()
         .await

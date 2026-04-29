@@ -2,15 +2,36 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Required for Tauri's WebView (WKWebView uses JIT) -->
+    <!--
+        Hardened-runtime entitlements. Notarization rejects builds that
+        ask for more than they need; we keep this list minimal.
+    -->
+
+    <!--
+        WKWebView (the Tauri webview on macOS) JITs JavaScript, so the
+        hardened runtime needs this entitlement. Without it the webview
+        fails to start and the app silently shows a blank window after
+        notarization. Confirmed required on macOS 13+ as of Tauri 2.
+    -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
-    <!-- Microphone access for cpal capture -->
-    <key>com.apple.security.device.microphone</key>
-    <true/>
+
+    <!--
+        Microphone capture via cpal + ScreenCaptureKit. The user-facing
+        permission prompt comes from NSMicrophoneUsageDescription in
+        Info.plist; this entitlement is what lets the prompt fire at
+        all under the hardened runtime.
+    -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
+
+    <!--
+        Intentionally NOT requested:
+        - com.apple.security.cs.allow-unsigned-executable-memory
+          (broader than allow-jit; WKWebView doesn't need it on macOS 13+)
+        - com.apple.security.device.camera (we never capture video)
+        - com.apple.security.automation.apple-events (no scripting)
+        Adding any of these triggers extra notarization scrutiny.
+    -->
 </dict>
 </plist>

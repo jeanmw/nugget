@@ -63,5 +63,15 @@
       "entitlements": "Entitlements.plist",
       "infoPlist": "Info.plist"
     }
+  },
+  "plugins": {
+    "updater": {
+      "active": true,
+      "endpoints": [
+        "https://releases.discovery.app/updater/{{target}}/{{arch}}/{{current_version}}"
+      ],
+      "dialog": false,
+      "pubkey": "PLACEHOLDER_REPLACE_WITH_MINISIGN_PUBKEY_AT_RELEASE_PROCUREMENT"
+    }
   }
 }

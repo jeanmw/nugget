@@ -201,11 +201,7 @@ pub async fn generate_live_context_summary(
     });
 
     let client = reqwest::Client::new();
-    let url = backend::proxy_url("anthropic")?;
-    let resp = client
-        .post(&url)
-        .header("x-install-id", install_id)
-        .header("content-type", "application/json")
+    let resp = backend::proxy_post(&client, "anthropic", install_id)?
         .json(&body)
         .send()
         .await
