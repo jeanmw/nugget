@@ -340,7 +340,6 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
     let settings = load_settings_sync(app);
     let audit_provider = settings.models.audit_provider.clone();
     let audit_model = settings.models.audit_model.clone();
-    let founder_context_for_audit = settings.founder.what_youre_working_on.clone();
 
     // Resolve the API-key slot for whichever provider is configured for
     // the audit tier. Defaults to `anthropic` (matches the historical
@@ -1022,6 +1021,12 @@ async fn run_live_recording(
                 const GATE_EMA_ALPHA: f32 = 0.3;
                 let mut sys_rms_ema: f32 = 0.0;
 
+                // Diagnostic state
+                let mut last_gate_open: bool = false;
+                let mut tick_count: u32 = 0;
+                let mut last_dg_send = std::time::Instant::now();
+                let mut dg_bytes_last_sec: usize = 0;
+
                 loop {
                     tokio::select! {
                         chunk = audio_rx.recv() => {
@@ -1037,8 +1042,27 @@ async fn run_live_recording(
                             if mic_buf.is_empty() && sys_buf.is_empty() {
                                 continue;
                             }
+                            tick_count += 1;
+
+                            // Log buffer fill / starvation once per second (every 10 ticks).
+                            if tick_count % 10 == 0 {
+                                tracing::debug!(
+                                    event = "audio.win.forwarder.tick",
+                                    mic_samples = mic_buf.len(),
+                                    sys_samples = sys_buf.len(),
+                                    mic_starved = (mic_buf.len() < FRAME_SAMPLES),
+                                    sys_starved = (sys_buf.len() < FRAME_SAMPLES),
+                                    "forwarder buffer state (1s)"
+                                );
+                            }
+
                             let mic = deepgram::pop_frame(&mut mic_buf, FRAME_SAMPLES);
                             let sys = deepgram::pop_frame(&mut sys_buf, FRAME_SAMPLES);
+
+                            // Compute mic RMS before mic is consumed by the gate branch.
+                            let mic_rms = (mic.iter().map(|&s| s * s).sum::<f32>()
+                                / FRAME_SAMPLES as f32)
+                                .sqrt();
 
                             // Echo gate: suppress mic when loopback is active.
                             let sys_rms = (sys.iter().map(|s| s * s).sum::<f32>()
@@ -1046,7 +1070,20 @@ async fn run_live_recording(
                                 .sqrt();
                             sys_rms_ema = GATE_EMA_ALPHA * sys_rms
                                 + (1.0 - GATE_EMA_ALPHA) * sys_rms_ema;
-                            let mic_out = if sys_rms_ema > LOOPBACK_ACTIVE_RMS {
+
+                            let gate_open = sys_rms_ema > LOOPBACK_ACTIVE_RMS;
+                            if gate_open != last_gate_open {
+                                tracing::debug!(
+                                    event = "audio.win.echo_gate.transition",
+                                    gate_open,
+                                    sys_rms_ema,
+                                    mic_rms,
+                                    "echo gate state changed"
+                                );
+                                last_gate_open = gate_open;
+                            }
+
+                            let mic_out = if gate_open {
                                 vec![0.0f32; mic.len()]
                             } else {
                                 mic
@@ -1054,6 +1091,28 @@ async fn run_live_recording(
 
                             let interleaved = deepgram::interleave_lr(&mic_out, &sys);
                             let pcm_i16 = deepgram::f32_to_i16(&interleaved);
+
+                            // Deepgram send gap and per-second byte aggregate.
+                            let send_now = std::time::Instant::now();
+                            let gap_ms = send_now.duration_since(last_dg_send).as_millis();
+                            if gap_ms > 500 {
+                                tracing::warn!(
+                                    event = "audio.win.deepgram.send",
+                                    gap_ms,
+                                    "Deepgram audio send gap exceeded 500ms"
+                                );
+                            }
+                            dg_bytes_last_sec += pcm_i16.len() * 2;
+                            last_dg_send = send_now;
+                            if tick_count % 10 == 0 {
+                                tracing::debug!(
+                                    event = "audio.win.deepgram.send",
+                                    bytes = dg_bytes_last_sec,
+                                    "Deepgram send aggregate (1s)"
+                                );
+                                dg_bytes_last_sec = 0;
+                            }
+
                             if audio_tx.send(pcm_i16).await.is_err() {
                                 break;
                             }
@@ -1154,8 +1213,13 @@ async fn run_live_recording(
                 buf.push(u);
             }
         }
+        tracing::info!(
+            event = "audio.win.session.end_triggered",
+            session_id = %sid_for_utterances,
+            reason = "utterance_stream_exhausted",
+            "session:complete emitted — Deepgram stream closed; may indicate device disconnect"
+        );
         let _ = app_for_utterances.emit("session:complete", &sid_for_utterances);
-        tracing::info!("live session complete");
     });
 
     // Spawn nudge forwarding -> frontend events + SQLite
@@ -1289,7 +1353,13 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
         let duration_sec = chrono::Utc::now()
             .signed_duration_since(session.started_at)
             .num_seconds();
-        tracing::info!(session_id, "live session stopped");
+        tracing::info!(
+            event = "audio.win.session.end_triggered",
+            session_id,
+            reason = "user_stop_command",
+            duration_sec,
+            "live session stopped by user"
+        );
 
         let db = app.state::<Arc<Store>>();
         let db = Arc::clone(&db);

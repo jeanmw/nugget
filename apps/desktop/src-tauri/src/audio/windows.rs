@@ -5,6 +5,12 @@ use tokio::sync::mpsc::{self, Sender};
 
 use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, StartedAudio};
 
+#[derive(Clone, Copy)]
+enum WasapiRole {
+    Communications,
+    Console,
+}
+
 /// Windows audio capture.
 ///
 /// Mic: uses the `eCommunications` WASAPI capture endpoint, which has
@@ -43,7 +49,7 @@ impl WindowsAudioSource {
     }
 
     fn start_aec_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let stop_tx = spawn_wasapi_capture(false, chunk_tx)?;
+        let stop_tx = spawn_wasapi_capture(false, WasapiRole::Communications, chunk_tx)?;
         self.mic_stop_tx = Some(stop_tx);
         Ok(())
     }
@@ -55,16 +61,31 @@ impl WindowsAudioSource {
     }
 
     fn start_loopback_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        // Try WASAPI loopback on the eCommunications render endpoint first
-        // — it tracks wherever Windows is routing call audio (laptop
-        // speakers, wired headphones, or a Bluetooth comms headset). Fall
-        // back to cpal on the default multimedia output if that endpoint
-        // refuses our format request.
-        let stop_tx = match spawn_wasapi_capture(true, chunk_tx.clone()) {
+        // Try 1: WASAPI loopback on the eCommunications render endpoint —
+        // tracks wherever Windows routes call audio, including Bluetooth
+        // comms headsets whose render endpoint differs from the multimedia
+        // default.
+        let stop_tx = match spawn_wasapi_capture(true, WasapiRole::Communications, chunk_tx.clone()) {
             Ok(tx) => tx,
             Err(e) => {
-                tracing::warn!("WASAPI loopback failed ({e}), falling back to cpal default output");
-                spawn_cpal_loopback_or_mic(chunk_tx, true)?
+                tracing::warn!(
+                    target: "audio.win.init",
+                    "WASAPI loopback (eCommunications) failed ({e}), trying default render endpoint"
+                );
+                // Try 2: WASAPI loopback on the eConsole (default multimedia)
+                // render endpoint. On Bluetooth in HFP mode, the HFP render
+                // endpoint may reject loopback while the multimedia default
+                // still accepts it.
+                match spawn_wasapi_capture(true, WasapiRole::Console, chunk_tx.clone()) {
+                    Ok(tx) => tx,
+                    Err(e2) => {
+                        tracing::warn!(
+                            target: "audio.win.init",
+                            "WASAPI loopback (eConsole) failed ({e2}), falling back to cpal"
+                        );
+                        spawn_cpal_loopback_or_mic(chunk_tx, true)?
+                    }
+                }
             }
         };
         self.sys_stop_tx = Some(stop_tx);
@@ -88,15 +109,21 @@ impl WindowsAudioSource {
 /// Audio is delivered at 16 kHz mono f32 via AUDCLNT auto-conversion.
 fn spawn_wasapi_capture(
     loopback: bool,
+    role: WasapiRole,
     chunk_tx: Sender<AudioChunk>,
 ) -> Result<std_mpsc::Sender<()>> {
     use windows::{
         Win32::Media::Audio::{
-            eCapture, eCommunications, eRender, IAudioCaptureClient, IAudioClient,
+            eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient,
             IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
             WAVEFORMATEX,
         },
         Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
+    };
+
+    let mmdevice_role = match role {
+        WasapiRole::Communications => eCommunications,
+        WasapiRole::Console => eConsole,
     };
 
     // WAVE_FORMAT_IEEE_FLOAT = 3
@@ -114,19 +141,13 @@ fn spawn_wasapi_capture(
     let (data_flow, channel_tag, stream_flags, label) = if loopback {
         // Loopback always reads from the render side, even on the
         // eCommunications role.
-        (
-            eRender,
-            AudioChannel::SystemOutput,
-            BASE_FLAGS | LOOPBACK_FLAG,
-            "WASAPI loopback",
-        )
+        let lbl = match role {
+            WasapiRole::Communications => "WASAPI loopback",
+            WasapiRole::Console => "WASAPI loopback (default)",
+        };
+        (eRender, AudioChannel::SystemOutput, BASE_FLAGS | LOOPBACK_FLAG, lbl)
     } else {
-        (
-            eCapture,
-            AudioChannel::Microphone,
-            BASE_FLAGS,
-            "AEC mic",
-        )
+        (eCapture, AudioChannel::Microphone, BASE_FLAGS, "AEC mic")
     };
 
     let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
@@ -140,8 +161,50 @@ fn spawn_wasapi_capture(
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
 
-            let device = enumerator.GetDefaultAudioEndpoint(data_flow, eCommunications)?;
+            let device = enumerator.GetDefaultAudioEndpoint(data_flow, mmdevice_role)?;
             let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+
+            // Log the device's native mix format before we initialize with our
+            // requested format. On Bluetooth this reveals whether Windows activated
+            // HFP/HSP (8 000 / 16 000 Hz narrow-band) vs A2DP (44 100 / 48 000 Hz).
+            // HFP/HSP means degraded quality regardless of what we request below.
+            {
+                use windows::Win32::System::Com::CoTaskMemFree;
+                let (native_rate, native_ch) = match audio_client.GetMixFormat() {
+                    Ok(ptr) if !ptr.is_null() => {
+                        let fmt = &*ptr;
+                        let vals = (fmt.nSamplesPerSec, fmt.nChannels);
+                        CoTaskMemFree(Some(ptr as *mut _));
+                        vals
+                    }
+                    _ => (0u32, 0u16),
+                };
+                tracing::info!(
+                    event = "audio.win.init",
+                    label,
+                    native_sample_rate = native_rate,
+                    native_channels = native_ch,
+                    requested_sample_rate = 16_000u32,
+                    "WASAPI endpoint opened"
+                );
+
+                // AirPods (and some other BT headsets) return all-zero PCM from
+                // the WASAPI HFP mic even though the stream initialises without
+                // error. Detect HFP on the mic path (narrowband mono ≤ 16 kHz)
+                // and bail so the caller falls back to cpal default input, which
+                // reaches the A2DP mic directly without triggering HFP at all.
+                if !loopback && native_ch == 1 && native_rate <= 16_000 {
+                    tracing::warn!(
+                        target: "audio.win.init",
+                        label,
+                        native_sample_rate = native_rate,
+                        "HFP mic detected — bailing to cpal fallback to avoid silent capture"
+                    );
+                    return Err(windows::core::Error::from(
+                        windows::Win32::Foundation::E_NOTIMPL,
+                    ));
+                }
+            }
 
             // Request 16 kHz mono f32. Windows converts from the device's
             // native format automatically via the stream flags above.
@@ -176,6 +239,10 @@ fn spawn_wasapi_capture(
             Ok((audio_client, capture)) => {
                 let _ = err_tx.send(String::new()); // signal success to caller
 
+                let mut frame_count: u64 = 0;
+                let mut rms_sq_acc: f64 = 0.0;
+                let mut last_frame_log = std::time::Instant::now();
+
                 loop {
                     if stop_rx.try_recv().is_ok() {
                         break;
@@ -183,7 +250,16 @@ fn spawn_wasapi_capture(
 
                     let next = match capture.GetNextPacketSize() {
                         Ok(n) => n,
-                        Err(_) => break,
+                        Err(e) => {
+                            tracing::warn!(
+                                event = "audio.win.device.disconnect",
+                                label,
+                                hresult = format!("{:#010x}", e.code().0 as u32),
+                                error = %e,
+                                "GetNextPacketSize failed — device likely disconnected or invalidated"
+                            );
+                            break;
+                        }
                     };
 
                     if next == 0 {
@@ -195,10 +271,16 @@ fn spawn_wasapi_capture(
                     let mut frames: u32 = 0;
                     let mut buf_flags: u32 = 0;
 
-                    if capture
+                    if let Err(e) = capture
                         .GetBuffer(&mut data, &mut frames, &mut buf_flags, None, None)
-                        .is_err()
                     {
+                        tracing::warn!(
+                            event = "audio.win.device.disconnect",
+                            label,
+                            hresult = format!("{:#010x}", e.code().0 as u32),
+                            error = %e,
+                            "GetBuffer failed — device likely disconnected"
+                        );
                         break;
                     }
 
@@ -216,6 +298,28 @@ fn spawn_wasapi_capture(
                     };
 
                     let _ = capture.ReleaseBuffer(frames);
+
+                    // Accumulate for per-second diagnostic aggregate.
+                    frame_count += frames as u64;
+                    if !pcm.is_empty() {
+                        rms_sq_acc += pcm
+                            .iter()
+                            .map(|&s| (s as f64) * (s as f64))
+                            .sum::<f64>();
+                    }
+                    let log_now = std::time::Instant::now();
+                    if log_now.duration_since(last_frame_log).as_secs_f32() >= 1.0 {
+                        let rms = if frame_count > 0 {
+                            (rms_sq_acc / frame_count as f64).sqrt() as f32
+                        } else {
+                            0.0
+                        };
+                        let evt = if loopback { "audio.win.loopback.frame" } else { "audio.win.mic.frame" };
+                        tracing::debug!(event = evt, label, frames = frame_count, rms, "1s audio aggregate");
+                        frame_count = 0;
+                        rms_sq_acc = 0.0;
+                        last_frame_log = log_now;
+                    }
 
                     if !pcm.is_empty() {
                         let _ = chunk_tx.try_send(AudioChunk {
@@ -238,7 +342,7 @@ fn spawn_wasapi_capture(
     if !msg.is_empty() {
         anyhow::bail!(msg);
     }
-    tracing::info!("{label} capture started (eCommunications endpoint)");
+    tracing::info!("{label} capture started");
     Ok(stop_tx)
 }
 
@@ -250,9 +354,20 @@ fn spawn_cpal_loopback_or_mic(
 ) -> Result<std_mpsc::Sender<()>> {
     let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
     let (err_tx, err_rx) = std_mpsc::channel::<String>();
+    // quit_rx fires on either an explicit stop() or a device error callback,
+    // whichever comes first. Without this, a device-removed error silently
+    // kills the stream while the thread blocks forever on stop_rx.recv().
+    let (quit_tx, quit_rx) = std_mpsc::channel::<()>();
 
     std::thread::spawn(move || {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+        // Forward explicit stop → quit so both paths share one wait below.
+        let quit_tx_stop = quit_tx.clone();
+        std::thread::spawn(move || {
+            let _ = stop_rx.recv();
+            let _ = quit_tx_stop.send(());
+        });
 
         let host = cpal::default_host();
 
@@ -327,7 +442,14 @@ fn spawn_cpal_loopback_or_mic(
                     channel: channel_tag,
                 });
             },
-            |err| tracing::error!("cpal stream error: {err}"),
+            move |err| {
+                tracing::error!(
+                    target: "audio.win.device",
+                    error = %err,
+                    "cpal stream error — device disconnected, stopping loopback"
+                );
+                let _ = quit_tx.send(());
+            },
             None,
         ) {
             Ok(s) => s,
@@ -343,7 +465,7 @@ fn spawn_cpal_loopback_or_mic(
         }
 
         let _ = err_tx.send(String::new());
-        let _ = stop_rx.recv();
+        let _ = quit_rx.recv();
         drop(stream);
     });
 
@@ -425,7 +547,10 @@ impl AudioSource for WindowsAudioSource {
                 tracing::info!("audio layout: mono (mic only)");
                 AudioLayout::Mono
             }
-            (false, false) => anyhow::bail!("all audio capture sources failed"),
+            (false, false) => {
+                tracing::error!(target: "audio.win.init", "WASAPI init failed: all audio capture sources exhausted");
+                anyhow::bail!("all audio capture sources failed")
+            }
         };
 
         Ok(StartedAudio { rx: chunk_rx, layout })

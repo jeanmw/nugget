@@ -115,11 +115,42 @@ impl DeepgramStream {
 
         // Sender task: forward audio chunks as binary WebSocket frames
         tokio::spawn(async move {
+            let mut frames_sent: u64 = 0;
+            let mut bytes_sent: usize = 0;
+            let mut last_send = std::time::Instant::now();
+            let mut last_log = std::time::Instant::now();
+
             while let Some(pcm_i16) = audio_rx.recv().await {
+                let send_now = std::time::Instant::now();
+                let gap_ms = send_now.duration_since(last_send).as_millis();
+                if gap_ms > 500 {
+                    tracing::warn!(
+                        event = "audio.win.deepgram.send",
+                        gap_ms,
+                        "Deepgram WS send gap exceeded 500ms"
+                    );
+                }
+                last_send = send_now;
+
                 let bytes: Vec<u8> = pcm_i16
                     .iter()
                     .flat_map(|s| s.to_le_bytes())
                     .collect();
+
+                frames_sent += pcm_i16.len() as u64;
+                bytes_sent += bytes.len();
+
+                if send_now.duration_since(last_log).as_secs_f32() >= 1.0 {
+                    tracing::debug!(
+                        event = "audio.win.deepgram.send",
+                        frames = frames_sent,
+                        bytes = bytes_sent,
+                        "Deepgram send aggregate (1s)"
+                    );
+                    frames_sent = 0;
+                    bytes_sent = 0;
+                    last_log = send_now;
+                }
 
                 if ws_sink.send(Message::Binary(bytes)).await.is_err() {
                     tracing::warn!("deepgram ws send failed, closing sender");
@@ -135,6 +166,9 @@ impl DeepgramStream {
 
         // Receiver task: parse Deepgram JSON into Utterance events
         tokio::spawn(async move {
+            let mut utterances_recv: u64 = 0;
+            let mut last_recv_log = std::time::Instant::now();
+
             while let Some(msg) = ws_source.next().await {
                 let msg = match msg {
                     Ok(m) => m,
@@ -207,6 +241,18 @@ impl DeepgramStream {
                     t_end,
                     is_final,
                 };
+
+                utterances_recv += 1;
+                let recv_now = std::time::Instant::now();
+                if recv_now.duration_since(last_recv_log).as_secs_f32() >= 1.0 {
+                    tracing::debug!(
+                        event = "audio.win.deepgram.recv",
+                        utterances = utterances_recv,
+                        "Deepgram recv aggregate (1s)"
+                    );
+                    utterances_recv = 0;
+                    last_recv_log = recv_now;
+                }
 
                 if utterance_tx.send(utterance).is_err() {
                     break;
