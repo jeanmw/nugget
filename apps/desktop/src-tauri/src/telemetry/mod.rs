@@ -58,6 +58,17 @@ impl TelemetryClient {
     /// configured is silent, not noisy).
     pub fn new(install_id: String, enabled: bool) -> Arc<Self> {
         let app_version = env!("CARGO_PKG_VERSION").to_string();
+
+        // Skip telemetry entirely on debug builds. Release builds (tauri
+        // build / cargo --release) keep emitting; debug iterations
+        // (pnpm dev / tauri dev) shouldn't pollute the production metrics
+        // dashboard. cfg!(debug_assertions) is the standard "am I a debug
+        // build?" signal in Rust.
+        if cfg!(debug_assertions) {
+            tracing::info!("telemetry: debug build, suppressing events");
+            return Arc::new(Self::stub(install_id, app_version, enabled));
+        }
+
         let base_url = match COMPILE_TIME_URL {
             Some(s) if !s.is_empty() => s.to_string(),
             Some(_) => return Arc::new(Self::stub(install_id, app_version, enabled)),
