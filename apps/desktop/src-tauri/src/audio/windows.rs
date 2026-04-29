@@ -157,181 +157,245 @@ fn spawn_wasapi_capture(
         // S_FALSE (already initialized) is fine; treat as success.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
 
-        let init: windows::core::Result<(IAudioClient, IAudioCaptureClient)> = (|| {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        // Windows fires this when the default endpoint changes (e.g. BT headset
+        // connected/disconnected mid-session). We restart rather than stopping so
+        // the session keeps capturing on the new device transparently.
+        const AUDCLNT_E_DEVICE_INVALIDATED: u32 = 0x88890004;
 
-            let device = enumerator.GetDefaultAudioEndpoint(data_flow, mmdevice_role)?;
-            let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        // err_tx is consumed by the caller on first init. Subsequent retries must
+        // not send on it (receiver is already dropped).
+        let mut first_init = true;
 
-            // Log the device's native mix format before we initialize with our
-            // requested format. On Bluetooth this reveals whether Windows activated
-            // HFP/HSP (8 000 / 16 000 Hz narrow-band) vs A2DP (44 100 / 48 000 Hz).
-            // HFP/HSP means degraded quality regardless of what we request below.
-            {
-                use windows::Win32::System::Com::CoTaskMemFree;
-                let (native_rate, native_ch) = match audio_client.GetMixFormat() {
-                    Ok(ptr) if !ptr.is_null() => {
-                        let fmt = &*ptr;
-                        let vals = (fmt.nSamplesPerSec, fmt.nChannels);
-                        CoTaskMemFree(Some(ptr as *mut _));
-                        vals
-                    }
-                    _ => (0u32, 0u16),
-                };
-                tracing::info!(
-                    event = "audio.win.init",
-                    label,
-                    native_sample_rate = native_rate,
-                    native_channels = native_ch,
-                    requested_sample_rate = 16_000u32,
-                    "WASAPI endpoint opened"
-                );
+        'retry: loop {
+            if stop_rx.try_recv().is_ok() {
+                break 'retry;
+            }
 
-                // AirPods (and some other BT headsets) return all-zero PCM from
-                // the WASAPI HFP mic even though the stream initialises without
-                // error. Detect HFP on the mic path (narrowband mono ≤ 16 kHz)
-                // and bail so the caller falls back to cpal default input, which
-                // reaches the A2DP mic directly without triggering HFP at all.
-                if !loopback && native_ch == 1 && native_rate <= 16_000 {
-                    tracing::warn!(
-                        target: "audio.win.init",
+            let init: windows::core::Result<(IAudioClient, IAudioCaptureClient)> = (|| {
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+
+                let device = enumerator.GetDefaultAudioEndpoint(data_flow, mmdevice_role)?;
+                let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+
+                // Log the device's native mix format before we initialize with our
+                // requested format. On Bluetooth this reveals whether Windows activated
+                // HFP/HSP (8 000 / 16 000 Hz narrow-band) vs A2DP (44 100 / 48 000 Hz).
+                // HFP/HSP means degraded quality regardless of what we request below.
+                {
+                    use windows::Win32::System::Com::CoTaskMemFree;
+                    let (native_rate, native_ch) = match audio_client.GetMixFormat() {
+                        Ok(ptr) if !ptr.is_null() => {
+                            let fmt = &*ptr;
+                            let vals = (fmt.nSamplesPerSec, fmt.nChannels);
+                            CoTaskMemFree(Some(ptr as *mut _));
+                            vals
+                        }
+                        _ => (0u32, 0u16),
+                    };
+                    tracing::info!(
+                        event = "audio.win.init",
                         label,
                         native_sample_rate = native_rate,
-                        "HFP mic detected — bailing to cpal fallback to avoid silent capture"
+                        native_channels = native_ch,
+                        requested_sample_rate = 16_000u32,
+                        "WASAPI endpoint opened"
                     );
-                    return Err(windows::core::Error::from(
-                        windows::Win32::Foundation::E_NOTIMPL,
-                    ));
+
+                    // AirPods (and some other BT headsets) return all-zero PCM from
+                    // the WASAPI HFP mic even though the stream initialises without
+                    // error. Detect HFP on the mic path (narrowband mono ≤ 16 kHz)
+                    // and bail so the caller falls back to cpal default input, which
+                    // reaches the A2DP mic directly without triggering HFP at all.
+                    if !loopback && native_ch == 1 && native_rate <= 16_000 {
+                        tracing::warn!(
+                            target: "audio.win.init",
+                            label,
+                            native_sample_rate = native_rate,
+                            "HFP mic detected — bailing to cpal fallback to avoid silent capture"
+                        );
+                        return Err(windows::core::Error::from(
+                            windows::Win32::Foundation::E_NOTIMPL,
+                        ));
+                    }
                 }
-            }
 
-            // Request 16 kHz mono f32. Windows converts from the device's
-            // native format automatically via the stream flags above.
-            let format = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
-                nChannels: 1,
-                nSamplesPerSec: 16_000,
-                nAvgBytesPerSec: 64_000, // 16000 * 1ch * 4 bytes
-                nBlockAlign: 4,          // 1ch * 4 bytes
-                wBitsPerSample: 32,
-                cbSize: 0,
-            };
+                // Request 16 kHz mono f32. Windows converts from the device's
+                // native format automatically via the stream flags above.
+                let format = WAVEFORMATEX {
+                    wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                    nChannels: 1,
+                    nSamplesPerSec: 16_000,
+                    nAvgBytesPerSec: 64_000, // 16000 * 1ch * 4 bytes
+                    nBlockAlign: 4,          // 1ch * 4 bytes
+                    wBitsPerSample: 32,
+                    cbSize: 0,
+                };
 
-            audio_client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                stream_flags,
-                10_000_000, // 1-second buffer (units: 100 ns)
-                0,
-                &format,
-                None,
-            )?;
+                audio_client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    stream_flags,
+                    10_000_000, // 1-second buffer (units: 100 ns)
+                    0,
+                    &format,
+                    None,
+                )?;
 
-            let capture: IAudioCaptureClient = audio_client.GetService()?;
-            audio_client.Start()?;
-            Ok((audio_client, capture))
-        })();
+                let capture: IAudioCaptureClient = audio_client.GetService()?;
+                audio_client.Start()?;
+                Ok((audio_client, capture))
+            })();
 
-        match init {
-            Err(e) => {
-                let _ = err_tx.send(format!("{label} init: {e}"));
-            }
-            Ok((audio_client, capture)) => {
-                let _ = err_tx.send(String::new()); // signal success to caller
-
-                let mut frame_count: u64 = 0;
-                let mut rms_sq_acc: f64 = 0.0;
-                let mut last_frame_log = std::time::Instant::now();
-
-                loop {
-                    if stop_rx.try_recv().is_ok() {
-                        break;
+            match init {
+                Err(e) => {
+                    if first_init {
+                        let _ = err_tx.send(format!("{label} init: {e}"));
+                    } else {
+                        tracing::warn!(
+                            target: "audio.win.init",
+                            label,
+                            error = %e,
+                            "WASAPI loopback reinit failed after device change — stopping"
+                        );
+                    }
+                    break 'retry;
+                }
+                Ok((audio_client, capture)) => {
+                    if first_init {
+                        let _ = err_tx.send(String::new()); // signal success to caller
+                        first_init = false;
+                    } else {
+                        tracing::info!(
+                            target: "audio.win.init",
+                            label,
+                            "WASAPI loopback restarted on new default endpoint"
+                        );
                     }
 
-                    let next = match capture.GetNextPacketSize() {
-                        Ok(n) => n,
-                        Err(e) => {
-                            tracing::warn!(
-                                event = "audio.win.device.disconnect",
-                                label,
-                                hresult = format!("{:#010x}", e.code().0 as u32),
-                                error = %e,
-                                "GetNextPacketSize failed — device likely disconnected or invalidated"
-                            );
+                    let mut frame_count: u64 = 0;
+                    let mut rms_sq_acc: f64 = 0.0;
+                    let mut last_frame_log = std::time::Instant::now();
+                    let mut should_retry = false;
+
+                    loop {
+                        if stop_rx.try_recv().is_ok() {
                             break;
                         }
-                    };
 
-                    if next == 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                        continue;
-                    }
-
-                    let mut data: *mut u8 = std::ptr::null_mut();
-                    let mut frames: u32 = 0;
-                    let mut buf_flags: u32 = 0;
-
-                    if let Err(e) = capture
-                        .GetBuffer(&mut data, &mut frames, &mut buf_flags, None, None)
-                    {
-                        tracing::warn!(
-                            event = "audio.win.device.disconnect",
-                            label,
-                            hresult = format!("{:#010x}", e.code().0 as u32),
-                            error = %e,
-                            "GetBuffer failed — device likely disconnected"
-                        );
-                        break;
-                    }
-
-                    // Some drivers (notably certain Bluetooth headset stacks)
-                    // hand back AUDCLNT_BUFFERFLAGS_SILENT with a null data
-                    // pointer; reading from it is undefined behaviour and has
-                    // crashed sessions on those headsets. Skip the read but
-                    // always release so the WASAPI ring keeps draining.
-                    let silent = buf_flags & AUDCLNT_BUFFERFLAGS_SILENT != 0;
-                    let pcm = if silent || data.is_null() || frames == 0 {
-                        Vec::new()
-                    } else {
-                        // Format is mono f32 at 16 kHz (we requested it).
-                        std::slice::from_raw_parts(data as *const f32, frames as usize).to_vec()
-                    };
-
-                    let _ = capture.ReleaseBuffer(frames);
-
-                    // Accumulate for per-second diagnostic aggregate.
-                    frame_count += frames as u64;
-                    if !pcm.is_empty() {
-                        rms_sq_acc += pcm
-                            .iter()
-                            .map(|&s| (s as f64) * (s as f64))
-                            .sum::<f64>();
-                    }
-                    let log_now = std::time::Instant::now();
-                    if log_now.duration_since(last_frame_log).as_secs_f32() >= 1.0 {
-                        let rms = if frame_count > 0 {
-                            (rms_sq_acc / frame_count as f64).sqrt() as f32
-                        } else {
-                            0.0
+                        let next = match capture.GetNextPacketSize() {
+                            Ok(n) => n,
+                            Err(e) => {
+                                let hresult = e.code().0 as u32;
+                                if hresult == AUDCLNT_E_DEVICE_INVALIDATED {
+                                    tracing::info!(
+                                        target: "audio.win.init",
+                                        label,
+                                        "loopback device invalidated — restarting on new endpoint"
+                                    );
+                                    should_retry = true;
+                                } else {
+                                    tracing::warn!(
+                                        event = "audio.win.device.disconnect",
+                                        label,
+                                        hresult = format!("{:#010x}", hresult),
+                                        error = %e,
+                                        "GetNextPacketSize failed — device disconnected"
+                                    );
+                                }
+                                break;
+                            }
                         };
-                        let evt = if loopback { "audio.win.loopback.frame" } else { "audio.win.mic.frame" };
-                        tracing::debug!(event = evt, label, frames = frame_count, rms, "1s audio aggregate");
-                        frame_count = 0;
-                        rms_sq_acc = 0.0;
-                        last_frame_log = log_now;
+
+                        if next == 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            continue;
+                        }
+
+                        let mut data: *mut u8 = std::ptr::null_mut();
+                        let mut frames: u32 = 0;
+                        let mut buf_flags: u32 = 0;
+
+                        if let Err(e) = capture
+                            .GetBuffer(&mut data, &mut frames, &mut buf_flags, None, None)
+                        {
+                            let hresult = e.code().0 as u32;
+                            if hresult == AUDCLNT_E_DEVICE_INVALIDATED {
+                                tracing::info!(
+                                    target: "audio.win.init",
+                                    label,
+                                    "loopback device invalidated — restarting on new endpoint"
+                                );
+                                should_retry = true;
+                            } else {
+                                tracing::warn!(
+                                    event = "audio.win.device.disconnect",
+                                    label,
+                                    hresult = format!("{:#010x}", hresult),
+                                    error = %e,
+                                    "GetBuffer failed — device disconnected"
+                                );
+                            }
+                            break;
+                        }
+
+                        // Some drivers (notably certain Bluetooth headset stacks)
+                        // hand back AUDCLNT_BUFFERFLAGS_SILENT with a null data
+                        // pointer; reading from it is undefined behaviour and has
+                        // crashed sessions on those headsets. Skip the read but
+                        // always release so the WASAPI ring keeps draining.
+                        let silent = buf_flags & AUDCLNT_BUFFERFLAGS_SILENT != 0;
+                        let pcm = if silent || data.is_null() || frames == 0 {
+                            Vec::new()
+                        } else {
+                            // Format is mono f32 at 16 kHz (we requested it).
+                            std::slice::from_raw_parts(data as *const f32, frames as usize).to_vec()
+                        };
+
+                        let _ = capture.ReleaseBuffer(frames);
+
+                        // Accumulate for per-second diagnostic aggregate.
+                        frame_count += frames as u64;
+                        if !pcm.is_empty() {
+                            rms_sq_acc += pcm
+                                .iter()
+                                .map(|&s| (s as f64) * (s as f64))
+                                .sum::<f64>();
+                        }
+                        let log_now = std::time::Instant::now();
+                        if log_now.duration_since(last_frame_log).as_secs_f32() >= 1.0 {
+                            let rms = if frame_count > 0 {
+                                (rms_sq_acc / frame_count as f64).sqrt() as f32
+                            } else {
+                                0.0
+                            };
+                            let evt = if loopback { "audio.win.loopback.frame" } else { "audio.win.mic.frame" };
+                            tracing::debug!(event = evt, label, frames = frame_count, rms, "1s audio aggregate");
+                            frame_count = 0;
+                            rms_sq_acc = 0.0;
+                            last_frame_log = log_now;
+                        }
+
+                        if !pcm.is_empty() {
+                            let _ = chunk_tx.try_send(AudioChunk {
+                                pcm,
+                                sample_rate: 16_000,
+                                channel: channel_tag,
+                            });
+                        }
                     }
 
-                    if !pcm.is_empty() {
-                        let _ = chunk_tx.try_send(AudioChunk {
-                            pcm,
-                            sample_rate: 16_000,
-                            channel: channel_tag,
-                        });
+                    let _ = audio_client.Stop();
+
+                    if should_retry {
+                        // Brief pause so the new default endpoint has time to
+                        // register with Windows before we re-enumerate.
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        continue 'retry;
+                    } else {
+                        tracing::info!("{label} capture stopped");
+                        break 'retry;
                     }
                 }
-
-                let _ = audio_client.Stop();
-                tracing::info!("{label} capture stopped");
             }
         }
     });
