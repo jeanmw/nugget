@@ -24,6 +24,13 @@ export interface InstallService {
   /// return false. The proxy uses this as the gate.
   isAllowed(installId: string): boolean;
 
+  /// True when no installs have ever been added — the proxy treats
+  /// this as "allowlist disabled" and admits every well-formed
+  /// install_id. Once the admin adds the first install, the gate
+  /// flips to enforcing. Lets us deploy the gate code without
+  /// locking out existing dogfood traffic.
+  isEmpty(): boolean;
+
   /// Add (or re-activate) an install. Idempotent — re-adding an already
   /// active install just refreshes the note.
   add(installId: string, note: string | null): InstallEntry;
@@ -55,12 +62,19 @@ export function createInstallService(db: DB): InstallService {
     `SELECT COUNT(*) AS c FROM install_allowlist
      WHERE install_id = ? AND status = 'active'`,
   );
+  const totalQuery = db.prepare<[], { c: number }>(
+    `SELECT COUNT(*) AS c FROM install_allowlist`,
+  );
 
   return {
     isAllowed(installId) {
       if (!installId) return false;
       const row = allowedQuery.get(installId);
       return (row?.c ?? 0) > 0;
+    },
+
+    isEmpty() {
+      return (totalQuery.get()?.c ?? 0) === 0;
     },
 
     add(installId, note) {

@@ -190,27 +190,26 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       }
     }
 
-    // Min-version gate. Desktop sends X-Discovery-Version on every call.
-    // 426 (Upgrade Required) is what the desktop catches and uses to
-    // pop the Update modal. A missing/garbled header is treated as below
-    // the floor — old builds before this header existed won't have it,
-    // and forcing those installs to update is the entire point.
+    // Min-version gate. The desktop sends X-Discovery-Version when
+    // the build is new enough to know about the header. Builds older
+    // than this PR don't send it; we admit those (they'll get the
+    // gate once they update). Once a build IS sending the header, we
+    // enforce: below the floor → 426 Upgrade Required, which the
+    // desktop catches to pop the Update modal.
     const versionHeader = c.req.header('x-discovery-version') ?? '';
     if (semverSchema.safeParse(versionHeader).success) {
       const floor = minVersion.get().value;
       if (compareSemver(versionHeader, floor) < 0) {
         return c.json({ error: 'upgrade_required', min: floor }, 426);
       }
-    } else {
-      // No / malformed version header → force update.
-      const floor = minVersion.get().value;
-      return c.json({ error: 'upgrade_required', min: floor }, 426);
     }
 
-    // Allowlist gate. Unknown installs and explicitly-revoked installs
-    // both 403; the only difference is the audit trail row in the
-    // install_allowlist table for the latter.
-    if (!installs.isAllowed(installId)) {
+    // Allowlist gate. Empty table = allowlist disabled (admits every
+    // well-formed install_id) so deploying this code doesn't lock out
+    // existing dogfood traffic. Once the admin adds the first install,
+    // the gate flips to enforcing — known installs admitted, unknown
+    // and revoked rejected with 403.
+    if (!installs.isEmpty() && !installs.isAllowed(installId)) {
       log.warn({ installId, provider }, 'proxy install not on allowlist');
       return c.json({ error: 'install_not_authorized' }, 403);
     }
