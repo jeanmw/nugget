@@ -1,0 +1,1024 @@
+import { Hono } from 'hono';
+import { zValidator } from '@hono/zod-validator';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { z } from 'zod';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { DB } from '../db/index.js';
+import {
+  ALLOWED_PROVIDERS,
+  isProvider,
+  type ProviderKeyService,
+} from '../services/provider_key.service.js';
+import {
+  ALLOWED_SURFACES,
+  isSurface,
+  type SurfaceModelService,
+} from '../services/surface_model.service.js';
+
+export interface AdminRouteDeps {
+  db: DB;
+  adminToken: string;
+  sessionSecret: string;
+  providerKeys: ProviderKeyService;
+  surfaceModels: SurfaceModelService;
+}
+
+const COOKIE_NAME = 'discovery_admin';
+const COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
+
+interface CountRow {
+  n: number;
+}
+
+interface DayBucketRow {
+  day: string;
+  n: number;
+}
+
+interface AudioLayoutRow {
+  os: string;
+  audio_layout: string;
+  fallback: number;
+  n: number;
+}
+
+interface AuditRow {
+  model: string;
+  success: number;
+  duration_ms: number;
+}
+
+interface ProviderErrorRow {
+  surface: string;
+  code: string;
+  n: number;
+}
+
+interface RawEventRow {
+  id: string;
+  install_id: string;
+  event_type: string;
+  app_version: string;
+  os: string;
+  os_version: string | null;
+  client_ts: number;
+  server_ts: number;
+  attrs_json: string;
+}
+
+function bearerEquals(provided: string | null, expected: string): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function signCookie(payload: string, secret: string): string {
+  return createHmac('sha256', secret).update(payload).digest('base64url');
+}
+
+function issueCookieValue(secret: string): string {
+  const exp = Date.now() + COOKIE_MAX_AGE_SEC * 1000;
+  const payload = Buffer.from(JSON.stringify({ v: 1, exp }), 'utf8').toString('base64url');
+  return `${payload}.${signCookie(payload, secret)}`;
+}
+
+function verifyCookieValue(value: string | undefined, secret: string): boolean {
+  if (!value) return false;
+  const dot = value.lastIndexOf('.');
+  if (dot === -1) return false;
+  const payload = value.slice(0, dot);
+  const sig = value.slice(dot + 1);
+  const expected = signCookie(payload, secret);
+  if (sig.length !== expected.length) return false;
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      v: number;
+      exp: number;
+    };
+    return typeof decoded.exp === 'number' && decoded.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+  return sorted[idx] ?? 0;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+interface MetricsSummary {
+  generatedAt: number;
+  totals: {
+    events: number;
+    installs: number;
+    dau: number;
+    wau: number;
+    mau: number;
+  };
+  funnel: {
+    installs: number;
+    activated: number;
+    completedOne: number;
+    returning: number;
+  };
+  /// Behavioral signal that we're actually being used in production.
+  /// `eligible` = installs whose first event is ≥14 days old (anyone
+  /// younger than that hasn't *had* a chance to be a week-2 returner).
+  /// `retainedW2` = subset that ran ≥1 session in the 7–14d window after
+  /// their install date.
+  weekTwoRetention: { eligible: number; retainedW2: number };
+  /// Among installs with ≥1 session in the trailing 7-day window, the
+  /// average session count and the share running ≥2/week (the "really
+  /// in discovery" threshold).
+  callsPerWeek: {
+    activeInstalls: number;
+    avgCallsPerActive: number;
+    pctTwoPlus: number;
+  };
+  sessionsPerDay: DayBucketRow[];
+  sessionDuration: { avgSec: number; p50Sec: number; p95Sec: number; n: number };
+  audioLayout: AudioLayoutRow[];
+  audioLayoutDaily: Array<{ day: string; os: string; layout: string; n: number }>;
+  audit: Array<{
+    model: string;
+    n: number;
+    successRate: number;
+    p50Ms: number;
+    p95Ms: number;
+  }>;
+  coachEngagement: {
+    sessions: number;
+    sessionsWithNudges: number;
+    avgNudgesPerSession: number;
+    totalNudges: number;
+    totalDismissed: number;
+    /// Aggregate dismiss rate = sum(dismissed) / sum(nudges_fired) across
+    /// every completed session in the table. NaN-protected: 0 when no
+    /// nudges have fired yet.
+    dismissalRate: number;
+  };
+  tokenUsage: {
+    bySurfaceAndModel: Array<{
+      surface: string;
+      model: string;
+      n: number;
+      promptTokens: number;
+      completionTokens: number;
+      cachedTokens: number;
+      avgLatencyMs: number;
+    }>;
+    totals: {
+      calls: number;
+      promptTokens: number;
+      completionTokens: number;
+      cachedTokens: number;
+    };
+  };
+  providerErrors: ProviderErrorRow[];
+  topSettingsChanged: Array<{ key: string; n: number }>;
+  recentEvents: RawEventRow[];
+}
+
+function buildSummary(db: DB): MetricsSummary {
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  const totalEvents = db.prepare<[], CountRow>('SELECT COUNT(*) AS n FROM telemetry_events').get();
+  const totalInstalls = db
+    .prepare<[], CountRow>('SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events')
+    .get();
+
+  const activeWindow = (sinceMs: number): number =>
+    db
+      .prepare<[number], CountRow>(
+        'SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE server_ts >= ?',
+      )
+      .get(sinceMs)?.n ?? 0;
+
+  const sessionsPerDay = db
+    .prepare<[number], DayBucketRow>(
+      `SELECT strftime('%Y-%m-%d', server_ts / 1000, 'unixepoch') AS day, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started' AND server_ts >= ?
+       GROUP BY day
+       ORDER BY day DESC
+       LIMIT 30`,
+    )
+    .all(now - 30 * dayMs);
+
+  const durations = db
+    .prepare<[number], { duration_sec: number }>(
+      `SELECT CAST(json_extract(attrs_json, '$.duration_sec') AS INTEGER) AS duration_sec
+       FROM telemetry_events
+       WHERE event_type = 'session_ended'
+         AND server_ts >= ?`,
+    )
+    .all(now - 30 * dayMs)
+    .map((r) => r.duration_sec)
+    .filter((v): v is number => typeof v === 'number')
+    .sort((a, b) => a - b);
+
+  const avgSec = durations.length
+    ? Math.round(durations.reduce((s, v) => s + v, 0) / durations.length)
+    : 0;
+
+  const audioLayout = db
+    .prepare<[], AudioLayoutRow>(
+      `SELECT os,
+              json_extract(attrs_json, '$.audio_layout') AS audio_layout,
+              SUM(CASE WHEN json_extract(attrs_json, '$.platform_audio_fallback') = 1 THEN 1 ELSE 0 END) AS fallback,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started'
+       GROUP BY os, audio_layout
+       ORDER BY os, audio_layout`,
+    )
+    .all();
+
+  const auditRows = db
+    .prepare<[], AuditRow>(
+      `SELECT json_extract(attrs_json, '$.model') AS model,
+              CAST(json_extract(attrs_json, '$.success') AS INTEGER) AS success,
+              CAST(json_extract(attrs_json, '$.duration_ms') AS INTEGER) AS duration_ms
+       FROM telemetry_events
+       WHERE event_type = 'audit_generated'`,
+    )
+    .all();
+
+  const auditByModel = new Map<string, { successes: number; n: number; durations: number[] }>();
+  for (const r of auditRows) {
+    const key = r.model ?? 'unknown';
+    let acc = auditByModel.get(key);
+    if (!acc) {
+      acc = { successes: 0, n: 0, durations: [] };
+      auditByModel.set(key, acc);
+    }
+    acc.n += 1;
+    if (r.success) {
+      acc.successes += 1;
+      // Time only successful runs — failed audits typically fail fast
+      // (network / auth) and would skew p50/p95 toward zero, hiding the
+      // actual user-perceived audit latency.
+      if (r.duration_ms != null) acc.durations.push(r.duration_ms);
+    }
+  }
+  const audit = [...auditByModel.entries()]
+    .map(([model, v]) => {
+      const sorted = [...v.durations].sort((a, b) => a - b);
+      return {
+        model,
+        n: v.n,
+        successRate: v.n ? v.successes / v.n : 0,
+        p50Ms: percentile(sorted, 50),
+        p95Ms: percentile(sorted, 95),
+      };
+    })
+    .sort((a, b) => b.n - a.n);
+
+  const providerErrors = db
+    .prepare<[], ProviderErrorRow>(
+      `SELECT json_extract(attrs_json, '$.surface') AS surface,
+              json_extract(attrs_json, '$.code') AS code,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'provider_error'
+       GROUP BY surface, code
+       ORDER BY n DESC
+       LIMIT 50`,
+    )
+    .all();
+
+  // ── Activation funnel ─────────────────────────────────────────
+  const installsTotal = totalInstalls?.n ?? 0;
+  const activated = db
+    .prepare<[], CountRow>(
+      "SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE event_type = 'session_started'",
+    )
+    .get()?.n ?? 0;
+  const completedOne = db
+    .prepare<[], CountRow>(
+      "SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE event_type = 'session_ended'",
+    )
+    .get()?.n ?? 0;
+  const returning = db
+    .prepare<[], CountRow>(
+      `SELECT COUNT(*) AS n FROM (
+         SELECT install_id
+         FROM telemetry_events
+         WHERE event_type = 'session_started'
+         GROUP BY install_id, strftime('%Y-%m-%d', server_ts / 1000, 'unixepoch')
+       ) GROUP BY install_id HAVING COUNT(*) >= 2`,
+    )
+    .get()?.n ?? 0;
+
+  // ── Audio layout daily (last 14 days) ────────────────────────
+  const audioLayoutDaily = db
+    .prepare<[number], { day: string; os: string; layout: string; n: number }>(
+      `SELECT strftime('%Y-%m-%d', server_ts / 1000, 'unixepoch') AS day,
+              os,
+              json_extract(attrs_json, '$.audio_layout') AS layout,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started'
+         AND server_ts >= ?
+       GROUP BY day, os, layout
+       ORDER BY day DESC, os, layout`,
+    )
+    .all(now - 14 * dayMs);
+
+  // ── Coach engagement (from session_ended counts) ─────────────
+  const coachAggRows = db
+    .prepare<[], { nudge_count: number; dismissed_count: number }>(
+      `SELECT CAST(json_extract(attrs_json, '$.nudge_count') AS INTEGER) AS nudge_count,
+              CAST(json_extract(attrs_json, '$.dismissed_count') AS INTEGER) AS dismissed_count
+       FROM telemetry_events
+       WHERE event_type = 'session_ended'`,
+    )
+    .all();
+  const coachSessions = coachAggRows.length;
+  const sessionsWithNudges = coachAggRows.filter((r) => (r.nudge_count ?? 0) > 0).length;
+  const totalNudges = coachAggRows.reduce((s, r) => s + (r.nudge_count ?? 0), 0);
+  const totalDismissed = coachAggRows.reduce((s, r) => s + (r.dismissed_count ?? 0), 0);
+  const avgNudgesPerSession = coachSessions > 0 ? totalNudges / coachSessions : 0;
+  const dismissalRate = totalNudges > 0 ? totalDismissed / totalNudges : 0;
+
+  // ── Week-2 retention ─────────────────────────────────────────
+  // For each install, find when we first heard from them (any event)
+  // and check whether they fired a session_started in the [7d, 14d]
+  // window after that. Eligible = installs whose install_ts is at least
+  // 14 days old; younger installs haven't had the chance to retain yet.
+  const w2Cutoff = now - 14 * dayMs;
+  const w2 = db
+    .prepare<[number], { eligible: number; retained: number }>(
+      `SELECT
+         COUNT(*) AS eligible,
+         SUM(CASE WHEN retained_at IS NOT NULL THEN 1 ELSE 0 END) AS retained
+       FROM (
+         SELECT
+           install_id,
+           MIN(server_ts) AS install_ts,
+           (
+             SELECT MIN(server_ts)
+             FROM telemetry_events s
+             WHERE s.install_id = telemetry_events.install_id
+               AND s.event_type = 'session_started'
+               AND s.server_ts >= MIN(telemetry_events.server_ts) + 7 * 86400000
+               AND s.server_ts <  MIN(telemetry_events.server_ts) + 14 * 86400000
+           ) AS retained_at
+         FROM telemetry_events
+         GROUP BY install_id
+         HAVING install_ts <= ?
+       )`,
+    )
+    .get(w2Cutoff);
+  const weekTwoRetention = {
+    eligible: w2?.eligible ?? 0,
+    retainedW2: w2?.retained ?? 0,
+  };
+
+  // ── Calls per week per active user ───────────────────────────
+  // Bucket: trailing 7 days (matches WAU). "Active" = ≥1
+  // session_started in the window. Reports avg-calls-per-active and
+  // the share of actives running ≥2/week ("really in discovery").
+  const cpwRows = db
+    .prepare<[number], { install_id: string; n: number }>(
+      `SELECT install_id, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started'
+         AND server_ts >= ?
+       GROUP BY install_id`,
+    )
+    .all(now - 7 * dayMs);
+  const cpwActive = cpwRows.length;
+  const cpwTotal = cpwRows.reduce((s, r) => s + r.n, 0);
+  const cpwTwoPlus = cpwRows.filter((r) => r.n >= 2).length;
+  const callsPerWeek = {
+    activeInstalls: cpwActive,
+    avgCallsPerActive: cpwActive > 0 ? cpwTotal / cpwActive : 0,
+    pctTwoPlus: cpwActive > 0 ? cpwTwoPlus / cpwActive : 0,
+  };
+
+  // ── Token usage by surface + model ───────────────────────────
+  const tokenRows = db
+    .prepare<[], {
+      surface: string;
+      model: string;
+      n: number;
+      pt: number;
+      ct: number;
+      cached: number;
+      avg_lat: number;
+    }>(
+      `SELECT json_extract(attrs_json, '$.surface') AS surface,
+              json_extract(attrs_json, '$.model') AS model,
+              COUNT(*) AS n,
+              COALESCE(SUM(CAST(json_extract(attrs_json, '$.prompt_tokens') AS INTEGER)), 0) AS pt,
+              COALESCE(SUM(CAST(json_extract(attrs_json, '$.completion_tokens') AS INTEGER)), 0) AS ct,
+              COALESCE(SUM(CAST(json_extract(attrs_json, '$.cached_tokens') AS INTEGER)), 0) AS cached,
+              COALESCE(AVG(CAST(json_extract(attrs_json, '$.latency_ms') AS INTEGER)), 0) AS avg_lat
+       FROM telemetry_events
+       WHERE event_type = 'model_call_completed'
+       GROUP BY surface, model
+       ORDER BY pt + ct DESC`,
+    )
+    .all();
+  const tokenUsage = {
+    bySurfaceAndModel: tokenRows.map((r) => ({
+      surface: r.surface ?? 'unknown',
+      model: r.model ?? 'unknown',
+      n: r.n,
+      promptTokens: r.pt,
+      completionTokens: r.ct,
+      cachedTokens: r.cached,
+      avgLatencyMs: Math.round(r.avg_lat),
+    })),
+    totals: {
+      calls: tokenRows.reduce((s, r) => s + r.n, 0),
+      promptTokens: tokenRows.reduce((s, r) => s + r.pt, 0),
+      completionTokens: tokenRows.reduce((s, r) => s + r.ct, 0),
+      cachedTokens: tokenRows.reduce((s, r) => s + r.cached, 0),
+    },
+  };
+
+  // ── Top settings changed ─────────────────────────────────────
+  const topSettingsChanged = db
+    .prepare<[], { key: string; n: number }>(
+      `SELECT json_extract(attrs_json, '$.key') AS key, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'settings_changed'
+       GROUP BY key
+       ORDER BY n DESC
+       LIMIT 20`,
+    )
+    .all();
+
+  const recentEvents = db
+    .prepare<[], RawEventRow>(
+      `SELECT id, install_id, event_type, app_version, os, os_version, client_ts, server_ts, attrs_json
+       FROM telemetry_events
+       ORDER BY server_ts DESC
+       LIMIT 200`,
+    )
+    .all();
+
+  return {
+    generatedAt: now,
+    totals: {
+      events: totalEvents?.n ?? 0,
+      installs: totalInstalls?.n ?? 0,
+      dau: activeWindow(now - dayMs),
+      wau: activeWindow(now - 7 * dayMs),
+      mau: activeWindow(now - 30 * dayMs),
+    },
+    funnel: {
+      installs: installsTotal,
+      activated,
+      completedOne,
+      returning,
+    },
+    sessionsPerDay,
+    sessionDuration: {
+      avgSec,
+      p50Sec: percentile(durations, 50),
+      p95Sec: percentile(durations, 95),
+      n: durations.length,
+    },
+    audioLayout,
+    audioLayoutDaily,
+    audit,
+    coachEngagement: {
+      sessions: coachSessions,
+      sessionsWithNudges,
+      avgNudgesPerSession,
+      totalNudges,
+      totalDismissed,
+      dismissalRate,
+    },
+    weekTwoRetention,
+    callsPerWeek,
+    tokenUsage,
+    providerErrors,
+    topSettingsChanged,
+    recentEvents,
+  };
+}
+
+function renderHtml(s: MetricsSummary): string {
+  const fmtPct = (v: number): string => `${(v * 100).toFixed(1)}%`;
+  const ts = (ms: number): string => new Date(ms).toISOString();
+
+  const rowsAudio = s.audioLayout
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.audio_layout)}</td><td>${r.n}</td><td>${
+          r.n ? fmtPct(r.fallback / r.n) : '-'
+        }</td></tr>`,
+    )
+    .join('');
+
+  const rowsAudit = s.audit
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.model)}</td><td>${r.n}</td><td>${fmtPct(r.successRate)}</td><td>${r.p50Ms}</td><td>${r.p95Ms}</td></tr>`,
+    )
+    .join('');
+
+  const rowsErrors = s.providerErrors
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.surface)}</td><td>${escapeHtml(r.code)}</td><td>${r.n}</td></tr>`,
+    )
+    .join('');
+
+  const rowsSessions = s.sessionsPerDay
+    .map((r) => `<tr><td>${escapeHtml(r.day)}</td><td>${r.n}</td></tr>`)
+    .join('');
+
+  const rowsRecent = s.recentEvents
+    .map(
+      (r) =>
+        `<tr><td>${ts(r.server_ts)}</td><td>${escapeHtml(r.event_type)}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.app_version)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td><td><code>${escapeHtml(r.attrs_json)}</code></td></tr>`,
+    )
+    .join('');
+
+  const rowsAudioDaily = s.audioLayoutDaily
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.day)}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.layout)}</td><td>${r.n}</td></tr>`,
+    )
+    .join('');
+
+  const rowsSettings = s.topSettingsChanged
+    .map((r) => `<tr><td><code>${escapeHtml(r.key)}</code></td><td>${r.n}</td></tr>`)
+    .join('');
+
+  const f = s.funnel;
+  const pctOf = (a: number, b: number): string => (b > 0 ? `${((a / b) * 100).toFixed(0)}%` : '—');
+  const ce = s.coachEngagement;
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>discovery telemetry</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
+  h1 { margin: 0 0 4px; }
+  h2 { margin: 28px 0 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
+  .desc { margin: 0 0 10px; font-size: 12px; color: #888; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  .totals { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin: 8px 0 16px; }
+  .totals div { padding: 12px; border: 1px solid #eee; border-radius: 6px; }
+  .totals span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
+  .totals strong { font-size: 22px; }
+  .funnel { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 8px 0 16px; }
+  .funnel div { padding: 12px; border: 1px solid #eee; border-radius: 6px; }
+  .funnel span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
+  .funnel strong { font-size: 22px; }
+  .funnel em { display: block; font-style: normal; color: #888; font-size: 11px; margin-top: 4px; }
+  .meta { color: #888; font-size: 12px; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .intro { background: #f6f6f6; border: 1px solid #eee; padding: 14px 16px; border-radius: 8px; margin: 16px 0 24px; font-size: 13px; line-height: 1.5; color: #333; }
+  .intro strong { color: #111; }
+  details { margin-top: 32px; padding: 12px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
+  details summary { cursor: pointer; font-weight: 500; font-size: 13px; }
+  details dl { font-size: 12px; line-height: 1.5; }
+  details dt { font-weight: 500; margin-top: 8px; color: #111; }
+  details dd { margin: 0 0 0 0; color: #555; }
+</style></head>
+<body>
+<div class="topbar">
+  <h1>Discovery telemetry</h1>
+  <div>
+    <a href="/admin/models-ui">Configure models</a>
+    &nbsp;·&nbsp;
+    <a href="/admin/logout">Sign out</a>
+  </div>
+</div>
+<div class="meta">generated ${ts(s.generatedAt)}</div>
+
+<div class="intro">
+  <strong>What this is.</strong> Anonymous, opt-in usage metrics from the Discovery desktop app — counts, durations, and short error codes only.
+  Each install is keyed by a stable anonymous UUID; nothing identifies a user (no email, no IP retained, no device fingerprint).
+  <strong>What's never sent:</strong> transcripts, audit text, nudge content, prompts, model output, meeting titles, participant names.
+  See the Glossary at the bottom for what each section means.
+</div>
+
+<h2>Headline numbers</h2>
+<p class="desc">Total volume + active-install windows. DAU = installs that sent any event in the last 24h.</p>
+<div class="totals">
+  <div><span>events</span><strong>${s.totals.events.toLocaleString()}</strong></div>
+  <div><span>installs</span><strong>${s.totals.installs.toLocaleString()}</strong></div>
+  <div><span>DAU</span><strong>${s.totals.dau}</strong></div>
+  <div><span>WAU</span><strong>${s.totals.wau}</strong></div>
+  <div><span>MAU</span><strong>${s.totals.mau}</strong></div>
+</div>
+
+<h2>Activation funnel</h2>
+<p class="desc">Installs → ran a session → finished a session → came back another day. The drop-offs tell you where activation is leaking.</p>
+<div class="funnel">
+  <div><span>installs</span><strong>${f.installs}</strong><em>—</em></div>
+  <div><span>activated</span><strong>${f.activated}</strong><em>${pctOf(f.activated, f.installs)} of installs ran ≥1 session</em></div>
+  <div><span>completed one</span><strong>${f.completedOne}</strong><em>${pctOf(f.completedOne, f.installs)} of installs finished ≥1 session</em></div>
+  <div><span>returning</span><strong>${f.returning}</strong><em>${pctOf(f.returning, f.installs)} of installs ran sessions on ≥2 distinct days</em></div>
+</div>
+
+<h2>Behavioral signal — are they actually using it?</h2>
+<p class="desc">Counters above tell you the app launched. These tell you whether founders are <em>doing discovery</em>. Week-2 retention asks "did they come back without us nudging them?" — installs &lt;14d old aren't eligible yet. Calls/week asks the same in the present tense: anyone running fewer than 2 discovery calls a week isn't really in discovery, so the &ge;2/week share is the load-bearing number. Dismissal rate is the live-coach noise check — if it's &gt;90% we're firing too aggressively.</p>
+<div class="funnel">
+  <div>
+    <span>week-2 retention</span>
+    <strong>${pctOf(s.weekTwoRetention.retainedW2, s.weekTwoRetention.eligible)}</strong>
+    <em>${s.weekTwoRetention.retainedW2} of ${s.weekTwoRetention.eligible} eligible installs ran a session in days 7–14 after install</em>
+  </div>
+  <div>
+    <span>active installs (last 7d)</span>
+    <strong>${s.callsPerWeek.activeInstalls}</strong>
+    <em>${s.callsPerWeek.avgCallsPerActive.toFixed(1)} avg calls/active · ${(s.callsPerWeek.pctTwoPlus * 100).toFixed(0)}% running &ge;2/week</em>
+  </div>
+  <div>
+    <span>nudge dismissal rate</span>
+    <strong>${(s.coachEngagement.dismissalRate * 100).toFixed(0)}%</strong>
+    <em>${s.coachEngagement.totalDismissed.toLocaleString()} dismissed of ${s.coachEngagement.totalNudges.toLocaleString()} fired — &gt;90% means the live layer is noise</em>
+  </div>
+</div>
+
+<h2>Session duration (last 30d)</h2>
+<p class="desc">How long sessions actually last. Failed audits are excluded from latency stats elsewhere on this page.</p>
+<table><tr><th>n</th><th>avg sec</th><th>p50 sec</th><th>p95 sec</th></tr>
+<tr><td>${s.sessionDuration.n}</td><td>${s.sessionDuration.avgSec}</td><td>${s.sessionDuration.p50Sec}</td><td>${s.sessionDuration.p95Sec}</td></tr></table>
+
+<h2>Sessions per day (last 30d)</h2>
+<p class="desc">Server-side count of <code>session_started</code> events per calendar day, UTC.</p>
+<table><tr><th>day</th><th>started</th></tr>${rowsSessions || '<tr><td colspan="2">no data</td></tr>'}</table>
+
+<h2>Coach engagement</h2>
+<p class="desc">Are users actually getting nudged? <em>Sessions with nudges</em> measures how often the live coach found something to flag. <em>Dismissed</em> is total guidance-card dismissals across all sessions.</p>
+<table>
+<tr><th>completed sessions</th><th>with ≥1 nudge</th><th>%</th><th>avg nudges/session</th><th>total nudges</th><th>total dismissed</th></tr>
+<tr><td>${ce.sessions}</td><td>${ce.sessionsWithNudges}</td><td>${pctOf(ce.sessionsWithNudges, ce.sessions)}</td><td>${ce.avgNudgesPerSession.toFixed(1)}</td><td>${ce.totalNudges}</td><td>${ce.totalDismissed}</td></tr>
+</table>
+
+<h2>Audio layout by OS</h2>
+<p class="desc">How sessions are recorded across the install base. <em>stereo_mic_system</em> is the healthy path — mic + system audio captured separately for clean per-speaker attribution. <em>mono</em> means we fell back (most often a Bluetooth/headphone routing issue on Windows). Watch the fallback rate on Windows.</p>
+<table><tr><th>os</th><th>layout</th><th>sessions</th><th>fallback rate</th></tr>${rowsAudio || '<tr><td colspan="4">no data</td></tr>'}</table>
+
+<h2>Audio layout — daily (last 14d)</h2>
+<p class="desc">Time series of the same data above. Trending toward more <code>stereo_mic_system</code> on Windows means the eCommunications loopback fix is holding up in the wild.</p>
+<table><tr><th>day</th><th>os</th><th>layout</th><th>sessions</th></tr>${rowsAudioDaily || '<tr><td colspan="4">no data</td></tr>'}</table>
+
+<h2>Audit by model</h2>
+<p class="desc">Post-call methodology audit reliability per model. Latency stats include only successful runs (failed audits fail fast on auth/network and would skew p50/p95 toward zero).</p>
+<table><tr><th>model</th><th>n</th><th>success</th><th>p50 ms</th><th>p95 ms</th></tr>${rowsAudit || '<tr><td colspan="5">no data</td></tr>'}</table>
+
+<h2>Token usage by surface + model</h2>
+<p class="desc">Token totals for every successful (and failed) LLM call. <em>cached</em> is the subset of prompt tokens that hit the provider's prompt cache (billed at ~10% on Anthropic, free on DeepSeek's auto context cache). Cache hit rate is the COGS lever — if cached / prompt drops, prompt-cache invalidation is happening somewhere it shouldn't. Today only the audit surface emits this; live coach + guidance plumbing comes next.</p>
+<table>
+<tr><th>surface</th><th>model</th><th>calls</th><th>prompt</th><th>completion</th><th>cached</th><th>cache hit %</th><th>avg ms</th></tr>
+${
+  s.tokenUsage.bySurfaceAndModel
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.surface)}</td><td>${escapeHtml(r.model)}</td><td>${r.n}</td><td>${r.promptTokens.toLocaleString()}</td><td>${r.completionTokens.toLocaleString()}</td><td>${r.cachedTokens.toLocaleString()}</td><td>${r.promptTokens > 0 ? `${((r.cachedTokens / r.promptTokens) * 100).toFixed(0)}%` : '—'}</td><td>${r.avgLatencyMs}</td></tr>`,
+    )
+    .join('') || '<tr><td colspan="8">no data</td></tr>'
+}
+<tr style="font-weight:500;background:#fafafa">
+  <td colspan="2">total</td>
+  <td>${s.tokenUsage.totals.calls}</td>
+  <td>${s.tokenUsage.totals.promptTokens.toLocaleString()}</td>
+  <td>${s.tokenUsage.totals.completionTokens.toLocaleString()}</td>
+  <td>${s.tokenUsage.totals.cachedTokens.toLocaleString()}</td>
+  <td>${s.tokenUsage.totals.promptTokens > 0 ? `${((s.tokenUsage.totals.cachedTokens / s.tokenUsage.totals.promptTokens) * 100).toFixed(0)}%` : '—'}</td>
+  <td></td>
+</tr>
+</table>
+
+<h2>Provider errors (top 50)</h2>
+<p class="desc">Failures from upstream providers (Anthropic / Deepgram / OpenAI / DeepSeek / Google), classified into a fixed allow-list. <em>surface</em> is which feature was calling — transcribe, live coach, guidance panel, or audit.</p>
+<table><tr><th>surface</th><th>code</th><th>n</th></tr>${rowsErrors || '<tr><td colspan="3">no data</td></tr>'}</table>
+
+<h2>Settings flipped (top 20)</h2>
+<p class="desc">Which toggles users actually touch. Dotted-path key only — the value is never sent. <em>has_value</em> presence tells us whether a textarea got filled in, not what was typed.</p>
+<table><tr><th>key</th><th>flips</th></tr>${rowsSettings || '<tr><td colspan="2">no data</td></tr>'}</table>
+
+<h2>Recent events (last 200)</h2>
+<p class="desc">Raw stream for spot-checking. Install IDs are truncated to 8 chars.</p>
+<table><tr><th>server ts</th><th>type</th><th>os</th><th>version</th><th>install</th><th>attrs</th></tr>${rowsRecent || '<tr><td colspan="6">no data</td></tr>'}</table>
+
+<details>
+  <summary>Glossary</summary>
+  <dl>
+    <dt>install</dt><dd>One copy of the desktop app on one machine, identified by an anonymous UUID generated on first launch and persisted locally. Reinstalls get a new UUID.</dd>
+    <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days. Includes <code>app_launched</code>, so a user opening Discovery without running a session still counts.</dd>
+    <dt>activated</dt><dd>An install that has fired ≥1 <code>session_started</code> event ever — i.e. ran the app for real, not just opened the window.</dd>
+    <dt>returning</dt><dd>An install that ran sessions on ≥2 distinct calendar days. Coarse retention proxy.</dd>
+    <dt>week-2 retention</dt><dd>Of installs ≥14 days old, the share that ran a session in days 7–14 after install. The "did they come back without me nudging them?" number. Younger installs aren't eligible — they haven't had the chance.</dd>
+    <dt>active installs (7d) / calls per active</dt><dd>Installs with ≥1 session_started in the trailing 7 days, plus how many sessions they averaged. The &ge;2/week share is the threshold for "really doing discovery" — fewer and they're just running occasional calls.</dd>
+    <dt>nudge dismissal rate</dt><dd>sum(dismissed) / sum(nudges_fired) across every completed session. &gt;90% means founders are flicking the live coach away — investigate prompt aggressiveness or false-positive rate.</dd>
+    <dt>session_started.source</dt><dd><code>live</code> = real call recording; <code>file</code> = MP3/WAV replay against the same coach pipeline (used for testing and dogfooding regressions).</dd>
+    <dt>audio_layout</dt><dd><code>stereo_mic_system</code> means mic + system audio were both captured, giving Deepgram clean L/R channels for per-speaker attribution. <code>mono</code> means we fell back to a single mixed stream and Deepgram is running diarisation. Watch fallback rate on Windows.</dd>
+    <dt>platform_audio_fallback</dt><dd>True on a live session whenever the platform-native audio stack didn't fully succeed (cpal mic + WASAPI loopback on Windows, or the Swift helper on macOS). Equivalent to layout=mono on a live session.</dd>
+    <dt>nudge</dt><dd>An in-call coach flag (e.g. "leading question", "fluff answer"). The count is sent; the text never is.</dd>
+    <dt>dismissed</dt><dd>Guidance cards the user explicitly closed. Signals nudge noise / false-positive rate.</dd>
+    <dt>audit</dt><dd>The post-call Methodology Audit. Fires once per session after stop. <em>success</em> means the model returned valid JSON we could parse and persist.</dd>
+    <dt>provider_error.surface</dt><dd>Which feature was making the model/transcription call when it failed: <code>transcribe</code> (Deepgram), <code>live_coach</code> (12s coach loop), <code>guidance</code> (right-gutter cards), <code>audit</code> (post-call analysis).</dd>
+    <dt>provider_error.code</dt><dd>Mapped from upstream errors to a fixed allow-list: <code>rate_limited</code>, <code>auth_failed</code>, <code>timeout</code>, <code>network_error</code>, <code>upstream_5xx</code>, <code>parse_error</code>, <code>unknown</code>. Raw upstream messages never leave the device.</dd>
+    <dt>p50 / p95</dt><dd>Median and 95th-percentile latency. p95 catches the long tail; p50 is the typical user experience.</dd>
+    <dt>token usage</dt><dd>Total prompt + completion tokens consumed by LLM calls. <em>Prompt</em> = what we sent in. <em>Completion</em> = what came back. <em>Cached</em> = subset of prompt that hit the provider's prompt cache, billed at ~10% on Anthropic and free on DeepSeek. Higher cache hit % = lower COGS without quality loss.</dd>
+    <dt>cache hit %</dt><dd>cached / prompt. A long, stable system prompt should hit ≥90% on subsequent calls within a session. Dropping over time means prompt-cache invalidation is happening somewhere and is worth investigating.</dd>
+  </dl>
+</details>
+</body></html>`;
+}
+
+function renderLogin(opts: { error: string | null; next: string }): string {
+  const errorBlock = opts.error
+    ? `<p class="error">${escapeHtml(opts.error)}</p>`
+    : '';
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — admin sign in</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #fafafa; color: #111; }
+  .card { width: 380px; background: white; padding: 28px; border: 1px solid #eee; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
+  h1 { margin: 0 0 4px; font-size: 18px; }
+  p { margin: 0 0 16px; color: #666; font-size: 13px; }
+  label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #666; margin-bottom: 6px; }
+  input[type=password] { width: 100%; padding: 10px 12px; font: inherit; font-size: 13px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; }
+  button { margin-top: 16px; width: 100%; padding: 10px; background: #111; color: white; font: inherit; font-weight: 500; border: 0; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #333; }
+  .error { color: #b00; font-size: 12px; margin-top: 12px; }
+</style></head>
+<body>
+<form class="card" method="POST" action="/admin/login">
+  <h1>Discovery admin</h1>
+  <p>Paste the admin token to continue. The session lasts 7 days on this device.</p>
+  <label for="token">Admin token</label>
+  <input id="token" name="token" type="password" autocomplete="current-password" required autofocus />
+  <input type="hidden" name="next" value="${escapeHtml(opts.next)}" />
+  <button type="submit">Sign in</button>
+  ${errorBlock}
+</form>
+</body></html>`;
+}
+
+const setKeyBody = z.object({
+  value: z.string().min(8).max(512),
+});
+
+const providerParam = z.object({
+  provider: z.enum(ALLOWED_PROVIDERS),
+});
+
+const setModelBody = z.object({
+  provider: z.string().min(1).max(64),
+  model: z.string().min(1).max(128),
+});
+
+const surfaceParam = z.object({
+  surface: z.enum(ALLOWED_SURFACES),
+});
+
+export function createAdminRoutes(deps: AdminRouteDeps): Hono {
+  const { db, adminToken, sessionSecret, providerKeys, surfaceModels } = deps;
+  const app = new Hono();
+
+  // ── Login / logout (HTML-form friendly, public) ────────────────
+  // Browsers don't have a native bearer-token prompt, so a non-
+  // technical cofounder hits /admin/login, pastes the token once,
+  // and gets a 7-day signed cookie. curl with the Authorization
+  // header continues to work unchanged via the auth middleware
+  // below.
+
+  app.get('/login', (c) => {
+    if (verifyCookieValue(getCookie(c, COOKIE_NAME), sessionSecret)) {
+      return c.redirect('/admin/metrics');
+    }
+    const next = c.req.query('next') ?? '/admin/metrics';
+    return c.html(renderLogin({ error: null, next }));
+  });
+
+  app.post('/login', async (c) => {
+    const form = await c.req.parseBody();
+    const provided =
+      typeof form.token === 'string' ? form.token.trim() : '';
+    const next =
+      typeof form.next === 'string' && form.next.startsWith('/admin/')
+        ? form.next
+        : '/admin/metrics';
+
+    if (!bearerEquals(provided, adminToken)) {
+      return c.html(renderLogin({ error: 'Invalid token.', next }), 401);
+    }
+
+    setCookie(c, COOKIE_NAME, issueCookieValue(sessionSecret), {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Lax',
+      path: '/admin',
+      maxAge: COOKIE_MAX_AGE_SEC,
+    });
+    return c.redirect(next);
+  });
+
+  app.get('/logout', (c) => {
+    deleteCookie(c, COOKIE_NAME, { path: '/admin' });
+    return c.redirect('/admin/login');
+  });
+
+  // ── Auth gate for everything else ──────────────────────────────
+  // Accepts EITHER a valid signed cookie (browser) OR an
+  // Authorization: Bearer <ADMIN_TOKEN> header (curl / scripts).
+  // HTML routes redirect unauthenticated requests to /admin/login;
+  // JSON / mutation routes return 401.
+
+  app.use('*', async (c, next) => {
+    const cookieOk = verifyCookieValue(
+      getCookie(c, COOKIE_NAME),
+      sessionSecret,
+    );
+    const header = c.req.header('Authorization') ?? '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7) : null;
+    const headerOk = bearerEquals(bearer, adminToken);
+
+    if (cookieOk || headerOk) {
+      await next();
+      return;
+    }
+
+    const wantsHtml = c.req.method === 'GET' && (c.req.header('Accept') ?? '').includes('text/html');
+    if (wantsHtml) {
+      const here = c.req.path + (c.req.url.includes('?') ? `?${c.req.url.split('?')[1]}` : '');
+      return c.redirect(`/admin/login?next=${encodeURIComponent(here)}`);
+    }
+    return c.json({ error: 'unauthorized' }, 401);
+  });
+
+  app.get('/metrics', (c) => {
+    const summary = buildSummary(db);
+    return c.html(renderHtml(summary));
+  });
+
+  app.get('/metrics.json', (c) => {
+    const summary = buildSummary(db);
+    return c.json(summary);
+  });
+
+  // ── Provider API keys ──────────────────────────────────────────
+  // Admin-managed, server-held keys for the future model proxy. The
+  // value field is write-only — there is intentionally no GET that
+  // returns it. The proxy reads keys via the ProviderKeyService.
+
+  app.get('/keys', (c) => {
+    return c.json({
+      allowed: ALLOWED_PROVIDERS,
+      keys: providerKeys.list(),
+    });
+  });
+
+  app.put('/keys/:provider', zValidator('param', providerParam), zValidator('json', setKeyBody), (c) => {
+    const { provider } = c.req.valid('param');
+    if (!isProvider(provider)) {
+      return c.json({ error: 'unknown_provider' }, 400);
+    }
+    const { value } = c.req.valid('json');
+    const meta = providerKeys.set(provider, value);
+    return c.json(meta, 200);
+  });
+
+  app.delete('/keys/:provider', zValidator('param', providerParam), (c) => {
+    const { provider } = c.req.valid('param');
+    const ok = providerKeys.remove(provider);
+    return c.json({ removed: ok });
+  });
+
+  // ── Per-surface model assignments ──────────────────────────────
+  // The desktop fetches /v1/models/config at session start and routes
+  // every LLM call through /v1/proxy with the (provider, model) chosen
+  // here. Editing a surface takes effect on the next session start.
+
+  app.get('/models', (c) => {
+    return c.json({
+      surfaces: surfaceModels.list(),
+      allowed: ALLOWED_SURFACES,
+      providers: ALLOWED_PROVIDERS.filter((p) => p !== 'deepgram'),
+    });
+  });
+
+  app.put('/models/:surface', zValidator('param', surfaceParam), zValidator('json', setModelBody), (c) => {
+    const { surface } = c.req.valid('param');
+    if (!isSurface(surface)) {
+      return c.json({ error: 'unknown_surface' }, 400);
+    }
+    const { provider, model } = c.req.valid('json');
+    if (!isProvider(provider) || provider === 'deepgram') {
+      return c.json({ error: 'unsupported_provider' }, 400);
+    }
+    const updated = surfaceModels.set(surface, provider, model);
+    return c.json(updated);
+  });
+
+  // HTML form for /admin/models — same login as the metrics page,
+  // posts back to itself, no JS needed.
+  app.get('/models-ui', (c) => {
+    return c.html(renderModelsForm(surfaceModels.list()));
+  });
+
+  app.post('/models-ui', async (c) => {
+    const form = await c.req.parseBody();
+    for (const surface of ALLOWED_SURFACES) {
+      const provider = form[`${surface}__provider`];
+      const model = form[`${surface}__model`];
+      if (typeof provider === 'string' && typeof model === 'string') {
+        const p = provider.trim();
+        const m = model.trim();
+        if (p && m && isProvider(p) && p !== 'deepgram') {
+          surfaceModels.set(surface, p, m);
+        }
+      }
+    }
+    return c.redirect('/admin/models-ui?saved=1');
+  });
+
+  return app;
+}
+
+function renderModelsForm(
+  current: ReturnType<SurfaceModelService['list']>,
+): string {
+  const proxyProviders = ALLOWED_PROVIDERS.filter((p) => p !== 'deepgram');
+  const byKey = new Map(current.map((a) => [a.surface, a]));
+  const rows = ALLOWED_SURFACES.map((surface) => {
+    const a = byKey.get(surface);
+    const provider = a?.provider ?? '';
+    const model = a?.model ?? '';
+    const providerOptions = proxyProviders
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p)}"${p === provider ? ' selected' : ''}>${escapeHtml(p)}</option>`,
+      )
+      .join('');
+    return `<tr>
+      <td><code>${escapeHtml(surface)}</code></td>
+      <td><select name="${escapeHtml(surface)}__provider">${providerOptions}</select></td>
+      <td><input name="${escapeHtml(surface)}__model" value="${escapeHtml(model)}" size="32" /></td>
+      <td>${a ? new Date(a.updatedAt).toISOString() : '—'}</td>
+    </tr>`;
+  }).join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — model assignments</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 900px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  select, input { font: inherit; padding: 4px 6px; }
+  button { margin-top: 16px; padding: 8px 14px; background: #111; color: white; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
+  button:hover { background: #333; }
+  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .saved { color: #0a7c2f; font-size: 12px; margin-top: 6px; }
+</style></head>
+<body>
+<div class="toolbar">
+  <h1>Model assignments</h1>
+  <a href="/admin/metrics">← back to metrics</a>
+</div>
+<p class="desc">
+  Each surface picks a (provider, model) pair. The desktop reads this at
+  session start and routes every LLM call through the backend proxy —
+  desktop never sees provider keys. Surface meanings:
+  <strong>live</strong> = 12s coach loop;
+  <strong>guidance</strong> = 15s side-panel cards;
+  <strong>audit</strong> = post-call methodology audit;
+  <strong>ask</strong> = user-driven session Q&amp;A.
+  Plan suggestions and follow-up email drafts piggyback on <code>live</code>.
+</p>
+<form method="POST" action="/admin/models-ui">
+<table>
+  <tr><th>surface</th><th>provider</th><th>model</th><th>last updated</th></tr>
+  ${rows}
+</table>
+<button type="submit">Save</button>
+</form>
+</body></html>`;
+}

@@ -12,47 +12,7 @@ import type { AllApiKeyStatus, ApiKeyProvider, SingleKeyStatus } from "@/lib/typ
 
 const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; signUpUrl: string }[] = [
   { id: "deepgram", label: "Deepgram", required: true, signUpUrl: "https://deepgram.com/" },
-  { id: "anthropic", label: "Anthropic", required: true, signUpUrl: "https://console.anthropic.com/" },
-  { id: "openai", label: "OpenAI", required: false, signUpUrl: "https://platform.openai.com/" },
-  { id: "google", label: "Google Gemini", required: false, signUpUrl: "https://aistudio.google.com/" },
-  { id: "deepseek", label: "DeepSeek", required: false, signUpUrl: "https://platform.deepseek.com/" },
 ];
-
-type ModelProvider = "anthropic" | "openai" | "google" | "deepseek";
-
-const MODEL_OPTIONS: Record<ModelProvider, { id: string; label: string }[]> = {
-  anthropic: [
-    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-    { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-  ],
-  openai: [
-    { id: "gpt-5-mini", label: "GPT-5 mini" },
-    { id: "gpt-5", label: "GPT-5" },
-    { id: "o3", label: "o3" },
-  ],
-  google: [
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-  ],
-  deepseek: [
-    { id: "deepseek-v4", label: "DeepSeek-V4" },
-  ],
-};
-
-/// Providers actually wired for the audit tier today. The Methodology
-/// Audit row exposes a provider picker; live + guidance stay locked to
-/// Anthropic for now (prompt caching + response-shape constraints —
-/// see CLAUDE.md "Things that will burn you").
-const AUDIT_PROVIDER_OPTIONS: { id: ModelProvider; label: string }[] = [
-  { id: "anthropic", label: "Anthropic" },
-  { id: "deepseek", label: "DeepSeek" },
-];
-
-interface LayerConfig {
-  provider: ModelProvider;
-  model: string;
-}
 
 function KeyRow({
   provider,
@@ -161,133 +121,9 @@ function KeyRow({
           >
             {provider.signUpUrl.replace("https://", "")}
           </a>
-          . Stored in your OS keychain, never in a file.
+          . Stored in the app data dir, never sent over the network.
         </div>
       )}
-    </div>
-  );
-}
-
-function Dropdown<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T;
-  options: { id: T; label: string }[];
-  onChange: (v: T) => void;
-}): JSX.Element {
-  const [open, setOpen] = useState(false);
-  const selected = options.find((o) => o.id === value);
-
-  return (
-    <div className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex h-8 min-w-[140px] items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-2 px-3 text-xs text-text-primary transition-colors hover:border-text-faint focus:border-accent focus:outline-none"
-      >
-        <span>{selected?.label ?? value}</span>
-        <span className="text-[10px] text-text-faint">{open ? "▲" : "▼"}</span>
-      </button>
-      {open && (
-        <>
-          <div
-            className="fixed inset-0 z-20"
-            onClick={() => setOpen(false)}
-          />
-          <div className="absolute left-0 top-full z-30 mt-1 min-w-[160px] overflow-hidden rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-lg shadow-black/40">
-            {options.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  onChange(opt.id);
-                  setOpen(false);
-                }}
-                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-surface-2 ${
-                  opt.id === value
-                    ? "text-accent"
-                    : "text-text-primary"
-                }`}
-              >
-                {opt.id === value && (
-                  <span className="text-[10px]">✓</span>
-                )}
-                <span className={opt.id === value ? "" : "pl-4"}>
-                  {opt.label}
-                </span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-function ModelLayerRow({
-  label,
-  description,
-  config,
-  onChange,
-  lockProvider = true,
-  providerOptions,
-}: {
-  label: string;
-  description: string;
-  config: LayerConfig;
-  onChange: (c: LayerConfig) => void;
-  /** When true (the default), render only a model dropdown — live and
-   *  guidance loops stay Anthropic-only today because they require
-   *  prompt caching / specific response shapes. The audit row passes
-   *  `lockProvider={false}` and an explicit `providerOptions` list. */
-  lockProvider?: boolean;
-  /** Provider choices to expose when `lockProvider` is false. Required
-   *  in that case. Ignored when `lockProvider` is true. */
-  providerOptions?: { id: ModelProvider; label: string }[];
-}): JSX.Element {
-  const models = MODEL_OPTIONS[config.provider];
-  const resolvedProviderOptions =
-    providerOptions ??
-    (Object.keys(MODEL_OPTIONS) as ModelProvider[]).map((p) => ({
-      id: p,
-      label: p.charAt(0).toUpperCase() + p.slice(1),
-    }));
-
-  return (
-    <div className="px-6 py-4">
-      <div className="mb-3">
-        <div className="text-sm text-text-primary">{label}</div>
-        <div className="text-xs text-text-faint">{description}</div>
-      </div>
-      <div className="flex items-center gap-3">
-        {!lockProvider && (
-          <div className="flex flex-col gap-1">
-            <label className="text-[10px] uppercase tracking-widest text-text-faint">
-              Provider
-            </label>
-            <Dropdown
-              value={config.provider}
-              options={resolvedProviderOptions}
-              onChange={(provider) => {
-                const firstModel = MODEL_OPTIONS[provider]?.[0]?.id ?? "";
-                onChange({ provider, model: firstModel });
-              }}
-            />
-          </div>
-        )}
-        <div className="flex flex-col gap-1">
-          <label className="text-[10px] uppercase tracking-widest text-text-faint">
-            Model
-          </label>
-          <Dropdown
-            value={config.model}
-            options={models}
-            onChange={(model) => onChange({ ...config, model })}
-          />
-        </div>
-      </div>
     </div>
   );
 }
@@ -305,23 +141,12 @@ export default function Settings(): JSX.Element {
     localStorage.setItem("discovery-theme", t);
   }
   const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
-  const [liveConfig, setLiveConfig] = useState<LayerConfig>({
-    provider: "anthropic",
-    model: "claude-haiku-4-5",
-  });
-  const [guidanceConfig, setGuidanceConfig] = useState<LayerConfig>({
-    provider: "anthropic",
-    model: "claude-sonnet-4-6",
-  });
-  const [auditConfig, setAuditConfig] = useState<LayerConfig>({
-    provider: "anthropic",
-    model: "claude-sonnet-4-6",
-  });
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
   const [coachNotificationsEnabled, setCoachNotificationsEnabled] =
     useState(false);
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
     useState(true);
+  const [shareMetricsEnabled, setShareMetricsEnabled] = useState(true);
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -332,32 +157,8 @@ export default function Settings(): JSX.Element {
 
   useEffect(() => {
     refreshKeys();
-    // Hydrate model pickers from persisted settings.json. We avoid
-    // saving back until after hydration completes, otherwise the initial
-    // render would write the defaults over whatever the user had picked.
     getSettings()
       .then((raw) => {
-        const models = (raw as { models?: Record<string, string> }).models;
-        if (models) {
-          if (models.live_provider && models.live_model) {
-            setLiveConfig({
-              provider: models.live_provider as ModelProvider,
-              model: models.live_model,
-            });
-          }
-          if (models.guidance_provider && models.guidance_model) {
-            setGuidanceConfig({
-              provider: models.guidance_provider as ModelProvider,
-              model: models.guidance_model,
-            });
-          }
-          if (models.audit_provider && models.audit_model) {
-            setAuditConfig({
-              provider: models.audit_provider as ModelProvider,
-              model: models.audit_model,
-            });
-          }
-        }
         const md = (raw as { meeting_detection?: { enabled?: boolean } })
           .meeting_detection;
         if (md && typeof md.enabled === "boolean") {
@@ -371,6 +172,12 @@ export default function Settings(): JSX.Element {
         }
         if (coach && typeof coach.use_call_context_for_coaching === "boolean") {
           setUseCallContextForCoaching(coach.use_call_context_for_coaching);
+        }
+        const privacy = (raw as {
+          privacy?: { share_anonymized_metrics?: boolean };
+        }).privacy;
+        if (privacy && typeof privacy.share_anonymized_metrics === "boolean") {
+          setShareMetricsEnabled(privacy.share_anonymized_metrics);
         }
         const founder = (raw as {
           founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
@@ -388,39 +195,27 @@ export default function Settings(): JSX.Element {
       });
   }, []);
 
-  // Persist settings changes after initial hydration. Model picks and
-  // the meeting-detection toggle go through the same save endpoint.
-  // settingsLoaded is in the dep array so this also fires once after
-  // hydration, ensuring every field (including use_call_context_for_coaching)
-  // is written explicitly to settings.json even if the user never toggles it.
+  // Persist non-text toggles after initial hydration. Founder text +
+  // name are debounced separately below so keystrokes don't fire one
+  // IPC per letter.
   useEffect(() => {
     if (!settingsLoaded) return;
     updateSettings({
-      models: {
-        live_provider: liveConfig.provider,
-        live_model: liveConfig.model,
-        guidance_provider: guidanceConfig.provider,
-        guidance_model: guidanceConfig.model,
-        audit_provider: auditConfig.provider,
-        audit_model: auditConfig.model,
-      },
       meeting_detection: { enabled: meetingDetectionEnabled },
       coach: {
         coach_notifications: coachNotificationsEnabled,
         use_call_context_for_coaching: useCallContextForCoaching,
       },
+      privacy: { share_anonymized_metrics: shareMetricsEnabled },
     }).catch((e) => console.error("failed to save settings", e));
   }, [
     settingsLoaded,
-    liveConfig,
-    guidanceConfig,
-    auditConfig,
     meetingDetectionEnabled,
     coachNotificationsEnabled,
     useCallContextForCoaching,
+    shareMetricsEnabled,
   ]);
 
-  // Founder context + name save on a short debounce so keystrokes don't produce one IPC per letter.
   useEffect(() => {
     if (!settingsLoaded) return;
     const h = window.setTimeout(() => {
@@ -455,11 +250,13 @@ export default function Settings(): JSX.Element {
 
         <section className="mt-8">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
-            API keys
+            Transcription
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            Keys are stored in your OS keychain (macOS Keychain / Windows Credential Manager).
-            They never leave your device except when making API calls from the Rust backend.
+            Discovery uses Deepgram for live, on-device streaming transcription.
+            Your key is stored in the app data directory and only sent to
+            Deepgram's WebSocket API. Coaching models (Claude, etc.) are
+            managed by the Discovery team — no other API keys are needed.
           </p>
           <Card className="mt-3 divide-y divide-border-subtle">
             {KEY_PROVIDERS.map((provider) => (
@@ -472,42 +269,6 @@ export default function Settings(): JSX.Element {
                 onSaved={refreshKeys}
               />
             ))}
-          </Card>
-        </section>
-
-        <section className="mt-10">
-          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
-            Models
-          </h2>
-          <p className="mt-1 text-xs text-text-faint">
-            Three layers, three different latency/quality tradeoffs. Live
-            and guidance stay Anthropic-only because they require prompt
-            caching to keep live-coaching cost sane. The post-call audit
-            isn't on the hot path, so you can pick Anthropic or DeepSeek
-            there. To ask ad-hoc questions with Gemini or OpenAI, use the
-            guidance panel's provider picker.
-          </p>
-          <Card className="mt-3 divide-y divide-border-subtle">
-            <ModelLayerRow
-              label="Live nudges"
-              description="Fires every ~12s during calls and needs to land before the next utterance. Favor speed — Haiku is the right default."
-              config={liveConfig}
-              onChange={setLiveConfig}
-            />
-            <ModelLayerRow
-              label="Guidance cards"
-              description="Slower side-panel pass every ~15s. Writes full follow-up questions, so favor reasoning over speed — Sonnet is the right default."
-              config={guidanceConfig}
-              onChange={setGuidanceConfig}
-            />
-            <ModelLayerRow
-              label="Methodology Audit"
-              description="Runs once after the call on the full transcript. Latency doesn't matter; quality does. Anthropic Sonnet/Opus or DeepSeek-V4."
-              config={auditConfig}
-              onChange={setAuditConfig}
-              lockProvider={false}
-              providerOptions={AUDIT_PROVIDER_OPTIONS}
-            />
           </Card>
         </section>
 
@@ -624,6 +385,45 @@ export default function Settings(): JSX.Element {
                   size="sm"
                   variant={!useCallContextForCoaching ? "primary" : "ghost"}
                   onClick={() => setUseCallContextForCoaching(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Privacy
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Anonymous usage metrics — counts, durations, and error
+            codes — help us prioritise what to build. Transcripts,
+            audit text, and nudge content are never sent.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Share anonymous usage metrics
+                </div>
+                <div className="text-xs text-text-faint">
+                  No transcripts, no audit text, no API keys.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={shareMetricsEnabled ? "primary" : "ghost"}
+                  onClick={() => setShareMetricsEnabled(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!shareMetricsEnabled ? "primary" : "ghost"}
+                  onClick={() => setShareMetricsEnabled(false)}
                 >
                   Off
                 </Button>

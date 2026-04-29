@@ -12,16 +12,15 @@
 //! latency here, which is why this path doesn't share the coach model.
 
 use anyhow::{Context, Result};
-use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
 
+use crate::backend;
 use crate::coach::coach_loop::TranscriptBuffer;
 
 const GUIDANCE_TICK: Duration = Duration::from_secs(15);
-const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
 /// Budget for up to 2 cards + some slack. Each card is ~100–150 tokens.
 const MAX_TOKENS: u32 = 700;
@@ -85,7 +84,7 @@ struct RecentCard {
 /// new finalized utterances, otherwise asks Sonnet for a single card. Cards
 /// are deduped against recent output by passing them back into the prompt.
 pub async fn run_guidance_loop(
-    api_key: SecretString,
+    install_id: String,
     model: String,
     system_prompt: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
@@ -129,7 +128,7 @@ pub async fn run_guidance_loop(
             (prompt, snapshot.anchor_t_end)
         };
 
-        match call_anthropic(&client, &api_key, &model, &system_prompt, &user_prompt).await {
+        match call_anthropic(&client, &install_id, &model, &system_prompt, &user_prompt).await {
             Ok(cards) if cards.is_empty() => {
                 tracing::debug!("guidance: no new cards");
             }
@@ -164,7 +163,7 @@ pub async fn run_guidance_loop(
 
 async fn call_anthropic(
     client: &reqwest::Client,
-    api_key: &SecretString,
+    install_id: &str,
     model: &str,
     system_prompt: &str,
     user_prompt: &str,
@@ -184,10 +183,10 @@ async fn call_anthropic(
         ]
     });
 
+    let url = backend::proxy_url("anthropic")?;
     let resp = client
-        .post(ANTHROPIC_API_URL)
-        .header("x-api-key", api_key.expose_secret())
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()

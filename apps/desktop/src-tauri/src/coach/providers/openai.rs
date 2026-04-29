@@ -1,21 +1,18 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use secrecy::{ExposeSecret, SecretString};
 
+use crate::backend;
 use crate::coach::ModelProvider;
 
-const API_URL: &str = "https://api.openai.com/v1/chat/completions";
 const ASK_MAX_TOKENS: u32 = 1_024;
 
 pub struct OpenAIProvider {
-    _api_key: SecretString,
     _model: String,
 }
 
 impl OpenAIProvider {
-    pub fn new(api_key: SecretString, model: impl Into<String>) -> Self {
+    pub fn new(model: impl Into<String>) -> Self {
         Self {
-            _api_key: api_key,
             _model: model.into(),
         }
     }
@@ -33,16 +30,16 @@ impl ModelProvider for OpenAIProvider {
     }
 }
 
-/// Non-streaming text completion via OpenAI's Chat Completions API. Used
-/// only by the user-driven "ask a question" feature — the live coach still
-/// runs on Anthropic, so we don't need prompt caching on this path.
+/// Non-streaming text completion via OpenAI's Chat Completions API,
+/// routed through the backend proxy.
 pub async fn complete_text(
-    api_key: &SecretString,
+    install_id: &str,
     model: &str,
     system: &str,
     user: &str,
 ) -> Result<String> {
     let client = reqwest::Client::new();
+    let url = backend::proxy_url("openai")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": ASK_MAX_TOKENS,
@@ -53,8 +50,8 @@ pub async fn complete_text(
     });
 
     let resp = client
-        .post(API_URL)
-        .header("authorization", format!("Bearer {}", api_key.expose_secret()))
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()

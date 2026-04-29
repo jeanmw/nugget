@@ -8,13 +8,12 @@
 
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use secrecy::{ExposeSecret, SecretString};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::backend;
 use crate::store::Store;
 
-const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 const SUMMARY_MODEL: &str = "claude-haiku-4-5";
 
 /// Soft cap on raw text-file bytes fed into the summarization call.
@@ -114,7 +113,7 @@ pub fn load_session_context(
 /// structured summary string. The caller is responsible for persisting it.
 pub async fn generate_live_context_summary(
     bundle: &SessionContextBundle,
-    api_key: &SecretString,
+    install_id: &str,
 ) -> Result<String> {
     let mut content_blocks: Vec<serde_json::Value> = Vec::new();
 
@@ -202,10 +201,10 @@ pub async fn generate_live_context_summary(
     });
 
     let client = reqwest::Client::new();
+    let url = backend::proxy_url("anthropic")?;
     let resp = client
-        .post(ANTHROPIC_API_URL)
-        .header("x-api-key", api_key.expose_secret())
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -287,7 +286,7 @@ fn utf8_boundary(data: &[u8], max_bytes: usize) -> &[u8] {
 pub async fn maybe_summarize_and_save(
     session_id: String,
     db: Arc<Store>,
-    api_key: SecretString,
+    install_id: String,
     app_data_dir: std::path::PathBuf,
 ) -> Option<String> {
     tracing::info!(session_id = %session_id, "live context summarization: starting");
@@ -331,7 +330,7 @@ pub async fn maybe_summarize_and_save(
     }
 
     let t0 = std::time::Instant::now();
-    let summary_result = generate_live_context_summary(&bundle, &api_key).await;
+    let summary_result = generate_live_context_summary(&bundle, &install_id).await;
     let elapsed_ms = t0.elapsed().as_millis();
 
     let summary = match summary_result {

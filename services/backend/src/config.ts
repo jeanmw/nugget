@@ -12,6 +12,9 @@ const ConfigSchema = z.object({
   ARTIFACT_ENCRYPTION_KEY: z
     .string()
     .min(1, 'ARTIFACT_ENCRYPTION_KEY is required. Generate a base64 32-byte key with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"'),
+  ADMIN_TOKEN: z
+    .string()
+    .min(24, 'ADMIN_TOKEN must be at least 24 characters. Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64url\'))"'),
   RESEND_API_KEY: z.string().optional(),
   FROM_EMAIL: z.string().email().default('invites@discovery.example'),
   APP_BASE_URL: z.string().url().default('http://localhost:1420'),

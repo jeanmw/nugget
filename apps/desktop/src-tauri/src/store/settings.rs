@@ -1,38 +1,16 @@
 //! User-facing configuration persisted as JSON in the app data dir.
 //!
-//! Three-tier model config intentionally: `live` is the hot-loop Haiku
-//! coach; `guidance` is the slower side-panel pass; `audit` runs once
-//! post-call. Different latency/quality/cost envelopes per tier — see
-//! docs/DECISIONS.md for the rationale.
+//! Per-surface model assignments used to live here; they now live on the
+//! backend (admin-managed via `/admin/models`) and the desktop fetches
+//! them via `/v1/models/config` at session start. Settings.json keeps
+//! only behavior toggles and the founder profile — nothing about which
+//! LLM gets called or any API keys (Deepgram key is in tauri-plugin-store).
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const SETTINGS_FILENAME: &str = "settings.json";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelsConfig {
-    pub live_provider: String,
-    pub live_model: String,
-    pub guidance_provider: String,
-    pub guidance_model: String,
-    pub audit_provider: String,
-    pub audit_model: String,
-}
-
-impl Default for ModelsConfig {
-    fn default() -> Self {
-        Self {
-            live_provider: "anthropic".into(),
-            live_model: "claude-haiku-4-5".into(),
-            guidance_provider: "anthropic".into(),
-            guidance_model: "claude-sonnet-4-6".into(),
-            audit_provider: "anthropic".into(),
-            audit_model: "claude-sonnet-4-6".into(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptionConfig {
@@ -102,14 +80,31 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrivacyConfig {
     pub persist_raw_audio: bool,
+    /// Anonymous, metrics-only telemetry — counts, durations, error
+    /// codes. Never carries transcript / audit / nudge content. Default
+    /// is on; the frontend gates `metrics_disclosure_acknowledged` to
+    /// surface the toggle on first launch so users can flip it before
+    /// any event is sent.
     pub share_anonymized_metrics: bool,
+    /// Stable anonymous identifier for this install, generated once on
+    /// first load and never rotated. Used as the only key on backend
+    /// metrics — no email, no device fingerprint.
+    #[serde(default)]
+    pub install_id: Option<String>,
+    /// Set to true the first time the user makes a choice in the
+    /// metrics-disclosure modal (either way). The frontend uses this
+    /// to decide whether to show the modal.
+    #[serde(default)]
+    pub metrics_disclosure_acknowledged: bool,
 }
 
 impl Default for PrivacyConfig {
     fn default() -> Self {
         Self {
             persist_raw_audio: false,
-            share_anonymized_metrics: false,
+            share_anonymized_metrics: true,
+            install_id: None,
+            metrics_disclosure_acknowledged: false,
         }
     }
 }
@@ -142,15 +137,13 @@ impl Default for MeetingDetectionConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
-    pub models: ModelsConfig,
     pub transcription: TranscriptionConfig,
     pub coach: CoachConfig,
     pub ui: UiConfig,
     pub privacy: PrivacyConfig,
-    #[serde(default)]
     pub meeting_detection: MeetingDetectionConfig,
-    #[serde(default)]
     pub founder: FounderConfig,
 }
 
@@ -161,28 +154,40 @@ pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {
 /// Load settings from disk, falling back to defaults on a missing or
 /// unparseable file. Corrupted files are logged and ignored — better to
 /// start with sane defaults than refuse to launch.
+///
+/// Backfills `privacy.install_id` with a fresh UUID if missing and
+/// persists it before returning, so callers can rely on it being set.
 pub fn load_or_default(app_data_dir: PathBuf) -> Result<Settings> {
     let path = settings_path(&app_data_dir);
-    if !path.exists() {
-        return Ok(Settings::default());
-    }
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!("failed to read settings.json ({e}), using defaults");
-            return Ok(Settings::default());
+    let mut settings = if !path.exists() {
+        Settings::default()
+    } else {
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(
+                        "settings.json exists but couldn't parse ({e}) — using defaults. \
+                         Any previously saved values will be overwritten on the next save."
+                    );
+                    Settings::default()
+                }
+            },
+            Err(e) => {
+                tracing::warn!("failed to read settings.json ({e}), using defaults");
+                Settings::default()
+            }
         }
     };
-    match serde_json::from_slice::<Settings>(&bytes) {
-        Ok(s) => Ok(s),
-        Err(e) => {
-            tracing::warn!(
-                "settings.json exists but couldn't parse ({e}) — using defaults. \
-                 Any previously saved values will be overwritten on the next save."
-            );
-            Ok(Settings::default())
+
+    if settings.privacy.install_id.is_none() {
+        settings.privacy.install_id = Some(uuid::Uuid::new_v4().to_string());
+        if let Err(e) = save(&app_data_dir, &settings) {
+            tracing::warn!("failed to persist generated install_id ({e})");
         }
     }
+
+    Ok(settings)
 }
 
 /// Write settings to disk, creating parent dirs as needed. Uses an

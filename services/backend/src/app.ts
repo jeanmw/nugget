@@ -9,10 +9,15 @@ import { requireAuth, type AuthVariables } from './lib/auth.js';
 import { createAuthService } from './services/auth.service.js';
 import { createWorkspaceService } from './services/workspace.service.js';
 import { createArtifactService } from './services/artifact.service.js';
+import { createProviderKeyService } from './services/provider_key.service.js';
+import { createSurfaceModelService } from './services/surface_model.service.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
 import { createHealthRoutes } from './routes/health.js';
+import { createTelemetryRoutes } from './routes/telemetry.js';
+import { createAdminRoutes } from './routes/admin.js';
+import { createProxyRoutes } from './routes/proxy.js';
 import { loadMasterKey } from './lib/crypto.js';
 
 export interface AppDeps {
@@ -37,10 +42,10 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
     inviteTokenTtlHours: config.INVITE_TOKEN_TTL_HOURS,
     webBaseUrl: config.WEB_BASE_URL,
   });
-  const artifactService = createArtifactService({
-    db,
-    masterKey: loadMasterKey(config.ARTIFACT_ENCRYPTION_KEY),
-  });
+  const masterKey = loadMasterKey(config.ARTIFACT_ENCRYPTION_KEY);
+  const artifactService = createArtifactService({ db, masterKey });
+  const providerKeyService = createProviderKeyService({ db, masterKey });
+  const surfaceModelService = createSurfaceModelService(db);
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
@@ -81,6 +86,25 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
 
   app.route('/health', createHealthRoutes(version));
   app.route('/auth', createAuthRoutes({ authService, mailer, log }));
+  app.route('/telemetry', createTelemetryRoutes({ db, log }));
+  app.route(
+    '/admin',
+    createAdminRoutes({
+      db,
+      adminToken: config.ADMIN_TOKEN,
+      sessionSecret: config.SESSION_SECRET,
+      providerKeys: providerKeyService,
+      surfaceModels: surfaceModelService,
+    }),
+  );
+  app.route(
+    '/v1',
+    createProxyRoutes({
+      providerKeys: providerKeyService,
+      surfaceModels: surfaceModelService,
+      log,
+    }),
+  );
 
   const authed = new Hono<{ Variables: AuthVariables }>();
   authed.use(

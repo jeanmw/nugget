@@ -14,12 +14,22 @@ use tokio::sync::{watch, Mutex};
 use crate::audit::{self, MethodologyAudit};
 use crate::audio::file_source;
 use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
+use crate::backend;
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
 use crate::coach::guidance::{self, GuidanceCard};
 use crate::store::settings as settings_mod;
 use crate::store::{self, Store};
+use crate::telemetry::{self, events as tel, TelemetryClient};
 use crate::transcribe::deepgram::{self, ChannelLayout, DeepgramStream};
 use crate::transcribe::SpeakerId;
+
+/// Pull the telemetry client out of Tauri state. Returns `None` only in
+/// tests / contexts where the app didn't manage one — production paths
+/// always have it set in `lib.rs::run`.
+fn telemetry_client(app: &tauri::AppHandle) -> Option<Arc<TelemetryClient>> {
+    app.try_state::<Arc<TelemetryClient>>()
+        .map(|s| Arc::clone(&*s))
+}
 
 /// Default title for a fresh session — dated so the Home list and
 /// export filenames aren't all "Untitled session". Local timezone so
@@ -50,6 +60,29 @@ fn load_settings_sync(app: &tauri::AppHandle) -> settings_mod::Settings {
         Err(_) => return settings_mod::Settings::default(),
     };
     settings_mod::load_or_default(data_dir).unwrap_or_default()
+}
+
+/// Stable anonymous install_id from settings.json. Used as the only
+/// identifier on backend-proxy and telemetry calls — keying by install
+/// rather than user keeps us anonymous-by-default.
+fn install_id(app: &tauri::AppHandle) -> String {
+    load_settings_sync(app)
+        .privacy
+        .install_id
+        .unwrap_or_default()
+}
+
+/// Pull the cached surface→model assignments out of Tauri state.
+/// Refreshed (with a 60s in-memory TTL) by the cache itself; commands
+/// just await it to get a current snapshot.
+async fn surface_models(
+    app: &tauri::AppHandle,
+) -> std::collections::HashMap<String, backend::SurfaceAssignment> {
+    if let Some(cache) = app.try_state::<std::sync::Arc<backend::SurfaceModelsCache>>() {
+        let c = std::sync::Arc::clone(&*cache);
+        return c.refresh().await;
+    }
+    backend::default_surface_models()
 }
 
 /// Bidirectional text dedup for Windows stereo sessions where laptop
@@ -166,13 +199,13 @@ pub struct ApiKeyStatus {
     pub hint: Option<String>,
 }
 
+/// Only Deepgram needs a desktop-held key today — model + LLM calls
+/// route through the backend proxy with server-held keys. The shape is
+/// kept as a struct so the frontend can be extended without an IPC
+/// signature change.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AllApiKeyStatus {
     pub deepgram: ApiKeyStatus,
-    pub anthropic: ApiKeyStatus,
-    pub openai: ApiKeyStatus,
-    pub google: ApiKeyStatus,
-    pub deepseek: ApiKeyStatus,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -232,7 +265,7 @@ struct AuditReadyEvent {
 /// sessions — the side panel works the same way in either mode.
 fn spawn_guidance_pipeline(
     app: &tauri::AppHandle,
-    anthropic_key: SecretString,
+    install_id: String,
     guidance_model: String,
     guidance_system_prompt: String,
     buffer_for_guidance: Arc<Mutex<TranscriptBuffer>>,
@@ -244,7 +277,7 @@ fn spawn_guidance_pipeline(
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
     tokio::spawn(guidance::run_guidance_loop(
-        anthropic_key,
+        install_id,
         guidance_model,
         guidance_system_prompt,
         buffer_for_guidance,
@@ -337,28 +370,18 @@ fn fire_guidance_notification(app: &tauri::AppHandle, card: &GuidanceCard) {
 
 /// Spawn background audit generation after a session stops.
 fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
-    let settings = load_settings_sync(app);
-    let audit_provider = settings.models.audit_provider.clone();
-    let audit_model = settings.models.audit_model.clone();
-
-    // Resolve the API-key slot for whichever provider is configured for
-    // the audit tier. Defaults to `anthropic` (matches the historical
-    // behavior) when the provider string isn't recognized — keeps
-    // existing installs working after the multi-provider refactor.
-    let key_slot = audit::api_key_slot(&audit_provider).unwrap_or("anthropic");
-    let audit_api_key = match read_api_key(app, key_slot) {
-        Ok(k) => k,
-        Err(e) => {
-            tracing::warn!("skipping audit generation: {e}");
-            return;
-        }
-    };
+    let app_handle_for_models = app.clone();
+    let install_id_str = install_id(app);
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     let app_handle = app.clone();
 
     tokio::spawn(async move {
+        let snapshot = surface_models(&app_handle_for_models).await;
+        let audit_assignment = backend::assignment_for(&snapshot, "audit");
+        let audit_provider = audit_assignment.provider;
+        let audit_model = audit_assignment.model;
         // Load utterances and nudges from SQLite
         let db_for_load = Arc::clone(&db);
         let sid_for_load = session_id.clone();
@@ -396,9 +419,10 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             actual_duration_sec: Some(session_data.session.duration_sec),
         };
         let client = reqwest::Client::new();
+        let audit_started_at = std::time::Instant::now();
         let audit = audit::generate_audit(
             &audit_provider,
-            &audit_api_key,
+            &install_id_str,
             &client,
             &audit_model,
             &session_id,
@@ -407,9 +431,10 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             &audit_ctx,
         )
         .await;
+        let audit_elapsed_ms = audit_started_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
         match audit {
-            Ok(audit) => {
+            Ok((audit, usage)) => {
                 // Store in SQLite
                 let audit_json = match serde_json::to_string(&audit) {
                     Ok(j) => j,
@@ -440,6 +465,24 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 }
 
                 tracing::info!(session_id = %session_id, "audit.persisted");
+                if let Some(t) = telemetry_client(&app_handle) {
+                    t.emit(telemetry::Event::AuditGenerated(tel::AuditGeneratedAttrs {
+                        duration_ms: audit_elapsed_ms,
+                        model: audit_model.clone(),
+                        success: true,
+                    }));
+                    t.emit(telemetry::Event::ModelCallCompleted(
+                        tel::ModelCallCompletedAttrs {
+                            surface: tel::ProviderSurface::Audit,
+                            model: audit_model.clone(),
+                            prompt_tokens: usage.prompt_tokens,
+                            completion_tokens: usage.completion_tokens,
+                            cached_tokens: usage.cached_tokens,
+                            latency_ms: audit_elapsed_ms,
+                            success: true,
+                        },
+                    ));
+                }
 
                 // Emit event to frontend
                 let event = AuditReadyEvent {
@@ -455,9 +498,56 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                     "session:audit_failed",
                     serde_json::json!({ "session_id": session_id, "reason": reason }),
                 );
+                if let Some(t) = telemetry_client(&app_handle) {
+                    t.emit(telemetry::Event::AuditGenerated(tel::AuditGeneratedAttrs {
+                        duration_ms: audit_elapsed_ms,
+                        model: audit_model.clone(),
+                        success: false,
+                    }));
+                    t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
+                        surface: tel::ProviderSurface::Audit,
+                        code: classify_error(&reason),
+                    }));
+                    t.emit(telemetry::Event::ModelCallCompleted(
+                        tel::ModelCallCompletedAttrs {
+                            surface: tel::ProviderSurface::Audit,
+                            model: audit_model.clone(),
+                            prompt_tokens: 0,
+                            completion_tokens: 0,
+                            cached_tokens: 0,
+                            latency_ms: audit_elapsed_ms,
+                            success: false,
+                        },
+                    ));
+                }
             }
         }
     });
+}
+
+/// Map an upstream error string to a short, snake_case code for the
+/// `provider_error.code` telemetry field. Strict allow-list — anything
+/// that doesn't match a known prefix becomes `unknown` so we never
+/// leak raw provider error text (which can contain account ids,
+/// stack traces, or other sensitive bits).
+fn classify_error(msg: &str) -> String {
+    let lc = msg.to_ascii_lowercase();
+    if lc.contains("rate limit") || lc.contains("429") {
+        "rate_limited"
+    } else if lc.contains("401") || lc.contains("unauthorized") || lc.contains("invalid api key") {
+        "auth_failed"
+    } else if lc.contains("timeout") || lc.contains("timed out") {
+        "timeout"
+    } else if lc.contains("connect") || lc.contains("dns") || lc.contains("network") {
+        "network_error"
+    } else if lc.contains("503") || lc.contains("502") || lc.contains("server error") {
+        "upstream_5xx"
+    } else if lc.contains("parse") || lc.contains("decode") || lc.contains("json") {
+        "parse_error"
+    } else {
+        "unknown"
+    }
+    .to_string()
 }
 
 // ── State for tracking active sessions ────────────────────────────────
@@ -480,8 +570,12 @@ fn get_session_map(app: &tauri::AppHandle) -> SessionMap {
 }
 
 // ── API key helpers ───────────────────────────────────────────────────
+//
+// Post-proxy, only Deepgram still needs a user-held key (its WebSocket
+// transcription stream is not yet proxied). LLM provider keys live on
+// the backend in `provider_keys` and are never exposed over HTTP.
 
-const VALID_PROVIDERS: [&str; 5] = ["deepgram", "anthropic", "openai", "google", "deepseek"];
+const VALID_PROVIDERS: [&str; 1] = ["deepgram"];
 
 fn key_status_from_store(
     store: &tauri_plugin_store::Store<tauri::Wry>,
@@ -550,10 +644,6 @@ pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus
         .map_err(|e| format!("store error: {e}"))?;
     Ok(AllApiKeyStatus {
         deepgram: key_status_from_store(&store, "deepgram"),
-        anthropic: key_status_from_store(&store, "anthropic"),
-        openai: key_status_from_store(&store, "openai"),
-        google: key_status_from_store(&store, "google"),
-        deepseek: key_status_from_store(&store, "deepseek"),
     })
 }
 
@@ -566,6 +656,14 @@ pub async fn start_file_session(
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
+
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
+            source: tel::SessionSource::File,
+            audio_layout: tel::AudioLayout::Mono,
+            platform_audio_fallback: false,
+        }));
+    }
 
     // Persist session to SQLite
     let db = app.state::<Arc<Store>>();
@@ -583,16 +681,17 @@ pub async fn start_file_session(
     .map_err(|e| format!("db error: {e}"))?;
 
     let dg_key = read_api_key(&app, "deepgram")?;
-    let anthropic_key = read_api_key(&app, "anthropic")?;
 
-    // Per-layer model configuration (defaults apply on first run until the
-    // user opens Settings and saves).
+    // Per-surface model configuration is fetched from the backend
+    // (admin-controlled) once per session. Falls back to defaults if
+    // the backend is unreachable, so the app still works offline-ish.
     let settings = load_settings_sync(&app);
-    let coach_model = settings.models.live_model.clone();
-    let guidance_model = settings.models.guidance_model.clone();
-    // Snapshotted at session start — toggling the setting mid-call
-    // won't change behavior until the next session. Avoids re-reading
-    // settings.json on every coach event.
+    let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
+    let snapshot = surface_models(&app).await;
+    let coach_assignment = backend::assignment_for(&snapshot, "live");
+    let guidance_assignment = backend::assignment_for(&snapshot, "guidance");
+    let coach_model = coach_assignment.model;
+    let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     // Compose the effective system prompts once per session. The
     // founder-context block is stable across all ticks, so the
@@ -663,7 +762,7 @@ pub async fn start_file_session(
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
-        anthropic_key.clone(),
+        install_id_str.clone(),
         coach_model,
         coach_system_prompt,
         buffer_for_coach,
@@ -675,7 +774,7 @@ pub async fn start_file_session(
     // Spawn guidance loop (slower cadence, side-panel cards)
     spawn_guidance_pipeline(
         &app,
-        anthropic_key,
+        install_id_str.clone(),
         guidance_model,
         guidance_system_prompt,
         buffer_for_guidance,
@@ -819,6 +918,8 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
         let db = app.state::<Arc<Store>>();
         let db = Arc::clone(&db);
         let sid = session_id.clone();
+        let sid_for_counts = session_id.clone();
+        let db_for_counts = Arc::clone(&db);
         let ended = chrono::Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
             if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
@@ -827,6 +928,22 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
         })
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
+
+        if let Some(t) = telemetry_client(&app) {
+            let counts = tokio::task::spawn_blocking(move || {
+                db_for_counts.session_telemetry_counts(&sid_for_counts)
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or((0, 0));
+            t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
+                duration_sec: duration_sec.max(0) as u32,
+                nudge_count: counts.0,
+                dismissed_count: counts.1,
+                completed: true,
+            }));
+        }
 
         spawn_audit_generation(&app, session_id);
 
@@ -850,11 +967,12 @@ async fn run_live_recording(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), String> {
     let dg_key = read_api_key(app, "deepgram")?;
-    let anthropic_key = read_api_key(app, "anthropic")?;
 
     let settings = load_settings_sync(app);
-    let coach_model = settings.models.live_model.clone();
-    let guidance_model = settings.models.guidance_model.clone();
+    let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
+    let snapshot = surface_models(app).await;
+    let coach_model = backend::assignment_for(&snapshot, "live").model;
+    let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
@@ -865,33 +983,27 @@ async fn run_live_recording(
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
 
-    let live_context_summary: Option<String> = match read_api_key(app, "anthropic") {
-        Ok(key) => {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."));
-            match tokio::time::timeout(
-                Duration::from_secs(30),
-                crate::coach::context::maybe_summarize_and_save(
-                    session_id.clone(),
-                    Arc::clone(&db),
-                    key,
-                    app_data_dir,
-                ),
-            )
-            .await
-            {
-                Ok(summary) => summary,
-                Err(_) => {
-                    tracing::warn!(session_id = %session_id, "live context summarization: timed out after 30s");
-                    None
-                }
+    let live_context_summary: Option<String> = {
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."));
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            crate::coach::context::maybe_summarize_and_save(
+                session_id.clone(),
+                Arc::clone(&db),
+                install_id_str.clone(),
+                app_data_dir,
+            ),
+        )
+        .await
+        {
+            Ok(summary) => summary,
+            Err(_) => {
+                tracing::warn!(session_id = %session_id, "live context summarization: timed out after 30s");
+                None
             }
-        }
-        Err(_) => {
-            tracing::warn!(session_id = %session_id, "live context summarization: anthropic API key unavailable");
-            None
         }
     };
 
@@ -921,6 +1033,22 @@ async fn run_live_recording(
         AudioLayout::Mono => ChannelLayout::Mono,
     };
 
+    if let Some(t) = telemetry_client(&app) {
+        let (tel_layout, fallback) = match audio_layout {
+            AudioLayout::StereoMicSystem => (tel::AudioLayout::StereoMicSystem, false),
+            // Mono on a live session means the platform AEC mic + WASAPI
+            // (or ScreenCaptureKit) loopback didn't both succeed — that's
+            // the regression signal we want to catch in production.
+            AudioLayout::Mono => (tel::AudioLayout::Mono, true),
+        };
+        t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
+            source: tel::SessionSource::Live,
+            audio_layout: tel_layout,
+            platform_audio_fallback: fallback,
+        }));
+    }
+
+    // Connect to Deepgram
     let mut dg = DeepgramStream::connect(&dg_key, "nova-3", dg_layout)
         .await
         .map_err(|e| format!("deepgram connect failed: {e}"))?;
@@ -962,7 +1090,7 @@ async fn run_live_recording(
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
 
     tokio::spawn(coach_loop::run_coach_loop(
-        anthropic_key.clone(),
+        install_id_str.clone(),
         coach_model,
         coach_system_prompt,
         buffer_for_coach,
@@ -973,7 +1101,7 @@ async fn run_live_recording(
 
     spawn_guidance_pipeline(
         app,
-        anthropic_key,
+        install_id_str.clone(),
         guidance_model,
         guidance_system_prompt,
         buffer_for_guidance,
@@ -1364,6 +1492,8 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
         let db = app.state::<Arc<Store>>();
         let db = Arc::clone(&db);
         let sid = session_id.clone();
+        let sid_for_counts = session_id.clone();
+        let db_for_counts = Arc::clone(&db);
         let ended = chrono::Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
             if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
@@ -1372,6 +1502,22 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
         })
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
+
+        if let Some(t) = telemetry_client(&app) {
+            let counts = tokio::task::spawn_blocking(move || {
+                db_for_counts.session_telemetry_counts(&sid_for_counts)
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or((0, 0));
+            t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
+                duration_sec: duration_sec.max(0) as u32,
+                nudge_count: counts.0,
+                dismissed_count: counts.1,
+                completed: true,
+            }));
+        }
 
         spawn_audit_generation(&app, session_id);
 
@@ -1790,11 +1936,8 @@ pub async fn ask_session(
         return Err("question cannot be empty".to_string());
     }
 
-    let key_slot = crate::coach::ask::api_key_slot(&provider)
-        .ok_or_else(|| format!("unsupported provider: {provider}"))?;
-    let api_key = read_api_key(&app, key_slot)?;
+    let install_id_str = install_id(&app);
 
-    // Load the transcript on a blocking thread (rusqlite is sync).
     let db = app.state::<Arc<Store>>();
     let db_for_load = Arc::clone(&db);
     let sid_for_load = session_id.clone();
@@ -1812,7 +1955,7 @@ pub async fn ask_session(
     let answer = crate::coach::ask::answer_question(
         &provider,
         &model,
-        &api_key,
+        &install_id_str,
         &utterances,
         &trimmed_q,
     )
@@ -2365,11 +2508,11 @@ pub async fn regenerate_audit(
     app: tauri::AppHandle,
     session_id: String,
 ) -> Result<MethodologyAudit, String> {
-    let settings = load_settings_sync(&app);
-    let audit_provider = settings.models.audit_provider.clone();
-    let audit_model = settings.models.audit_model.clone();
-    let key_slot = audit::api_key_slot(&audit_provider).unwrap_or("anthropic");
-    let audit_api_key = read_api_key(&app, key_slot)?;
+    let install_id_str = install_id(&app);
+    let snapshot = surface_models(&app).await;
+    let audit_assignment = backend::assignment_for(&snapshot, "audit");
+    let audit_provider = audit_assignment.provider;
+    let audit_model = audit_assignment.model;
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -2392,9 +2535,9 @@ pub async fn regenerate_audit(
     };
 
     let client = reqwest::Client::new();
-    let audit = audit::generate_audit(
+    let (audit, _usage) = audit::generate_audit(
         &audit_provider,
-        &audit_api_key,
+        &install_id_str,
         &client,
         &audit_model,
         &session_id,
@@ -2445,20 +2588,75 @@ pub async fn update_settings(
         .app_data_dir()
         .map_err(|e| format!("no app data dir: {e}"))?;
 
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+    let app_for_telemetry = app.clone();
+    let patch_for_save = patch.clone();
+    let merged: settings::Settings = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let current = settings::load_or_default(data_dir.clone())?;
+        let prior_metrics = current.privacy.share_anonymized_metrics;
         let mut as_json = serde_json::to_value(&current)?;
-        settings::merge_json(&mut as_json, patch);
+        settings::merge_json(&mut as_json, patch_for_save);
         // Round-trip through the typed Settings so garbage fields can't
         // sneak into settings.json — we only persist what we understand.
         let merged: settings::Settings = serde_json::from_value(as_json)
             .context("merged settings failed schema validation")?;
         settings::save(&data_dir, &merged)?;
-        Ok(())
+        let _ = prior_metrics; // currently unused; kept for future side-effects
+        Ok(merged)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("save settings: {e}"))
+    .map_err(|e| format!("save settings: {e}"))?;
+
+    // Walk the patch and fire one settings_changed per top-level key
+    // we know about — the *value* is never sent, only `has_value`.
+    if let Some(t) = telemetry_client(&app_for_telemetry) {
+        emit_settings_changes(&t, &patch);
+
+        // Mirror the metrics toggle into the live client so subsequent
+        // events respect the new state. Fire metrics_opt_out as the
+        // last permitted event when transitioning enabled→disabled.
+        let new_enabled = merged.privacy.share_anonymized_metrics;
+        if !new_enabled {
+            t.emit(telemetry::Event::MetricsOptOut {});
+        }
+        t.set_enabled(new_enabled);
+    }
+
+    Ok(())
+}
+
+/// Recursively walk a settings patch and emit one `settings_changed`
+/// event per leaf key path. We log the *path* (so we can see which
+/// toggles get touched) and a boolean `has_value`, never the value.
+fn emit_settings_changes(t: &TelemetryClient, patch: &serde_json::Value) {
+    fn walk(t: &TelemetryClient, prefix: &str, v: &serde_json::Value) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, sub) in map {
+                    let next = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    walk(t, &next, sub);
+                }
+            }
+            other => {
+                let has_value = match other {
+                    serde_json::Value::Null => false,
+                    serde_json::Value::String(s) => !s.is_empty(),
+                    serde_json::Value::Array(a) => !a.is_empty(),
+                    serde_json::Value::Bool(b) => *b,
+                    _ => true,
+                };
+                t.emit(telemetry::Event::SettingsChanged(tel::SettingsChangedAttrs {
+                    key: prefix.to_string(),
+                    has_value,
+                }));
+            }
+        }
+    }
+    walk(t, "", patch);
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -2479,9 +2677,11 @@ pub async fn suggest_call_plan(
     prospect_context: Option<String>,
     call_context: Option<String>,
 ) -> Result<SuggestCallPlanResult, String> {
-    let settings = load_settings_sync(&app);
-    let anthropic_key = read_api_key(&app, "anthropic")?;
-    let model = settings.models.live_model.clone();
+    let install_id_str = install_id(&app);
+    let snapshot = surface_models(&app).await;
+    // Plan suggestion piggybacks on the live surface — same Haiku tier,
+    // not on the hot 12s loop but cheap enough to share that assignment.
+    let model = backend::assignment_for(&snapshot, "live").model;
 
     let system = r#"You generate Mom-Test-aligned discovery questions for a customer interview.
 You receive: prospect context (who they are) and call context (what this call is about).
@@ -2548,10 +2748,11 @@ Return NOTHING outside the JSON object. No commentary, no markdown, no preamble.
         "messages": [{"role": "user", "content": user}],
     });
 
+    let url = backend::proxy_url("anthropic")
+        .map_err(|e| format!("backend url: {e}"))?;
     let resp = client
-        .post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key", secrecy::ExposeSecret::expose_secret(&anthropic_key))
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", &install_id_str)
         .header("content-type", "application/json")
         .json(&body)
         .send()
@@ -2695,7 +2896,11 @@ pub async fn draft_followup_email(
     let intent_block = followup_intent_for(&kind, custom_intent.as_deref())?;
 
     let settings = load_settings_sync(&app);
-    let model = settings.models.live_model.clone();
+    let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
+    let snapshot = surface_models(&app).await;
+    // Email drafts piggyback on the live surface (same Haiku-class
+    // model — fast enough for an interactive UI button).
+    let model = backend::assignment_for(&snapshot, "live").model;
     let founder_name = settings
         .founder
         .founder_name
@@ -2704,8 +2909,6 @@ pub async fn draft_followup_email(
             let t = s.trim().to_string();
             if t.is_empty() { None } else { Some(t) }
         });
-
-    let anthropic_key = read_api_key(&app, "anthropic")?;
 
     // Load session (full transcript + plan) + latest audit from SQLite.
     // Bounded by a cap so a multi-hour call doesn't blow the context
@@ -2835,10 +3038,11 @@ Output RAW JSON ONLY (no markdown fences):
         "messages": [{"role": "user", "content": user_prompt}],
     });
 
+    let url = backend::proxy_url("anthropic")
+        .map_err(|e| format!("backend url: {e}"))?;
     let resp = client
-        .post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key", secrecy::ExposeSecret::expose_secret(&anthropic_key))
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", &install_id_str)
         .header("content-type", "application/json")
         .json(&body)
         .send()

@@ -11,7 +11,6 @@
 //! budget pretty fast.
 
 use anyhow::{anyhow, Result};
-use secrecy::SecretString;
 
 use crate::coach::providers::{anthropic, google, openai};
 use crate::store::UtteranceRow;
@@ -26,12 +25,12 @@ const SYSTEM_PROMPT: &str = r#"You are a discovery-call analyst. A founder just 
 - Never give generic methodology lectures — the founder gets those elsewhere. Answer the specific question asked.
 - If the question is about what to do next, ground the recommendation in something the prospect actually said."#;
 
-/// Map of user-facing provider names to the actual dispatch. The UI sends
-/// the provider string; we route on it here.
+/// Map of user-facing provider names to the actual dispatch. All
+/// upstream calls go through the backend proxy, keyed by `install_id`.
 pub async fn answer_question(
     provider: &str,
     model: &str,
-    api_key: &SecretString,
+    install_id: &str,
     utterances: &[UtteranceRow],
     question: &str,
 ) -> Result<String> {
@@ -42,20 +41,10 @@ pub async fn answer_question(
     let user_prompt = build_user_prompt(utterances, question);
 
     match provider {
-        "anthropic" => anthropic::complete_text(api_key, model, SYSTEM_PROMPT, &user_prompt).await,
-        "google" => google::complete_text(api_key, model, SYSTEM_PROMPT, &user_prompt).await,
-        "openai" => openai::complete_text(api_key, model, SYSTEM_PROMPT, &user_prompt).await,
+        "anthropic" => anthropic::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await,
+        "google" => google::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await,
+        "openai" => openai::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await,
         other => Err(anyhow!("unsupported ask provider: {other}")),
-    }
-}
-
-/// Which API-key slot a given provider uses. The UI shares the same slots.
-pub fn api_key_slot(provider: &str) -> Option<&'static str> {
-    match provider {
-        "anthropic" => Some("anthropic"),
-        "google" => Some("google"),
-        "openai" => Some("openai"),
-        _ => None,
     }
 }
 

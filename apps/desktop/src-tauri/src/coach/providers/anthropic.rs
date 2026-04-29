@@ -1,21 +1,18 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use secrecy::{ExposeSecret, SecretString};
 
+use crate::backend;
 use crate::coach::ModelProvider;
 
-const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ASK_MAX_TOKENS: u32 = 1_024;
 
 pub struct AnthropicProvider {
-    _api_key: SecretString,
     _model: String,
 }
 
 impl AnthropicProvider {
-    pub fn new(api_key: SecretString, model: impl Into<String>) -> Self {
+    pub fn new(model: impl Into<String>) -> Self {
         Self {
-            _api_key: api_key,
             _model: model.into(),
         }
     }
@@ -29,21 +26,20 @@ impl ModelProvider for AnthropicProvider {
         _user: &str,
         _schema: &serde_json::Value,
     ) -> Result<serde_json::Value> {
-        // TODO: POST to /v1/messages with prompt caching on the system block.
-        // Prompt caching is NOT optional — see CLAUDE.md "Things that will burn you".
         unimplemented!("Anthropic provider not yet implemented")
     }
 }
 
 /// Non-streaming text completion used by the ad-hoc "ask a question" feature.
-/// Not in the hot live-nudge path, so prompt caching isn't wired here yet.
+/// Routed through the backend proxy — desktop never sees the Anthropic key.
 pub async fn complete_text(
-    api_key: &SecretString,
+    install_id: &str,
     model: &str,
     system: &str,
     user: &str,
 ) -> Result<String> {
     let client = reqwest::Client::new();
+    let url = backend::proxy_url("anthropic")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": ASK_MAX_TOKENS,
@@ -54,9 +50,8 @@ pub async fn complete_text(
     });
 
     let resp = client
-        .post(API_URL)
-        .header("x-api-key", api_key.expose_secret())
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()

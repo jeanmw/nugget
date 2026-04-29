@@ -1,15 +1,14 @@
 use anyhow::{Context, Result};
-use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
 
+use crate::backend;
 use crate::transcribe::{SpeakerId, Utterance};
 
 const COACH_TICK: Duration = Duration::from_secs(12);
 const ROLLING_WINDOW_SECS: f64 = 90.0;
-const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 /// Fallback when no model is provided by the caller. In practice the
 /// orchestrator passes a user-configured model from settings.json, so
 /// this only fires on first run before the user opens Settings.
@@ -468,7 +467,7 @@ struct RecentNudge {
 }
 
 pub async fn run_coach_loop(
-    api_key: SecretString,
+    install_id: String,
     model: String,
     system_prompt: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
@@ -521,7 +520,7 @@ pub async fn run_coach_loop(
 
         let _ = stats_tx.send(stats);
 
-        match call_anthropic(&client, &api_key, &model, &system_prompt, &user_prompt).await {
+        match call_anthropic(&client, &install_id, &model, &system_prompt, &user_prompt).await {
             Ok(Some(mut nudge)) => {
                 // Anchor the nudge to a specific transcript position. Prefer
                 // the utterance whose text contains the evidence_quote (case-
@@ -582,7 +581,7 @@ fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
 
 async fn call_anthropic(
     client: &reqwest::Client,
-    api_key: &SecretString,
+    install_id: &str,
     model: &str,
     system_prompt: &str,
     user_prompt: &str,
@@ -602,10 +601,10 @@ async fn call_anthropic(
         ]
     });
 
+    let url = backend::proxy_url("anthropic")?;
     let resp = client
-        .post(ANTHROPIC_API_URL)
-        .header("x-api-key", api_key.expose_secret())
-        .header("anthropic-version", "2023-06-01")
+        .post(&url)
+        .header("x-install-id", install_id)
         .header("content-type", "application/json")
         .json(&body)
         .send()

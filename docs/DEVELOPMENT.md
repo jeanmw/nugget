@@ -7,7 +7,7 @@ How to run Discovery locally on macOS and Windows. If you're new to the repo, st
 Discovery has two pieces in development:
 
 1. **Desktop app** (`apps/desktop`) — Tauri 2 app, Rust backend + React frontend. This is the thing you actually use.
-2. **Thin backend** (`services/backend`) — Hono service on port 8787 scaffolding magic-link auth, workspace invites, and shared-artifact storage. Not deployed today (see `docs/DECISIONS.md` — sharing is local-only for now); you only need it running if you're actively working on the cloud-share path.
+2. **Thin backend** (`services/backend`) — Hono service on port 8787 handling anonymous metrics-only telemetry, an admin metrics dashboard, and an admin-managed provider API key store. Originally scaffolded for magic-link auth + shared-artifact storage; that path is still stubbed pending PMF on cloud-share. Run with `pnpm backend:dev`. To stand it up on Fly so dev and distributable builds talk to a live URL, see [`BACKEND.md`](BACKEND.md).
 
 The Mom Test prompts live inline in the Rust modules that own each surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`) — no separate prompts package or build step.
 
@@ -197,5 +197,5 @@ Frontend tests use Vitest. Rust tests use the built-in `cargo test`. The backend
 1. Re-run `pnpm install` at the repo root.
 2. `cd apps/desktop/src-tauri && cargo clean && cd -` if Rust is confused.
 3. Delete `node_modules` and the pnpm store cache, then `pnpm install` again.
-4. If the app boots but can't talk to the backend, check `services/backend/data/discovery.db` exists and the backend terminal isn't showing errors.
+4. If the app boots but can't talk to the backend, check `services/backend/data/discovery.db` exists and the backend terminal isn't showing errors. (Telemetry posts are fire-and-forget and won't block the app — look for `telemetry: post failed` warnings in the desktop log to confirm the URL.)
 5. If nothing else helps, open an issue with your OS version, Node version (`node -v`), Rust version (`rustc -V`), and the error output.
