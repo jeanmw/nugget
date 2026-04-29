@@ -59,13 +59,17 @@ impl TelemetryClient {
     pub fn new(install_id: String, enabled: bool) -> Arc<Self> {
         let app_version = env!("CARGO_PKG_VERSION").to_string();
 
-        // Skip telemetry entirely on debug builds. Release builds (tauri
-        // build / cargo --release) keep emitting; debug iterations
-        // (pnpm dev / tauri dev) shouldn't pollute the production metrics
-        // dashboard. cfg!(debug_assertions) is the standard "am I a debug
-        // build?" signal in Rust.
-        if cfg!(debug_assertions) {
-            tracing::info!("telemetry: debug build, suppressing events");
+        // Suppress telemetry unless this binary was built by the official
+        // release pipeline. Two cases get stubbed:
+        //   1. Debug builds (`pnpm dev` / `tauri dev`).
+        //   2. Local release builds without DISCOVERY_PROXY_SECRET baked in.
+        //      Production CI builds set this secret to enable the HMAC
+        //      envelope on /v1/proxy/* calls; its absence is a reliable
+        //      "this is not an official build" signal.
+        let is_official_release =
+            !cfg!(debug_assertions) && option_env!("DISCOVERY_PROXY_SECRET").is_some();
+        if !is_official_release {
+            tracing::info!("telemetry: not an official release build, suppressing events");
             return Arc::new(Self::stub(install_id, app_version, enabled));
         }
 
