@@ -134,6 +134,20 @@ interface MetricsSummary {
     completedOne: number;
     returning: number;
   };
+  /// Behavioral signal that we're actually being used in production.
+  /// `eligible` = installs whose first event is ≥14 days old (anyone
+  /// younger than that hasn't *had* a chance to be a week-2 returner).
+  /// `retainedW2` = subset that ran ≥1 session in the 7–14d window after
+  /// their install date.
+  weekTwoRetention: { eligible: number; retainedW2: number };
+  /// Among installs with ≥1 session in the trailing 7-day window, the
+  /// average session count and the share running ≥2/week (the "really
+  /// in discovery" threshold).
+  callsPerWeek: {
+    activeInstalls: number;
+    avgCallsPerActive: number;
+    pctTwoPlus: number;
+  };
   sessionsPerDay: DayBucketRow[];
   sessionDuration: { avgSec: number; p50Sec: number; p95Sec: number; n: number };
   audioLayout: AudioLayoutRow[];
@@ -151,6 +165,10 @@ interface MetricsSummary {
     avgNudgesPerSession: number;
     totalNudges: number;
     totalDismissed: number;
+    /// Aggregate dismiss rate = sum(dismissed) / sum(nudges_fired) across
+    /// every completed session in the table. NaN-protected: 0 when no
+    /// nudges have fired yet.
+    dismissalRate: number;
   };
   tokenUsage: {
     bySurfaceAndModel: Array<{
@@ -335,6 +353,63 @@ function buildSummary(db: DB): MetricsSummary {
   const totalNudges = coachAggRows.reduce((s, r) => s + (r.nudge_count ?? 0), 0);
   const totalDismissed = coachAggRows.reduce((s, r) => s + (r.dismissed_count ?? 0), 0);
   const avgNudgesPerSession = coachSessions > 0 ? totalNudges / coachSessions : 0;
+  const dismissalRate = totalNudges > 0 ? totalDismissed / totalNudges : 0;
+
+  // ── Week-2 retention ─────────────────────────────────────────
+  // For each install, find when we first heard from them (any event)
+  // and check whether they fired a session_started in the [7d, 14d]
+  // window after that. Eligible = installs whose install_ts is at least
+  // 14 days old; younger installs haven't had the chance to retain yet.
+  const w2Cutoff = now - 14 * dayMs;
+  const w2 = db
+    .prepare<[number], { eligible: number; retained: number }>(
+      `SELECT
+         COUNT(*) AS eligible,
+         SUM(CASE WHEN retained_at IS NOT NULL THEN 1 ELSE 0 END) AS retained
+       FROM (
+         SELECT
+           install_id,
+           MIN(server_ts) AS install_ts,
+           (
+             SELECT MIN(server_ts)
+             FROM telemetry_events s
+             WHERE s.install_id = telemetry_events.install_id
+               AND s.event_type = 'session_started'
+               AND s.server_ts >= MIN(telemetry_events.server_ts) + 7 * 86400000
+               AND s.server_ts <  MIN(telemetry_events.server_ts) + 14 * 86400000
+           ) AS retained_at
+         FROM telemetry_events
+         GROUP BY install_id
+         HAVING install_ts <= ?
+       )`,
+    )
+    .get(w2Cutoff);
+  const weekTwoRetention = {
+    eligible: w2?.eligible ?? 0,
+    retainedW2: w2?.retained ?? 0,
+  };
+
+  // ── Calls per week per active user ───────────────────────────
+  // Bucket: trailing 7 days (matches WAU). "Active" = ≥1
+  // session_started in the window. Reports avg-calls-per-active and
+  // the share of actives running ≥2/week ("really in discovery").
+  const cpwRows = db
+    .prepare<[number], { install_id: string; n: number }>(
+      `SELECT install_id, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started'
+         AND server_ts >= ?
+       GROUP BY install_id`,
+    )
+    .all(now - 7 * dayMs);
+  const cpwActive = cpwRows.length;
+  const cpwTotal = cpwRows.reduce((s, r) => s + r.n, 0);
+  const cpwTwoPlus = cpwRows.filter((r) => r.n >= 2).length;
+  const callsPerWeek = {
+    activeInstalls: cpwActive,
+    avgCallsPerActive: cpwActive > 0 ? cpwTotal / cpwActive : 0,
+    pctTwoPlus: cpwActive > 0 ? cpwTwoPlus / cpwActive : 0,
+  };
 
   // ── Token usage by surface + model ───────────────────────────
   const tokenRows = db
@@ -430,7 +505,10 @@ function buildSummary(db: DB): MetricsSummary {
       avgNudgesPerSession,
       totalNudges,
       totalDismissed,
+      dismissalRate,
     },
+    weekTwoRetention,
+    callsPerWeek,
     tokenUsage,
     providerErrors,
     topSettingsChanged,
@@ -560,6 +638,26 @@ function renderHtml(s: MetricsSummary): string {
   <div><span>returning</span><strong>${f.returning}</strong><em>${pctOf(f.returning, f.installs)} of installs ran sessions on ≥2 distinct days</em></div>
 </div>
 
+<h2>Behavioral signal — are they actually using it?</h2>
+<p class="desc">Counters above tell you the app launched. These tell you whether founders are <em>doing discovery</em>. Week-2 retention asks "did they come back without us nudging them?" — installs &lt;14d old aren't eligible yet. Calls/week asks the same in the present tense: anyone running fewer than 2 discovery calls a week isn't really in discovery, so the &ge;2/week share is the load-bearing number. Dismissal rate is the live-coach noise check — if it's &gt;90% we're firing too aggressively.</p>
+<div class="funnel">
+  <div>
+    <span>week-2 retention</span>
+    <strong>${pctOf(s.weekTwoRetention.retainedW2, s.weekTwoRetention.eligible)}</strong>
+    <em>${s.weekTwoRetention.retainedW2} of ${s.weekTwoRetention.eligible} eligible installs ran a session in days 7–14 after install</em>
+  </div>
+  <div>
+    <span>active installs (last 7d)</span>
+    <strong>${s.callsPerWeek.activeInstalls}</strong>
+    <em>${s.callsPerWeek.avgCallsPerActive.toFixed(1)} avg calls/active · ${(s.callsPerWeek.pctTwoPlus * 100).toFixed(0)}% running &ge;2/week</em>
+  </div>
+  <div>
+    <span>nudge dismissal rate</span>
+    <strong>${(s.coachEngagement.dismissalRate * 100).toFixed(0)}%</strong>
+    <em>${s.coachEngagement.totalDismissed.toLocaleString()} dismissed of ${s.coachEngagement.totalNudges.toLocaleString()} fired — &gt;90% means the live layer is noise</em>
+  </div>
+</div>
+
 <h2>Session duration (last 30d)</h2>
 <p class="desc">How long sessions actually last. Failed audits are excluded from latency stats elsewhere on this page.</p>
 <table><tr><th>n</th><th>avg sec</th><th>p50 sec</th><th>p95 sec</th></tr>
@@ -630,6 +728,9 @@ ${
     <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days. Includes <code>app_launched</code>, so a user opening Discovery without running a session still counts.</dd>
     <dt>activated</dt><dd>An install that has fired ≥1 <code>session_started</code> event ever — i.e. ran the app for real, not just opened the window.</dd>
     <dt>returning</dt><dd>An install that ran sessions on ≥2 distinct calendar days. Coarse retention proxy.</dd>
+    <dt>week-2 retention</dt><dd>Of installs ≥14 days old, the share that ran a session in days 7–14 after install. The "did they come back without me nudging them?" number. Younger installs aren't eligible — they haven't had the chance.</dd>
+    <dt>active installs (7d) / calls per active</dt><dd>Installs with ≥1 session_started in the trailing 7 days, plus how many sessions they averaged. The &ge;2/week share is the threshold for "really doing discovery" — fewer and they're just running occasional calls.</dd>
+    <dt>nudge dismissal rate</dt><dd>sum(dismissed) / sum(nudges_fired) across every completed session. &gt;90% means founders are flicking the live coach away — investigate prompt aggressiveness or false-positive rate.</dd>
     <dt>session_started.source</dt><dd><code>live</code> = real call recording; <code>file</code> = MP3/WAV replay against the same coach pipeline (used for testing and dogfooding regressions).</dd>
     <dt>audio_layout</dt><dd><code>stereo_mic_system</code> means mic + system audio were both captured, giving Deepgram clean L/R channels for per-speaker attribution. <code>mono</code> means we fell back to a single mixed stream and Deepgram is running diarisation. Watch fallback rate on Windows.</dd>
     <dt>platform_audio_fallback</dt><dd>True on a live session whenever the platform-native audio stack didn't fully succeed (cpal mic + WASAPI loopback on Windows, or the Swift helper on macOS). Equivalent to layout=mono on a live session.</dd>
