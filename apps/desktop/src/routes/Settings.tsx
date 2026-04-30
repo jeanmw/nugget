@@ -2,135 +2,10 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
-import {
-  getApiKeyStatus,
-  getSettings,
-  saveApiKey,
-  updateSettings,
-} from "@/lib/ipc";
-import type { AllApiKeyStatus, ApiKeyProvider, SingleKeyStatus } from "@/lib/types";
-
-const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; signUpUrl: string }[] = [
-  { id: "deepgram", label: "Deepgram", required: true, signUpUrl: "https://deepgram.com/" },
-];
-
-function KeyRow({
-  provider,
-  status,
-  onSaved,
-}: {
-  provider: (typeof KEY_PROVIDERS)[number];
-  status: SingleKeyStatus;
-  onSaved: () => void;
-}): JSX.Element {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleSave(): Promise<void> {
-    setSaving(true);
-    setError(null);
-    try {
-      await saveApiKey(provider.id, value);
-      setValue("");
-      setEditing(false);
-      onSaved();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(msg);
-      console.error("[Settings] save_api_key failed:", msg);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="px-6 py-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-text-primary">{provider.label}</span>
-            {provider.required && (
-              <span className="rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                Required
-              </span>
-            )}
-          </div>
-          <div className="mt-0.5 text-xs text-text-faint">
-            {status.set ? (
-              <span className="text-green-400">Set ({status.hint})</span>
-            ) : (
-              <span className="text-text-faint">Not set</span>
-            )}
-          </div>
-        </div>
-        {!editing && (
-          <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-            {status.set ? "Update" : "Set key"}
-          </Button>
-        )}
-      </div>
-
-      {editing && (
-        <div className="mt-3 flex gap-2">
-          <input
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder={`Paste your ${provider.label} API key`}
-            autoFocus
-            className="h-9 flex-1 rounded-md border border-border-subtle bg-surface-2 px-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && value.trim()) handleSave();
-              if (e.key === "Escape") { setEditing(false); setValue(""); }
-            }}
-          />
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={handleSave}
-            disabled={!value.trim() || saving}
-          >
-            {saving ? "Saving..." : "Save"}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => { setEditing(false); setValue(""); }}
-          >
-            Cancel
-          </Button>
-        </div>
-      )}
-
-      {error && (
-        <div className="mt-2 text-xs text-red-400">
-          Error: {error}
-        </div>
-      )}
-
-      {editing && (
-        <div className="mt-2 text-xs text-text-faint">
-          Get a key at{" "}
-          <a
-            href={provider.signUpUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-accent underline"
-          >
-            {provider.signUpUrl.replace("https://", "")}
-          </a>
-          . Stored in the app data dir, never sent over the network.
-        </div>
-      )}
-    </div>
-  );
-}
+import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
-  const [keyStatus, setKeyStatus] = useState<AllApiKeyStatus | null>(null);
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
   });
@@ -151,12 +26,7 @@ export default function Settings(): JSX.Element {
   const [founderName, setFounderName] = useState<string>("");
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
-  function refreshKeys(): void {
-    getApiKeyStatus().then(setKeyStatus).catch(console.error);
-  }
-
   useEffect(() => {
-    refreshKeys();
     getSettings()
       .then((raw) => {
         const md = (raw as { meeting_detection?: { enabled?: boolean } })
@@ -253,23 +123,9 @@ export default function Settings(): JSX.Element {
             Transcription
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            Nugget uses Deepgram for live, on-device streaming transcription.
-            Your key is stored in the app data directory and only sent to
-            Deepgram's WebSocket API. Coaching models (Claude, etc.) are
-            managed by the Nugget team — no other API keys are needed.
+            Transcription and coaching models are both managed by the Nugget
+            team. No API keys are needed on this device.
           </p>
-          <Card className="mt-3 divide-y divide-border-subtle">
-            {KEY_PROVIDERS.map((provider) => (
-              <KeyRow
-                key={provider.id}
-                provider={provider}
-                status={
-                  keyStatus?.[provider.id] ?? { set: false, hint: null }
-                }
-                onSaved={refreshKeys}
-              />
-            ))}
-          </Card>
         </section>
 
         <section className="mt-10">

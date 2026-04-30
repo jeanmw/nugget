@@ -2,18 +2,15 @@ import { useState } from "react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 
-type Step = "permissions" | "keys" | "disclosure";
+type Step = "permissions" | "disclosure";
 
 const steps: { id: Step; label: string }[] = [
   { id: "permissions", label: "Permissions" },
-  { id: "keys", label: "API keys" },
   { id: "disclosure", label: "Consent script" },
 ];
 
 export default function Onboarding(): JSX.Element {
   const [step, setStep] = useState<Step>("permissions");
-  const [deepgramKey, setDeepgramKey] = useState("");
-  const [anthropicKey, setAnthropicKey] = useState("");
 
   const currentIndex = steps.findIndex((s) => s.id === step);
 
@@ -49,52 +46,10 @@ export default function Onboarding(): JSX.Element {
             <p className="mt-4 text-sm leading-relaxed text-text-muted">
               Nugget needs microphone access and system audio capture to
               record both sides of your call. Nothing is uploaded anywhere you
-              don&rsquo;t explicitly share.
+              don&rsquo;t explicitly share. Transcription and coaching are
+              managed by Nugget — no API keys to set up.
             </p>
             <div className="mt-8 flex gap-3">
-              <Button onClick={() => setStep("keys")}>Continue</Button>
-            </div>
-          </Card>
-        ) : null}
-
-        {step === "keys" ? (
-          <Card className="p-8">
-            <h2 className="font-serif text-3xl text-text-primary">
-              Paste your API keys
-            </h2>
-            <p className="mt-4 text-sm leading-relaxed text-text-muted">
-              Keys are stored in your OS keychain and never touch the backend.
-            </p>
-            <div className="mt-8 flex flex-col gap-4">
-              <label className="flex flex-col gap-2">
-                <span className="text-xs uppercase tracking-[0.12em] text-text-faint">
-                  Deepgram
-                </span>
-                <input
-                  type="password"
-                  value={deepgramKey}
-                  onChange={(e) => setDeepgramKey(e.target.value)}
-                  placeholder="dg_..."
-                  className="h-10 rounded-lg border border-border-subtle bg-surface-2 px-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-                />
-              </label>
-              <label className="flex flex-col gap-2">
-                <span className="text-xs uppercase tracking-[0.12em] text-text-faint">
-                  Anthropic
-                </span>
-                <input
-                  type="password"
-                  value={anthropicKey}
-                  onChange={(e) => setAnthropicKey(e.target.value)}
-                  placeholder="sk-ant-..."
-                  className="h-10 rounded-lg border border-border-subtle bg-surface-2 px-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-                />
-              </label>
-            </div>
-            <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("permissions")}>
-                Back
-              </Button>
               <Button onClick={() => setStep("disclosure")}>Continue</Button>
             </div>
           </Card>
@@ -116,7 +71,7 @@ export default function Onboarding(): JSX.Element {
               okay?&rdquo;
             </blockquote>
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("keys")}>
+              <Button variant="ghost" onClick={() => setStep("permissions")}>
                 Back
               </Button>
               <Button>Finish</Button>

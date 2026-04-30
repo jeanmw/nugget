@@ -163,6 +163,36 @@ pub fn default_surface_models() -> HashMap<String, SurfaceAssignment> {
     m
 }
 
+/// Fetch the server-managed Deepgram key. Deepgram is a streaming
+/// WebSocket so we don't proxy it through the backend; the desktop
+/// opens the WS directly. The key lives on the backend and rotates
+/// from there. Called on app launch and cached in the local
+/// `api_keys.json` store so transient backend outages don't kill
+/// transcription.
+pub async fn fetch_deepgram_key(install_id: &str) -> Result<String> {
+    let base = base_url().context("backend URL disabled")?;
+    let url = format!("{}/v1/deepgram/key", base);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .context("build http client")?;
+    let resp = client
+        .get(&url)
+        .header("x-install-id", install_id)
+        .send()
+        .await
+        .context("fetch deepgram/key")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("deepgram/key returned {}", resp.status());
+    }
+    #[derive(Deserialize)]
+    struct R {
+        key: String,
+    }
+    let body: R = resp.json().await.context("parse deepgram/key")?;
+    Ok(body.key)
+}
+
 /// Resolve a single surface from a snapshot, falling back to the
 /// compiled default for that surface if it is missing from the map.
 pub fn assignment_for(

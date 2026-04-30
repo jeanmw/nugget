@@ -148,7 +148,7 @@ pub fn run() {
                 .clone()
                 .unwrap_or_default();
             let telemetry = telemetry::TelemetryClient::new(
-                install_id,
+                install_id.clone(),
                 settings.privacy.share_anonymized_metrics,
             );
             telemetry.emit(telemetry::Event::AppLaunched(
@@ -160,6 +160,43 @@ pub fn run() {
             // Holds the latest /v1/models/config snapshot; refreshed at
             // session start so admin edits take effect on the next call.
             app.manage(backend::SurfaceModelsCache::new());
+
+            // ── Deepgram key sync ────────────────────────────────────
+            // Server is the source of truth. Fetch on launch, write to
+            // the local api_keys.json store so the existing transcription
+            // path (read_api_key("deepgram")) keeps working with no
+            // changes. If the backend is unreachable we leave whatever
+            // is already cached — transient outages don't kill audio.
+            let install_for_dg = install_id.clone();
+            let app_handle_for_dg = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if install_for_dg.is_empty() {
+                    return;
+                }
+                match backend::fetch_deepgram_key(&install_for_dg).await {
+                    Ok(key) => {
+                        use tauri_plugin_store::StoreExt;
+                        match app_handle_for_dg.store("api_keys.json") {
+                            Ok(store) => {
+                                store.set(
+                                    "api_key_deepgram",
+                                    serde_json::Value::String(key),
+                                );
+                                if let Err(e) = store.save() {
+                                    tracing::warn!("deepgram key cache save failed: {e}");
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("deepgram key cache open failed: {e}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::info!("deepgram key fetch failed (using cached): {e}");
+                    }
+                }
+            });
+
             // Request notification permission up front if EITHER the
             // meeting detector or coach notifications can fire — the
             // plugin's `show()` is a silent no-op without permission.

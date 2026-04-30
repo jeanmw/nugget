@@ -127,6 +127,31 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     });
   });
 
+  // ── Deepgram key fetch ─────────────────────────────────────────
+  // Deepgram is a streaming WebSocket (real-time PCM in, transcript
+  // out), so we don't proxy it — proxying live audio through Fly is
+  // bandwidth + latency we don't need at this scale. Instead the
+  // desktop fetches the key from us once at launch and opens the
+  // WS directly. Server stays the source of truth — rotating the
+  // key via /admin/keys-ui pushes the new value to every desktop
+  // on its next launch.
+  app.get('/deepgram/key', (c) => {
+    const installId = c.req.header('x-install-id') ?? '';
+    if (!installIdSchema.safeParse(installId).success) {
+      return c.json({ error: 'missing_install_id' }, 401);
+    }
+    if (!rateLimit(installId)) {
+      log.warn({ installId }, 'deepgram key fetch rate-limited');
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    const key = providerKeys.reveal('deepgram');
+    if (!key) {
+      log.error({}, 'deepgram key fetch: not configured');
+      return c.json({ error: 'provider_key_missing' }, 503);
+    }
+    return c.json({ key });
+  });
+
   // ── Provider proxy ─────────────────────────────────────────────
   // POST /v1/proxy/:provider — body and response are forwarded
   // verbatim to/from the upstream. The X-Install-Id header keys
