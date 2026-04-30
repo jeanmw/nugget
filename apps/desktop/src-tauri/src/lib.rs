@@ -90,6 +90,11 @@ pub fn run() {
 
             // ── SQLite store ─────────────────────────────────────────
             let data_dir = handle.path().app_data_dir()?;
+            // One-time migration from the pre-rebrand com.discovery.app
+            // appdata dir + keychain entry. No-op once it has run.
+            if let Err(e) = store::migrate_legacy::run(&data_dir) {
+                tracing::warn!(error = %e, "legacy appdata migration failed");
+            }
             std::fs::create_dir_all(&data_dir)?;
             let db_store = store::Store::new(data_dir.join("nugget.db"))?;
             db_store.init_schema()?;

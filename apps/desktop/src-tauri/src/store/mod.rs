@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub mod crypto;
+pub mod migrate_legacy;
 pub mod settings;
 
 const SCHEMA_SQL: &str = r#"
