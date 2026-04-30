@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
-const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
+const DEV_FALLBACK_URL: &str = "https://api.nugget.rocks";
 
 /// Resolve the backend base URL. Returns `None` when explicitly disabled
 /// (compile-time empty string), in which case all proxy calls fail fast
@@ -33,7 +33,7 @@ pub fn base_url() -> Option<String> {
 }
 
 /// Build the full proxy URL for a provider, e.g.
-/// `https://discovery-backend.fly.dev/v1/proxy/anthropic`.
+/// `https://api.nugget.rocks/v1/proxy/anthropic`.
 pub fn proxy_url(provider: &str) -> Result<String> {
     let base = base_url().context("backend URL disabled at build time")?;
     Ok(format!("{}/v1/proxy/{}", base, provider))

@@ -26,7 +26,7 @@ pub use events::Event;
 /// `NUGGET_TELEMETRY_URL=http://localhost:8787` before
 /// `pnpm dev`. An empty string disables the client entirely.
 const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
-const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
+const DEV_FALLBACK_URL: &str = "https://api.nugget.rocks";
 
 const CHANNEL_CAPACITY: usize = 256;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(30);

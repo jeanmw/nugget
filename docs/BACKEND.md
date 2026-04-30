@@ -19,7 +19,7 @@ pnpm backend:dev
 
 Runs `tsx watch src/server.ts` on port 8787. SQLite lives at `services/backend/data/discovery.db`. Migrations run on every boot.
 
-The desktop app's telemetry client falls back to **the live Fly URL** (`https://discovery-backend.fly.dev`) when `NUGGET_TELEMETRY_URL` isn't set at compile time, so dogfooding sessions land in the same telemetry stream as distributable builds without any per-shell config.
+The desktop app's telemetry client falls back to **the live Fly URL** (`https://api.nugget.rocks`) when `NUGGET_TELEMETRY_URL` isn't set at compile time, so dogfooding sessions land in the same telemetry stream as distributable builds without any per-shell config.
 
 To exercise a local `pnpm backend:dev` instead of the deployed backend:
 
@@ -73,8 +73,8 @@ fly secrets set \
   SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('base64'))")" \
   ARTIFACT_ENCRYPTION_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" \
   ADMIN_TOKEN="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")" \
-  APP_BASE_URL="https://discovery-backend.fly.dev" \
-  WEB_BASE_URL="https://discovery-backend.fly.dev"
+  APP_BASE_URL="https://api.nugget.rocks" \
+  WEB_BASE_URL="https://api.nugget.rocks"
 
 fly deploy
 ```
@@ -84,9 +84,9 @@ Save the generated `ADMIN_TOKEN` — you'll need it to read metrics or rotate ke
 Smoke test:
 
 ```bash
-curl https://discovery-backend.fly.dev/health
+curl https://api.nugget.rocks/health
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://discovery-backend.fly.dev/admin/metrics.json
+  https://api.nugget.rocks/admin/metrics.json
 ```
 
 Subsequent deploys are just `fly deploy` from `services/backend/`. Migrations apply automatically on boot via `runMigrations(db)` in `server.ts`.
@@ -103,8 +103,8 @@ All examples below assume `ADMIN_TOKEN` is exported in your shell.
 
 **Browser (recommended for non-technical viewers):**
 
-1. Visit `https://discovery-backend.fly.dev/admin/login`.
-2. Paste the `ADMIN_TOKEN` once. A signed `HttpOnly` cookie is set with a 7-day TTL — bookmark `https://discovery-backend.fly.dev/admin/metrics` and just click it from then on.
+1. Visit `https://api.nugget.rocks/admin/login`.
+2. Paste the `ADMIN_TOKEN` once. A signed `HttpOnly` cookie is set with a 7-day TTL — bookmark `https://api.nugget.rocks/admin/metrics` and just click it from then on.
 3. The dashboard renders DAU/WAU/MAU, sessions/day, audio-layout breakdown by OS (the validation signal for the Windows `eCommunications` loopback fix), audit success + p50/p95 timing by model, top provider error codes, and the last 200 raw events. A "Sign out" link in the header clears the cookie.
 
 To grant a viewer access (e.g. a non-technical cofounder), share the `ADMIN_TOKEN` over a secure channel (1Password, Signal). They paste it into the login form once. **Note:** today's token grants full admin (read metrics + rotate provider keys + delete keys). If they shouldn't have key-rotation power, rotate the token if their access goes bad: `fly secrets set ADMIN_TOKEN=...`.
@@ -113,13 +113,13 @@ To grant a viewer access (e.g. a non-technical cofounder), share the `ADMIN_TOKE
 
 ```bash
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://discovery-backend.fly.dev/admin/metrics.json
+  https://api.nugget.rocks/admin/metrics.json
 ```
 
 ### Set or rotate a provider key
 
 ```bash
-curl -X PUT https://discovery-backend.fly.dev/admin/keys/anthropic \
+curl -X PUT https://api.nugget.rocks/admin/keys/anthropic \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value":"sk-ant-..."}'
@@ -131,14 +131,14 @@ Allowed providers: `anthropic`, `openai`, `deepgram`, `deepseek`, `google`. The 
 
 ```bash
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://discovery-backend.fly.dev/admin/keys
+  https://api.nugget.rocks/admin/keys
 ```
 
 ### Forget a key
 
 ```bash
 curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://discovery-backend.fly.dev/admin/keys/anthropic
+  https://api.nugget.rocks/admin/keys/anthropic
 ```
 
 ### Configure which model is used for each surface
@@ -150,10 +150,10 @@ curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
 ```bash
 # read current assignments + the allowed surface/provider lists
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://discovery-backend.fly.dev/admin/models
+  https://api.nugget.rocks/admin/models
 
 # point the live coach at Haiku 4.6 instead
-curl -X PUT https://discovery-backend.fly.dev/admin/models/live \
+curl -X PUT https://api.nugget.rocks/admin/models/live \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"provider":"anthropic","model":"claude-haiku-4-6"}'
