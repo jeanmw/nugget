@@ -127,7 +127,7 @@ export default function FollowupEmailSection({
         Email draft
       </div>
       <p className="mb-4 text-sm text-text-muted">
-        Pick a follow-up type and Discovery will draft a short email grounded
+        Pick a follow-up type and Nugget will draft a short email grounded
         in what actually happened on the call.
       </p>
 

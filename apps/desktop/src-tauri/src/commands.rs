@@ -2345,7 +2345,7 @@ fn render_audit_pdf(audit: &MethodologyAudit) -> anyhow::Result<Vec<u8>> {
     const BOT_Y: f32 = MARGIN_MM;
 
     let (doc, first_page, first_layer) = PdfDocument::new(
-        "Discovery — Methodology Audit",
+        "Nugget — Methodology Audit",
         Mm(PW_MM),
         Mm(PH_MM),
         "layer 1",

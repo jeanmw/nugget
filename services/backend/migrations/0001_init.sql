@@ -1,4 +1,4 @@
--- Initial schema for the Discovery thin backend.
+-- Initial schema for the Nugget thin backend.
 -- All timestamps are unix epoch milliseconds (INTEGER).
 
 CREATE TABLE IF NOT EXISTS users (

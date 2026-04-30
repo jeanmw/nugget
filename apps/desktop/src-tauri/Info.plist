@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Discovery captures your microphone to transcribe your voice during customer discovery calls.</string>
+    <string>Nugget captures your microphone to transcribe your voice during customer discovery calls.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Discovery captures system audio to record both sides of your customer discovery calls.</string>
+    <string>Nugget captures system audio to record both sides of your customer discovery calls.</string>
 </dict>
 </plist>

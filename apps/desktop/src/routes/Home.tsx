@@ -128,14 +128,14 @@ export default function Home(): JSX.Element {
         <div className="mb-8 flex items-center gap-2 text-text-faint">
           <span className="h-1.5 w-1.5 rounded-full bg-accent" />
           <span className="text-[10px] uppercase tracking-[0.24em]">
-            Discovery
+            Nugget
           </span>
         </div>
         <h1 className="font-serif text-4xl leading-tight text-text-primary">
           Ready when you are.
         </h1>
         <p className="mt-4 text-sm leading-relaxed text-text-muted">
-          Start a session before your call. Discovery listens silently, coaches
+          Start a session before your call. Nugget listens silently, coaches
           you in real time, and audits your methodology when you hang up.
         </p>
 

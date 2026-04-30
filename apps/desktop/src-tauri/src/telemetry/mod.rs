@@ -19,13 +19,13 @@ pub mod events;
 pub use events::Event;
 
 /// Compile-time backend URL. Distributable builds set this via
-/// `DISCOVERY_TELEMETRY_URL` at build time; local dev falls back to
+/// `NUGGET_TELEMETRY_URL` at build time; local dev falls back to
 /// the deployed Fly backend so dogfooding sessions land in the same
 /// telemetry stream as released builds. To exercise a local
 /// `pnpm backend:dev` instead, export
-/// `DISCOVERY_TELEMETRY_URL=http://localhost:8787` before
+/// `NUGGET_TELEMETRY_URL=http://localhost:8787` before
 /// `pnpm dev`. An empty string disables the client entirely.
-const COMPILE_TIME_URL: Option<&str> = option_env!("DISCOVERY_TELEMETRY_URL");
+const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
 const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
 
 const CHANNEL_CAPACITY: usize = 256;
@@ -62,12 +62,12 @@ impl TelemetryClient {
         // Suppress telemetry unless this binary was built by the official
         // release pipeline. Two cases get stubbed:
         //   1. Debug builds (`pnpm dev` / `tauri dev`).
-        //   2. Local release builds without DISCOVERY_PROXY_SECRET baked in.
+        //   2. Local release builds without NUGGET_PROXY_SECRET baked in.
         //      Production CI builds set this secret to enable the HMAC
         //      envelope on /v1/proxy/* calls; its absence is a reliable
         //      "this is not an official build" signal.
         let is_official_release =
-            !cfg!(debug_assertions) && option_env!("DISCOVERY_PROXY_SECRET").is_some();
+            !cfg!(debug_assertions) && option_env!("NUGGET_PROXY_SECRET").is_some();
         if !is_official_release {
             tracing::info!("telemetry: not an official release build, suppressing events");
             return Arc::new(Self::stub(install_id, app_version, enabled));

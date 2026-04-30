@@ -51,7 +51,7 @@ pub fn preflight_screen_recording_permission() -> bool {
         "screen recording permission NOT granted — Google Meet detection \
          will return empty window titles. Triggering system prompt now; \
          grant access in System Settings > Privacy & Security > Screen \
-         Recording, then fully quit and relaunch Discovery."
+         Recording, then fully quit and relaunch Nugget."
     );
     unsafe { CGRequestScreenCaptureAccess() }
 }
@@ -107,7 +107,7 @@ pub fn visible_windows() -> Vec<VisibleWindow> {
             "CGWindowList returned 0 windows with readable titles — \
              Screen Recording permission is almost certainly missing. \
              Grant it in System Settings > Privacy & Security > Screen \
-             Recording and relaunch Discovery."
+             Recording and relaunch Nugget."
         );
     } else {
         tracing::trace!(total_windows = total, with_title, "visible_windows");

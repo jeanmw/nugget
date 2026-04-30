@@ -1,6 +1,6 @@
-# Testing Discovery without a real call
+# Testing Nugget without a real call
 
-Running a real discovery call to test Discovery is slow, expensive, and not reproducible. This doc lays out three progressively-more-realistic ways to exercise the app locally, plus the automated checks that run in CI. Use the lightest level that answers the question you're trying to answer.
+Running a real discovery call to test Nugget is slow, expensive, and not reproducible. This doc lays out three progressively-more-realistic ways to exercise the app locally, plus the automated checks that run in CI. Use the lightest level that answers the question you're trying to answer.
 
 ## The three levels
 
@@ -64,7 +64,7 @@ The real thing. Use this before every release or when you're testing something t
 
 1. Put a known discovery-call recording on your speakers (not headphones — the system-audio tap needs the output).
 2. Open Zoom or Meet in a solo meeting.
-3. Start a Discovery session (`⌘⇧M`).
+3. Start a Nugget session (`⌘⇧M`).
 4. Play the recording.
 5. Stop the session, watch the audit render.
 
@@ -77,7 +77,7 @@ The real thing. Use this before every release or when you're testing something t
 - **Storage:** close the app, reopen, confirm the session is in the history.
 - **Share:** share the scorecard to your teammate's account, confirm they can view it.
 
-**What to NOT do:** use a real prospect as your smoke test. Record yourself or a friend reading from a script, or use a public podcast snippet with both sides audible. Never run Discovery against a real call without the other party's consent.
+**What to NOT do:** use a real prospect as your smoke test. Record yourself or a friend reading from a script, or use a public podcast snippet with both sides audible. Never run Nugget against a real call without the other party's consent.
 
 ---
 

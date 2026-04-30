@@ -3,7 +3,7 @@ use aes_gcm::{AeadCore, Aes256Gcm, Key, Nonce};
 use anyhow::{anyhow, Context, Result};
 use keyring::Entry;
 
-const KEYRING_SERVICE: &str = "com.discovery.app";
+const KEYRING_SERVICE: &str = "com.nugget.app";
 const KEYRING_USER: &str = "db-encryption-key";
 
 pub struct Encrypted {

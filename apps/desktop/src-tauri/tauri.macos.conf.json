@@ -1,5 +1,5 @@
 {
   "bundle": {
-    "externalBin": ["binaries/discovery-audio-capture"]
+    "externalBin": ["binaries/nugget-audio-capture"]
   }
 }

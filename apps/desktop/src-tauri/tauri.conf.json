@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Discovery",
+  "productName": "Nugget",
   "version": "0.0.1",
-  "identifier": "com.discovery.app",
+  "identifier": "com.nugget.app",
   "build": {
     "beforeDevCommand": "pnpm vite:dev",
     "beforeBuildCommand": "pnpm vite:build",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Discovery",
+        "title": "Nugget",
         "width": 900,
         "height": 640,
         "minWidth": 720,
@@ -28,7 +28,7 @@
       },
       {
         "label": "pill",
-        "title": "Discovery Pill",
+        "title": "Nugget Pill",
         "width": 320,
         "height": 80,
         "resizable": false,
@@ -57,7 +57,7 @@
     ],
     "category": "Productivity",
     "shortDescription": "Stealth AI coaching for founder discovery calls",
-    "longDescription": "Discovery records your customer-discovery calls silently, nudges you in real time when you slip into leading questions or hypotheticals, and produces a Methodology Audit when the call ends.",
+    "longDescription": "Nugget records your customer-discovery calls silently, nudges you in real time when you slip into leading questions or hypotheticals, and produces a Methodology Audit when the call ends.",
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist",

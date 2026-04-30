@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "discovery-audio-capture",
+    name: "nugget-audio-capture",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "discovery-audio-capture",
+            name: "nugget-audio-capture",
             path: "Sources"
         )
     ]

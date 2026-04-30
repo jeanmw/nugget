@@ -1,6 +1,6 @@
-# @discovery/desktop
+# @nugget/desktop
 
-Tauri 2 desktop app for Discovery. See the root `README.md` and `CLAUDE.md`
+Tauri 2 desktop app for Nugget. See the root `README.md` and `CLAUDE.md`
 for architecture, conventions, and the decision log.
 
 ```bash

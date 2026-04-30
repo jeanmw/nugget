@@ -1,8 +1,8 @@
-# Discovery
+# Nugget
 
 > Stealth AI coaching for founder discovery calls, grounded in *The Mom Test*.
 
-Discovery is a Mac + Windows desktop app that helps founders run better customer discovery calls. It records your calls invisibly (no bot in the meeting), gives you subtle live nudges when you're violating *The Mom Test*, and after the call generates a Methodology Audit and a shareable Validation Scorecard.
+Nugget is a Mac + Windows desktop app that helps founders run better customer discovery calls. It records your calls invisibly (no bot in the meeting), gives you subtle live nudges when you're violating *The Mom Test*, and after the call generates a Methodology Audit and a shareable Validation Scorecard.
 
 Think "Granola, but it enforces discovery methodology."
 
@@ -18,12 +18,12 @@ Founders running customer discovery calls who want to avoid the #1 failure mode:
 
 38% of AI startups fail because they build products nobody wants. Discovery calls are where founders are *supposed* to learn the truth about the problem, but cognitive overload during live conversations pushes founders toward asking leading questions, accepting compliments, and celebrating hypotheticals. Existing tools (Gong, Fathom, Otter) are built for sales *closing*, not *discovery*, and they require a visible bot in the call — which kills candor.
 
-Discovery combines Granola-style invisible recording with *The Mom Test* framework enforcement: a live coach that fires subtle nudges on catastrophic omissions, plus a post-call audit that scores your call against the methodology and produces a shareable scorecard.
+Nugget combines Granola-style invisible recording with *The Mom Test* framework enforcement: a live coach that fires subtle nudges on catastrophic omissions, plus a post-call audit that scores your call against the methodology and produces a shareable scorecard.
 
 ## How it works
 
 1. **Start a session.** Click **Start** in the menu bar icon (macOS) or system tray (Windows). A tiny floating pill appears in the corner — invisible to your screen share, invisible to the other party. Start it before or during any call on Zoom, Meet, Teams, or anything else. *(Global hotkey `Cmd+Shift+M` / `Ctrl+Shift+M` is planned but not yet wired.)*
-2. **Discovery listens.** It captures system audio (both sides of the call) locally on your machine. Nothing joins the call.
+2. **Nugget listens.** It captures system audio (both sides of the call) locally on your machine. Nothing joins the call.
 3. **You get subtle nudges.** A fast coaching model runs on a rolling transcript window every few seconds. When it detects a catastrophic Mom Test violation — e.g. you just accepted a hypothetical as signal — a single emoji + short nudge appears on the pill. Rare by design. No Clippy.
 4. **After the call, you get a Methodology Audit.** A stronger model analyzes the full transcript and produces a scorecard: speaker-time %, compliments accepted without probing, hypotheticals accepted, missed concrete next steps, and a Validation Scorecard quantifying what real signal you gathered.
 5. **You share it with your team.** One click pushes the scorecard to a workspace your teammates can view.
@@ -76,7 +76,7 @@ brew install node@20
 corepack enable && corepack prepare pnpm@9 --activate
 ```
 
-macOS **13 or later is required** — earlier versions don't have ScreenCaptureKit, which Discovery uses for system-audio capture.
+macOS **13 or later is required** — earlier versions don't have ScreenCaptureKit, which Nugget uses for system-audio capture.
 
 #### Windows (10 20H2+ or 11)
 
@@ -178,7 +178,7 @@ Open **two terminals** in the repo root.
 pnpm backend:dev
 ```
 
-You should see `Discovery backend listening on http://localhost:8787`.
+You should see `Nugget backend listening on http://localhost:8787`.
 
 **Terminal 2 — desktop app:**
 

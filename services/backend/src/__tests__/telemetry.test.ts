@@ -186,7 +186,7 @@ describe('GET /admin/metrics', () => {
     });
     expect(login.status).toBe(302);
     const setCookieHeader = login.headers.get('set-cookie') ?? '';
-    expect(setCookieHeader).toContain('discovery_admin=');
+    expect(setCookieHeader).toContain('nugget_admin=');
     expect(setCookieHeader).toContain('HttpOnly');
 
     const cookieValue = setCookieHeader.split(';')[0] ?? '';

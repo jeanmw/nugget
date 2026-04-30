@@ -50,10 +50,10 @@ export default function MetricsDisclosure(): JSX.Element | null {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
       <div className="mx-4 max-w-md rounded-2xl border border-border-subtle bg-surface-1 p-6 shadow-2xl">
         <h2 className="font-serif text-2xl text-text-primary">
-          Help improve Discovery
+          Help improve Nugget
         </h2>
         <p className="mt-3 text-sm text-text-secondary">
-          Discovery sends anonymous usage metrics — counts, durations,
+          Nugget sends anonymous usage metrics — counts, durations,
           and error codes — to help us prioritise what to build next.
         </p>
         <ul className="mt-3 list-disc pl-5 text-sm text-text-secondary">

@@ -1,4 +1,4 @@
-# discovery-audio-capture
+# nugget-audio-capture
 
 Swift CLI that captures macOS system audio via ScreenCaptureKit and pipes raw PCM f32 to stdout.
 
@@ -9,7 +9,7 @@ cd apps/desktop/src-tauri/helpers/audio-capture
 swift build -c release
 ```
 
-Binary lands at `.build/release/discovery-audio-capture`.
+Binary lands at `.build/release/nugget-audio-capture`.
 
 ## Usage
 
@@ -27,6 +27,6 @@ The Rust side spawns this as a subprocess. It is not meant to be run interactive
 ## Test standalone
 
 ```bash
-.build/release/discovery-audio-capture 2>/tmp/audio-status.txt | head -c 10000 > /tmp/audio-raw.pcm
+.build/release/nugget-audio-capture 2>/tmp/audio-status.txt | head -c 10000 > /tmp/audio-raw.pcm
 cat /tmp/audio-status.txt
 ```

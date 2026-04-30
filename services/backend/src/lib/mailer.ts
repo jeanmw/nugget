@@ -47,7 +47,7 @@ export class ResendMailer implements Mailer {
 
   async sendMagicLink(to: string, link: string, purpose: MagicLinkPurpose): Promise<void> {
     const subject =
-      purpose === 'signin' ? 'Sign in to Discovery' : 'Your Discovery link';
+      purpose === 'signin' ? 'Sign in to Nugget' : 'Your Nugget link';
     const html = signinEmailHtml(link);
     const text = `Click to sign in: ${link}\n\nThis link expires shortly. If you didn't request it, ignore this email.`;
 
@@ -72,9 +72,9 @@ export class ResendMailer implements Mailer {
     workspaceName: string,
     inviterName: string,
   ): Promise<void> {
-    const subject = `${inviterName} invited you to ${workspaceName} on Discovery`;
+    const subject = `${inviterName} invited you to ${workspaceName} on Nugget`;
     const html = inviteEmailHtml(link, workspaceName, inviterName);
-    const text = `${inviterName} invited you to join ${workspaceName} on Discovery.\n\nAccept: ${link}`;
+    const text = `${inviterName} invited you to join ${workspaceName} on Nugget.\n\nAccept: ${link}`;
 
     const result = await this.resend.emails.send({
       from: this.from,
@@ -96,7 +96,7 @@ function signinEmailHtml(link: string): string {
   return `<!doctype html>
 <html>
   <body style="font-family: -apple-system, system-ui, sans-serif; padding: 24px;">
-    <h2>Sign in to Discovery</h2>
+    <h2>Sign in to Nugget</h2>
     <p>Click the button below to sign in. This link expires shortly.</p>
     <p><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#111;color:#fff;border-radius:8px;text-decoration:none;">Sign in</a></p>
     <p style="color:#666;font-size:12px;">If you didn't request this, ignore this email.</p>
@@ -109,7 +109,7 @@ function inviteEmailHtml(link: string, workspaceName: string, inviterName: strin
 <html>
   <body style="font-family: -apple-system, system-ui, sans-serif; padding: 24px;">
     <h2>You've been invited to ${escapeHtml(workspaceName)}</h2>
-    <p>${escapeHtml(inviterName)} invited you to join their workspace on Discovery.</p>
+    <p>${escapeHtml(inviterName)} invited you to join their workspace on Nugget.</p>
     <p><a href="${escapeHtml(link)}" style="display:inline-block;padding:12px 20px;background:#111;color:#fff;border-radius:8px;text-decoration:none;">Accept invite</a></p>
     <p style="color:#666;font-size:12px;">This invite expires in 7 days.</p>
   </body>

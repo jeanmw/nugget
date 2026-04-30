@@ -1,4 +1,4 @@
-# Discovery — Decision Log
+# Nugget — Decision Log
 
 This is the "why" behind every major architectural choice. Intended audience: your future self, your colleagues, and anyone who joins the project and asks "why did they do it *this* way?"
 
@@ -343,7 +343,7 @@ effect was a ~15-file package that:
 1. Shipped prompt text that diverged from what actually ran.
 2. Told CI it was running evals when it was running a canned pass.
 3. Anchored a rule in `CLAUDE.md` ("never inline prompts, always
-   import from `@discovery/prompts`") that every single runtime
+   import from `@nugget/prompts`") that every single runtime
    surface ignored.
 
 Cleaned up: deleted the package, dropped the workspace glob, removed
@@ -367,7 +367,7 @@ cheaper than a second workspace.
 Shipped process-based detection for Zoom and Microsoft Teams in
 `apps/desktop/src-tauri/src/meeting_detector/`. When a matching
 process is observed continuously for ≥15 seconds (or is already
-running at Discovery launch — the cold-start path), the backend
+running at Nugget launch — the cold-start path), the backend
 emits a `meeting:detected` event that surfaces a
 `MeetingDetectedToast` with "Start session" and "Not now" buttons.
 

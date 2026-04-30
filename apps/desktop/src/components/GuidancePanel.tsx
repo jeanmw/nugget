@@ -39,8 +39,8 @@ const ASK_PROVIDER_LABEL: Record<AskProvider, string> = {
 
 const DEFAULT_ASK_PROVIDER: AskProvider = "anthropic";
 const DEFAULT_ASK_MODEL = "claude-sonnet-4-6";
-const ASK_PROVIDER_STORAGE_KEY = "discovery.ask.provider";
-const ASK_MODEL_STORAGE_KEY = "discovery.ask.model";
+const ASK_PROVIDER_STORAGE_KEY = "nugget.ask.provider";
+const ASK_MODEL_STORAGE_KEY = "nugget.ask.model";
 
 /** Tiny markdown renderer for the ask-answer surface.
  *

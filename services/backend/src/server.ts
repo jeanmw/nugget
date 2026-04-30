@@ -27,7 +27,7 @@ async function main(): Promise<void> {
   const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => {
     log.info(
       { port: info.port, env: config.NODE_ENV, version: VERSION },
-      'discovery backend listening',
+      'nugget backend listening',
     );
   });
 

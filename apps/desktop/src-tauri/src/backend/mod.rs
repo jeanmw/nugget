@@ -1,4 +1,4 @@
-//! Discovery backend client for the managed model proxy.
+//! Nugget backend client for the managed model proxy.
 //!
 //! All LLM and audit calls from the desktop go through the Hono backend
 //! at /v1/proxy/<provider>. The backend reveals server-held API keys
@@ -6,7 +6,7 @@
 //! upstream, and streams the response back. The desktop never sees
 //! provider API keys.
 //!
-//! `DISCOVERY_TELEMETRY_URL` is reused as the backend URL since both
+//! `NUGGET_TELEMETRY_URL` is reused as the backend URL since both
 //! channels live on the same Fly app — keeping a single env var avoids
 //! divergence in distributable builds. An empty string disables both;
 //! unset falls back to the deployed Fly backend so dogfooding lands in
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const COMPILE_TIME_URL: Option<&str> = option_env!("DISCOVERY_TELEMETRY_URL");
+const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
 const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
 
 /// Resolve the backend base URL. Returns `None` when explicitly disabled

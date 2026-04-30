@@ -19,15 +19,15 @@ pnpm backend:dev
 
 Runs `tsx watch src/server.ts` on port 8787. SQLite lives at `services/backend/data/discovery.db`. Migrations run on every boot.
 
-The desktop app's telemetry client falls back to **the live Fly URL** (`https://discovery-backend.fly.dev`) when `DISCOVERY_TELEMETRY_URL` isn't set at compile time, so dogfooding sessions land in the same telemetry stream as distributable builds without any per-shell config.
+The desktop app's telemetry client falls back to **the live Fly URL** (`https://discovery-backend.fly.dev`) when `NUGGET_TELEMETRY_URL` isn't set at compile time, so dogfooding sessions land in the same telemetry stream as distributable builds without any per-shell config.
 
 To exercise a local `pnpm backend:dev` instead of the deployed backend:
 
 ```bash
-DISCOVERY_TELEMETRY_URL="http://localhost:8787" pnpm dev
+NUGGET_TELEMETRY_URL="http://localhost:8787" pnpm dev
 ```
 
-Setting `DISCOVERY_TELEMETRY_URL=""` (empty string) disables the telemetry client entirely.
+Setting `NUGGET_TELEMETRY_URL=""` (empty string) disables the telemetry client entirely.
 
 For release builds, the same compile-time env var works — typically pinned in CI when a CI pipeline lands.
 
@@ -214,7 +214,7 @@ The backend never stores raw transcripts, audit text, nudge content, prompts, or
 `POST /v1/proxy/:provider` forwards the desktop's request body verbatim to the upstream provider. The desktop sends:
 
 - `X-Install-Id: <uuid>` — anonymous install identifier; used for rate limiting (120 req/min refilled at 2/sec).
-- `X-Discovery-Model: <model>` — Gemini only, since Gemini's REST shape puts the model in the URL path.
+- `X-Nugget-Model: <model>` — Gemini only, since Gemini's REST shape puts the model in the URL path.
 - The same JSON body the desktop would have sent direct (Anthropic `/v1/messages`, OpenAI / DeepSeek `/v1/chat/completions`, Gemini `:generateContent`).
 
 The proxy injects the upstream auth header from `ProviderKeyService.reveal()` and streams the response back unchanged. Anthropic `cache_control` blocks pass through verbatim, so prompt caching is preserved — and because every install hits with the same backend-held key, the cache hit rate should improve vs. the old per-install BYO-key model.
@@ -223,7 +223,7 @@ The proxy injects the upstream auth header from `ProviderKeyService.reveal()` an
 
 ### Trust model
 
-The proxy is **not** bearer-authenticated today. Trust is install-id + rate limit, matching the telemetry channel. Anyone with a Discovery binary can hit it; the rate limit caps blast radius. If a runaway client appears, kill it via:
+The proxy is **not** bearer-authenticated today. Trust is install-id + rate limit, matching the telemetry channel. Anyone with a Nugget binary can hit it; the rate limit caps blast radius. If a runaway client appears, kill it via:
 
 ```bash
 # evict a single install from the in-memory rate-limit bucket — restart the

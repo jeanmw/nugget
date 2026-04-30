@@ -19,7 +19,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 /// Compute the platform-specific log directory before Tauri initializes,
 /// matching the path Tauri would return from `app_data_dir()`.
 fn app_log_dir() -> std::path::PathBuf {
-    const APP_ID: &str = "com.discovery.app";
+    const APP_ID: &str = "com.nugget.app";
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
@@ -48,11 +48,11 @@ pub fn run() {
     std::fs::create_dir_all(&log_dir).ok();
 
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info,discovery_lib=debug".into());
+        .unwrap_or_else(|_| "info,nugget_lib=debug".into());
 
     let file_appender = tracing_appender::rolling::RollingFileAppender::builder()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("discovery")
+        .filename_prefix("nugget")
         .filename_suffix("log")
         .max_log_files(7)
         .build(&log_dir)
@@ -91,14 +91,14 @@ pub fn run() {
             // ── SQLite store ─────────────────────────────────────────
             let data_dir = handle.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            let db_store = store::Store::new(data_dir.join("discovery.db"))?;
+            let db_store = store::Store::new(data_dir.join("nugget.db"))?;
             db_store.init_schema()?;
             app.manage(Arc::new(db_store));
 
             // ── Tray ─────────────────────────────────────────────────
             let start = MenuItem::with_id(handle, "start", "Start session", true, None::<&str>)?;
             let stop = MenuItem::with_id(handle, "stop", "Stop session", true, None::<&str>)?;
-            let open = MenuItem::with_id(handle, "open", "Open Discovery", true, None::<&str>)?;
+            let open = MenuItem::with_id(handle, "open", "Open Nugget", true, None::<&str>)?;
             let quit = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)?;
 
             let menu = Menu::with_items(handle, &[&start, &stop, &open, &quit])?;

@@ -12,7 +12,7 @@ interface MeetingDetectedEvent {
   /** Normalized title from the window/tab (meeting topic, calendar
    *  event, etc.) or null if none could be extracted. */
   meeting_title: string | null;
-  /** "cold_start" when the app was already running when Discovery
+  /** "cold_start" when the app was already running when Nugget
    *  launched; "live" when we caught it opening during the session. */
   source: "cold_start" | "live";
 }
@@ -43,7 +43,7 @@ function composeTitle(meetingTitle: string | null): string | undefined {
 }
 
 const COOLDOWN_MIN = 15;
-const COOLDOWN_STORAGE_PREFIX = "discovery.meeting-detected.dismissed.";
+const COOLDOWN_STORAGE_PREFIX = "nugget.meeting-detected.dismissed.";
 
 /** ms epoch of the last dismiss for this app, or 0. */
 function lastDismissed(app: MeetingApp): number {
@@ -139,7 +139,7 @@ export default function MeetingDetectedToast(): JSX.Element {
               </p>
             )}
             <p className="mt-1 text-xs text-text-muted">
-              Starts a Discovery session with live coaching. Nothing leaves
+              Starts a Nugget session with live coaching. Nothing leaves
               your device unless you export.
             </p>
             <div className="mt-3 flex items-center gap-2">

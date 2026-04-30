@@ -32,7 +32,7 @@ impl ModelProvider for GoogleProvider {
 
 /// Non-streaming text completion via Gemini's generateContent endpoint,
 /// routed through the backend proxy. Gemini puts the model name in the
-/// URL path; the proxy reads it from `X-Discovery-Model` so the request
+/// URL path; the proxy reads it from `X-Nugget-Model` so the request
 /// body stays consistent with the other providers.
 pub async fn complete_text(
     install_id: &str,
@@ -62,7 +62,7 @@ pub async fn complete_text(
     let resp = client
         .post(&url)
         .header("x-install-id", install_id)
-        .header("x-discovery-model", model)
+        .header("x-nugget-model", model)
         .header("content-type", "application/json")
         .json(&body)
         .send()

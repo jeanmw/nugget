@@ -16,7 +16,7 @@ const ConfigSchema = z.object({
     .string()
     .min(24, 'ADMIN_TOKEN must be at least 24 characters. Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64url\'))"'),
   RESEND_API_KEY: z.string().optional(),
-  FROM_EMAIL: z.string().email().default('invites@discovery.example'),
+  FROM_EMAIL: z.string().email().default('invites@nugget.example'),
   APP_BASE_URL: z.string().url().default('http://localhost:1420'),
   WEB_BASE_URL: z.string().url().default('http://localhost:8787'),
   MAGIC_LINK_TTL_MINUTES: z.coerce.number().int().positive().default(15),

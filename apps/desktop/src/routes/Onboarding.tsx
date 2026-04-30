@@ -47,7 +47,7 @@ export default function Onboarding(): JSX.Element {
               Grant system permissions
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-text-muted">
-              Discovery needs microphone access and system audio capture to
+              Nugget needs microphone access and system audio capture to
               record both sides of your call. Nothing is uploaded anywhere you
               don&rsquo;t explicitly share.
             </p>

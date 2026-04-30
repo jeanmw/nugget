@@ -1,4 +1,4 @@
-# Discovery — Roadmap / TODOs
+# Nugget — Roadmap / TODOs
 
 Parked ideas and future work. Items here aren't committed — they're snapshots
 of thinking so the context isn't lost when we come back. When one of these
@@ -10,7 +10,7 @@ or a `DECISIONS.md` entry and delete it here.
 ## Auto-detect meeting start (Zoom / Google Meet)
 
 **Goal.** When the user joins a Zoom or Google Meet call, the app proactively
-suggests starting a Discovery session — one click to record instead of
+suggests starting a Nugget session — one click to record instead of
 "remember to press the hotkey before the prospect says hi."
 
 **Why it's worth doing.** The highest-friction moment in the product today is
@@ -65,7 +65,7 @@ remember" to "tool that shows up when you need it."
 ### Recommended first cut
 
 Ship (1) + (2) together as a purely-local feature — no OAuth, no backend.
-Surface a native notification ("Meeting detected — start a Discovery
+Surface a native notification ("Meeting detected — start a Nugget
 session?") when both signals agree. Defer (3) until there's PMF signal
 strong enough to justify the OAuth-verification slog.
 
@@ -73,16 +73,16 @@ strong enough to justify the OAuth-verification slog.
 
 The approaches above are framed as event-driven ("watch for Zoom launching"
 / "watch for the mic becoming active"), which misses the case where the
-founder opens Discovery mid-call — the meeting app was already running
-when Discovery started, so no launch event ever fires. Fix:
+founder opens Nugget mid-call — the meeting app was already running
+when Nugget started, so no launch event ever fires. Fix:
 
 - On app launch, run a one-shot scan: enumerate running processes for
   known meeting-app bundle IDs, and (on macOS) ask CoreAudio whether any
   of those processes currently holds the default input endpoint.
-- If a match is found, surface the "Meeting detected — start a Discovery
+- If a match is found, surface the "Meeting detected — start a Nugget
   session?" prompt immediately, same UX as the live-detection path.
 - Debounce with a "don't re-prompt within N minutes" cookie so quitting
-  and relaunching Discovery during the same call doesn't nag.
+  and relaunching Nugget during the same call doesn't nag.
 
 This is cheap — no background daemon, just a ~100ms scan at startup — and
 covers the real-world "I forgot until 5 minutes in" case that the
@@ -107,7 +107,7 @@ launch-watcher alone can't.
 Microsoft Teams + window-title-based detection for Google Meet. Cross-
 platform via `sysinfo` + CoreGraphics `CGWindowListCopyWindowInfo` on
 macOS and `EnumWindows` on Windows. 15s stability gate against transient
-launches, cold-start scan for the "opened Discovery mid-call" case,
+launches, cold-start scan for the "opened Nugget mid-call" case,
 15-min per-app localStorage cooldown after a dismiss. Consent-first:
 the toast never auto-starts a session, always requires a click.
 Settings toggle under "Meeting detection". See `meeting_detector/`,
@@ -120,7 +120,7 @@ Settings toggle under "Meeting detection". See `meeting_detector/`,
   matches "Google Meet" in any visible browser window — false-
   positives when the user has a Meet tab open but isn't in a call,
   or when another tab's title happens to contain the phrase. A
-  ~100-line extension that pings Discovery over localhost on active
+  ~100-line extension that pings Nugget over localhost on active
   `meet.google.com` tabs is the nuclear option. Defer unless the
   heuristic misses badly in practice.
 - **Phase 2: Audio-focus confirmation.** Add an "actually holding the
@@ -141,7 +141,7 @@ Settings toggle under "Meeting detection". See `meeting_detector/`,
 ## Pre-distribution: managed model proxy (replaces BYO API keys)
 
 **Goal.** Once we ship a public distributable, end users will no longer pick
-their own provider/model or paste API keys. Discovery decides which models
+their own provider/model or paste API keys. Nugget decides which models
 to use; calls flow through our backend with server-held keys. This entry
 captures the work to get there.
 
@@ -213,7 +213,7 @@ captures the work to get there.
 6. **Settings-UI surgery.** In distributable builds:
    - Hide the per-tier provider/model selectors.
    - Hide all API-key entry fields. Replace with a single
-     "Models managed by Discovery" status row.
+     "Models managed by Nugget" status row.
    - Keep a hidden dev override (env var or build flag) so we can
      swap models during dogfooding without a release.
 

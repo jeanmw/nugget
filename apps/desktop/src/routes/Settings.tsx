@@ -132,13 +132,13 @@ export default function Settings(): JSX.Element {
   const navigate = useNavigate();
   const [keyStatus, setKeyStatus] = useState<AllApiKeyStatus | null>(null);
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
-    return (localStorage.getItem("discovery-theme") as "dark" | "light") ?? "dark";
+    return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
   });
 
   function setTheme(t: "dark" | "light"): void {
     setThemeState(t);
     document.documentElement.setAttribute("data-theme", t);
-    localStorage.setItem("discovery-theme", t);
+    localStorage.setItem("nugget-theme", t);
   }
   const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
@@ -253,10 +253,10 @@ export default function Settings(): JSX.Element {
             Transcription
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            Discovery uses Deepgram for live, on-device streaming transcription.
+            Nugget uses Deepgram for live, on-device streaming transcription.
             Your key is stored in the app data directory and only sent to
             Deepgram's WebSocket API. Coaching models (Claude, etc.) are
-            managed by the Discovery team — no other API keys are needed.
+            managed by the Nugget team — no other API keys are needed.
           </p>
           <Card className="mt-3 divide-y divide-border-subtle">
             {KEY_PROVIDERS.map((provider) => (
@@ -278,7 +278,7 @@ export default function Settings(): JSX.Element {
           </h2>
           <p className="mt-1 text-xs text-text-faint">
             When you open Zoom, Microsoft Teams, or a Google Meet tab,
-            Discovery can offer to start a session in one click.
+            Nugget can offer to start a session in one click.
             Detection is purely local — only running processes and
             visible window titles are checked, nothing leaves your
             device. A session never starts without your explicit click.
@@ -319,7 +319,7 @@ export default function Settings(): JSX.Element {
           </h2>
           <p className="mt-1 text-xs text-text-faint">
             Every coach nudge and guidance card also fires a native OS
-            notification. Useful when Discovery is behind the video-call
+            notification. Useful when Nugget is behind the video-call
             window. Independent of Meeting detection above.
           </p>
           <Card className="mt-3">
@@ -358,7 +358,7 @@ export default function Settings(): JSX.Element {
           </h2>
           <p className="mt-1 text-xs text-text-faint">
             When you attach prospect notes, files, or URLs to a planned session,
-            Discovery summarizes them once at session start and feeds the summary
+            Nugget summarizes them once at session start and feeds the summary
             to the live coach and guidance loops. Turn this off to A/B test
             coaching quality without context — the summary is still generated
             and stored, it just won't be injected into prompts.

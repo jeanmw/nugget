@@ -1,6 +1,6 @@
 # Distribution plan
 
-How we ship Discovery to users on macOS and Windows. This doc covers code signing, notarization, auto-update, release infrastructure, and the rollout sequence. Read this before the first external release.
+How we ship Nugget to users on macOS and Windows. This doc covers code signing, notarization, auto-update, release infrastructure, and the rollout sequence. Read this before the first external release.
 
 ## The TL;DR
 
@@ -54,7 +54,7 @@ CI setup:
 
 - **Format:** DMG (default Tauri bundle target for macOS). We ship a single universal binary (arm64 + x86_64) via `cargo build --target universal-apple-darwin` if Tauri supports it; otherwise two DMGs.
 - **Icon:** `apps/desktop/src-tauri/icons/icon.icns` — real icon required before first release.
-- **DMG background:** a clean Discovery background PNG with an Applications drag target. Design task.
+- **DMG background:** a clean Nugget background PNG with an Applications drag target. Design task.
 
 ### Auto-update
 
@@ -66,7 +66,7 @@ CI setup:
     "notes": "...",
     "pub_date": "2026-05-01T00:00:00Z",
     "platforms": {
-      "darwin-aarch64": { "signature": "<minisign>", "url": "https://releases.discovery.app/0.2.0/Discovery_0.2.0_aarch64.dmg" },
+      "darwin-aarch64": { "signature": "<minisign>", "url": "https://releases.discovery.app/0.2.0/Nugget_0.2.0_aarch64.dmg" },
       "darwin-x86_64": { "signature": "...", "url": "..." }
     }
   }
@@ -109,7 +109,7 @@ CI setup:
 - **Same Tauri Updater plugin** as macOS. Manifest includes Windows targets:
   ```json
   "platforms": {
-    "windows-x86_64": { "signature": "...", "url": "https://releases.discovery.app/0.2.0/Discovery_0.2.0_x64-setup.msi" }
+    "windows-x86_64": { "signature": "...", "url": "https://releases.discovery.app/0.2.0/Nugget_0.2.0_x64-setup.msi" }
   }
   ```
 - **Signature:** same minisign key as macOS.

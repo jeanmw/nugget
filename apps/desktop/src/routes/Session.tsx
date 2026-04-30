@@ -1320,8 +1320,8 @@ export default function Session(): JSX.Element {
               <div className="mt-2 flex items-center gap-2 text-xs text-text-faint">
                 <span>
                   {activeNudge.severity === "suggestion"
-                    ? "Discovery suggestion"
-                    : "Discovery flag"}
+                    ? "Nugget suggestion"
+                    : "Nugget flag"}
                 </span>
                 {activeNudgeLagSec > 6 && (
                   <span

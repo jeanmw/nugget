@@ -1,10 +1,10 @@
 # Development setup
 
-How to run Discovery locally on macOS and Windows. If you're new to the repo, start here. Once you're set up, read [`CLAUDE.md`](../CLAUDE.md) for project conventions and [`DECISIONS.md`](DECISIONS.md) for the "why" behind everything.
+How to run Nugget locally on macOS and Windows. If you're new to the repo, start here. Once you're set up, read [`CLAUDE.md`](../CLAUDE.md) for project conventions and [`DECISIONS.md`](DECISIONS.md) for the "why" behind everything.
 
 ## What you'll run
 
-Discovery has two pieces in development:
+Nugget has two pieces in development:
 
 1. **Desktop app** (`apps/desktop`) — Tauri 2 app, Rust backend + React frontend. This is the thing you actually use.
 2. **Thin backend** (`services/backend`) — Hono service on port 8787 handling anonymous metrics-only telemetry, an admin metrics dashboard, and an admin-managed provider API key store. Originally scaffolded for magic-link auth + shared-artifact storage; that path is still stubbed pending PMF on cloud-share. Run with `pnpm backend:dev`. To stand it up on Fly so dev and distributable builds talk to a live URL, see [`BACKEND.md`](BACKEND.md).
@@ -112,7 +112,7 @@ Open **two terminals** in the repo root.
 pnpm backend:dev
 ```
 
-You should see `Discovery backend listening on http://localhost:8787` and a pino log stream. The backend uses a SQLite file at `services/backend/data/discovery.db` — it's created automatically on first run.
+You should see `Nugget backend listening on http://localhost:8787` and a pino log stream. The backend uses a SQLite file at `services/backend/data/discovery.db` — it's created automatically on first run.
 
 **Terminal 2 — desktop app:**
 
@@ -130,18 +130,18 @@ This runs `tauri dev` under the hood. First run is slow — Rust has to compile 
 
 The first time you start a session, macOS will prompt for two permissions:
 
-1. **Screen Recording** — required for ScreenCaptureKit system-audio capture. Go to **System Settings → Privacy & Security → Screen Recording** and enable "Discovery." You'll need to restart the app after granting.
+1. **Screen Recording** — required for ScreenCaptureKit system-audio capture. Go to **System Settings → Privacy & Security → Screen Recording** and enable "Nugget." You'll need to restart the app after granting.
 2. **Microphone** — required for your voice. Same place, under **Microphone**.
 
 > **Why Screen Recording for audio?** ScreenCaptureKit, the modern and privacy-respecting way to tap system audio on macOS 13+, is gated behind the Screen Recording permission even if you only want audio. This is Apple's policy, not ours. We never capture video; you can audit the Rust code in `apps/desktop/src-tauri/src/audio/macos.rs` to confirm.
 
-If you don't see Discovery in the Screen Recording list, click the `+` button and navigate to the app binary. During `pnpm dev`, the binary lives at `apps/desktop/src-tauri/target/debug/discovery`.
+If you don't see Nugget in the Screen Recording list, click the `+` button and navigate to the app binary. During `pnpm dev`, the binary lives at `apps/desktop/src-tauri/target/debug/discovery`.
 
 ### Windows
 
 Windows is friendlier on permissions:
 
-1. **Microphone** — Windows will show a one-time prompt the first time the app asks for mic access. If you missed it, go to **Settings → Privacy & security → Microphone** and enable Discovery.
+1. **Microphone** — Windows will show a one-time prompt the first time the app asks for mic access. If you missed it, go to **Settings → Privacy & security → Microphone** and enable Nugget.
 2. **System audio (WASAPI loopback)** — no permission prompt. It just works.
 
 SmartScreen may warn you the first time you run an unsigned dev build. Click "More info" → "Run anyway." This goes away once we have a code-signing cert ([`DISTRIBUTION.md`](DISTRIBUTION.md)).
@@ -163,7 +163,7 @@ SmartScreen may warn you the first time you run an unsigned dev build. Click "Mo
 - **`tauri dev` errors with "MSBuild not found."** Same fix — MSVC Build Tools.
 - **WebView2 runtime missing.** Rare on modern Windows, but if you see a WebView2 error on launch, download the [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
 - **Windows Defender flags the dev binary.** Unsigned dev binaries occasionally trip Defender. Exclude the `apps/desktop/src-tauri/target/` directory from real-time scanning for faster builds and fewer false positives.
-- **Keychain-equivalent is Windows Credential Manager.** The `keyring` crate handles this transparently — you'll see Discovery credentials under **Control Panel → User Accounts → Credential Manager → Windows Credentials** after first run.
+- **Keychain-equivalent is Windows Credential Manager.** The `keyring` crate handles this transparently — you'll see Nugget credentials under **Control Panel → User Accounts → Credential Manager → Windows Credentials** after first run.
 
 ### Both platforms
 
@@ -184,7 +184,7 @@ SmartScreen may warn you the first time you run an unsigned dev build. Click "Mo
 
 ```bash
 pnpm test              # all workspaces
-pnpm --filter @discovery/backend test
+pnpm --filter @nugget/backend test
 cargo test -p discovery
 ```
 

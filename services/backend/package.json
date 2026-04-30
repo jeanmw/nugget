@@ -1,9 +1,9 @@
 {
-  "name": "@discovery/backend",
+  "name": "@nugget/backend",
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Discovery thin backend — auth, workspaces, shared artifacts",
+  "description": "Nugget thin backend — auth, workspaces, shared artifacts",
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",

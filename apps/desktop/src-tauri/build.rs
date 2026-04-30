@@ -1,6 +1,6 @@
 fn main() {
-    tauri_build::build();
     build_swift_audio_helper();
+    tauri_build::build();
 }
 
 /// Compile the ScreenCaptureKit Swift helper on macOS hosts and stage it in
@@ -56,7 +56,7 @@ fn build_swift_audio_helper() {
 
     // Swift Package Manager always puts the release binary at
     // <helper_dir>/.build/release/<target-name> when built from helper_dir.
-    let built = helper_dir.join(".build/release/discovery-audio-capture");
+    let built = helper_dir.join(".build/release/nugget-audio-capture");
 
     // Tauri externalBin expects binaries/<name>-<target-triple> relative to src-tauri/.
     let target = std::env::var("TARGET").unwrap_or_else(|_| "aarch64-apple-darwin".into());
@@ -65,7 +65,7 @@ fn build_swift_audio_helper() {
         println!("cargo:warning=Could not create binaries/ dir: {e}");
         return;
     }
-    let dest = dest_dir.join(format!("discovery-audio-capture-{target}"));
+    let dest = dest_dir.join(format!("nugget-audio-capture-{target}"));
     if let Err(e) = std::fs::copy(&built, &dest) {
         println!("cargo:warning=Failed to stage Swift helper binary: {e}");
     }

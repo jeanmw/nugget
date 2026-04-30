@@ -130,7 +130,7 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
   // ── Provider proxy ─────────────────────────────────────────────
   // POST /v1/proxy/:provider — body and response are forwarded
   // verbatim to/from the upstream. The X-Install-Id header keys
-  // rate-limiting; the X-Discovery-Model header (Gemini only) names
+  // rate-limiting; the X-Nugget-Model header (Gemini only) names
   // the model since Gemini puts it in the URL.
 
   app.post('/proxy/:provider', async (c) => {
@@ -156,7 +156,7 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     }
 
     const spec = UPSTREAMS[provider];
-    const model = c.req.header('x-discovery-model') ?? null;
+    const model = c.req.header('x-nugget-model') ?? null;
     const upstreamUrl = spec.url('', model, apiKey);
     const upstreamHeaders = spec.authHeaders(apiKey);
 

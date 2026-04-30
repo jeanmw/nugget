@@ -26,18 +26,18 @@ impl MacOSAudioSource {
         Self::default()
     }
 
-    /// Locate the discovery-audio-capture binary.
+    /// Locate the nugget-audio-capture binary.
     fn find_helper_binary() -> Option<std::path::PathBuf> {
         // 1. Next to the running binary (bundled app)
         if let Ok(exe) = std::env::current_exe() {
-            let sibling = exe.parent().unwrap().join("discovery-audio-capture");
+            let sibling = exe.parent().unwrap().join("nugget-audio-capture");
             if sibling.exists() {
                 return Some(sibling);
             }
         }
         // 2. In the helpers build directory (dev)
         let dev_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("helpers/audio-capture/.build/release/discovery-audio-capture");
+            .join("helpers/audio-capture/.build/release/nugget-audio-capture");
         if dev_path.exists() {
             return Some(dev_path);
         }
@@ -47,7 +47,7 @@ impl MacOSAudioSource {
     /// Spawn the Swift helper and pipe its PCM into `chunk_tx` tagged as SystemOutput.
     async fn start_system_audio_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
         let binary = Self::find_helper_binary()
-            .context("discovery-audio-capture binary not found")?;
+            .context("nugget-audio-capture binary not found")?;
 
         tracing::info!("launching audio helper: {}", binary.display());
 

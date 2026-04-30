@@ -36,7 +36,7 @@ pub struct CoachConfig {
     /// When true, every coach nudge AND every guidance card also fires
     /// a native OS notification in addition to the in-app pill and
     /// right-gutter card. Useful when the user is actively
-    /// screen-sharing or has Discovery behind the video-call window.
+    /// screen-sharing or has Nugget behind the video-call window.
     /// Independent of `meeting_detection.enabled` — the two toggles
     /// govern different notification classes.
     #[serde(default)]

@@ -10,7 +10,7 @@
 //!
 //! Emits `meeting:detected` once the signal has been present for ≥15
 //! seconds (stability gate) or immediately on `cold_start_scan` if the
-//! app is already up when Discovery launches. Per-app dedup prevents
+//! app is already up when Nugget launches. Per-app dedup prevents
 //! re-firing every tick; the flag resets when the app disappears so
 //! quitting + rejoining a call fires again.
 
@@ -180,7 +180,7 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
         } else {
             // Nothing matched. Trace-level so this doesn't spam the
             // default dev filter; re-enable with
-            // `RUST_LOG=discovery_lib=trace` if Meet detection seems
+            // `RUST_LOG=nugget_lib=trace` if Meet detection seems
             // off and you need to see what Chrome's reporting for the
             // window title (most common miss: Meet isn't the active
             // tab — macOS reflects only the foreground tab's title).
@@ -505,7 +505,7 @@ pub fn ensure_notification_permission(app: &AppHandle) {
 }
 
 /// Fire a platform-native notification so the user sees the prompt
-/// even when Discovery isn't the frontmost app, and raise the main
+/// even when Nugget isn't the frontmost app, and raise the main
 /// window. tauri-plugin-notification v2 has no cross-platform click
 /// callback on desktop, so we can't focus the window _on click_ — the
 /// OS may activate the app without reliably bringing the existing
@@ -515,8 +515,8 @@ pub fn ensure_notification_permission(app: &AppHandle) {
 fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     let title_line = format!("{} is running", obs.app.display_name());
     let body_line = match &obs.title {
-        Some(t) => format!("\u{201C}{}\u{201D} — open Discovery to record.", t),
-        None => "Open Discovery to record this call.".to_string(),
+        Some(t) => format!("\u{201C}{}\u{201D} — open Nugget to record.", t),
+        None => "Open Nugget to record this call.".to_string(),
     };
     match app
         .notification()
@@ -562,7 +562,7 @@ const ABSENCE_RESET: Duration = Duration::from_secs(60);
 const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
 /// Long-running detector loop. Emits cold-start immediately for any
-/// app already present (covers "opened Discovery mid-call"), then
+/// app already present (covers "opened Nugget mid-call"), then
 /// polls every 3 seconds; live detections only fire once a signal has
 /// been observed continuously for `STABILITY_WINDOW` (15s). Cold-start
 /// seeds the shared `fired` map so the poll loop doesn't re-fire the

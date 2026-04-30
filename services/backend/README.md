@@ -1,6 +1,6 @@
-# @discovery/backend
+# @nugget/backend
 
-Thin backend for Discovery. Handles magic-link auth, workspace membership,
+Thin backend for Nugget. Handles magic-link auth, workspace membership,
 email invites, and encrypted shared-artifact storage. **Never** stores raw
 audio or unshared transcripts — see `docs/DECISIONS.md` at the repo root for
 the full threat model and scope rationale.
@@ -14,7 +14,7 @@ cp .env.example .env
 # which just logs the magic link.
 
 pnpm install           # from the repo root
-pnpm --filter @discovery/backend dev
+pnpm --filter @nugget/backend dev
 # or, from the repo root:
 pnpm backend:dev
 ```

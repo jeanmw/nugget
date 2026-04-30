@@ -23,7 +23,7 @@ export interface AdminRouteDeps {
   surfaceModels: SurfaceModelService;
 }
 
-const COOKIE_NAME = 'discovery_admin';
+const COOKIE_NAME = 'nugget_admin';
 const COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
 
 interface CountRow {
@@ -570,7 +570,7 @@ function renderHtml(s: MetricsSummary): string {
   const ce = s.coachEngagement;
 
   return `<!doctype html>
-<html><head><meta charset="utf-8"><title>discovery telemetry</title>
+<html><head><meta charset="utf-8"><title>nugget telemetry</title>
 <style>
   body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
   h1 { margin: 0 0 4px; }
@@ -603,7 +603,7 @@ function renderHtml(s: MetricsSummary): string {
 </style></head>
 <body>
 <div class="topbar">
-  <h1>Discovery telemetry</h1>
+  <h1>Nugget telemetry</h1>
   <div>
     <a href="/admin/models-ui">Configure models</a>
     &nbsp;·&nbsp;
@@ -613,7 +613,7 @@ function renderHtml(s: MetricsSummary): string {
 <div class="meta">generated ${ts(s.generatedAt)}</div>
 
 <div class="intro">
-  <strong>What this is.</strong> Anonymous, opt-in usage metrics from the Discovery desktop app — counts, durations, and short error codes only.
+  <strong>What this is.</strong> Anonymous, opt-in usage metrics from the Nugget desktop app — counts, durations, and short error codes only.
   Each install is keyed by a stable anonymous UUID; nothing identifies a user (no email, no IP retained, no device fingerprint).
   <strong>What's never sent:</strong> transcripts, audit text, nudge content, prompts, model output, meeting titles, participant names.
   See the Glossary at the bottom for what each section means.
@@ -725,7 +725,7 @@ ${
   <summary>Glossary</summary>
   <dl>
     <dt>install</dt><dd>One copy of the desktop app on one machine, identified by an anonymous UUID generated on first launch and persisted locally. Reinstalls get a new UUID.</dd>
-    <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days. Includes <code>app_launched</code>, so a user opening Discovery without running a session still counts.</dd>
+    <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days. Includes <code>app_launched</code>, so a user opening Nugget without running a session still counts.</dd>
     <dt>activated</dt><dd>An install that has fired ≥1 <code>session_started</code> event ever — i.e. ran the app for real, not just opened the window.</dd>
     <dt>returning</dt><dd>An install that ran sessions on ≥2 distinct calendar days. Coarse retention proxy.</dd>
     <dt>week-2 retention</dt><dd>Of installs ≥14 days old, the share that ran a session in days 7–14 after install. The "did they come back without me nudging them?" number. Younger installs aren't eligible — they haven't had the chance.</dd>
@@ -752,7 +752,7 @@ function renderLogin(opts: { error: string | null; next: string }): string {
     ? `<p class="error">${escapeHtml(opts.error)}</p>`
     : '';
   return `<!doctype html>
-<html><head><meta charset="utf-8"><title>Discovery — admin sign in</title>
+<html><head><meta charset="utf-8"><title>Nugget — admin sign in</title>
 <style>
   body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #fafafa; color: #111; }
   .card { width: 380px; background: white; padding: 28px; border: 1px solid #eee; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
@@ -766,7 +766,7 @@ function renderLogin(opts: { error: string | null; next: string }): string {
 </style></head>
 <body>
 <form class="card" method="POST" action="/admin/login">
-  <h1>Discovery admin</h1>
+  <h1>Nugget admin</h1>
   <p>Paste the admin token to continue. The session lasts 7 days on this device.</p>
   <label for="token">Admin token</label>
   <input id="token" name="token" type="password" autocomplete="current-password" required autofocus />
@@ -982,7 +982,7 @@ function renderModelsForm(
   }).join('');
 
   return `<!doctype html>
-<html><head><meta charset="utf-8"><title>Discovery — model assignments</title>
+<html><head><meta charset="utf-8"><title>Nugget — model assignments</title>
 <style>
   body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 900px; }
   h1 { margin: 0 0 4px; }
