@@ -28,7 +28,7 @@
 #
 #   TAURI_SIGNING_PRIVATE_KEY     — minisign ed25519 private key (Tauri updater)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD — passphrase
-#   DISCOVERY_PROXY_SECRET        — HMAC secret baked into the binary so
+#   NUGGET_PROXY_SECRET        — HMAC secret baked into the binary so
 #                                    /v1/proxy/* envelopes verify on the backend
 #
 #   R2_ACCOUNT_ID                 — Cloudflare account id
@@ -38,7 +38,7 @@
 #   CLOUDFLARE_API_TOKEN          — for cache-purge on the manifest
 #   CLOUDFLARE_ZONE_ID            — zone hosting releases.<domain>
 #
-# DISCOVERY_TELEMETRY_URL is *not* a CI secret — it bakes the public
+# NUGGET_TELEMETRY_URL is *not* a CI secret — it bakes the public
 # Fly URL via a default in the desktop's telemetry crate.
 
 name: Release
@@ -68,7 +68,7 @@ jobs:
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      DISCOVERY_PROXY_SECRET: ${{ secrets.DISCOVERY_PROXY_SECRET }}
+      NUGGET_PROXY_SECRET: ${{ secrets.NUGGET_PROXY_SECRET }}
     steps:
       - uses: actions/checkout@v4
 
@@ -114,7 +114,7 @@ jobs:
       AZURE_CERT_PROFILE_NAME: ${{ secrets.AZURE_CERT_PROFILE_NAME }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      DISCOVERY_PROXY_SECRET: ${{ secrets.DISCOVERY_PROXY_SECRET }}
+      NUGGET_PROXY_SECRET: ${{ secrets.NUGGET_PROXY_SECRET }}
     steps:
       - uses: actions/checkout@v4
 

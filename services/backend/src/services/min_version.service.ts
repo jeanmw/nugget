@@ -7,7 +7,7 @@ export interface MinVersionRecord {
 
 export interface MinVersionService {
   /// The lowest desktop version the proxy will accept. The desktop
-  /// sends `X-Discovery-Version` on every proxy call; the proxy returns
+  /// sends `X-Nugget-Version` on every proxy call; the proxy returns
   /// 426 Upgrade Required for any version below this floor.
   get(): MinVersionRecord;
   set(value: string): MinVersionRecord;

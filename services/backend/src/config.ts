@@ -17,9 +17,9 @@ const ConfigSchema = z.object({
     .min(24, 'ADMIN_TOKEN must be at least 24 characters. Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64url\'))"'),
   // When set (≥32 chars), the proxy enforces an HMAC-signed envelope
   // on every /v1/proxy/* call. Same secret is baked into desktop
-  // builds via DISCOVERY_PROXY_SECRET at compile time. When unset,
+  // builds via NUGGET_PROXY_SECRET at compile time. When unset,
   // proxy calls are accepted unsigned (dev + dogfood mode).
-  DISCOVERY_PROXY_SECRET: z.string().min(32).optional(),
+  NUGGET_PROXY_SECRET: z.string().min(32).optional(),
   RESEND_API_KEY: z.string().optional(),
   FROM_EMAIL: z.string().email().default('invites@nugget.example'),
   APP_BASE_URL: z.string().url().default('http://localhost:1420'),

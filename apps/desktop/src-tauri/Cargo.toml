@@ -55,7 +55,7 @@ base64 = "0.22"
 tracing-appender = "0.2"
 # HMAC envelope on /v1/proxy/* requests. Same algorithm the backend uses
 # (sha256 over `install_id.timestamp_ms`); secret is baked into release
-# builds via DISCOVERY_PROXY_SECRET at compile time.
+# builds via NUGGET_PROXY_SECRET at compile time.
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"

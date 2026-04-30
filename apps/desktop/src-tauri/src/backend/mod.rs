@@ -25,12 +25,12 @@ const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
 
 /// Shared HMAC secret for the /v1/proxy/* envelope. Baked into release
 /// builds at compile time; absent in dev. When absent, requests go out
-/// unsigned and the backend accepts them only if its DISCOVERY_PROXY_SECRET
+/// unsigned and the backend accepts them only if its NUGGET_PROXY_SECRET
 /// is also unset (dogfood / pre-distribution mode). Once both sides have
 /// the secret set, every request must carry a valid signature.
-const COMPILE_TIME_PROXY_SECRET: Option<&str> = option_env!("DISCOVERY_PROXY_SECRET");
+const COMPILE_TIME_PROXY_SECRET: Option<&str> = option_env!("NUGGET_PROXY_SECRET");
 
-/// Current desktop version, exposed to the proxy as X-Discovery-Version.
+/// Current desktop version, exposed to the proxy as X-Nugget-Version.
 /// The backend's min_version gate reads this header and returns 426 for
 /// builds below the floor.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -57,10 +57,10 @@ pub fn proxy_url(provider: &str) -> Result<String> {
 
 /// Construct an authenticated POST builder for the proxy. Sets the
 /// canonical headers every call needs: install_id, current desktop
-/// version (for the min-version gate), and — when `DISCOVERY_PROXY_SECRET`
-/// was baked at compile time — an HMAC envelope (X-Discovery-Sig +
-/// X-Discovery-Ts). Caller is responsible for the body and any
-/// route-specific headers (e.g. X-Discovery-Model for Gemini).
+/// version (for the min-version gate), and — when `NUGGET_PROXY_SECRET`
+/// was baked at compile time — an HMAC envelope (X-Nugget-Sig +
+/// X-Nugget-Ts). Caller is responsible for the body and any
+/// route-specific headers (e.g. X-Nugget-Model for Gemini).
 ///
 /// Use this everywhere instead of constructing URLs and headers by
 /// hand — it's the single point that knows about the envelope, so a
@@ -75,7 +75,7 @@ pub fn proxy_post(
     let mut req = client
         .post(&url)
         .header("x-install-id", install_id)
-        .header("x-discovery-version", APP_VERSION)
+        .header("x-nugget-version", APP_VERSION)
         .header("content-type", "application/json");
 
     if let Some(secret) = COMPILE_TIME_PROXY_SECRET.filter(|s| !s.is_empty()) {
@@ -94,8 +94,8 @@ pub fn proxy_post(
         mac.update(ts.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
         req = req
-            .header("x-discovery-sig", sig)
-            .header("x-discovery-ts", ts);
+            .header("x-nugget-sig", sig)
+            .header("x-nugget-ts", ts);
     }
 
     Ok(req)

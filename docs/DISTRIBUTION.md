@@ -151,15 +151,15 @@ The proxy at `/v1/proxy/*` only admits installs with `status='active'` in the `i
 
 ### Minimum-version floor (kill-switch)
 
-The desktop sends `X-Discovery-Version` on every proxy call. The backend checks against `min_version` (single-row table). Any build below the floor gets `426 Upgrade Required`. The desktop polls `/v1/version/min` on launch (5-min TTL) and surfaces the Update modal proactively, so users see "please update" before they hit a 426 mid-call.
+The desktop sends `X-Nugget-Version` on every proxy call. The backend checks against `min_version` (single-row table). Any build below the floor gets `426 Upgrade Required`. The desktop polls `/v1/version/min` on launch (5-min TTL) and surfaces the Update modal proactively, so users see "please update" before they hit a 426 mid-call.
 
 Set the floor at `https://releases.<domain>/admin/version-ui` only **after** the new release is in R2 and the updater manifest points at it — otherwise users get stuck on "please update" with nothing to update to.
 
 ### HMAC envelope (optional, recommended for public beta and beyond)
 
-Every proxy call carries `X-Discovery-Sig: hex(HMAC_SHA256(install_id || "." || ts, BAKED_SECRET))` and `X-Discovery-Ts`. The shared secret is baked into release builds at compile time via `DISCOVERY_PROXY_SECRET`; the matching value lives on the backend as a `fly secret`. The backend verifies the signature within ±5 min of server clock; mismatched signature → `401 invalid_signature`.
+Every proxy call carries `X-Nugget-Sig: hex(HMAC_SHA256(install_id || "." || ts, BAKED_SECRET))` and `X-Nugget-Ts`. The shared secret is baked into release builds at compile time via `NUGGET_PROXY_SECRET`; the matching value lives on the backend as a `fly secret`. The backend verifies the signature within ±5 min of server clock; mismatched signature → `401 invalid_signature`.
 
-The envelope blocks non-Discovery clients from hitting the proxy as a free LLM gateway even if the URL leaks. Skipping it is fine during dogfood (leave the secret unset on both sides) and turning it on later is a coordinated change: bake the secret into the next release, deploy the backend with `DISCOVERY_PROXY_SECRET` set, then bump `min_version` to that release.
+The envelope blocks non-Discovery clients from hitting the proxy as a free LLM gateway even if the URL leaks. Skipping it is fine during dogfood (leave the secret unset on both sides) and turning it on later is a coordinated change: bake the secret into the next release, deploy the backend with `NUGGET_PROXY_SECRET` set, then bump `min_version` to that release.
 
 ### Cross-compiling Windows from a Mac
 

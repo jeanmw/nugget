@@ -110,7 +110,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       surfaceModels: surfaceModelService,
       installs: installService,
       minVersion: minVersionService,
-      proxySecret: config.DISCOVERY_PROXY_SECRET ?? null,
+      proxySecret: config.NUGGET_PROXY_SECRET ?? null,
       log,
     }),
   );

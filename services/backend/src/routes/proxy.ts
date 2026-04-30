@@ -26,7 +26,7 @@ export interface ProxyRouteDeps {
   /// Shared HMAC secret baked into desktop builds. When unset, every
   /// request is accepted unsigned (dev mode + the existing dogfood
   /// builds without the secret yet). When set, every proxy call must
-  /// carry a matching X-Discovery-Sig + X-Discovery-Ts within the
+  /// carry a matching X-Nugget-Sig + X-Nugget-Ts within the
   /// freshness window.
   proxySecret: string | null;
   log: Logger;
@@ -179,24 +179,24 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       return c.json({ error: 'rate_limited' }, 429);
     }
 
-    // Optional HMAC envelope. Production builds bake DISCOVERY_PROXY_SECRET
+    // Optional HMAC envelope. Production builds bake NUGGET_PROXY_SECRET
     // and sign every request; dogfood / pre-baked builds skip the check.
     if (proxySecret) {
-      const sig = c.req.header('x-discovery-sig') ?? '';
-      const ts = c.req.header('x-discovery-ts') ?? '';
+      const sig = c.req.header('x-nugget-sig') ?? '';
+      const ts = c.req.header('x-nugget-ts') ?? '';
       if (!sig || !ts || !verifyHmac(proxySecret, installId, ts, sig)) {
         log.warn({ installId, provider }, 'proxy hmac mismatch');
         return c.json({ error: 'invalid_signature' }, 401);
       }
     }
 
-    // Min-version gate. The desktop sends X-Discovery-Version when
+    // Min-version gate. The desktop sends X-Nugget-Version when
     // the build is new enough to know about the header. Builds older
     // than this PR don't send it; we admit those (they'll get the
     // gate once they update). Once a build IS sending the header, we
     // enforce: below the floor → 426 Upgrade Required, which the
     // desktop catches to pop the Update modal.
-    const versionHeader = c.req.header('x-discovery-version') ?? '';
+    const versionHeader = c.req.header('x-nugget-version') ?? '';
     if (semverSchema.safeParse(versionHeader).success) {
       const floor = minVersion.get().value;
       if (compareSemver(versionHeader, floor) < 0) {
@@ -222,7 +222,7 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
 
     const spec = UPSTREAMS[provider];
     const model = c.req.header('x-nugget-model') ?? null;
-    const upstreamUrl = spec.url('', model, apiKey);
+    const upstreamUrl = spec.url(model, apiKey);
     const upstreamHeaders = spec.authHeaders(apiKey);
 
     let bodyBytes: ArrayBuffer;
