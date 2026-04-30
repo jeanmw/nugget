@@ -21,7 +21,7 @@ discovery/
 │           ├── store/         # SQLite + field-level encryption
 │           ├── telemetry/     # Anonymous metrics-only client → backend
 │           └── share/         # Backend client for sharing artifacts
-├── services/backend/          # Hono backend (telemetry + admin metrics + provider keys; deploy via docs/BACKEND.md)
+├── services/backend/          # Hono backend (telemetry + admin metrics + provider keys; deploy via docs/BACKEND.md). Live at https://api.nugget.rocks. Telemetry dashboard at https://api.nugget.rocks/admin/metrics (admin login at /admin/login).
 └── docs/
     ├── BACKEND.md             # Backend env vars, Fly stand-up, admin endpoints, key rotation
     ├── DECISIONS.md           # Full decision log — read this before big changes
