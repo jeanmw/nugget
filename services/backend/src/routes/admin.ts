@@ -125,6 +125,37 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;');
 }
 
+type AdminSection =
+  | 'metrics'
+  | 'models'
+  | 'invites'
+  | 'installs'
+  | 'version'
+  | 'keys';
+
+const ADMIN_NAV: ReadonlyArray<{ id: AdminSection; label: string; href: string }> = [
+  { id: 'metrics', label: 'Metrics', href: '/admin/metrics' },
+  { id: 'models', label: 'Models', href: '/admin/models-ui' },
+  { id: 'invites', label: 'Invites', href: '/admin/invites-ui' },
+  { id: 'installs', label: 'Installs', href: '/admin/installs-ui' },
+  { id: 'version', label: 'Min version', href: '/admin/version-ui' },
+  { id: 'keys', label: 'Provider keys', href: '/admin/keys-ui' },
+];
+
+function renderAdminTopbar(current: AdminSection, title: string): string {
+  const links = ADMIN_NAV.map((item) => {
+    if (item.id === current) {
+      return `<strong style="color:#111;text-decoration:underline">${item.label}</strong>`;
+    }
+    return `<a href="${item.href}">${item.label}</a>`;
+  }).join('&nbsp;·&nbsp;');
+  return `<div class="topbar">
+  <h1>${escapeHtml(title)}</h1>
+  <div>${links}&nbsp;·&nbsp;<a href="/admin/logout">Sign out</a></div>
+</div>`;
+}
+
+
 interface MetricsSummary {
   generatedAt: number;
   totals: {
@@ -608,22 +639,7 @@ function renderHtml(s: MetricsSummary): string {
   details dd { margin: 0 0 0 0; color: #555; }
 </style></head>
 <body>
-<div class="topbar">
-  <h1>Nugget telemetry</h1>
-  <div>
-    <a href="/admin/models-ui">Models</a>
-    &nbsp;·&nbsp;
-    <a href="/admin/invites-ui">Invites</a>
-    &nbsp;·&nbsp;
-    <a href="/admin/installs-ui">Installs</a>
-    &nbsp;·&nbsp;
-    <a href="/admin/version-ui">Min version</a>
-    &nbsp;·&nbsp;
-    <a href="/admin/keys-ui">Provider keys</a>
-    &nbsp;·&nbsp;
-    <a href="/admin/logout">Sign out</a>
-  </div>
-</div>
+${renderAdminTopbar('metrics', 'Nugget telemetry')}
 <div class="meta">generated ${ts(s.generatedAt)}</div>
 
 <div class="intro">
@@ -1190,9 +1206,10 @@ function renderInvitesForm(
   .add { margin: 12px 0 24px; padding: 14px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
   .add input[name=email] { width: 280px; }
   .add input[name=note] { width: 280px; }
-  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
-  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
-  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
   .ok { color: #0a7c2f; font-size: 13px; }
   .err { color: #b00; font-size: 13px; }
   .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; user-select: all; padding: 2px 4px; background: #f4f4f4; border-radius: 3px; }
@@ -1201,10 +1218,7 @@ function renderInvitesForm(
   .status-pending { color: #b88500; }
 </style></head>
 <body>
-<div class="toolbar">
-  <h1>Beta invites</h1>
-  <a href="/admin/metrics">← back to metrics</a>
-</div>
+${renderAdminTopbar('invites', 'Beta invites')}
 <p class="desc">
   Each invite mints a one-time activation code bound to an email.
   Email the code to the tester; they paste it on first launch and it
@@ -1278,17 +1292,15 @@ function renderInstallsForm(
   .add { margin: 12px 0 24px; padding: 14px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
   .add input[name=install_id] { width: 320px; }
   .add input[name=note] { width: 280px; }
-  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
-  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
-  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
   .ok { color: #0a7c2f; font-size: 13px; }
   .err { color: #b00; font-size: 13px; }
 </style></head>
 <body>
-<div class="toolbar">
-  <h1>Install allowlist</h1>
-  <a href="/admin/metrics">← back to metrics</a>
-</div>
+${renderAdminTopbar('installs', 'Install allowlist')}
 <p class="desc">
   Only installs on this list (status = <code>active</code>) can call
   <code>/v1/proxy/*</code>. New testers paste their <code>install_id</code> from
@@ -1328,18 +1340,16 @@ function renderVersionForm(
   .desc { color: #666; font-size: 13px; margin-bottom: 18px; line-height: 1.5; }
   input, button { font: inherit; padding: 6px 10px; }
   .form { padding: 14px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
-  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
-  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
-  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
   .ok { color: #0a7c2f; font-size: 13px; }
   .err { color: #b00; font-size: 13px; }
   .meta { color: #888; font-size: 12px; margin-top: 8px; }
 </style></head>
 <body>
-<div class="toolbar">
-  <h1>Minimum desktop version</h1>
-  <a href="/admin/metrics">← back to metrics</a>
-</div>
+${renderAdminTopbar('version', 'Minimum desktop version')}
 <p class="desc">
   The lowest desktop version the proxy will serve. Builds below this
   floor get <code>426 Upgrade Required</code> on every <code>/v1/proxy/*</code>
@@ -1395,16 +1405,14 @@ function renderModelsForm(
   select, input { font: inherit; padding: 4px 6px; }
   button { margin-top: 16px; padding: 8px 14px; background: #111; color: white; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
   button:hover { background: #333; }
-  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
-  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
-  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
   .saved { color: #0a7c2f; font-size: 12px; margin-top: 6px; }
 </style></head>
 <body>
-<div class="toolbar">
-  <h1>Model assignments</h1>
-  <a href="/admin/metrics">← back to metrics</a>
-</div>
+${renderAdminTopbar('models', 'Model assignments')}
 <p class="desc">
   Each surface picks a (provider, model) pair. The desktop reads this at
   session start and routes every LLM call through the backend proxy —
@@ -1462,17 +1470,15 @@ function renderKeysForm(
   button:hover { background: #333; }
   button.del { background: #b00020; padding: 4px 10px; font-size: 12px; }
   button.del:hover { background: #8a0019; }
-  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
-  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
-  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
   .saved { color: #0a7c2f; font-size: 12px; margin: 8px 0 0; }
   .save-row { margin-top: 16px; }
 </style></head>
 <body>
-<div class="toolbar">
-  <h1>Provider keys</h1>
-  <a href="/admin/metrics">← back to metrics</a>
-</div>
+${renderAdminTopbar('keys', 'Provider keys')}
 <p class="desc">
   Server-held LLM and transcription keys, encrypted with AES-GCM and revealed only in-process by the proxy.
   Pasting a new value rotates the key (old ciphertext is overwritten). Leaving a field blank keeps the existing key untouched.
