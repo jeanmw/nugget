@@ -140,14 +140,22 @@ CI setup:
 
 Two complementary mechanisms — both gated server-side, neither requires a desktop release to take effect.
 
-### Per-install allowlist
+### Per-user activation (current — beta-1+)
 
-The proxy at `/v1/proxy/*` only admits installs with `status='active'` in the `install_allowlist` table (migration `0005_install_gate.sql`). Unknown or revoked installs get `403 install_not_authorized`. Workflow:
+Each tester gets an email-bound activation code. The code is one-shot and is redeemed for an install_id + auth_token bound to that email. The auth_token lives in the OS keychain (macOS Keychain / Windows Credential Manager) and is sent on every proxy call as `Authorization: Bearer <token>`. Sharing the binary doesn't share access — copying the app data folder doesn't carry the keychain entry, so the recipient needs their own activation code.
 
-1. New beta tester downloads the signed DMG/MSI (per-invitee R2 signed URL).
-2. On first launch, the desktop displays the install_id in `Settings → About`.
-3. Tester sends you the UUID; you paste it at `https://releases.<domain>/admin/installs-ui` and click *Add*.
-4. Proxy starts admitting them. Revoking flips status without losing the audit row, so a leaked tester credential takes one click to neutralize.
+Implemented across migrations `0005_install_gate.sql` (the original allowlist) and `0006_activation.sql` (codes + email + token columns). Workflow:
+
+1. Tester emails `howdy@nugget.rocks` (or fills the request-access form on the marketing site) asking for an invite.
+2. Admin opens `https://api.nugget.rocks/admin/invites-ui`, types the tester's email, hits "Create invite". A 24-character activation code appears.
+3. Admin emails the code to the tester. (Resend integration deferred — emailed manually for now.)
+4. Tester downloads the DMG/MSI from the link the admin sent, runs the app, types email + activation code on the activation gate.
+5. Desktop calls `/v1/activate`; backend validates code, mints install_id + 32-byte auth_token, persists row in `install_allowlist` with `email` + `auth_token_hash`, marks code redeemed. Token + install_id stored in the OS keychain.
+6. Every proxy and `/v1/deepgram/key` call from then on sends `X-Install-Id` + `Authorization: Bearer <token>`. Backend verifies the token resolves to that install_id and that `status='active'` AND `auth_token_revoked_at IS NULL`.
+
+**Revoking a tester** flips `install_allowlist.status` → `revoked` (one click on `/admin/installs-ui` or `auth_token_revoked_at` is set). Next proxy call from that desktop returns 401 → desktop's activation gate reappears.
+
+**Backwards compat:** rows created via the original `/admin/installs-ui` (no email, no token) keep working via the legacy X-Install-Id-only path. Once all dogfood installs have re-activated, you can clean up the legacy rows.
 
 ### Minimum-version floor (kill-switch)
 

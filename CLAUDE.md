@@ -89,7 +89,8 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 - **Raw audio:** not persisted after transcription.
 - **Backend** stores ONLY explicitly-shared artifacts, never raw transcripts.
 - **TLS everywhere.** No insecure HTTP anywhere in the codebase.
-- **API keys** live in tauri-plugin-store (file-based, app data dir), accessed only from the Rust backend, never serialized to the webview. We switched from OS keychain because macOS keychain ACLs break across debug recompiles (see `docs/DECISIONS.md`). Can optionally upgrade to keychain for signed release builds.
+- **API keys (Deepgram cache only)** live in tauri-plugin-store (file-based, app data dir), accessed only from the Rust backend, never serialized to the webview. We switched from OS keychain for the AES-GCM master key because macOS keychain ACLs break across debug recompiles (see `docs/DECISIONS.md`). LLM provider keys live on the backend (`provider_keys` table) — the desktop never holds them.
+- **Per-user activation token** (`auth-token` keyring entry, service `com.nugget.app`). Issued by `/v1/activate` on first launch, sent on every proxy / deepgram-key call as `Authorization: Bearer <token>` (see `apps/desktop/src-tauri/src/store/auth_token.rs`). Stored in the OS keychain rather than tauri-plugin-store so copying the app data folder doesn't carry access — the binary is unusable to anyone the admin hasn't activated. Revoking server-side (`auth_token_revoked_at` in `install_allowlist`) kills access without rebuilding the desktop.
 
 ## When adding a new model provider
 
