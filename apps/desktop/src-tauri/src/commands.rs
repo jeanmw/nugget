@@ -2858,6 +2858,7 @@ Return NOTHING outside the JSON object. No commentary, no markdown, no preamble.
 
     if !resp.status().is_success() {
         let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
         let text = resp.text().await.unwrap_or_default();
         return Err(format!("anthropic API error {status}: {text}"));
     }
@@ -3144,6 +3145,7 @@ Output RAW JSON ONLY (no markdown fences):
 
     if !resp.status().is_success() {
         let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
         let text = resp.text().await.unwrap_or_default();
         return Err(format!("anthropic API error {status}: {text}"));
     }

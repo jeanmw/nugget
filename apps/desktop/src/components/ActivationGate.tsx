@@ -8,12 +8,14 @@ interface ActivationGateProps {
 }
 
 /// Pickaxe SVG — minimal echo of the gold-rush brand cue from the
-/// marketing site. Sized small (40px), gold (#e8b931) on dark.
+/// marketing site. Sized 44px, gold (#e8b931) on dark. Geometry:
+/// the head is a tilted bar with two pointed tips at top-right; the
+/// handle drops down-left from underneath.
 function PickaxeIcon(): JSX.Element {
   return (
     <svg
-      width="40"
-      height="40"
+      width="44"
+      height="44"
       viewBox="0 0 24 24"
       fill="none"
       stroke="#e8b931"

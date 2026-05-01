@@ -115,6 +115,42 @@ pub fn proxy_post(
     Ok(req)
 }
 
+/// Inspect an HTTP response status from a proxy or deepgram-key call
+/// and, if it's a 401 indicating our Bearer token is no longer
+/// trusted, proactively clear the OS keychain entry. The next call
+/// to `get_activation_status` then returns false → the React-side
+/// activation gate reappears on the next poll.
+///
+/// Returns true iff the keychain was cleared. Callers can use this
+/// signal to short-circuit any retry logic (re-issuing the same
+/// request without a token would fall to the legacy install_allowlist
+/// path, which won't admit a revoked install either).
+///
+/// Centralised here so every proxy / deepgram caller (coach
+/// providers, audit, deepgram-key fetch) shares the same behaviour
+/// without each having to import the keychain module.
+pub fn clear_auth_on_unauthorized(status: reqwest::StatusCode) -> bool {
+    if status != reqwest::StatusCode::UNAUTHORIZED {
+        return false;
+    }
+    // Only clear if there *is* a token. Saves a needless keychain
+    // write when the request was already on the legacy unauthenticated
+    // path (e.g. dev build whose keychain entry was never written).
+    match crate::store::auth_token::read() {
+        Ok(Some(_)) => match crate::store::auth_token::clear() {
+            Ok(()) => {
+                tracing::warn!("proxy 401 received; cleared keychain auth token");
+                true
+            }
+            Err(e) => {
+                tracing::warn!("proxy 401 received but keychain clear failed: {e}");
+                false
+            }
+        },
+        _ => false,
+    }
+}
+
 /// Redeem an activation code at `/v1/activate`. Returns the
 /// install_id + auth_token; caller is responsible for storing them in
 /// the OS keychain. The desktop's first-launch activation screen is
@@ -441,6 +477,7 @@ pub async fn fetch_deepgram_key(install_id: &str) -> Result<String> {
     }
     let resp = req.send().await.context("fetch deepgram/key")?;
     if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
         anyhow::bail!("deepgram/key returned {}", resp.status());
     }
     #[derive(Deserialize)]
