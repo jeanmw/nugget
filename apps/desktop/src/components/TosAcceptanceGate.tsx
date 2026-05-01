@@ -52,30 +52,33 @@ export default function TosAcceptanceGate({
   const documentText = activeTab === "tos" ? TOS_TEXT : PP_TEXT;
 
   return (
-    <div className="fixed inset-0 z-[100] flex flex-col bg-surface-0">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-surface-0">
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.25 }}
-        className="flex flex-1 flex-col overflow-hidden"
+        initial={{ opacity: 0, scale: 0.97, y: 6 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: "spring", stiffness: 380, damping: 32 }}
+        className="flex w-[580px] max-h-[520px] flex-col rounded-xl border border-border-subtle bg-surface-1 shadow-2xl shadow-black/40"
       >
         {/* Header */}
-        <div className="flex-shrink-0 px-10 pt-10 pb-4">
-          <h1 className="font-serif text-3xl text-text-primary">
+        <div className="flex-shrink-0 px-6 pt-5 pb-3">
+          <h2 className="text-base font-semibold text-text-primary">
+            Terms of Service
+          </h2>
+          <p className="mt-1 text-[12px] leading-normal text-text-faint">
             Please review and accept our Terms of Service and Privacy Policy to
             continue.
-          </h1>
+          </p>
         </div>
 
         {/* Tab switcher */}
-        <div className="flex-shrink-0 px-10">
-          <div className="flex gap-1 rounded-lg bg-surface-1 p-1 w-fit">
+        <div className="flex-shrink-0 px-6">
+          <div className="flex gap-px">
             <button
               type="button"
               onClick={() => setActiveTab("tos")}
-              className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+              className={`rounded-t px-3 py-1.5 text-[11px] font-medium transition-colors ${
                 activeTab === "tos"
-                  ? "bg-surface-2 text-text-primary"
+                  ? "bg-surface-0 text-text-primary"
                   : "text-text-faint hover:text-text-muted"
               }`}
             >
@@ -84,9 +87,9 @@ export default function TosAcceptanceGate({
             <button
               type="button"
               onClick={() => setActiveTab("pp")}
-              className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+              className={`rounded-t px-3 py-1.5 text-[11px] font-medium transition-colors ${
                 activeTab === "pp"
-                  ? "bg-surface-2 text-text-primary"
+                  ? "bg-surface-0 text-text-primary"
                   : "text-text-faint hover:text-text-muted"
               }`}
             >
@@ -95,47 +98,42 @@ export default function TosAcceptanceGate({
           </div>
         </div>
 
-        {/* Scrollable document */}
-        <div className="flex-1 overflow-y-auto px-10 py-6">
-          <div className="mx-auto max-w-3xl rounded-xl border border-border-subtle bg-surface-1 p-8">
-            <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-text-muted">
-              {documentText}
-            </pre>
-          </div>
+        {/* Scrollable document area — inset container */}
+        <div className="mx-6 flex-1 overflow-y-auto rounded border border-border-subtle bg-surface-0 p-4">
+          <pre className="whitespace-pre-wrap text-[13px] leading-[1.55] text-text-muted" style={{ fontFamily: "var(--font-sans)" }}>
+            {documentText}
+          </pre>
         </div>
 
-        {/* Fixed footer: checkbox + buttons */}
-        <div className="flex-shrink-0 border-t border-border-subtle bg-surface-0 px-10 py-5">
-          <div className="mx-auto flex max-w-3xl items-center justify-between">
-            <label className="flex items-center gap-3 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={(e) => setChecked(e.target.checked)}
-                className="h-4 w-4 rounded border-border-strong bg-surface-1 text-accent accent-accent focus:ring-accent focus:ring-offset-0"
-              />
-              <span className="text-sm text-text-muted">
-                I have read and agree to the Terms of Service and Privacy
-                Policy.
-              </span>
-            </label>
-            <div className="flex items-center gap-3">
-              <Button
-                variant="ghost"
-                size="md"
-                onClick={() => void handleDecline()}
-              >
-                Decline
-              </Button>
-              <Button
-                variant="primary"
-                size="md"
-                disabled={!checked || saving}
-                onClick={() => void handleAccept()}
-              >
-                {saving ? "Saving…" : "Accept"}
-              </Button>
-            </div>
+        {/* Footer: checkbox + buttons */}
+        <div className="flex-shrink-0 border-t border-border-subtle px-6 py-4">
+          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 rounded-sm border-border-strong bg-surface-0 text-accent accent-accent focus:ring-accent focus:ring-offset-0"
+            />
+            <span className="text-[13px] leading-normal text-text-muted">
+              I have read and agree to the Terms of Service and Privacy Policy.
+            </span>
+          </label>
+          <div className="mt-3 flex items-center justify-end gap-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void handleDecline()}
+            >
+              Decline
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!checked || saving}
+              onClick={() => void handleAccept()}
+            >
+              {saving ? "Saving…" : "Accept"}
+            </Button>
           </div>
         </div>
       </motion.div>
