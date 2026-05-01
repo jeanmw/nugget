@@ -86,15 +86,23 @@ fn build_swift_audio_helper() {
     // Tauri externalBin expects binaries/<name>-<target-triple> relative to src-tauri/.
     // The TARGET cargo passes is the rustc triple — for universal mac builds Tauri
     // invokes cargo twice (once per arch); we stage the same fat binary under whichever
-    // triple is current, since it's universal in both cases.
+    // triple is current, since it's universal in both cases. We also stage it under
+    // `universal-apple-darwin` because Tauri's universal-darwin bundler resolves
+    // externalBin against the universal triple, not the per-arch ones it used during
+    // cargo invocations.
     let target = std::env::var("TARGET").unwrap_or_else(|_| "aarch64-apple-darwin".into());
     let dest_dir = manifest_dir.join("binaries");
     if let Err(e) = std::fs::create_dir_all(&dest_dir) {
         println!("cargo:warning=Could not create binaries/ dir: {e}");
         return;
     }
-    let dest = dest_dir.join(format!("nugget-audio-capture-{target}"));
-    if let Err(e) = std::fs::copy(&built, &dest) {
-        println!("cargo:warning=Failed to stage Swift helper binary: {e}");
+    for triple in [target.as_str(), "universal-apple-darwin"] {
+        let dest = dest_dir.join(format!("nugget-audio-capture-{triple}"));
+        if let Err(e) = std::fs::copy(&built, &dest) {
+            println!(
+                "cargo:warning=Failed to stage Swift helper binary at {}: {e}",
+                dest.display()
+            );
+        }
     }
 }
