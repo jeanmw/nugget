@@ -161,9 +161,21 @@ Implemented across migrations `0005_install_gate.sql` (the original allowlist) a
 
 What you actually do, end-to-end, when a request lands. Time per tester: ~90 seconds once routing is set up.
 
-#### Where the artifacts live
+#### Where the artifacts live (and how to find the latest version)
 
-Built and signed by `.github/workflows/release.yml` on every `v*` tag. Uploaded to Cloudflare R2 (bucket served via `releases.nugget.rocks`). Predictable URLs per release:
+Built and signed by `.github/workflows/release.yml` on every `v*` tag. Each tag produces:
+
+1. A **GitHub Release** at `https://github.com/jeanmw/discovery/releases/tag/v<version>` — same artifacts attached as downloadable assets.
+2. The same artifacts uploaded to **Cloudflare R2** (bucket served via `releases.nugget.rocks`) at predictable, version-pinned URLs.
+3. An **updater manifest** in R2 (`latest.json`) consumed by running installs to know there's an update available.
+
+**Single source of truth for "what version is current":** GitHub Releases.
+
+- `https://github.com/jeanmw/discovery/releases/latest` — auto-redirects to the most recent non-draft release. Bookmark this.
+- `gh release list --limit 5` — same, in the terminal.
+- `curl -s https://releases.nugget.rocks/latest.json | jq .version` — what the auto-updater is currently telling installs to upgrade to. If this disagrees with the GitHub "latest" badge, something's wrong with the manifest upload.
+
+**Predictable per-release URLs** in R2 (substitute the version you read from GitHub Releases):
 
 | Platform | URL |
 | --- | --- |
@@ -172,11 +184,23 @@ Built and signed by `.github/workflows/release.yml` on every `v*` tag. Uploaded 
 | Windows x64 — installer | `https://releases.nugget.rocks/Nugget_<version>_x64-setup.exe` (+ `.sig`) |
 | Updater manifest | `https://releases.nugget.rocks/latest.json` |
 
-Same artifacts are also attached to the GitHub Release at `https://github.com/jeanmw/discovery/releases/tag/v<version>` if R2 is ever down.
-
 `<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.2`, not `v0.1.0-beta.2`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
 
+If R2 is ever unreachable, the same artifacts are downloadable from the GitHub Release page directly — paste those URLs in the email instead.
+
 You **never email the binary** — DMG is ~100MB, well over Gmail's 25MB attachment limit and far beyond what testers want to wait on. Email a link.
+
+##### Where to look up the version before sending
+
+Before composing each reply, do a 5-second sanity check:
+
+```bash
+gh release view --web   # opens the latest release page in your browser
+# or
+gh release list --limit 1
+```
+
+Read the version off that page (e.g., `v0.1.0-beta.3`) and use *that* number in the URLs you paste. Don't guess from memory — every release shifts the version, so a stale URL in your saved template means a 404 for the tester.
 
 #### Receiving requests — `howdy@nugget.rocks`
 
@@ -212,13 +236,21 @@ When a request lands in your inbox:
 
 #### Reply template (copy-paste)
 
+Before pasting, **look up the current version** at `https://github.com/jeanmw/discovery/releases/latest` and substitute it into both URLs. The `_universal.dmg` and `_x64-setup.exe` filename patterns are stable across releases; the version is the only piece that changes per release.
+
 ```
 Hey <name>,
 
 Thanks for asking — sending you Nugget below.
 
-Mac (universal — Apple Silicon + Intel): https://releases.nugget.rocks/Nugget_0.1.0-beta.2_universal.dmg
-Windows (x64): https://releases.nugget.rocks/Nugget_0.1.0-beta.2_x64-setup.exe
+Mac (universal — Apple Silicon + Intel):
+https://releases.nugget.rocks/Nugget_<VERSION>_universal.dmg
+
+Windows (x64):
+https://releases.nugget.rocks/Nugget_<VERSION>_x64-setup.exe
+
+(Latest version is always at https://github.com/jeanmw/discovery/releases/latest if
+either link 404s — open it and grab the DMG / EXE attached to the topmost release.)
 
 Activation code: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 
@@ -230,7 +262,7 @@ thread — I'll see it directly.
 — Jean
 ```
 
-Bump the version in the URLs to whatever's current. The `_universal.dmg` filename pattern is consistent across releases; the version is the only thing that changes.
+A 404 on the R2 URL means either (a) you typed the wrong version, or (b) the release workflow's R2 upload step failed but the GitHub Release succeeded. Either way, the GitHub `releases/latest` link recovers the situation — testers can just download from there directly.
 
 #### Common follow-ups
 
