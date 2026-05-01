@@ -85,6 +85,12 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Auto-update via Tauri Updater. Manifest URL + minisign pubkey
+        // configured in tauri.conf.json. The plugin polls on launch and
+        // every 6h while the app is running; the user is prompted before
+        // install. Independent of our backend min-version gate (which
+        // hard-blocks; this just nudges).
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle();
 
@@ -161,6 +167,17 @@ pub fn run() {
             // session start so admin edits take effect on the next call.
             app.manage(backend::SurfaceModelsCache::new());
 
+            // ── Min-version kill-switch ──────────────────────────────
+            // Polls /v1/version/min on launch (and on demand after a
+            // 426 from the proxy) so the desktop knows whether to pop
+            // the Update modal. Fail-open if the backend is
+            // unreachable: a flaky network shouldn't lock the user out.
+            let min_version = backend::MinVersionGate::new();
+            app.manage(Arc::clone(&min_version));
+            tauri::async_runtime::spawn(async move {
+                min_version.refresh().await;
+            });
+
             // ── Deepgram key sync ────────────────────────────────────
             // Server is the source of truth. Fetch on launch, write to
             // the local api_keys.json store so the existing transcription
@@ -196,6 +213,7 @@ pub fn run() {
                     }
                 }
             });
+
 
             // Request notification permission up front if EITHER the
             // meeting detector or coach notifications can fire — the
@@ -234,6 +252,7 @@ pub fn run() {
             commands::share_session,
             commands::get_audit,
             commands::regenerate_audit,
+            commands::get_update_status,
             commands::get_settings,
             commands::update_settings,
             commands::save_api_key,

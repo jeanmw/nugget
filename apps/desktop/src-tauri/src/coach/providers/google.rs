@@ -41,7 +41,6 @@ pub async fn complete_text(
     user: &str,
 ) -> Result<String> {
     let client = reqwest::Client::new();
-    let url = backend::proxy_url("google")?;
 
     let body = serde_json::json!({
         "systemInstruction": {
@@ -59,11 +58,8 @@ pub async fn complete_text(
         }
     });
 
-    let resp = client
-        .post(&url)
-        .header("x-install-id", install_id)
+    let resp = backend::proxy_post(&client, "google", install_id)?
         .header("x-nugget-model", model)
-        .header("content-type", "application/json")
         .json(&body)
         .send()
         .await

@@ -1,15 +1,18 @@
 # Distribution plan
 
-How we ship Nugget to users on macOS and Windows. This doc covers code signing, notarization, auto-update, release infrastructure, and the rollout sequence. Read this before the first external release.
+How we ship Nugget to users on macOS and Windows. This doc covers code signing, notarization, auto-update, release infrastructure, build revocation, and the rollout sequence. Read this before the first external release.
 
 ## The TL;DR
 
-- **Both platforms ship as signed, notarized/reputation-built installers hosted on our own site** (not the Mac App Store or Microsoft Store).
-- **Auto-update via Tauri's updater plugin**, backed by a signed JSON manifest on a CDN (Cloudflare R2 or S3).
-- **Release builds run in GitHub Actions** on tagged commits, one job per platform, signed with secrets from the CI vault.
+- **Both platforms ship as signed, notarized/reputation-built installers hosted on our own site** (Cloudflare R2 + custom domain — not the Mac App Store or Microsoft Store).
+- **Beta and later use the managed model proxy** at `services/backend/src/routes/proxy.ts`. LLM keys are server-held; the desktop never sees an API key. Beta builds do NOT include a BYO-key UI.
+- **Auto-update via Tauri's updater plugin**, backed by a signed JSON manifest on R2.
+- **Build revocation is two layers**: per-install allowlist (kicks one tester) and a server-side `min_version` floor (rotates everyone below it into the Update modal on next proxy call). Both edited via the admin dashboard.
+- **Release builds run in GitHub Actions** (`.github/workflows/release.yml`) on tagged commits — one job per platform, signed with secrets from the CI vault.
+- **Cross-compile from a Mac:** you don't. The Windows job runs on a `windows-2022` GitHub-hosted runner. Push a tag from your Mac, CI does the Windows build. No local Windows machine needed.
 - **Rollout is phased**: dogfood → private beta → public beta → GA, each gate has explicit criteria.
 
-Estimated one-time setup cost: **~$300–700** (Apple Developer membership + Windows code-signing cert). Annual recurring: **~$300–500**.
+Estimated one-time setup cost: **~$10** (domain). Annual recurring: **~$240** (Apple Developer + Azure Trusted Signing + R2). See `Costs summary` at the bottom.
 
 ---
 
@@ -130,6 +133,37 @@ CI setup:
 
 - Code-signing cert: **~$200–400/year** (OV) or **~$120/year** (Azure Trusted Signing) or **~$400–700/year** (EV)
 - Everything else: free
+
+---
+
+## Build revocation
+
+Two complementary mechanisms — both gated server-side, neither requires a desktop release to take effect.
+
+### Per-install allowlist
+
+The proxy at `/v1/proxy/*` only admits installs with `status='active'` in the `install_allowlist` table (migration `0005_install_gate.sql`). Unknown or revoked installs get `403 install_not_authorized`. Workflow:
+
+1. New beta tester downloads the signed DMG/MSI (per-invitee R2 signed URL).
+2. On first launch, the desktop displays the install_id in `Settings → About`.
+3. Tester sends you the UUID; you paste it at `https://releases.<domain>/admin/installs-ui` and click *Add*.
+4. Proxy starts admitting them. Revoking flips status without losing the audit row, so a leaked tester credential takes one click to neutralize.
+
+### Minimum-version floor (kill-switch)
+
+The desktop sends `X-Nugget-Version` on every proxy call. The backend checks against `min_version` (single-row table). Any build below the floor gets `426 Upgrade Required`. The desktop polls `/v1/version/min` on launch (5-min TTL) and surfaces the Update modal proactively, so users see "please update" before they hit a 426 mid-call.
+
+Set the floor at `https://releases.<domain>/admin/version-ui` only **after** the new release is in R2 and the updater manifest points at it — otherwise users get stuck on "please update" with nothing to update to.
+
+### HMAC envelope (optional, recommended for public beta and beyond)
+
+Every proxy call carries `X-Nugget-Sig: hex(HMAC_SHA256(install_id || "." || ts, BAKED_SECRET))` and `X-Nugget-Ts`. The shared secret is baked into release builds at compile time via `NUGGET_PROXY_SECRET`; the matching value lives on the backend as a `fly secret`. The backend verifies the signature within ±5 min of server clock; mismatched signature → `401 invalid_signature`.
+
+The envelope blocks non-Discovery clients from hitting the proxy as a free LLM gateway even if the URL leaks. Skipping it is fine during dogfood (leave the secret unset on both sides) and turning it on later is a coordinated change: bake the secret into the next release, deploy the backend with `NUGGET_PROXY_SECRET` set, then bump `min_version` to that release.
+
+### Cross-compiling Windows from a Mac
+
+Officially unsupported by Tauri. **You don't need to.** GitHub Actions' `windows-2022` runner builds the MSI for you on every tag. Local Mac → push tag → CI does the Windows build. If you want to QA Windows locally, UTM with a Windows 11 ARM ISO is free; otherwise wait for the artifact in the GitHub Release.
 
 ---
 

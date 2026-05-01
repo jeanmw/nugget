@@ -112,6 +112,15 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 - Adding a new env var? Add it to the Zod schema in `src/config.ts` (so the server fails fast on misconfig) and to the table in `docs/BACKEND.md`.
 - Don't add a route that returns a `provider_keys.value` plaintext. The proxy reads keys via `ProviderKeyService.reveal()` in-process; HTTP exposure of a key value is a security regression.
 
+## When releasing
+
+Read `docs/DISTRIBUTION.md` first; it has the full checklist. The short version:
+
+1. Bump the version in `apps/desktop/package.json` and `apps/desktop/src-tauri/tauri.conf.json` and commit. Tag with `git tag v0.X.Y && git push origin v0.X.Y` — the GitHub Actions workflow at `.github/workflows/release.yml` builds, signs, notarizes, and publishes to R2 + a GitHub Release.
+2. After the release artifacts and the updater manifest are live in R2, bump the backend `min_version` to the new tag at `https://releases.<domain>/admin/version-ui`. **Do not bump the floor before the release lands** — older clients will be told to update with nothing to update to.
+3. New beta tester? They paste their `install_id` from `Settings → About`; you add it at `/admin/installs-ui`. Revoking flips status to `revoked` without losing the audit row.
+4. Cross-compile from a Mac: don't. `windows-2022` runner in CI handles it. Just push the tag.
+
 ## When changing repo layout or adding a new convention
 
 Update this file in the same PR. `CLAUDE.md` is treated as first-class — any change to repo structure, commands, conventions, or gotchas must be reflected here immediately. A stale `CLAUDE.md` is worse than no `CLAUDE.md`.

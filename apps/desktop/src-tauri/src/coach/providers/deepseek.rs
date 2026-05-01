@@ -47,7 +47,6 @@ pub async fn complete_text(
         .build()
         .context("build deepseek http client")?;
 
-    let url = backend::proxy_url("deepseek")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": ASK_MAX_TOKENS,
@@ -57,10 +56,7 @@ pub async fn complete_text(
         ]
     });
 
-    let resp = client
-        .post(&url)
-        .header("x-install-id", install_id)
-        .header("content-type", "application/json")
+    let resp = backend::proxy_post(&client, "deepseek", install_id)?
         .json(&body)
         .send()
         .await
@@ -105,7 +101,6 @@ pub async fn complete_audit_text(
     user: &str,
     max_tokens: u32,
 ) -> Result<(String, crate::telemetry::events::ModelUsage)> {
-    let url = backend::proxy_url("deepseek")?;
     let body = serde_json::json!({
         "model": model,
         "max_tokens": max_tokens,
@@ -115,10 +110,7 @@ pub async fn complete_audit_text(
         ]
     });
 
-    let resp = client
-        .post(&url)
-        .header("x-install-id", install_id)
-        .header("content-type", "application/json")
+    let resp = backend::proxy_post(client, "deepseek", install_id)?
         .json(&body)
         .send()
         .await

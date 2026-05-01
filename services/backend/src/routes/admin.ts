@@ -14,6 +14,8 @@ import {
   isSurface,
   type SurfaceModelService,
 } from '../services/surface_model.service.js';
+import type { InstallService } from '../services/install.service.js';
+import type { MinVersionService } from '../services/min_version.service.js';
 
 export interface AdminRouteDeps {
   db: DB;
@@ -21,6 +23,8 @@ export interface AdminRouteDeps {
   sessionSecret: string;
   providerKeys: ProviderKeyService;
   surfaceModels: SurfaceModelService;
+  installs: InstallService;
+  minVersion: MinVersionService;
 }
 
 const COOKIE_NAME = 'nugget_admin';
@@ -605,7 +609,11 @@ function renderHtml(s: MetricsSummary): string {
 <div class="topbar">
   <h1>Nugget telemetry</h1>
   <div>
-    <a href="/admin/models-ui">Configure models</a>
+    <a href="/admin/models-ui">Models</a>
+    &nbsp;·&nbsp;
+    <a href="/admin/installs-ui">Installs</a>
+    &nbsp;·&nbsp;
+    <a href="/admin/version-ui">Min version</a>
     &nbsp;·&nbsp;
     <a href="/admin/keys-ui">Provider keys</a>
     &nbsp;·&nbsp;
@@ -796,8 +804,20 @@ const surfaceParam = z.object({
   surface: z.enum(ALLOWED_SURFACES),
 });
 
+const installIdSchema = z.string().uuid();
+const installBody = z.object({
+  install_id: installIdSchema,
+  note: z.string().max(280).optional(),
+});
+const revokeBody = z.object({
+  reason: z.string().max(280).optional(),
+});
+const versionBody = z.object({
+  value: z.string().regex(/^\d+\.\d+\.\d+(-[\w.]+)?$/),
+});
+
 export function createAdminRoutes(deps: AdminRouteDeps): Hono {
-  const { db, adminToken, sessionSecret, providerKeys, surfaceModels } = deps;
+  const { db, adminToken, sessionSecret, providerKeys, surfaceModels, installs, minVersion } = deps;
   const app = new Hono();
 
   // ── Login / logout (HTML-form friendly, public) ────────────────
@@ -935,6 +955,105 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.json(updated);
   });
 
+  // ── Install allowlist ──────────────────────────────────────────
+  // Invite-only beta: only installs an admin has explicitly added can
+  // call /v1/proxy. The UI shows current installs + a form to add new
+  // ones; revoking flips status without deleting the audit row.
+
+  app.get('/installs', (c) => {
+    return c.json({ installs: installs.list() });
+  });
+
+  app.put('/installs/:id', zValidator('json', installBody), (c) => {
+    const id = c.req.param('id');
+    if (!installIdSchema.safeParse(id).success) {
+      return c.json({ error: 'invalid_install_id' }, 400);
+    }
+    const body = c.req.valid('json');
+    if (body.install_id !== id) {
+      return c.json({ error: 'install_id_mismatch' }, 400);
+    }
+    const entry = installs.add(id, body.note ?? null);
+    return c.json(entry);
+  });
+
+  app.post('/installs/:id/revoke', zValidator('json', revokeBody), (c) => {
+    const id = c.req.param('id');
+    if (!installIdSchema.safeParse(id).success) {
+      return c.json({ error: 'invalid_install_id' }, 400);
+    }
+    const { reason } = c.req.valid('json');
+    const entry = installs.revoke(id, reason ?? null);
+    if (!entry) return c.json({ error: 'unknown_install' }, 404);
+    return c.json(entry);
+  });
+
+  app.delete('/installs/:id', (c) => {
+    const id = c.req.param('id');
+    if (!installIdSchema.safeParse(id).success) {
+      return c.json({ error: 'invalid_install_id' }, 400);
+    }
+    return c.json({ removed: installs.remove(id) });
+  });
+
+  app.get('/installs-ui', (c) => {
+    const flash = c.req.query('msg') ?? null;
+    return c.html(renderInstallsForm(installs.list(), flash));
+  });
+
+  app.post('/installs-ui', async (c) => {
+    const form = await c.req.parseBody();
+    const action = typeof form.action === 'string' ? form.action : '';
+    const id = typeof form.install_id === 'string' ? form.install_id.trim() : '';
+    if (!installIdSchema.safeParse(id).success) {
+      return c.redirect('/admin/installs-ui?msg=invalid_id');
+    }
+    if (action === 'add') {
+      const note = typeof form.note === 'string' ? form.note.trim() : '';
+      installs.add(id, note || null);
+      return c.redirect('/admin/installs-ui?msg=added');
+    }
+    if (action === 'revoke') {
+      const reason = typeof form.note === 'string' ? form.note.trim() : '';
+      installs.revoke(id, reason || null);
+      return c.redirect('/admin/installs-ui?msg=revoked');
+    }
+    if (action === 'remove') {
+      installs.remove(id);
+      return c.redirect('/admin/installs-ui?msg=removed');
+    }
+    return c.redirect('/admin/installs-ui?msg=unknown_action');
+  });
+
+  // ── Minimum-version pin (kill-switch) ─────────────────────────
+  // Bumping this rotates every desktop build below the floor into
+  // "please update" mode on their next proxy call.
+
+  app.get('/version', (c) => {
+    return c.json(minVersion.get());
+  });
+
+  app.put('/version', zValidator('json', versionBody), (c) => {
+    const { value } = c.req.valid('json');
+    return c.json(minVersion.set(value));
+  });
+
+  app.get('/version-ui', (c) => {
+    const flash = c.req.query('msg') ?? null;
+    return c.html(renderVersionForm(minVersion.get(), flash));
+  });
+
+  app.post('/version-ui', async (c) => {
+    const form = await c.req.parseBody();
+    const value = typeof form.value === 'string' ? form.value.trim() : '';
+    try {
+      minVersion.set(value);
+      return c.redirect('/admin/version-ui?msg=saved');
+    } catch {
+      return c.redirect('/admin/version-ui?msg=invalid');
+    }
+  });
+
   // HTML form for /admin/models — same login as the metrics page,
   // posts back to itself, no JS needed.
   app.get('/models-ui', (c) => {
@@ -983,6 +1102,138 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
   });
 
   return app;
+}
+
+function renderInstallsForm(
+  rows: ReturnType<InstallService['list']>,
+  flash: string | null,
+): string {
+  const flashLine =
+    flash === 'added' ? '<p class="ok">Install added.</p>'
+    : flash === 'revoked' ? '<p class="ok">Install revoked.</p>'
+    : flash === 'removed' ? '<p class="ok">Install removed.</p>'
+    : flash === 'invalid_id' ? '<p class="err">install_id must be a UUID.</p>'
+    : flash === 'unknown_action' ? '<p class="err">Unknown action.</p>'
+    : '';
+
+  const rowHtml = rows
+    .map(
+      (r) => `<tr class="${r.status === 'revoked' ? 'revoked' : ''}">
+      <td><code>${escapeHtml(r.installId)}</code></td>
+      <td>${escapeHtml(r.status)}</td>
+      <td>${escapeHtml(r.note ?? '')}</td>
+      <td>${new Date(r.addedAt).toISOString()}</td>
+      <td>${r.revokedAt ? new Date(r.revokedAt).toISOString() : '—'}</td>
+      <td>
+        <form method="POST" action="/admin/installs-ui" style="display:inline">
+          <input type="hidden" name="install_id" value="${escapeHtml(r.installId)}" />
+          <input type="hidden" name="action" value="${r.status === 'revoked' ? 'add' : 'revoke'}" />
+          <button type="submit">${r.status === 'revoked' ? 'Re-activate' : 'Revoke'}</button>
+        </form>
+        <form method="POST" action="/admin/installs-ui" style="display:inline" onsubmit="return confirm('Forget this install entirely?');">
+          <input type="hidden" name="install_id" value="${escapeHtml(r.installId)}" />
+          <input type="hidden" name="action" value="remove" />
+          <button type="submit">Remove</button>
+        </form>
+      </td>
+    </tr>`,
+    )
+    .join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — installs</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  tr.revoked td { color: #999; }
+  input, button { font: inherit; padding: 4px 6px; }
+  .add { margin: 12px 0 24px; padding: 14px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
+  .add input[name=install_id] { width: 320px; }
+  .add input[name=note] { width: 280px; }
+  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .ok { color: #0a7c2f; font-size: 13px; }
+  .err { color: #b00; font-size: 13px; }
+</style></head>
+<body>
+<div class="toolbar">
+  <h1>Install allowlist</h1>
+  <a href="/admin/metrics">← back to metrics</a>
+</div>
+<p class="desc">
+  Only installs on this list (status = <code>active</code>) can call
+  <code>/v1/proxy/*</code>. New testers paste their <code>install_id</code> from
+  the desktop's About dialog; you add it here. Revoking flips status to
+  <code>revoked</code> and rejects future calls without losing the audit row.
+</p>
+${flashLine}
+
+<form class="add" method="POST" action="/admin/installs-ui">
+  <strong>Add install</strong><br />
+  <input name="install_id" placeholder="UUID from desktop" required />
+  <input name="note" placeholder="who is this? (optional)" />
+  <input type="hidden" name="action" value="add" />
+  <button type="submit">Add</button>
+</form>
+
+<table>
+  <tr><th>install_id</th><th>status</th><th>note</th><th>added</th><th>revoked</th><th>actions</th></tr>
+  ${rowHtml || '<tr><td colspan="6">no installs yet</td></tr>'}
+</table>
+</body></html>`;
+}
+
+function renderVersionForm(
+  current: { value: string; updatedAt: number },
+  flash: string | null,
+): string {
+  const flashLine =
+    flash === 'saved' ? '<p class="ok">Saved.</p>'
+    : flash === 'invalid' ? '<p class="err">Value must be semver, e.g. 0.2.0 or 0.2.0-beta.1.</p>'
+    : '';
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — minimum version</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 700px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; line-height: 1.5; }
+  input, button { font: inherit; padding: 6px 10px; }
+  .form { padding: 14px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
+  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .ok { color: #0a7c2f; font-size: 13px; }
+  .err { color: #b00; font-size: 13px; }
+  .meta { color: #888; font-size: 12px; margin-top: 8px; }
+</style></head>
+<body>
+<div class="toolbar">
+  <h1>Minimum desktop version</h1>
+  <a href="/admin/metrics">← back to metrics</a>
+</div>
+<p class="desc">
+  The lowest desktop version the proxy will serve. Builds below this
+  floor get <code>426 Upgrade Required</code> on every <code>/v1/proxy/*</code>
+  call and the desktop pops the Update modal. Bumping this is the
+  emergency kill-switch for a leaked or misbehaving build — use
+  <em>after</em> the new release is in R2 and the updater manifest is
+  pointing at it, otherwise users get stuck on "please update" with
+  nothing to update to.
+</p>
+${flashLine}
+<form class="form" method="POST" action="/admin/version-ui">
+  <strong>Current floor:</strong> <code>${escapeHtml(current.value)}</code>
+  <span class="meta">last set ${new Date(current.updatedAt || 0).toISOString()}</span>
+  <br /><br />
+  <input name="value" placeholder="0.2.0" value="${escapeHtml(current.value)}" required />
+  <button type="submit">Save</button>
+</form>
+</body></html>`;
 }
 
 function renderModelsForm(
