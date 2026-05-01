@@ -16,6 +16,7 @@ import {
 } from '../services/surface_model.service.js';
 import type { InstallService } from '../services/install.service.js';
 import type { MinVersionService } from '../services/min_version.service.js';
+import type { ActivationService } from '../services/activation.service.js';
 
 export interface AdminRouteDeps {
   db: DB;
@@ -25,6 +26,7 @@ export interface AdminRouteDeps {
   surfaceModels: SurfaceModelService;
   installs: InstallService;
   minVersion: MinVersionService;
+  activation: ActivationService;
 }
 
 const COOKIE_NAME = 'nugget_admin';
@@ -611,6 +613,8 @@ function renderHtml(s: MetricsSummary): string {
   <div>
     <a href="/admin/models-ui">Models</a>
     &nbsp;·&nbsp;
+    <a href="/admin/invites-ui">Invites</a>
+    &nbsp;·&nbsp;
     <a href="/admin/installs-ui">Installs</a>
     &nbsp;·&nbsp;
     <a href="/admin/version-ui">Min version</a>
@@ -817,7 +821,7 @@ const versionBody = z.object({
 });
 
 export function createAdminRoutes(deps: AdminRouteDeps): Hono {
-  const { db, adminToken, sessionSecret, providerKeys, surfaceModels, installs, minVersion } = deps;
+  const { db, adminToken, sessionSecret, providerKeys, surfaceModels, installs, minVersion, activation } = deps;
   const app = new Hono();
 
   // ── Login / logout (HTML-form friendly, public) ────────────────
@@ -1101,7 +1105,127 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.redirect('/admin/keys-ui?saved=1');
   });
 
+  // ── Invites (per-user activation codes) ───────────────────────
+  // Issuing an invite mints a one-time activation code for the email,
+  // which the admin then sends to the tester (manually for now —
+  // Resend wiring is a v2 follow-up). The tester pastes the code on
+  // first launch; the desktop calls /v1/activate to redeem it for an
+  // install_id + auth_token bound to the email.
+
+  app.get('/invites', (c) => {
+    return c.json({ invites: activation.listInvites() });
+  });
+
+  app.post(
+    '/invites',
+    zValidator(
+      'json',
+      z.object({ email: z.string().email(), note: z.string().max(200).optional() }),
+    ),
+    (c) => {
+      const { email, note } = c.req.valid('json');
+      const invite = activation.createInvite(email, note ?? null);
+      return c.json(invite);
+    },
+  );
+
+  app.get('/invites-ui', (c) => {
+    const flash = c.req.query('msg') ?? null;
+    return c.html(renderInvitesForm(activation.listInvites(), flash));
+  });
+
+  app.post('/invites-ui', async (c) => {
+    const form = await c.req.parseBody();
+    const email = typeof form.email === 'string' ? form.email.trim().toLowerCase() : '';
+    const note = typeof form.note === 'string' ? form.note.trim() : '';
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return c.redirect('/admin/invites-ui?msg=invalid_email');
+    }
+    activation.createInvite(email, note || null);
+    return c.redirect('/admin/invites-ui?msg=created');
+  });
+
   return app;
+}
+
+function renderInvitesForm(
+  rows: ReturnType<ActivationService['listInvites']>,
+  flash: string | null,
+): string {
+  const flashLine =
+    flash === 'created' ? '<p class="ok">Invite created. Copy the code below and email it to the tester.</p>'
+    : flash === 'invalid_email' ? '<p class="err">Email looks malformed.</p>'
+    : '';
+
+  const now = Date.now();
+  const rowHtml = rows
+    .map((r) => {
+      const status =
+        r.redeemedAt !== null
+          ? `<span class="status-redeemed">redeemed</span>`
+          : r.expiresAt < now
+            ? `<span class="status-expired">expired</span>`
+            : `<span class="status-pending">pending</span>`;
+      return `<tr>
+      <td>${escapeHtml(r.email)}</td>
+      <td><code class="code">${escapeHtml(r.code)}</code></td>
+      <td>${status}</td>
+      <td>${escapeHtml(r.note ?? '')}</td>
+      <td>${new Date(r.createdAt).toISOString()}</td>
+      <td>${r.redeemedAt ? new Date(r.redeemedAt).toISOString() : new Date(r.expiresAt).toISOString() + ' (exp)'}</td>
+    </tr>`;
+    })
+    .join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Nugget — invites</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  input, button { font: inherit; padding: 4px 6px; }
+  .add { margin: 12px 0 24px; padding: 14px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
+  .add input[name=email] { width: 280px; }
+  .add input[name=note] { width: 280px; }
+  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .ok { color: #0a7c2f; font-size: 13px; }
+  .err { color: #b00; font-size: 13px; }
+  .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; user-select: all; padding: 2px 4px; background: #f4f4f4; border-radius: 3px; }
+  .status-redeemed { color: #0a7c2f; }
+  .status-expired { color: #999; }
+  .status-pending { color: #b88500; }
+</style></head>
+<body>
+<div class="toolbar">
+  <h1>Beta invites</h1>
+  <a href="/admin/metrics">← back to metrics</a>
+</div>
+<p class="desc">
+  Each invite mints a one-time activation code bound to an email.
+  Email the code to the tester; they paste it on first launch and it
+  redeems for an install_id + an OS-keychain-stored auth token.
+  Codes expire after 14 days. Resend integration not yet wired —
+  for now copy the code from the table and email it manually.
+</p>
+${flashLine}
+
+<form class="add" method="POST" action="/admin/invites-ui">
+  <strong>New invite</strong><br />
+  <input name="email" type="email" placeholder="tester@example.com" required />
+  <input name="note" placeholder="who is this? (optional)" />
+  <button type="submit">Create invite</button>
+</form>
+
+<table>
+  <tr><th>email</th><th>code</th><th>status</th><th>note</th><th>created</th><th>redeemed / expires</th></tr>
+  ${rowHtml || '<tr><td colspan="6">no invites yet</td></tr>'}
+</table>
+</body></html>`;
 }
 
 function renderInstallsForm(
