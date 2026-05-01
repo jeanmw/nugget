@@ -102,8 +102,19 @@ jobs:
           includeUpdaterJson: true
 
   # ── Windows MSI ────────────────────────────────────────────────
+  #
+  # Disabled until Azure Trusted Signing identity validation completes.
+  # Microsoft reviews the validation request manually (1–3+ business days
+  # for individual validation), and AZURE_CERT_PROFILE_NAME can't be
+  # created until that review lands. Shipping a Mac-only first beta
+  # while this clears, then re-enabling once the cert profile exists +
+  # the secret is set in GitHub.
+  #
+  # Re-enable: remove the `if: false` line below AND add `build-windows`
+  # back to the `publish` job's `needs:` array.
   build-windows:
     name: Build Windows (x64)
+    if: false
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -155,7 +166,10 @@ jobs:
   # ── Publish to R2 + GitHub Release ─────────────────────────────
   publish:
     name: Publish to R2 + flip the GitHub Release
-    needs: [build-macos, build-windows]
+    # build-windows is gated behind `if: false` until Azure Trusted
+    # Signing validation completes; add it back to `needs:` when the
+    # Windows job is re-enabled.
+    needs: [build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
