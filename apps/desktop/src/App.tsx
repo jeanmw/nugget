@@ -8,7 +8,6 @@ import Settings from "./routes/Settings";
 import Audit from "./routes/Audit";
 import PillWindow from "./routes/PillWindow";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
-import MetricsDisclosure from "./components/MetricsDisclosure";
 import UpdateBanner from "./components/UpdateBanner";
 
 export default function App(): JSX.Element {
@@ -35,7 +34,6 @@ export default function App(): JSX.Element {
         <Route path="/pill" element={<PillWindow />} />
       </Routes>
       {showDetector && <MeetingDetectedToast />}
-      {!isPill && <MetricsDisclosure />}
       {!isPill && <UpdateBanner />}
     </>
   );

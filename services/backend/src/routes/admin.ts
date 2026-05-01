@@ -615,6 +615,8 @@ function renderHtml(s: MetricsSummary): string {
     &nbsp;·&nbsp;
     <a href="/admin/version-ui">Min version</a>
     &nbsp;·&nbsp;
+    <a href="/admin/keys-ui">Provider keys</a>
+    &nbsp;·&nbsp;
     <a href="/admin/logout">Sign out</a>
   </div>
 </div>
@@ -1074,6 +1076,31 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.redirect('/admin/models-ui?saved=1');
   });
 
+  // HTML form for /admin/keys — same login as the metrics page.
+  // Submitting a non-empty value upserts; empty leaves the existing
+  // key untouched. Per-row Delete button removes a key entirely.
+  app.get('/keys-ui', (c) => {
+    const saved = c.req.query('saved') === '1';
+    return c.html(renderKeysForm(providerKeys.list(), saved));
+  });
+
+  app.post('/keys-ui', async (c) => {
+    const form = await c.req.parseBody();
+    for (const provider of ALLOWED_PROVIDERS) {
+      const value = form[`${provider}__value`];
+      if (typeof value === 'string' && value.trim().length >= 8) {
+        providerKeys.set(provider, value.trim());
+      }
+    }
+    return c.redirect('/admin/keys-ui?saved=1');
+  });
+
+  app.post('/keys-ui/:provider/delete', zValidator('param', providerParam), (c) => {
+    const { provider } = c.req.valid('param');
+    providerKeys.remove(provider);
+    return c.redirect('/admin/keys-ui?saved=1');
+  });
+
   return app;
 }
 
@@ -1270,6 +1297,70 @@ function renderModelsForm(
   ${rows}
 </table>
 <button type="submit">Save</button>
+</form>
+</body></html>`;
+}
+
+function renderKeysForm(
+  current: ReturnType<ProviderKeyService['list']>,
+  saved: boolean,
+): string {
+  const byKey = new Map(current.map((k) => [k.provider, k]));
+  const rows = ALLOWED_PROVIDERS.map((provider) => {
+    const k = byKey.get(provider);
+    const status = k
+      ? `<span style="color:#0a7c2f">set</span> · created ${new Date(k.createdAt).toISOString().slice(0, 10)}${
+          k.rotatedAt ? ` · rotated ${new Date(k.rotatedAt).toISOString().slice(0, 10)}` : ''
+        }${k.lastUsedAt ? ` · last used ${new Date(k.lastUsedAt).toISOString().slice(0, 10)}` : ' · never used'}`
+      : `<span style="color:#a00">not set</span>`;
+    const deleteForm = k
+      ? `<form method="POST" action="/admin/keys-ui/${escapeHtml(provider)}/delete" style="display:inline" onsubmit="return confirm('Delete the ${provider} key?')"><button type="submit" class="del">Delete</button></form>`
+      : '';
+    return `<tr>
+      <td><code>${escapeHtml(provider)}</code></td>
+      <td>${status}</td>
+      <td><input name="${escapeHtml(provider)}__value" type="password" autocomplete="new-password" size="40" placeholder="paste new key (leave blank to keep)" /></td>
+      <td>${deleteForm}</td>
+    </tr>`;
+  }).join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Nugget — provider keys</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 980px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; vertical-align: middle; }
+  th { color: #666; font-weight: 500; }
+  input { font: inherit; padding: 4px 6px; }
+  button { padding: 8px 14px; background: #111; color: white; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
+  button:hover { background: #333; }
+  button.del { background: #b00020; padding: 4px 10px; font-size: 12px; }
+  button.del:hover { background: #8a0019; }
+  .toolbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .toolbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .toolbar a:hover { text-decoration: underline; color: #111; }
+  .saved { color: #0a7c2f; font-size: 12px; margin: 8px 0 0; }
+  .save-row { margin-top: 16px; }
+</style></head>
+<body>
+<div class="toolbar">
+  <h1>Provider keys</h1>
+  <a href="/admin/metrics">← back to metrics</a>
+</div>
+<p class="desc">
+  Server-held LLM and transcription keys, encrypted with AES-GCM and revealed only in-process by the proxy.
+  Pasting a new value rotates the key (old ciphertext is overwritten). Leaving a field blank keeps the existing key untouched.
+  Deletes are permanent — there is no soft-delete.
+</p>
+${saved ? '<p class="saved">Saved.</p>' : ''}
+<form method="POST" action="/admin/keys-ui">
+<table>
+  <tr><th>provider</th><th>status</th><th>set / rotate</th><th>danger</th></tr>
+  ${rows}
+</table>
+<div class="save-row"><button type="submit">Save changes</button></div>
 </form>
 </body></html>`;
 }

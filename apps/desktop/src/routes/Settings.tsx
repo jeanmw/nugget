@@ -2,135 +2,10 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
-import {
-  getApiKeyStatus,
-  getSettings,
-  saveApiKey,
-  updateSettings,
-} from "@/lib/ipc";
-import type { AllApiKeyStatus, ApiKeyProvider, SingleKeyStatus } from "@/lib/types";
-
-const KEY_PROVIDERS: { id: ApiKeyProvider; label: string; required: boolean; signUpUrl: string }[] = [
-  { id: "deepgram", label: "Deepgram", required: true, signUpUrl: "https://deepgram.com/" },
-];
-
-function KeyRow({
-  provider,
-  status,
-  onSaved,
-}: {
-  provider: (typeof KEY_PROVIDERS)[number];
-  status: SingleKeyStatus;
-  onSaved: () => void;
-}): JSX.Element {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleSave(): Promise<void> {
-    setSaving(true);
-    setError(null);
-    try {
-      await saveApiKey(provider.id, value);
-      setValue("");
-      setEditing(false);
-      onSaved();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(msg);
-      console.error("[Settings] save_api_key failed:", msg);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="px-6 py-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-text-primary">{provider.label}</span>
-            {provider.required && (
-              <span className="rounded bg-accent/20 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                Required
-              </span>
-            )}
-          </div>
-          <div className="mt-0.5 text-xs text-text-faint">
-            {status.set ? (
-              <span className="text-green-400">Set ({status.hint})</span>
-            ) : (
-              <span className="text-text-faint">Not set</span>
-            )}
-          </div>
-        </div>
-        {!editing && (
-          <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-            {status.set ? "Update" : "Set key"}
-          </Button>
-        )}
-      </div>
-
-      {editing && (
-        <div className="mt-3 flex gap-2">
-          <input
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder={`Paste your ${provider.label} API key`}
-            autoFocus
-            className="h-9 flex-1 rounded-md border border-border-subtle bg-surface-2 px-3 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && value.trim()) handleSave();
-              if (e.key === "Escape") { setEditing(false); setValue(""); }
-            }}
-          />
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={handleSave}
-            disabled={!value.trim() || saving}
-          >
-            {saving ? "Saving..." : "Save"}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => { setEditing(false); setValue(""); }}
-          >
-            Cancel
-          </Button>
-        </div>
-      )}
-
-      {error && (
-        <div className="mt-2 text-xs text-red-400">
-          Error: {error}
-        </div>
-      )}
-
-      {editing && (
-        <div className="mt-2 text-xs text-text-faint">
-          Get a key at{" "}
-          <a
-            href={provider.signUpUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-accent underline"
-          >
-            {provider.signUpUrl.replace("https://", "")}
-          </a>
-          . Stored in the app data dir, never sent over the network.
-        </div>
-      )}
-    </div>
-  );
-}
+import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
-  const [keyStatus, setKeyStatus] = useState<AllApiKeyStatus | null>(null);
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
   });
@@ -146,17 +21,11 @@ export default function Settings(): JSX.Element {
     useState(false);
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
     useState(true);
-  const [shareMetricsEnabled, setShareMetricsEnabled] = useState(true);
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
-  function refreshKeys(): void {
-    getApiKeyStatus().then(setKeyStatus).catch(console.error);
-  }
-
   useEffect(() => {
-    refreshKeys();
     getSettings()
       .then((raw) => {
         const md = (raw as { meeting_detection?: { enabled?: boolean } })
@@ -172,12 +41,6 @@ export default function Settings(): JSX.Element {
         }
         if (coach && typeof coach.use_call_context_for_coaching === "boolean") {
           setUseCallContextForCoaching(coach.use_call_context_for_coaching);
-        }
-        const privacy = (raw as {
-          privacy?: { share_anonymized_metrics?: boolean };
-        }).privacy;
-        if (privacy && typeof privacy.share_anonymized_metrics === "boolean") {
-          setShareMetricsEnabled(privacy.share_anonymized_metrics);
         }
         const founder = (raw as {
           founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
@@ -195,9 +58,9 @@ export default function Settings(): JSX.Element {
       });
   }, []);
 
-  // Persist non-text toggles after initial hydration. Founder text +
-  // name are debounced separately below so keystrokes don't fire one
-  // IPC per letter.
+  // Persist non-text toggles after initial hydration. Interviewer
+  // text + name are debounced separately below so keystrokes don't
+  // fire one IPC per letter.
   useEffect(() => {
     if (!settingsLoaded) return;
     updateSettings({
@@ -206,14 +69,12 @@ export default function Settings(): JSX.Element {
         coach_notifications: coachNotificationsEnabled,
         use_call_context_for_coaching: useCallContextForCoaching,
       },
-      privacy: { share_anonymized_metrics: shareMetricsEnabled },
     }).catch((e) => console.error("failed to save settings", e));
   }, [
     settingsLoaded,
     meetingDetectionEnabled,
     coachNotificationsEnabled,
     useCallContextForCoaching,
-    shareMetricsEnabled,
   ]);
 
   useEffect(() => {
@@ -253,23 +114,9 @@ export default function Settings(): JSX.Element {
             Transcription
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            Nugget uses Deepgram for live, on-device streaming transcription.
-            Your key is stored in the app data directory and only sent to
-            Deepgram's WebSocket API. Coaching models (Claude, etc.) are
-            managed by the Nugget team — no other API keys are needed.
+            Transcription and coaching models are both managed by the Nugget
+            team. No API keys are needed on this device.
           </p>
-          <Card className="mt-3 divide-y divide-border-subtle">
-            {KEY_PROVIDERS.map((provider) => (
-              <KeyRow
-                key={provider.id}
-                provider={provider}
-                status={
-                  keyStatus?.[provider.id] ?? { set: false, hint: null }
-                }
-                onSaved={refreshKeys}
-              />
-            ))}
-          </Card>
         </section>
 
         <section className="mt-10">
@@ -395,46 +242,7 @@ export default function Settings(): JSX.Element {
 
         <section className="mt-10">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
-            Privacy
-          </h2>
-          <p className="mt-1 text-xs text-text-faint">
-            Anonymous usage metrics — counts, durations, and error
-            codes — help us prioritise what to build. Transcripts,
-            audit text, and nudge content are never sent.
-          </p>
-          <Card className="mt-3">
-            <div className="flex items-center justify-between px-6 py-4">
-              <div>
-                <div className="text-sm text-text-primary">
-                  Share anonymous usage metrics
-                </div>
-                <div className="text-xs text-text-faint">
-                  No transcripts, no audit text, no API keys.
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant={shareMetricsEnabled ? "primary" : "ghost"}
-                  onClick={() => setShareMetricsEnabled(true)}
-                >
-                  On
-                </Button>
-                <Button
-                  size="sm"
-                  variant={!shareMetricsEnabled ? "primary" : "ghost"}
-                  onClick={() => setShareMetricsEnabled(false)}
-                >
-                  Off
-                </Button>
-              </div>
-            </div>
-          </Card>
-        </section>
-
-        <section className="mt-10">
-          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
-            Founder context
+            Interviewer context
           </h2>
           <p className="mt-1 text-xs text-text-faint">
             A sentence or two about what you're working on — idea, audience,
@@ -452,7 +260,7 @@ export default function Settings(): JSX.Element {
                 type="text"
                 value={founderName}
                 onChange={(e) => setFounderName(e.target.value)}
-                placeholder="e.g. Aylon"
+                placeholder="e.g. Peter the Prospector"
                 maxLength={60}
                 className="mt-2 w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
               />
@@ -462,7 +270,7 @@ export default function Settings(): JSX.Element {
               <textarea
                 value={founderContext}
                 onChange={(e) => setFounderContext(e.target.value)}
-                placeholder="e.g. Tool for SMB ops managers juggling payroll across 3 systems. Currently validating whether they actually keep a running spreadsheet workaround today."
+                placeholder="e.g. Prospecting AI tooling for sales teams"
                 rows={4}
                 maxLength={800}
                 className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"

@@ -69,7 +69,7 @@ CI setup:
     "notes": "...",
     "pub_date": "2026-05-01T00:00:00Z",
     "platforms": {
-      "darwin-aarch64": { "signature": "<minisign>", "url": "https://releases.discovery.app/0.2.0/Nugget_0.2.0_aarch64.dmg" },
+      "darwin-aarch64": { "signature": "<minisign>", "url": "https://releases.nugget.rocks/0.2.0/Nugget_0.2.0_aarch64.dmg" },
       "darwin-x86_64": { "signature": "...", "url": "..." }
     }
   }
@@ -112,7 +112,7 @@ CI setup:
 - **Same Tauri Updater plugin** as macOS. Manifest includes Windows targets:
   ```json
   "platforms": {
-    "windows-x86_64": { "signature": "...", "url": "https://releases.discovery.app/0.2.0/Nugget_0.2.0_x64-setup.msi" }
+    "windows-x86_64": { "signature": "...", "url": "https://releases.nugget.rocks/0.2.0/Nugget_0.2.0_x64-setup.msi" }
   }
   ```
 - **Signature:** same minisign key as macOS.
@@ -171,8 +171,8 @@ Officially unsupported by Tauri. **You don't need to.** GitHub Actions' `windows
 
 Shared between both platforms. Design:
 
-- **Updater manifest** at `https://releases.discovery.app/updater.json` — the single JSON file Tauri polls.
-- **Binary hosting** at `https://releases.discovery.app/<version>/<filename>` — Cloudflare R2 or AWS S3 behind a CDN. Immutable — once a version is published, we never overwrite.
+- **Updater manifest** at `https://releases.nugget.rocks/updater.json` — the single JSON file Tauri polls.
+- **Binary hosting** at `https://releases.nugget.rocks/<version>/<filename>` — Cloudflare R2 or AWS S3 behind a CDN. Immutable — once a version is published, we never overwrite.
 - **Manifest generator** — a small script run at release time that:
   1. Reads the release artifacts (DMG, MSI) from the GitHub Actions run
   2. Computes minisign signatures for each
@@ -285,7 +285,7 @@ We don't go from zero to "public download page" in one step.
 | Apple Developer Program | — | $99 | Required for macOS signing + notarization |
 | Windows code-signing (Azure Trusted Signing) | — | ~$120 | Cloud-based, no HSM hassle |
 | Cloudflare R2 storage | — | ~$0–10 | At small scale, effectively free |
-| Domain + DNS | ~$10 | ~$10 | discovery.app or similar |
+| Domain + DNS | ~$10 | ~$10 | nugget.rocks or similar |
 | GitHub Actions minutes | — | $0 | Free tier covers this easily |
 | **Total** | **~$10** | **~$240** | Before the first commercial dollar |
 
@@ -295,7 +295,7 @@ If we upgrade to an EV cert for Windows later, add ~$400–500/year.
 
 ## Open questions
 
-- **Domain:** `discovery.app` is almost certainly taken. We need a real domain before the first public build — the `tauri.conf.json` identifier and the updater URL bake in the domain.
+- **Domain:** `nugget.rocks` is registered. The updater endpoint and binary host point at `releases.nugget.rocks`. The bundle identifier is `com.nugget.app` (kept short rather than `rocks.nugget.app` reverse-DNS — bundle IDs don't have to mirror the marketing domain, and the migration code knows about this exact value).
 - **Windows certificate provider:** Azure Trusted Signing vs SSL.com OV cert vs SignPath. Decide before the first Windows build.
 - **Updater host:** Cloudflare R2 (recommended — zero egress fees) vs S3 + CloudFront vs our own VPS. R2 is the right answer at our scale.
 - **Release cadence:** weekly, biweekly, or on-demand? Recommendation: on-demand during dogfood, biweekly during private beta, weekly once auto-update is proven.

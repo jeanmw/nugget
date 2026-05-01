@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
-const DEV_FALLBACK_URL: &str = "https://discovery-backend.fly.dev";
+const DEV_FALLBACK_URL: &str = "https://api.nugget.rocks";
 
 /// Shared HMAC secret for the /v1/proxy/* envelope. Baked into release
 /// builds at compile time; absent in dev. When absent, requests go out
@@ -49,7 +49,7 @@ pub fn base_url() -> Option<String> {
 }
 
 /// Build the full proxy URL for a provider, e.g.
-/// `https://discovery-backend.fly.dev/v1/proxy/anthropic`.
+/// `https://api.nugget.rocks/v1/proxy/anthropic`.
 pub fn proxy_url(provider: &str) -> Result<String> {
     let base = base_url().context("backend URL disabled at build time")?;
     Ok(format!("{}/v1/proxy/{}", base, provider))
@@ -362,6 +362,36 @@ fn semver_less(a: &str, b: &str) -> bool {
         (Some(_), None) => true,
         (Some(ap), Some(bp)) => ap < bp,
     }
+}
+
+/// Fetch the server-managed Deepgram key. Deepgram is a streaming
+/// WebSocket so we don't proxy it through the backend; the desktop
+/// opens the WS directly. The key lives on the backend and rotates
+/// from there. Called on app launch and cached in the local
+/// `api_keys.json` store so transient backend outages don't kill
+/// transcription.
+pub async fn fetch_deepgram_key(install_id: &str) -> Result<String> {
+    let base = base_url().context("backend URL disabled")?;
+    let url = format!("{}/v1/deepgram/key", base);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .context("build http client")?;
+    let resp = client
+        .get(&url)
+        .header("x-install-id", install_id)
+        .send()
+        .await
+        .context("fetch deepgram/key")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("deepgram/key returned {}", resp.status());
+    }
+    #[derive(Deserialize)]
+    struct R {
+        key: String,
+    }
+    let body: R = resp.json().await.context("parse deepgram/key")?;
+    Ok(body.key)
 }
 
 #[cfg(test)]
