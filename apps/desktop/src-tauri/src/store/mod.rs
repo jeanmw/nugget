@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub mod auth_token;
 pub mod crypto;
 pub mod migrate_legacy;
 pub mod settings;

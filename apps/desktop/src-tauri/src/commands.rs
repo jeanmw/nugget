@@ -647,6 +647,71 @@ pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus
     })
 }
 
+// ── Activation commands ───────────────────────────────────────────────
+//
+// Per-user activation flow: tester is emailed an activation code by
+// the admin, pastes it on first launch, the desktop POSTs to
+// /v1/activate and stores the returned (install_id, auth_token) in
+// the OS keychain. Subsequent proxy calls send the token as Bearer
+// auth (see backend::proxy_post). Sharing the binary doesn't share
+// access — keychain entries don't follow a copied app data folder.
+
+#[derive(serde::Serialize)]
+pub struct ActivationStatus {
+    pub activated: bool,
+}
+
+/// True when the keychain holds a (install_id, token) pair. The
+/// frontend gates access to the rest of the app on this flag.
+#[tauri::command]
+pub async fn get_activation_status() -> Result<ActivationStatus, String> {
+    let stored = crate::store::auth_token::read().map_err(|e| format!("keychain read: {e}"))?;
+    Ok(ActivationStatus {
+        activated: stored.is_some(),
+    })
+}
+
+/// Redeem an activation code. On success, persists the returned
+/// install_id + auth_token to the keychain AND mirrors the
+/// install_id into settings.privacy.install_id so existing code that
+/// reads it from settings continues to work without a refactor.
+#[tauri::command]
+pub async fn activate_with_code(
+    app: tauri::AppHandle,
+    email: String,
+    code: String,
+) -> Result<(), String> {
+    let email = email.trim().to_lowercase();
+    let code = code.trim().to_string();
+    if email.is_empty() || code.is_empty() {
+        return Err("missing email or code".into());
+    }
+    let (install_id, token) = crate::backend::redeem_activation_code(&email, &code)
+        .await
+        .map_err(|e| format!("activation failed: {e}"))?;
+    crate::store::auth_token::write(&install_id, &token)
+        .map_err(|e| format!("keychain write: {e}"))?;
+    // Mirror install_id into settings so the rest of the codebase
+    // (telemetry, /admin/installs-ui display, About panel) keeps
+    // working with no further changes.
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("data_dir: {e}"))?;
+    let mut settings = crate::store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
+    settings.privacy.install_id = Some(install_id);
+    let _ = crate::store::settings::save(&data_dir, &settings);
+    Ok(())
+}
+
+/// Forget the stored token. Surfaces the activation screen on next
+/// launch. Used as a recovery path when a tester's token is revoked
+/// server-side and they need to re-activate with a new code.
+#[tauri::command]
+pub async fn clear_activation() -> Result<(), String> {
+    crate::store::auth_token::clear().map_err(|e| format!("keychain clear: {e}"))
+}
+
 // ── File session pipeline ─────────────────────────────────────────────
 
 #[tauri::command]

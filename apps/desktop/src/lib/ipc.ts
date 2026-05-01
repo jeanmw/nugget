@@ -122,6 +122,25 @@ export async function getApiKeyStatus(): Promise<AllApiKeyStatus> {
   return invoke<AllApiKeyStatus>("get_api_key_status");
 }
 
+export interface ActivationStatus {
+  activated: boolean;
+}
+
+export async function getActivationStatus(): Promise<ActivationStatus> {
+  return invoke<ActivationStatus>("get_activation_status");
+}
+
+export async function activateWithCode(
+  email: string,
+  code: string,
+): Promise<void> {
+  await invoke("activate_with_code", { email, code });
+}
+
+export async function clearActivation(): Promise<void> {
+  await invoke("clear_activation");
+}
+
 export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }
