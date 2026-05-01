@@ -66,9 +66,6 @@
     "windows": {
       "wix": {
         "version": "0.1.0.1"
-      },
-      "nsis": {
-        "version": "0.1.0.1"
       }
     }
   },
