@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import { getSettings, updateSettings } from "@/lib/ipc";
@@ -333,6 +333,23 @@ export default function Settings(): JSX.Element {
                 </Button>
               </div>
             </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Legal
+          </h2>
+          <Card className="mt-3">
+            <Link
+              to="/legal"
+              className="flex items-center justify-between px-6 py-4 transition-colors hover:bg-surface-2 rounded-xl"
+            >
+              <div className="text-sm text-text-primary">
+                Terms of Service &amp; Privacy Policy
+              </div>
+              <span className="text-text-faint">&rarr;</span>
+            </Link>
           </Card>
         </section>
       </div>

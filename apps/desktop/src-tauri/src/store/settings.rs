@@ -114,6 +114,20 @@ pub struct MeetingDetectionConfig {
     pub enabled: bool,
 }
 
+/// Tracks user acceptance of the Terms of Service and Privacy Policy.
+/// Bump CURRENT_TOS_VERSION / CURRENT_PP_VERSION when the documents
+/// change — the frontend compares these against the stored values and
+/// re-shows the acceptance gate when they diverge.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LegalConfig {
+    #[serde(default)]
+    pub tos_accepted_version: Option<String>,
+    #[serde(default)]
+    pub pp_accepted_version: Option<String>,
+    #[serde(default)]
+    pub tos_accepted_at: Option<String>,
+}
+
 /// Founder profile carried with every session — what the user is
 /// building, who it's for, what they're currently investigating.
 /// Lives in Settings (stable across sessions, edited rarely) so it's
@@ -145,6 +159,7 @@ pub struct Settings {
     pub privacy: PrivacyConfig,
     pub meeting_detection: MeetingDetectionConfig,
     pub founder: FounderConfig,
+    pub legal: LegalConfig,
 }
 
 pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {
