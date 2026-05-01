@@ -34,7 +34,7 @@
 #   R2_ACCOUNT_ID                 — Cloudflare account id
 #   R2_ACCESS_KEY_ID              — R2 API token id
 #   R2_SECRET_ACCESS_KEY          — R2 API token secret
-#   R2_BUCKET                     — bucket name (e.g. discovery-releases)
+#   R2_BUCKET                     — bucket name (e.g. nugget-releases)
 #   CLOUDFLARE_API_TOKEN          — for cache-purge on the manifest
 #   CLOUDFLARE_ZONE_ID            — zone hosting releases.<domain>
 #
@@ -208,7 +208,7 @@ jobs:
           curl -X POST "https://api.cloudflare.com/client/v4/zones/${{ secrets.CLOUDFLARE_ZONE_ID }}/purge_cache" \
             -H "Authorization: Bearer ${{ secrets.CLOUDFLARE_API_TOKEN }}" \
             -H "Content-Type: application/json" \
-            --data '{"files":["https://releases.discovery.app/updater/latest.json"]}'
+            --data '{"files":["https://releases.nugget.rocks/updater/latest.json"]}'
 
       - name: Promote draft release to published
         uses: actions/github-script@v7
