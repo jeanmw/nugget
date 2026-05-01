@@ -448,6 +448,7 @@ async fn call_anthropic_audit(
 
     if !resp.status().is_success() {
         let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
         let text = resp.text().await.unwrap_or_default();
         anyhow::bail!("anthropic API error {status}: {text}");
     }

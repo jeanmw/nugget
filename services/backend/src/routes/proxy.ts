@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Logger } from '../logger.js';
@@ -17,12 +17,14 @@ import {
   compareSemver,
   type MinVersionService,
 } from '../services/min_version.service.js';
+import type { ActivationService } from '../services/activation.service.js';
 
 export interface ProxyRouteDeps {
   providerKeys: ProviderKeyService;
   surfaceModels: SurfaceModelService;
   installs: InstallService;
   minVersion: MinVersionService;
+  activation: ActivationService;
   /// Shared HMAC secret baked into desktop builds. When unset, every
   /// request is accepted unsigned (dev mode + the existing dogfood
   /// builds without the secret yet). When set, every proxy call must
@@ -30,6 +32,14 @@ export interface ProxyRouteDeps {
   /// freshness window.
   proxySecret: string | null;
   log: Logger;
+}
+
+/// Pull a Bearer token off the Authorization header. Returns null if
+/// the header is missing or doesn't start with "Bearer ".
+function extractBearer(header: string | undefined | null): string | null {
+  if (!header) return null;
+  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return m ? (m[1] ?? '').trim() || null : null;
 }
 
 const RATE_CAPACITY = 120;
@@ -132,9 +142,53 @@ const UPSTREAMS: Record<Provider, UpstreamSpec> = {
 };
 
 export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
-  const { providerKeys, surfaceModels, installs, minVersion, proxySecret, log } = deps;
+  const { providerKeys, surfaceModels, installs, minVersion, activation, proxySecret, log } =
+    deps;
   const app = new Hono();
   const rateLimit = makeRateLimiter();
+
+  /// Authenticate a proxy / deepgram call. The new path is
+  /// Authorization: Bearer <auth_token> (issued by /v1/activate, stored
+  /// in the desktop's keychain). When a Bearer token is present we
+  /// verify it AND require the X-Install-Id header to match the
+  /// install row that owns the token — preventing a leaked token
+  /// being replayed with a different install_id.
+  ///
+  /// For backwards compatibility with pre-activation dogfood builds,
+  /// requests without a Bearer token are accepted as long as the
+  /// X-Install-Id is present and on the allowlist (or the allowlist
+  /// is empty, which means "gate disabled"). Once we revoke that
+  /// fallback by removing all rows with a NULL auth_token_hash, only
+  /// activated installs will work.
+  function authenticate(
+    c: Context,
+  ): { ok: true; installId: string } | { ok: false; status: number; body: object } {
+    const installIdHeader = c.req.header('x-install-id') ?? '';
+    if (!installIdSchema.safeParse(installIdHeader).success) {
+      return { ok: false, status: 401, body: { error: 'missing_install_id' } };
+    }
+
+    const bearer = extractBearer(c.req.header('authorization'));
+    if (bearer) {
+      const tokenInstallId = activation.resolveAuthToken(bearer);
+      if (!tokenInstallId) {
+        return { ok: false, status: 401, body: { error: 'invalid_token' } };
+      }
+      if (tokenInstallId !== installIdHeader) {
+        // Token is valid but the caller is sending a different
+        // install_id — almost certainly a misuse / replay attempt.
+        return { ok: false, status: 401, body: { error: 'token_install_mismatch' } };
+      }
+      return { ok: true, installId: installIdHeader };
+    }
+
+    // Legacy path: no Bearer token. Allowed only if the allowlist
+    // currently admits this install_id (or the table is empty).
+    if (!installs.isEmpty() && !installs.isAllowed(installIdHeader)) {
+      return { ok: false, status: 403, body: { error: 'install_not_authorized' } };
+    }
+    return { ok: true, installId: installIdHeader };
+  }
 
   // ── Public: surface-model config ───────────────────────────────
   app.get('/models/config', (c) => {
@@ -163,10 +217,9 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
   // key via /admin/keys-ui pushes the new value to every desktop
   // on its next launch.
   app.get('/deepgram/key', (c) => {
-    const installId = c.req.header('x-install-id') ?? '';
-    if (!installIdSchema.safeParse(installId).success) {
-      return c.json({ error: 'missing_install_id' }, 401);
-    }
+    const auth = authenticate(c);
+    if (!auth.ok) return c.json(auth.body, auth.status as 401 | 403);
+    const installId = auth.installId;
     if (!rateLimit(installId)) {
       log.warn({ installId }, 'deepgram key fetch rate-limited');
       return c.json({ error: 'rate_limited' }, 429);
@@ -192,13 +245,12 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     }
     const provider: Provider = providerParam;
 
-    const installId = c.req.header('x-install-id') ?? '';
-    if (!installIdSchema.safeParse(installId).success) {
-      return c.json({ error: 'missing_install_id' }, 401);
-    }
+    const auth = authenticate(c);
+    if (!auth.ok) return c.json(auth.body, auth.status as 401 | 403);
+    const installId = auth.installId;
 
-    // Rate limit BEFORE allowlist + HMAC so a flood of bogus installs
-    // can't burn DB lookups or HMAC compute.
+    // Rate limit AFTER auth so we don't burn DB lookups on bogus
+    // installs but still cap a single auth'd install's request rate.
     if (!rateLimit(installId)) {
       log.warn({ installId, provider }, 'proxy rate-limit hit');
       return c.json({ error: 'rate_limited' }, 429);
@@ -229,15 +281,9 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       }
     }
 
-    // Allowlist gate. Empty table = allowlist disabled (admits every
-    // well-formed install_id) so deploying this code doesn't lock out
-    // existing dogfood traffic. Once the admin adds the first install,
-    // the gate flips to enforcing — known installs admitted, unknown
-    // and revoked rejected with 403.
-    if (!installs.isEmpty() && !installs.isAllowed(installId)) {
-      log.warn({ installId, provider }, 'proxy install not on allowlist');
-      return c.json({ error: 'install_not_authorized' }, 403);
-    }
+    // Allowlist gate is now enforced inside `authenticate()` above
+    // (Bearer token covers activated installs; legacy path covers
+    // pre-activation dogfood). No additional check needed here.
 
     const apiKey = providerKeys.reveal(provider);
     if (!apiKey) {

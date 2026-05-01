@@ -13,6 +13,7 @@ import { createProviderKeyService } from './services/provider_key.service.js';
 import { createSurfaceModelService } from './services/surface_model.service.js';
 import { createInstallService } from './services/install.service.js';
 import { createMinVersionService } from './services/min_version.service.js';
+import { createActivationService } from './services/activation.service.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
@@ -20,6 +21,7 @@ import { createHealthRoutes } from './routes/health.js';
 import { createTelemetryRoutes } from './routes/telemetry.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createProxyRoutes } from './routes/proxy.js';
+import { createActivateRoutes } from './routes/activate.js';
 import { loadMasterKey } from './lib/crypto.js';
 
 export interface AppDeps {
@@ -50,6 +52,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const surfaceModelService = createSurfaceModelService(db);
   const installService = createInstallService(db);
   const minVersionService = createMinVersionService(db);
+  const activationService = createActivationService(db);
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
@@ -101,6 +104,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       surfaceModels: surfaceModelService,
       installs: installService,
       minVersion: minVersionService,
+      activation: activationService,
     }),
   );
   app.route(
@@ -110,10 +114,12 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       surfaceModels: surfaceModelService,
       installs: installService,
       minVersion: minVersionService,
+      activation: activationService,
       proxySecret: config.NUGGET_PROXY_SECRET ?? null,
       log,
     }),
   );
+  app.route('/v1', createActivateRoutes({ activation: activationService, log }));
 
   const authed = new Hono<{ Variables: AuthVariables }>();
   authed.use(

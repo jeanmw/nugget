@@ -57,10 +57,11 @@ pub fn proxy_url(provider: &str) -> Result<String> {
 
 /// Construct an authenticated POST builder for the proxy. Sets the
 /// canonical headers every call needs: install_id, current desktop
-/// version (for the min-version gate), and — when `NUGGET_PROXY_SECRET`
-/// was baked at compile time — an HMAC envelope (X-Nugget-Sig +
-/// X-Nugget-Ts). Caller is responsible for the body and any
-/// route-specific headers (e.g. X-Nugget-Model for Gemini).
+/// version (for the min-version gate), the keychain-stored auth token
+/// as `Authorization: Bearer <token>` when present, and — when
+/// `NUGGET_PROXY_SECRET` was baked at compile time — an HMAC envelope
+/// (X-Nugget-Sig + X-Nugget-Ts). Caller is responsible for the body
+/// and any route-specific headers (e.g. X-Nugget-Model for Gemini).
 ///
 /// Use this everywhere instead of constructing URLs and headers by
 /// hand — it's the single point that knows about the envelope, so a
@@ -77,6 +78,19 @@ pub fn proxy_post(
         .header("x-install-id", install_id)
         .header("x-nugget-version", APP_VERSION)
         .header("content-type", "application/json");
+
+    // Bearer token is the new (post-activation) gate. When the keychain
+    // entry exists, we always send it — the backend uses it to look up
+    // the install_id and verify the install_id header matches. When the
+    // entry doesn't exist (pre-activation dogfood builds), we fall
+    // through and the backend admits via the legacy install_allowlist
+    // path. Reading the keychain on every call is fine: keyring caches
+    // its own handles and these calls aren't hot-loop frequency.
+    if let Ok(Some(stored)) = crate::store::auth_token::read() {
+        if stored.install_id == install_id {
+            req = req.header("authorization", format!("Bearer {}", stored.token));
+        }
+    }
 
     if let Some(secret) = COMPILE_TIME_PROXY_SECRET.filter(|s| !s.is_empty()) {
         let ts = std::time::SystemTime::now()
@@ -99,6 +113,78 @@ pub fn proxy_post(
     }
 
     Ok(req)
+}
+
+/// Inspect an HTTP response status from a proxy or deepgram-key call
+/// and, if it's a 401 indicating our Bearer token is no longer
+/// trusted, proactively clear the OS keychain entry. The next call
+/// to `get_activation_status` then returns false → the React-side
+/// activation gate reappears on the next poll.
+///
+/// Returns true iff the keychain was cleared. Callers can use this
+/// signal to short-circuit any retry logic (re-issuing the same
+/// request without a token would fall to the legacy install_allowlist
+/// path, which won't admit a revoked install either).
+///
+/// Centralised here so every proxy / deepgram caller (coach
+/// providers, audit, deepgram-key fetch) shares the same behaviour
+/// without each having to import the keychain module.
+pub fn clear_auth_on_unauthorized(status: reqwest::StatusCode) -> bool {
+    if status != reqwest::StatusCode::UNAUTHORIZED {
+        return false;
+    }
+    // Only clear if there *is* a token. Saves a needless keychain
+    // write when the request was already on the legacy unauthenticated
+    // path (e.g. dev build whose keychain entry was never written).
+    match crate::store::auth_token::read() {
+        Ok(Some(_)) => match crate::store::auth_token::clear() {
+            Ok(()) => {
+                tracing::warn!("proxy 401 received; cleared keychain auth token");
+                true
+            }
+            Err(e) => {
+                tracing::warn!("proxy 401 received but keychain clear failed: {e}");
+                false
+            }
+        },
+        _ => false,
+    }
+}
+
+/// Redeem an activation code at `/v1/activate`. Returns the
+/// install_id + auth_token; caller is responsible for storing them in
+/// the OS keychain. The desktop's first-launch activation screen is
+/// the only caller.
+#[derive(Debug, Deserialize)]
+struct ActivateResponse {
+    install_id: String,
+    auth_token: String,
+}
+
+pub async fn redeem_activation_code(
+    email: &str,
+    code: &str,
+) -> Result<(String, String)> {
+    let base = base_url().context("backend URL disabled")?;
+    let url = format!("{}/v1/activate", base);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("build http client")?;
+    let resp = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .json(&serde_json::json!({ "email": email, "code": code }))
+        .send()
+        .await
+        .context("POST /v1/activate")?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("activate returned {}: {}", status, body);
+    }
+    let parsed: ActivateResponse = resp.json().await.context("parse /v1/activate body")?;
+    Ok((parsed.install_id, parsed.auth_token))
 }
 
 /// Surface name → (provider, model) returned by /v1/models/config.
@@ -377,13 +463,21 @@ pub async fn fetch_deepgram_key(install_id: &str) -> Result<String> {
         .timeout(Duration::from_secs(8))
         .build()
         .context("build http client")?;
-    let resp = client
+    let mut req = client
         .get(&url)
         .header("x-install-id", install_id)
-        .send()
-        .await
-        .context("fetch deepgram/key")?;
+        .header("x-nugget-version", APP_VERSION);
+    // Same dual-auth pattern as proxy_post: prefer Bearer when the
+    // keychain holds a token; backend falls back to the legacy
+    // install_allowlist path when no Bearer is present.
+    if let Ok(Some(stored)) = crate::store::auth_token::read() {
+        if stored.install_id == install_id {
+            req = req.header("authorization", format!("Bearer {}", stored.token));
+        }
+    }
+    let resp = req.send().await.context("fetch deepgram/key")?;
     if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
         anyhow::bail!("deepgram/key returned {}", resp.status());
     }
     #[derive(Deserialize)]

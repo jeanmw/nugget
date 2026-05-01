@@ -67,6 +67,7 @@ pub async fn complete_text(
 
     if !resp.status().is_success() {
         let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
         let text = resp.text().await.unwrap_or_default();
         anyhow::bail!("gemini API error {status}: {text}");
     }

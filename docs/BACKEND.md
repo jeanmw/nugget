@@ -43,7 +43,8 @@ Validated by `services/backend/src/config.ts` (Zod). The server fails to boot if
 | `ARTIFACT_ENCRYPTION_KEY` | yes | AES-256 master key (base64, 32 bytes). Encrypts `shared_artifacts` ciphertext **and** `provider_keys` ciphertext. Rotating this invalidates both — acceptable for v1; revisit when stakes are higher. |
 | `ADMIN_TOKEN` | yes | Bearer for `/admin/*`. ≥ 24 chars. |
 | `DATABASE_URL` | no, defaults to `./data/discovery.db` | SQLite file path. On Fly we override to `/data/discovery.db` (mounted volume). |
-| `RESEND_API_KEY` | no | Magic-link email delivery. Leave unset to fall back to the console mailer. Not needed for telemetry or admin-keys flows. |
+| `RESEND_API_KEY` | no | Magic-link email delivery. Leave unset to fall back to the console mailer. Not needed for telemetry or admin-keys flows. Beta-invite emails are also not yet wired through Resend — admin copies the activation code from `/admin/invites-ui` and emails it manually for now. |
+| `NUGGET_PROXY_SECRET` | no | HMAC envelope shared secret. When set, every `/v1/proxy/*` call must carry a matching `X-Nugget-Sig` + `X-Nugget-Ts`. Same value is baked into release-build desktops at compile time. Leave unset for dogfood. ≥ 32 chars. |
 | `APP_BASE_URL`, `WEB_BASE_URL` | no, dev defaults provided | CORS allowlist + magic-link URL composition. |
 | `MAGIC_LINK_TTL_MINUTES`, `INVITE_TOKEN_TTL_HOURS`, `FROM_EMAIL`, `NODE_ENV`, `PORT` | no | Sensible defaults. |
 
@@ -166,6 +167,30 @@ Surfaces:
 - `ask` — user-driven session Q&A.
 
 Allowed providers: `anthropic`, `openai`, `deepseek`, `google`. The corresponding key must be set under `/admin/keys/<provider>` first; otherwise the proxy returns `503 provider_key_missing`.
+
+### Issue a beta invite
+
+Each beta tester gets a one-time activation code bound to an email. They paste the code on first launch; the desktop calls `/v1/activate` and stores the resulting auth token in the OS keychain. Sharing the binary doesn't share access — the recipient has no code, and the redeemed token doesn't follow a copied app data folder.
+
+**Browser:** sign in at `/admin/login`, then visit `/admin/invites-ui`. Type the tester's email + an optional note, hit "Create invite". The activation code appears in the table; copy it and email it to the tester. Codes expire after 14 days. Five wrong attempts on a single code locks it.
+
+**Curl:**
+
+```bash
+# create an invite
+curl -X POST https://api.nugget.rocks/admin/invites \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"tester@example.com","note":"early YC F25 tester"}'
+
+# list invites + redemption status
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://api.nugget.rocks/admin/invites
+```
+
+**Revoking a tester's access** is one click on the existing `/admin/installs-ui` row — flip status to `revoked` and the next proxy call from their desktop returns 401 (token revoked) → activation gate reappears.
+
+**Resend integration is deferred.** Today the admin emails the activation code manually from the `/admin/invites-ui` page. Wiring `/admin/invites` to send via Resend is a future refactor; doesn't block beta.
 
 ### Inspect raw telemetry rows
 

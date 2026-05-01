@@ -12,7 +12,8 @@ import PillWindow from "./routes/PillWindow";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
 import UpdateBanner from "./components/UpdateBanner";
 import TosAcceptanceGate from "./components/TosAcceptanceGate";
-import { getSettings } from "./lib/ipc";
+import ActivationGate from "./components/ActivationGate";
+import { getActivationStatus, getSettings } from "./lib/ipc";
 import { CURRENT_TOS_VERSION, CURRENT_PP_VERSION } from "./lib/legal";
 
 function useTosAccepted(): {
@@ -47,25 +48,51 @@ function useTosAccepted(): {
   };
 }
 
+function useActivated(): {
+  activated: boolean | null;
+  markActivated: () => void;
+} {
+  const [activated, setActivated] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    getActivationStatus()
+      .then((s) => setActivated(s.activated))
+      .catch(() => setActivated(false));
+  }, []);
+
+  return {
+    activated,
+    markActivated: () => setActivated(true),
+  };
+}
+
 export default function App(): JSX.Element {
   const location = useLocation();
   const { accepted, markAccepted } = useTosAccepted();
+  const { activated, markActivated } = useActivated();
 
   const isPill = location.pathname === "/pill";
 
   // The pill window is a separate Tauri window that should never show
-  // the TOS gate — it only renders when a session is already active.
+  // the TOS or activation gate — it only renders when a session is
+  // already active in the main window.
   if (isPill) {
     return <PillWindow />;
   }
 
-  // Still loading settings — show nothing to avoid flash.
-  if (accepted === null) {
+  // Still loading either gate — show nothing to avoid flash.
+  if (accepted === null || activated === null) {
     return <div className="min-h-screen bg-surface-0" />;
   }
 
+  // TOS comes first (legal consent before access). Activation gates
+  // the actual product surface.
   if (!accepted) {
     return <TosAcceptanceGate onAccepted={markAccepted} />;
+  }
+
+  if (!activated) {
+    return <ActivationGate onActivated={markActivated} />;
   }
 
   const inSession =
