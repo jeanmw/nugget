@@ -24,7 +24,7 @@ tokio-tungstenite = { version = "0.23", features = ["native-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 aes-gcm = "0.10"
 rand = "0.8"
-keyring = "3.2"
+keyring = { version = "3.2", features = ["apple-native", "windows-native", "sync-secret-service"] }
 secrecy = "0.10"
 uuid = { version = "1.10", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
