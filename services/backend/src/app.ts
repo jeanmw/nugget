@@ -14,6 +14,7 @@ import { createSurfaceModelService } from './services/surface_model.service.js';
 import { createInstallService } from './services/install.service.js';
 import { createMinVersionService } from './services/min_version.service.js';
 import { createActivationService } from './services/activation.service.js';
+import { createBackendErrorService } from './services/backend_error.service.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
@@ -53,6 +54,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const installService = createInstallService(db);
   const minVersionService = createMinVersionService(db);
   const activationService = createActivationService(db);
+  const backendErrorService = createBackendErrorService(db);
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
@@ -86,6 +88,13 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       return err.getResponse();
     }
     log.error({ err }, 'unhandled error');
+    backendErrorService.record({
+      method: c.req.method,
+      path: c.req.path,
+      status: 500,
+      err,
+      installId: c.req.header('x-install-id') ?? null,
+    });
     return c.json({ error: 'internal_error' }, 500);
   });
 
@@ -105,6 +114,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       installs: installService,
       minVersion: minVersionService,
       activation: activationService,
+      backendErrors: backendErrorService,
     }),
   );
   app.route(

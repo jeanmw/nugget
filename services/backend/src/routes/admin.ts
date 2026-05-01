@@ -17,6 +17,7 @@ import {
 import type { InstallService } from '../services/install.service.js';
 import type { MinVersionService } from '../services/min_version.service.js';
 import type { ActivationService } from '../services/activation.service.js';
+import type { BackendErrorService } from '../services/backend_error.service.js';
 
 export interface AdminRouteDeps {
   db: DB;
@@ -27,6 +28,7 @@ export interface AdminRouteDeps {
   installs: InstallService;
   minVersion: MinVersionService;
   activation: ActivationService;
+  backendErrors: BackendErrorService;
 }
 
 const COOKIE_NAME = 'nugget_admin';
@@ -127,6 +129,7 @@ function escapeHtml(s: string): string {
 
 type AdminSection =
   | 'metrics'
+  | 'errors'
   | 'models'
   | 'invites'
   | 'installs'
@@ -135,6 +138,7 @@ type AdminSection =
 
 const ADMIN_NAV: ReadonlyArray<{ id: AdminSection; label: string; href: string }> = [
   { id: 'metrics', label: 'Metrics', href: '/admin/metrics' },
+  { id: 'errors', label: 'Errors', href: '/admin/errors-ui' },
   { id: 'models', label: 'Models', href: '/admin/models-ui' },
   { id: 'invites', label: 'Invites', href: '/admin/invites-ui' },
   { id: 'installs', label: 'Installs', href: '/admin/installs-ui' },
@@ -837,7 +841,7 @@ const versionBody = z.object({
 });
 
 export function createAdminRoutes(deps: AdminRouteDeps): Hono {
-  const { db, adminToken, sessionSecret, providerKeys, surfaceModels, installs, minVersion, activation } = deps;
+  const { db, adminToken, sessionSecret, providerKeys, surfaceModels, installs, minVersion, activation, backendErrors } = deps;
   const app = new Hono();
 
   // ── Login / logout (HTML-form friendly, public) ────────────────
@@ -1159,6 +1163,25 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     }
     activation.createInvite(email, note || null);
     return c.redirect('/admin/invites-ui?msg=created');
+  });
+
+  // ── Backend errors panel ──────────────────────────────────────
+  app.get('/errors-ui', (c) => {
+    const limitRaw = c.req.query('limit');
+    const limit = Math.min(500, Math.max(10, Number(limitRaw) || 100));
+    const rows = backendErrors.recent(limit);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const counts = {
+      lastHour: backendErrors.countSince(Date.now() - 60 * 60 * 1000),
+      last24h: backendErrors.countSince(Date.now() - dayMs),
+      last7d: backendErrors.countSince(Date.now() - 7 * dayMs),
+    };
+    return c.html(renderBackendErrorsPage(rows, counts, limit));
+  });
+
+  app.get('/errors.json', (c) => {
+    const limit = Math.min(500, Math.max(1, Number(c.req.query('limit')) || 100));
+    return c.json({ errors: backendErrors.recent(limit) });
   });
 
   return app;
@@ -1492,5 +1515,74 @@ ${saved ? '<p class="saved">Saved.</p>' : ''}
 </table>
 <div class="save-row"><button type="submit">Save changes</button></div>
 </form>
+</body></html>`;
+}
+
+function renderBackendErrorsPage(
+  rows: ReturnType<BackendErrorService['recent']>,
+  counts: { lastHour: number; last24h: number; last7d: number },
+  limit: number,
+): string {
+  const ts = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+  const rowHtml = rows
+    .map((r) => {
+      const stack = r.errStack ? `<details><summary>stack</summary><pre>${escapeHtml(r.errStack)}</pre></details>` : '';
+      const install = r.installId ? `<code>${escapeHtml(r.installId.slice(0, 8))}</code>` : '<span class="muted">—</span>';
+      return `
+      <tr>
+        <td class="ts">${ts(r.serverTs)}</td>
+        <td><code>${escapeHtml(r.method)}</code></td>
+        <td><code>${escapeHtml(r.path)}</code></td>
+        <td>${r.status}</td>
+        <td><code>${escapeHtml(r.errClass)}</code></td>
+        <td class="msg">${escapeHtml(r.errMessage)}${stack}</td>
+        <td>${install}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8" />
+<title>Backend errors — Nugget admin</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1300px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; }
+  .totals { display: flex; gap: 16px; margin: 12px 0 24px; }
+  .totals div { background: #fafafa; border: 1px solid #eee; border-radius: 8px; padding: 12px 16px; min-width: 120px; }
+  .totals span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
+  .totals strong { font-size: 22px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #eee; vertical-align: top; }
+  th { color: #666; font-weight: 500; }
+  td.ts { white-space: nowrap; color: #555; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  td.msg { max-width: 600px; word-break: break-word; }
+  td.msg pre { font-size: 11px; background: #fafafa; border: 1px solid #eee; border-radius: 4px; padding: 8px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; margin: 6px 0 0; }
+  .muted { color: #aaa; }
+  details summary { cursor: pointer; font-size: 11px; color: #666; }
+  details[open] summary { color: #111; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
+  .pageinfo { color: #888; font-size: 12px; margin-top: 12px; }
+</style></head>
+<body>
+${renderAdminTopbar('errors', 'Backend errors')}
+<p class="desc">
+  Unhandled exceptions caught by Hono's <code>app.onError</code> middleware, persisted to SQLite so they survive Fly's stdout log rotation.
+  Newest first. Bounded at the most recent 10,000 rows; older entries get trimmed on insert.
+  Stack traces are capped at 4,000 characters; messages at 500. Request bodies are never recorded.
+</p>
+<div class="totals">
+  <div><span>last hour</span><strong>${counts.lastHour.toLocaleString()}</strong></div>
+  <div><span>last 24h</span><strong>${counts.last24h.toLocaleString()}</strong></div>
+  <div><span>last 7d</span><strong>${counts.last7d.toLocaleString()}</strong></div>
+</div>
+<table>
+  <tr><th>when (UTC)</th><th>method</th><th>path</th><th>status</th><th>class</th><th>message</th><th>install</th></tr>
+  ${rowHtml || '<tr><td colspan="7" class="muted">no errors recorded yet</td></tr>'}
+</table>
+<p class="pageinfo">Showing the ${rows.length} most recent of up to ${limit}. <a href="/admin/errors-ui?limit=500">load 500</a> · <a href="/admin/errors.json">JSON</a></p>
 </body></html>`;
 }
