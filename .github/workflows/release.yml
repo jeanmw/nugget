@@ -53,6 +53,13 @@ on:
         description: 'Version tag to build (e.g. v0.2.0). Leave empty to use the current commit.'
         required: false
 
+# tauri-action needs to write the release + upload assets via the
+# auto-provisioned GITHUB_TOKEN. Default for new private repos is
+# read-only, which 403s the upload. Granting write at the workflow
+# level keeps the scope narrow (this workflow only).
+permissions:
+  contents: write
+
 jobs:
   # ── macOS universal DMG ────────────────────────────────────────
   build-macos:
@@ -60,6 +67,7 @@ jobs:
     runs-on: macos-14
     timeout-minutes: 60
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
@@ -105,6 +113,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 60
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}

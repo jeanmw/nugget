@@ -62,6 +62,14 @@
       "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist",
       "infoPlist": "Info.plist"
+    },
+    "windows": {
+      "wix": {
+        "version": "0.1.0.1"
+      },
+      "nsis": {
+        "version": "0.1.0.1"
+      }
     }
   },
   "plugins": {
