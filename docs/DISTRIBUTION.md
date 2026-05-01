@@ -157,6 +157,90 @@ Implemented across migrations `0005_install_gate.sql` (the original allowlist) a
 
 **Backwards compat:** rows created via the original `/admin/installs-ui` (no email, no token) keep working via the legacy X-Install-Id-only path. Once all dogfood installs have re-activated, you can clean up the legacy rows.
 
+### Per-tester onboarding playbook
+
+What you actually do, end-to-end, when a request lands. Time per tester: ~90 seconds once routing is set up.
+
+#### Where the artifacts live
+
+Built and signed by `.github/workflows/release.yml` on every `v*` tag. Uploaded to Cloudflare R2 (bucket served via `releases.nugget.rocks`). Predictable URLs per release:
+
+| Platform | URL |
+| --- | --- |
+| macOS (universal) — installer | `https://releases.nugget.rocks/Nugget_<version>_universal.dmg` |
+| macOS — updater bundle | `https://releases.nugget.rocks/Nugget.app.tar.gz` (+ `.sig`) |
+| Windows x64 — installer | `https://releases.nugget.rocks/Nugget_<version>_x64-setup.exe` (+ `.sig`) |
+| Updater manifest | `https://releases.nugget.rocks/latest.json` |
+
+Same artifacts are also attached to the GitHub Release at `https://github.com/jeanmw/discovery/releases/tag/v<version>` if R2 is ever down.
+
+`<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.2`, not `v0.1.0-beta.2`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
+
+You **never email the binary** — DMG is ~100MB, well over Gmail's 25MB attachment limit and far beyond what testers want to wait on. Email a link.
+
+#### Receiving requests — `howdy@nugget.rocks`
+
+Wired via Cloudflare Email Routing on the `nugget.rocks` zone. Mail is delivered into a fan-out **Email Worker** named `nugget-email-fanout` (Cloudflare → Workers & Pages) whose body is:
+
+```js
+export default {
+  async email(message, env, ctx) {
+    const targets = ["founder.personal@gmail.com", "cofounder.personal@gmail.com"];
+    for (const addr of targets) {
+      try { await message.forward(addr); }
+      catch (e) { console.log(`forward to ${addr} failed: ${e.message}`); }
+    }
+  },
+};
+```
+
+Both targets are registered as **verified destinations** in the Cloudflare Email Routing → Routes panel. Adding a teammate = verify their address as a destination, add their string to the array, redeploy the Worker. Removing = delete one line and redeploy. Routing logic stays on Cloudflare; nobody's personal Gmail forwarding settings hold load-bearing rules.
+
+The `howdy@nugget.rocks` custom address points at the Worker (Routing Rules → `howdy@` row, Action: "Send to a Worker"). The catch-all is also pointed at the same Worker so typos (`info@`, `support@`, etc.) still reach both inboxes.
+
+If a forward fails (e.g., a destination got removed), the Worker logs the failure but keeps going so other recipients still get the message. Failures show up in Workers & Pages → `nugget-email-fanout` → **Logs**, and individual delivery attempts appear in Email Routing → **Activity Log**.
+
+#### Per-request workflow
+
+When a request lands in your inbox:
+
+1. Open `https://api.nugget.rocks/admin/invites-ui`.
+2. Form: paste the tester's email + an optional note (where they came from, what they're working on). Click **Create invite**. Copy the 24-char code from the table — formatted with dashes already (`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`).
+3. Reply to the tester with download URL + code (template below). Code is single-use, expires in 14 days, and is bound to the email you typed in step 2.
+4. Tester runs the installer → "Stake your claim" gate → pastes their email + the code → backend mints an install_id + 32-byte auth token → token lands in their OS keychain (macOS Keychain / Windows Credential Manager).
+5. Optional: drop a one-line "what made you want to try this?" question. Pre-PMF qualitative replies are gold.
+
+#### Reply template (copy-paste)
+
+```
+Hey <name>,
+
+Thanks for asking — sending you Nugget below.
+
+Mac (universal — Apple Silicon + Intel): https://releases.nugget.rocks/Nugget_0.1.0-beta.2_universal.dmg
+Windows (x64): https://releases.nugget.rocks/Nugget_0.1.0-beta.2_x64-setup.exe
+
+Activation code: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
+
+Open the app, paste the code on the "Stake your claim" screen along with this email
+(<their-email>), and you're in. The code is single-use and expires in 14 days, so
+activate within that window. If anything's broken or feels off, just reply to this
+thread — I'll see it directly.
+
+— Jean
+```
+
+Bump the version in the URLs to whatever's current. The `_universal.dmg` filename pattern is consistent across releases; the version is the only thing that changes.
+
+#### Common follow-ups
+
+- **They didn't get the activation email** — there is no activation email. The code goes in *your* reply. We don't auto-send (Resend integration deferred); the admin manually copy-pastes from the invites table.
+- **Code expired before they used it** — mint a new one at `/admin/invites-ui` for the same email; reply with just the new code.
+- **They want to install on a second machine** — each install_id is one machine. Issue a second invite for the same email (the activation flow allows multiple active installs per email).
+- **They want to share with a colleague** — issue an invite for the colleague's email; do not give the same code to two people. Codes are single-use anyway.
+- **Their machine got wiped** — issue a new invite. The old install_id row in `install_allowlist` is now orphaned but harmless; the proxy 401's any request from a wiped keychain so the original token can't come back.
+- **They report it's broken** — admin metrics page at `https://api.nugget.rocks/admin/metrics` shows their install's recent events (look up by install_id from `/admin/installs-ui`). Provider error codes + counts surface there. No transcript / audit / nudge content is sent up.
+
 ### Minimum-version floor (kill-switch)
 
 The desktop sends `X-Nugget-Version` on every proxy call. The backend checks against `min_version` (single-row table). Any build below the floor gets `426 Upgrade Required`. The desktop polls `/v1/version/min` on launch (5-min TTL) and surfaces the Update modal proactively, so users see "please update" before they hit a 426 mid-call.
