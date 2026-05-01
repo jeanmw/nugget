@@ -179,10 +179,10 @@ Built and signed by `.github/workflows/release.yml` on every `v*` tag. Each tag 
 
 | Platform | URL |
 | --- | --- |
-| macOS (universal) — installer | `https://releases.nugget.rocks/Nugget_<version>_universal.dmg` |
-| macOS — updater bundle | `https://releases.nugget.rocks/Nugget.app.tar.gz` (+ `.sig`) |
-| Windows x64 — installer | `https://releases.nugget.rocks/Nugget_<version>_x64-setup.exe` (+ `.sig`) |
-| Updater manifest | `https://releases.nugget.rocks/latest.json` |
+| macOS (universal) — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg` |
+| Windows x64 — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_x64_en-US.msi` |
+| Updater manifest | `https://releases.nugget.rocks/updater/latest.json` |
+| Updater per-version artifacts | `https://releases.nugget.rocks/updater/Nugget_<version>_*.{dmg,msi}` |
 
 `<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.2`, not `v0.1.0-beta.2`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
 
@@ -244,10 +244,10 @@ Hey <name>,
 Thanks for asking — sending you Nugget below.
 
 Mac (universal — Apple Silicon + Intel):
-https://releases.nugget.rocks/Nugget_<VERSION>_universal.dmg
+https://releases.nugget.rocks/v<VERSION>/Nugget_<VERSION>_universal.dmg
 
 Windows (x64):
-https://releases.nugget.rocks/Nugget_<VERSION>_x64-setup.exe
+https://releases.nugget.rocks/v<VERSION>/Nugget_<VERSION>_x64_en-US.msi
 
 (Latest version is always at https://github.com/jeanmw/discovery/releases/latest if
 either link 404s — open it and grab the DMG / EXE attached to the topmost release.)
