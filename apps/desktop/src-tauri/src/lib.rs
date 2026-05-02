@@ -79,6 +79,29 @@ pub fn run() {
         None
     };
 
+    // Register the AppUserModelID with Windows BEFORE Tauri starts the
+    // webview. tauri-winrt-notification (used by tauri-plugin-notification)
+    // falls back to spawning a hidden PowerShell process to deliver toasts
+    // when the calling process has no AUMID — and that PowerShell window
+    // briefly flashes on screen on each notification. Setting the AUMID
+    // explicitly tells Windows "this is com.nugget.app" so the WinRT path
+    // is used directly with no shell-out.
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        let aumid = HSTRING::from("com.nugget.app");
+        // SAFETY: SetCurrentProcessExplicitAppUserModelID is safe to call
+        // before any other Shell API or window creation, which is what we're
+        // doing here (before tauri::Builder runs). It must be called only
+        // once per process; calling it later would error or be ignored.
+        unsafe {
+            if let Err(e) = SetCurrentProcessExplicitAppUserModelID(&aumid) {
+                tracing::warn!("SetCurrentProcessExplicitAppUserModelID failed: {e}");
+            }
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
