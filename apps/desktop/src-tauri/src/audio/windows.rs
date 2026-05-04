@@ -49,7 +49,7 @@ impl WindowsAudioSource {
     }
 
     fn start_aec_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let stop_tx = spawn_wasapi_capture(false, WasapiRole::Communications, chunk_tx)?;
+        let stop_tx = spawn_wasapi_capture(false, WasapiRole::Communications, None, chunk_tx)?;
         self.mic_stop_tx = Some(stop_tx);
         Ok(())
     }
@@ -65,7 +65,7 @@ impl WindowsAudioSource {
         // tracks wherever Windows routes call audio, including Bluetooth
         // comms headsets whose render endpoint differs from the multimedia
         // default.
-        let stop_tx = match spawn_wasapi_capture(true, WasapiRole::Communications, chunk_tx.clone()) {
+        let stop_tx = match spawn_wasapi_capture(true, WasapiRole::Communications, Some(WasapiRole::Console), chunk_tx.clone()) {
             Ok(tx) => tx,
             Err(e) => {
                 tracing::warn!(
@@ -76,7 +76,7 @@ impl WindowsAudioSource {
                 // render endpoint. On Bluetooth in HFP mode, the HFP render
                 // endpoint may reject loopback while the multimedia default
                 // still accepts it.
-                match spawn_wasapi_capture(true, WasapiRole::Console, chunk_tx.clone()) {
+                match spawn_wasapi_capture(true, WasapiRole::Console, None, chunk_tx.clone()) {
                     Ok(tx) => tx,
                     Err(e2) => {
                         tracing::warn!(
@@ -110,6 +110,7 @@ impl WindowsAudioSource {
 fn spawn_wasapi_capture(
     loopback: bool,
     role: WasapiRole,
+    fallback_role: Option<WasapiRole>,
     chunk_tx: Sender<AudioChunk>,
 ) -> Result<std_mpsc::Sender<()>> {
     use windows::{
@@ -121,10 +122,14 @@ fn spawn_wasapi_capture(
         Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
     };
 
-    let mmdevice_role = match role {
+    let primary_mmdevice_role = match role {
         WasapiRole::Communications => eCommunications,
         WasapiRole::Console => eConsole,
     };
+    let fallback_mmdevice_role = fallback_role.map(|r| match r {
+        WasapiRole::Communications => eCommunications,
+        WasapiRole::Console => eConsole,
+    });
 
     // WAVE_FORMAT_IEEE_FLOAT = 3
     // AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000 — lets Windows handle
@@ -165,6 +170,9 @@ fn spawn_wasapi_capture(
         // err_tx is consumed by the caller on first init. Subsequent retries must
         // not send on it (receiver is already dropped).
         let mut first_init = true;
+        let mut current_mmdevice_role = primary_mmdevice_role;
+        let mut using_fallback_role = false;
+        let mut silence_retries: u32 = 0;
 
         'retry: loop {
             if stop_rx.try_recv().is_ok() {
@@ -175,7 +183,7 @@ fn spawn_wasapi_capture(
                 let enumerator: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
 
-                let device = enumerator.GetDefaultAudioEndpoint(data_flow, mmdevice_role)?;
+                let device = enumerator.GetDefaultAudioEndpoint(data_flow, current_mmdevice_role)?;
                 let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
 
                 // Log the device's native mix format before we initialize with our
@@ -250,13 +258,52 @@ fn spawn_wasapi_capture(
                 Err(e) => {
                     if first_init {
                         let _ = err_tx.send(format!("{label} init: {e}"));
-                    } else {
-                        tracing::warn!(
-                            target: "audio.win.init",
-                            label,
-                            error = %e,
-                            "WASAPI loopback reinit failed after device change — stopping"
-                        );
+                        break 'retry;
+                    }
+
+                    // Mid-session reinit failed. Mirror the startup fallback
+                    // chain (eCommunications → eConsole → cpal) so a Bluetooth
+                    // device change doesn't kill the stream.
+                    if !using_fallback_role {
+                        if let Some(fb_role) = fallback_mmdevice_role {
+                            tracing::warn!(
+                                target: "audio.win.init",
+                                label,
+                                error = %e,
+                                "WASAPI reinit failed on primary role — trying fallback role"
+                            );
+                            current_mmdevice_role = fb_role;
+                            using_fallback_role = true;
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            continue 'retry;
+                        }
+                    }
+
+                    // All WASAPI roles exhausted — try cpal as last resort.
+                    tracing::warn!(
+                        target: "audio.win.init",
+                        label,
+                        error = %e,
+                        "all WASAPI roles exhausted after device change — falling back to cpal"
+                    );
+                    match spawn_cpal_loopback_or_mic(chunk_tx.clone(), loopback) {
+                        Ok(cpal_stop_tx) => {
+                            tracing::info!(
+                                target: "audio.win.init",
+                                label,
+                                "cpal fallback active after mid-session device change"
+                            );
+                            let _ = stop_rx.recv();
+                            let _ = cpal_stop_tx.send(());
+                        }
+                        Err(cpal_err) => {
+                            tracing::error!(
+                                target: "audio.win.init",
+                                label,
+                                error = %cpal_err,
+                                "cpal fallback also failed — audio capture lost"
+                            );
+                        }
                     }
                     break 'retry;
                 }
@@ -268,14 +315,25 @@ fn spawn_wasapi_capture(
                         tracing::info!(
                             target: "audio.win.init",
                             label,
-                            "WASAPI loopback restarted on new default endpoint"
+                            "WASAPI capture restarted on new default endpoint"
                         );
+                        // Reset so the full fallback chain is available for
+                        // the next device change.
+                        current_mmdevice_role = primary_mmdevice_role;
+                        using_fallback_role = false;
+                        silence_retries = 0;
                     }
 
                     let mut frame_count: u64 = 0;
                     let mut rms_sq_acc: f64 = 0.0;
                     let mut last_frame_log = std::time::Instant::now();
                     let mut should_retry = false;
+                    let mut silence_ticks: u32 = 0;
+                    // Consecutive 1-second windows where loopback RMS is
+                    // exactly 0.0 despite packets arriving. Catches the
+                    // "stale endpoint delivering silent buffers" phase that
+                    // precedes (or replaces) the next==0 phase.
+                    let mut zero_rms_seconds: u32 = 0;
 
                     loop {
                         if stop_rx.try_recv().is_ok() {
@@ -307,9 +365,28 @@ fn spawn_wasapi_capture(
                         };
 
                         if next == 0 {
+                            // Loopback can go silent when audio is rerouted
+                            // to a newly-connected Bluetooth device while
+                            // we're still bound to the old render endpoint.
+                            // The old endpoint stays valid (no DEVICE_INVALIDATED)
+                            // but no app renders to it, so GetNextPacketSize
+                            // returns 0 indefinitely. Detect this and restart.
+                            if loopback {
+                                silence_ticks += 1;
+                                if silence_ticks >= 300 { // 3s at 10ms per tick
+                                    tracing::info!(
+                                        target: "audio.win.init",
+                                        label,
+                                        "loopback endpoint silent for 3s — restarting on current default"
+                                    );
+                                    should_retry = true;
+                                    break;
+                                }
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(10));
                             continue;
                         }
+                        silence_ticks = 0;
 
                         let mut data: *mut u8 = std::ptr::null_mut();
                         let mut frames: u32 = 0;
@@ -373,6 +450,31 @@ fn spawn_wasapi_capture(
                             frame_count = 0;
                             rms_sq_acc = 0.0;
                             last_frame_log = log_now;
+
+                            // Detect stale endpoint delivering silent buffers.
+                            // When audio is rerouted (e.g. Bluetooth connect),
+                            // the old endpoint may keep sending zero-valued
+                            // packets for seconds before transitioning to
+                            // next==0. Five consecutive zero-RMS seconds during
+                            // a loopback that should be capturing call audio is
+                            // a strong signal the endpoint is stale.
+                            if loopback {
+                                if rms == 0.0 {
+                                    zero_rms_seconds += 1;
+                                    if zero_rms_seconds >= 5 {
+                                        tracing::info!(
+                                            target: "audio.win.init",
+                                            label,
+                                            seconds = zero_rms_seconds,
+                                            "loopback zero-RMS for 5s — restarting on current default"
+                                        );
+                                        should_retry = true;
+                                        break;
+                                    }
+                                } else {
+                                    zero_rms_seconds = 0;
+                                }
+                            }
                         }
 
                         if !pcm.is_empty() {
@@ -387,6 +489,64 @@ fn spawn_wasapi_capture(
                     let _ = audio_client.Stop();
 
                     if should_retry {
+                        // Track silence-triggered vs error-triggered retries.
+                        if silence_ticks >= 300 {
+                            silence_retries += 1;
+                        } else {
+                            silence_retries = 0;
+                        }
+
+                        if silence_retries > 2 {
+                            // Restarted twice on silent endpoints — escalate
+                            // to the full fallback chain.
+                            tracing::warn!(
+                                target: "audio.win.init",
+                                label,
+                                retries = silence_retries,
+                                "loopback still silent after restarts — escalating to fallback"
+                            );
+                            if !using_fallback_role {
+                                if let Some(fb_role) = fallback_mmdevice_role {
+                                    tracing::warn!(
+                                        target: "audio.win.init",
+                                        label,
+                                        "trying fallback WASAPI role after persistent silence"
+                                    );
+                                    current_mmdevice_role = fb_role;
+                                    using_fallback_role = true;
+                                    silence_retries = 0;
+                                    std::thread::sleep(std::time::Duration::from_millis(300));
+                                    continue 'retry;
+                                }
+                            }
+                            // All WASAPI roles exhausted — try cpal
+                            tracing::warn!(
+                                target: "audio.win.init",
+                                label,
+                                "all WASAPI roles exhausted after persistent silence — falling back to cpal"
+                            );
+                            match spawn_cpal_loopback_or_mic(chunk_tx.clone(), loopback) {
+                                Ok(cpal_stop_tx) => {
+                                    tracing::info!(
+                                        target: "audio.win.init",
+                                        label,
+                                        "cpal fallback active after persistent silence"
+                                    );
+                                    let _ = stop_rx.recv();
+                                    let _ = cpal_stop_tx.send(());
+                                }
+                                Err(cpal_err) => {
+                                    tracing::error!(
+                                        target: "audio.win.init",
+                                        label,
+                                        error = %cpal_err,
+                                        "cpal fallback also failed — audio capture lost"
+                                    );
+                                }
+                            }
+                            break 'retry;
+                        }
+
                         // Brief pause so the new default endpoint has time to
                         // register with Windows before we re-enumerate.
                         std::thread::sleep(std::time::Duration::from_millis(300));
