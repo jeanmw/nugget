@@ -10,8 +10,10 @@ import {
   startFileSession,
   stopFileSession,
   stopLiveSession,
+  toggleMicMute,
   updateSessionTitle,
 } from "@/lib/ipc";
+import { Mic, MicOff } from "lucide-react";
 import type {
   AgendaQuestion,
   Audit as AuditType,
@@ -197,6 +199,7 @@ export default function Session(): JSX.Element {
   const [currentInterim, setCurrentInterim] = useState<UtteranceEvent | null>(null);
   const [sessionComplete, setSessionComplete] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [micMuted, setMicMuted] = useState(false);
   // For live sessions, we verify the session is still actively recording before
   // showing the recording UI. Prevents back-navigation from /audit/:id rendering
   // the recording branch for an already-complete session (the history URL still
@@ -819,6 +822,16 @@ export default function Session(): JSX.Element {
     clearInterval(timerRef.current);
   }, [sessionId, isLive]);
 
+  const handleToggleMute = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const newState = await toggleMicMute(sessionId);
+      setMicMuted(newState);
+    } catch (e) {
+      console.error("failed to toggle mic mute", e);
+    }
+  }, [sessionId]);
+
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
 
@@ -1176,6 +1189,20 @@ export default function Session(): JSX.Element {
             </span>
           )}
           <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
+          {!sessionComplete && isLive && (
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              title={micMuted ? "Unmute mic (you are off-record)" : "Mute mic (go off-record)"}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                micMuted
+                  ? "bg-signal-critical/15 text-signal-critical hover:bg-signal-critical/25"
+                  : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
+              }`}
+            >
+              {micMuted ? <MicOff size={16} /> : <Mic size={16} />}
+            </button>
+          )}
           {!sessionComplete ? (
             <Button size="sm" variant="danger" onClick={handleStop}>
               Stop session

@@ -177,6 +177,14 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
 }
 
+export async function toggleMicMute(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("toggle_mic_mute", { sessionId });
+}
+
+export async function getMicMuteState(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("get_mic_mute_state", { sessionId });
+}
+
 export interface SuggestCallPlanResult {
   questions: string[];
   insufficientContext: boolean;

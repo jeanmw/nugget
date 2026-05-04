@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -555,6 +556,7 @@ fn classify_error(msg: &str) -> String {
 struct ActiveSession {
     cancel_tx: watch::Sender<bool>,
     started_at: chrono::DateTime<chrono::Utc>,
+    mic_muted: Arc<AtomicBool>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
@@ -808,6 +810,7 @@ pub async fn start_file_session(
             ActiveSession {
                 cancel_tx,
                 started_at: now,
+                mic_muted: Arc::new(AtomicBool::new(false)),
             },
         );
     }
@@ -1127,6 +1130,9 @@ async fn run_live_recording(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
 
+    let mic_muted = Arc::new(AtomicBool::new(false));
+    let mic_muted_for_audio = Arc::clone(&mic_muted);
+
     let session_map = get_session_map(app);
     {
         let mut map = session_map.lock().await;
@@ -1135,6 +1141,7 @@ async fn run_live_recording(
             ActiveSession {
                 cancel_tx,
                 started_at: now,
+                mic_muted,
             },
         );
     }
@@ -1276,7 +1283,7 @@ async fn run_live_recording(
                                 last_gate_open = gate_open;
                             }
 
-                            let mic_out = if gate_open {
+                            let mic_out = if gate_open || mic_muted_for_audio.load(Ordering::Relaxed) {
                                 vec![0.0f32; mic.len()]
                             } else {
                                 mic
@@ -1324,7 +1331,13 @@ async fn run_live_recording(
                         chunk = audio_rx.recv() => {
                             match chunk {
                                 Some(chunk) => {
-                                    let pcm_i16 = deepgram::f32_to_i16(&chunk.pcm);
+                                    let pcm_i16 = if chunk.channel == AudioChannel::Microphone
+                                        && mic_muted_for_audio.load(Ordering::Relaxed)
+                                    {
+                                        vec![0i16; chunk.pcm.len()]
+                                    } else {
+                                        deepgram::f32_to_i16(&chunk.pcm)
+                                    };
                                     if audio_tx.send(pcm_i16).await.is_err() {
                                         break;
                                     }
@@ -1587,6 +1600,33 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
         spawn_audit_generation(&app, session_id);
 
         Ok(())
+    } else {
+        Err(format!("session {session_id} not found"))
+    }
+}
+
+// ── Mic mute commands ────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn toggle_mic_mute(app: tauri::AppHandle, session_id: String) -> Result<bool, String> {
+    let session_map = get_session_map(&app);
+    let map = session_map.lock().await;
+    if let Some(session) = map.get(&session_id) {
+        let prev = session.mic_muted.fetch_xor(true, Ordering::Relaxed);
+        let new_state = !prev;
+        tracing::info!(session_id, mic_muted = new_state, "mic mute toggled");
+        Ok(new_state)
+    } else {
+        Err(format!("session {session_id} not found"))
+    }
+}
+
+#[tauri::command]
+pub async fn get_mic_mute_state(app: tauri::AppHandle, session_id: String) -> Result<bool, String> {
+    let session_map = get_session_map(&app);
+    let map = session_map.lock().await;
+    if let Some(session) = map.get(&session_id) {
+        Ok(session.mic_muted.load(Ordering::Relaxed))
     } else {
         Err(format!("session {session_id} not found"))
     }
