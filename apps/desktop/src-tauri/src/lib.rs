@@ -108,6 +108,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Hide-to-tray instead of destroy-on-close. Default Tauri
+        // behavior tears down the webview when the user clicks the
+        // red X, which leaves the app alive (the tray keeps it
+        // running) but with no "main" window to re-show — clicking
+        // the dock/tray icon afterward feels like the app is dead.
+        // Intercepting CloseRequested + calling hide() preserves the
+        // window (and its React state) so reopen is instant via
+        // either the tray menu or the Reopen handler in .run() below.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
         // Auto-update via Tauri Updater. Manifest URL + minisign pubkey
         // configured in tauri.conf.json. The plugin polls on launch and
         // every 6h while the app is running; the user is prompted before
@@ -304,6 +320,28 @@ pub fn run() {
             commands::list_attachments,
             commands::update_session_agenda,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            // macOS-only: dock-icon clicks after the user has X'd
+            // the window. AppKit fires NSApplicationDelegate's
+            // applicationShouldHandleReopen, which Tauri surfaces
+            // as RunEvent::Reopen. Without this handler, clicking
+            // the dock icon while the (hidden) window exists is a
+            // silent no-op.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
+                if !has_visible_windows {
+                    if let Some(w) = app_handle.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = app_handle;
+                let _ = event;
+            }
+        });
 }

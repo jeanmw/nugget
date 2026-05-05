@@ -20,7 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 /// Display priority when multiple apps are detected simultaneously
@@ -514,13 +516,21 @@ pub fn ensure_notification_permission(app: &AppHandle) {
 }
 
 /// Fire a platform-native notification so the user sees the prompt
-/// even when Nugget isn't the frontmost app, and raise the main
-/// window. tauri-plugin-notification v2 has no cross-platform click
-/// callback on desktop, so we can't focus the window _on click_ — the
-/// OS may activate the app without reliably bringing the existing
-/// webview window forward (observed on Windows). Raising here is the
-/// portable workaround: the user always sees the in-app toast alongside
-/// the native notification and can choose Start / Not now explicitly.
+/// even when Nugget isn't the frontmost app.
+///
+/// On Windows we *also* raise the main window. tauri-plugin-notification
+/// v2 has no cross-platform click callback, and on Windows the OS
+/// frequently activates the app without reliably bringing the existing
+/// webview window forward — raising here is the portable workaround so
+/// the in-app toast actually surfaces.
+///
+/// On macOS we deliberately do NOT raise the window: macOS suppresses
+/// banner notifications when the originating app is frontmost, so
+/// stealing focus in the same call as `.show()` causes the OS to
+/// silently drop the banner. Users can ⌘-tab or click the tray icon
+/// after seeing the banner. DON'T add a focus call to the macOS path
+/// without first verifying that real banners still appear on a fresh
+/// detection (Zoom or Meet started after Nugget launch).
 fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     let title_line = format!("{} is running", obs.app.display_name());
     let body_line = match &obs.title {
@@ -538,6 +548,7 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
         Err(e) => tracing::warn!("meeting native notification failed: {e}"),
     }
 
+    #[cfg(target_os = "windows")]
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
