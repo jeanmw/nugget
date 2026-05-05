@@ -77,10 +77,17 @@ class AudioCapture: NSObject, SCStreamOutput {
 // integration) silently bootstraps an NSApplication on first access,
 // which by default registers this CLI process as a regular dock-visible
 // app. Without this line, every active session pops a second Nugget
-// icon next to the parent app's icon in the Dock. `.prohibited` keeps
-// the helper invisible — it never owns a window, so there's nothing
-// the user could meaningfully click on anyway.
-NSApp.setActivationPolicy(.prohibited)
+// icon next to the parent app's icon in the Dock.
+//
+// `.accessory` hides the dock icon + suppresses cmd-tab presence
+// without breaking ScreenCaptureKit. We tried `.prohibited` first
+// (more restrictive) — it produced the same dock-hiding but silently
+// disabled system audio capture: SCStream still reported "capturing"
+// but the audio sample callback delivered only the mic side, never
+// system output. Apple's docs don't call this out, but ScreenCaptureKit
+// appears to require at least `.accessory` to access the system
+// audio tap.
+NSApp.setActivationPolicy(.accessory)
 
 let capture = AudioCapture()
 
