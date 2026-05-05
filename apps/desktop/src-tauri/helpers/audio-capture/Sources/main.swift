@@ -73,21 +73,25 @@ class AudioCapture: NSObject, SCStreamOutput {
 
 // --- Entry point ---
 
-// `import Cocoa` (needed transitively for ScreenCaptureKit run-loop
-// integration) silently bootstraps an NSApplication on first access,
-// which by default registers this CLI process as a regular dock-visible
-// app. Without this line, every active session pops a second Nugget
-// icon next to the parent app's icon in the Dock.
+// Intentionally NOT setting NSApp.setActivationPolicy here.
 //
-// `.accessory` hides the dock icon + suppresses cmd-tab presence
-// without breaking ScreenCaptureKit. We tried `.prohibited` first
-// (more restrictive) — it produced the same dock-hiding but silently
-// disabled system audio capture: SCStream still reported "capturing"
-// but the audio sample callback delivered only the mic side, never
-// system output. Apple's docs don't call this out, but ScreenCaptureKit
-// appears to require at least `.accessory` to access the system
-// audio tap.
-NSApp.setActivationPolicy(.accessory)
+// We tried .prohibited (beta.5/6) and .accessory (beta.7) to hide
+// the helper's auto-bootstrapped NSApplication from the Dock. Both
+// silently broke ScreenCaptureKit's system audio attribution: the
+// helper kept reporting "capturing" but either delivered no system
+// audio (.prohibited) or returned audio that the parent attributed
+// incorrectly (.accessory). End result: the prospect's voice ended
+// up either silent or attributed to the founder's mic channel.
+//
+// Default `.regular` is the only policy that works reliably for
+// ScreenCaptureKit's audio tap on macOS 13+. Cost: a second Nugget
+// icon appears in the Dock for the duration of each session. That's
+// an annoying-but-correct UX bug we'll fix later via a different
+// route (separate bundle ID + LSUIElement plist, or a parent-side
+// setActivationPolicy override). DON'T re-add an activation-policy
+// call here without first verifying speaker attribution is correct
+// on a real call (founder = ch0, prospect = ch1 in the live
+// transcript).
 
 let capture = AudioCapture()
 

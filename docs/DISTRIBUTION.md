@@ -186,7 +186,7 @@ For internal verification (collaborators only):
 | Updater manifest | `https://releases.nugget.rocks/updater/latest.json` |
 | Updater per-version artifacts | `https://releases.nugget.rocks/updater/Nugget_<version>_*.{dmg,msi}` |
 
-`<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.7`, not `v0.1.0-beta.7`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
+`<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.7`, not `v0.1.0-beta.8`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
 
 You **never email the binary** — DMG is ~100MB, well over Gmail's 25MB attachment limit and far beyond what testers want to wait on. Email a link to the R2 URL.
 
@@ -226,7 +226,7 @@ When a request lands in your inbox:
 
 > ⚠️ **Update this template's version on every release.** The URLs below are hardcoded to the current release. The release checklist (later in this file) requires you to bump them when you tag a new version. Sending a tester a stale link is silently broken — they'll just get a 404 with no clue why.
 >
-> **Current release: `v0.1.0-beta.7`.** If you're reading this and `gh release list --limit 1` shows something newer, this template is stale — fix it before sending the email.
+> **Current release: `v0.1.0-beta.8`.** If you're reading this and `gh release list --limit 1` shows something newer, this template is stale — fix it before sending the email.
 
 ```
 Hey <name>,
@@ -234,10 +234,10 @@ Hey <name>,
 Thanks for asking — sending you Nugget below.
 
 Mac (universal — Apple Silicon + Intel):
-https://releases.nugget.rocks/v0.1.0-beta.7/Nugget_0.1.0-beta.7_universal.dmg
+https://releases.nugget.rocks/v0.1.0-beta.8/Nugget_0.1.0-beta.8_universal.dmg
 
 Windows (x64):
-https://releases.nugget.rocks/v0.1.0-beta.7/Nugget_0.1.0-beta.7_x64_en-US.msi
+https://releases.nugget.rocks/v0.1.0-beta.8/Nugget_0.1.0-beta.8_x64_en-US.msi
 
 Activation code: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 
