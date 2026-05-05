@@ -73,6 +73,15 @@ class AudioCapture: NSObject, SCStreamOutput {
 
 // --- Entry point ---
 
+// `import Cocoa` (needed transitively for ScreenCaptureKit run-loop
+// integration) silently bootstraps an NSApplication on first access,
+// which by default registers this CLI process as a regular dock-visible
+// app. Without this line, every active session pops a second Nugget
+// icon next to the parent app's icon in the Dock. `.prohibited` keeps
+// the helper invisible — it never owns a window, so there's nothing
+// the user could meaningfully click on anyway.
+NSApp.setActivationPolicy(.prohibited)
+
 let capture = AudioCapture()
 
 // Handle SIGTERM / SIGPIPE gracefully
