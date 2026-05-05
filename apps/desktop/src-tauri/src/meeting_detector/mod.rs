@@ -432,24 +432,33 @@ impl MeetingDetectedEvent {
 }
 
 /// Fire `meeting:detected` events in the fixed `EMIT_ORDER` priority
-/// list, plus a native OS notification per detection. Used by both
-/// the cold-start scan and the live poll loop.
+/// list. Native OS notifications fire **only for `source == "live"`**
+/// — i.e., a meeting app that started after Nugget launched. Cold-start
+/// detections (apps that were already running when Nugget opened) emit
+/// the in-app event so the React UI knows about them, but suppress the
+/// native toast: if the user already has Zoom / Teams / Meet open at
+/// launch time we'd otherwise fire 1-3 toasts back-to-back, all about
+/// state the user already knows.
 fn emit_in_priority_order(
     app: &AppHandle,
     observations: &HashMap<MeetingApp, Observation>,
     source: &'static str,
 ) {
+    let notify = source == "live";
     for app_kind in EMIT_ORDER {
         let Some(obs) = observations.get(app_kind) else {
             continue;
         };
         let event = MeetingDetectedEvent::new(obs, source);
         let _ = app.emit("meeting:detected", &event);
-        fire_native_notification(app, obs);
+        if notify {
+            fire_native_notification(app, obs);
+        }
         tracing::info!(
             app = ?obs.app,
             title = ?obs.title,
             source,
+            notified = notify,
             "meeting detected"
         );
     }
