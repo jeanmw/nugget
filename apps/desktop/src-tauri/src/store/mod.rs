@@ -13,6 +13,28 @@ pub mod crypto;
 pub mod migrate_legacy;
 pub mod settings;
 
+/// Where debug builds keep dev-only copies of the keychain-managed
+/// secrets (master DB key, activation auth token). Release builds never
+/// touch this — they go through the OS keychain. Mirrors `app_log_dir`
+/// in `lib.rs` so we don't need an `AppHandle` to compute the path.
+#[cfg(debug_assertions)]
+pub fn dev_secrets_dir() -> PathBuf {
+    const APP_ID: &str = "com.nugget.app";
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local").join("share"))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join(APP_ID).join("dev-secrets")
+}
+
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,

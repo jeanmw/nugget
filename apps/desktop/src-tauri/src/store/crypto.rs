@@ -1,9 +1,12 @@
 use aes_gcm::aead::{Aead, KeyInit, OsRng};
 use aes_gcm::{AeadCore, Aes256Gcm, Key, Nonce};
 use anyhow::{anyhow, Context, Result};
+#[cfg(not(debug_assertions))]
 use keyring::Entry;
 
+#[cfg(not(debug_assertions))]
 const KEYRING_SERVICE: &str = "com.nugget.app";
+#[cfg(not(debug_assertions))]
 const KEYRING_USER: &str = "db-encryption-key";
 
 pub struct Encrypted {
@@ -11,6 +14,7 @@ pub struct Encrypted {
     pub nonce: Vec<u8>,
 }
 
+#[cfg(not(debug_assertions))]
 fn load_or_create_key() -> Result<[u8; 32]> {
     let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER)
         .context("creating keyring entry")?;
@@ -39,6 +43,34 @@ fn load_or_create_key() -> Result<[u8; 32]> {
     }
 }
 
+// Debug builds keep the master key on disk in the app-data dir to avoid
+// macOS Keychain ACL prompts on every recompile (the binary signature
+// changes each build, invalidating the ACL grant). Release builds use
+// the keychain — see DECISIONS.md for the threat-model split.
+#[cfg(debug_assertions)]
+fn load_or_create_key() -> Result<[u8; 32]> {
+    let path = super::dev_secrets_dir().join("db-master-key");
+    if path.exists() {
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("read dev master key at {}", path.display()))?;
+        if bytes.len() != 32 {
+            return Err(anyhow!("dev master key has wrong length"));
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        return Ok(out);
+    }
+    let key = Aes256Gcm::generate_key(&mut OsRng);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).context("create dev secrets dir")?;
+    }
+    std::fs::write(&path, key.as_slice())
+        .with_context(|| format!("write dev master key at {}", path.display()))?;
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&key);
+    Ok(out)
+}
+
 pub fn encrypt(plaintext: &[u8]) -> Result<Encrypted> {
     let key_bytes = load_or_create_key()?;
     let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
@@ -63,6 +95,7 @@ pub fn decrypt(ciphertext: &[u8], nonce: &[u8]) -> Result<Vec<u8>> {
         .map_err(|e| anyhow!("decrypt failed: {e}"))
 }
 
+#[cfg(not(debug_assertions))]
 fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -71,6 +104,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+#[cfg(not(debug_assertions))]
 fn hex_decode(s: &str) -> Result<Vec<u8>> {
     if s.len() % 2 != 0 {
         return Err(anyhow!("hex string has odd length"));

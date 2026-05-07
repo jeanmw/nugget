@@ -35,8 +35,8 @@
   /* micro-copy (labels, faint hints): bumped from #5c636d so secondary
      UI text isn't as close to the border colors. */
   --color-text-faint: #7e8590;
-  --color-accent: #e6f268;
-  --color-accent-muted: #9ba54a;
+  --color-accent: #e8b931;
+  --color-accent-muted: #c9982a;
   --color-brand: #e8b931;
   --color-signal-critical: #ff6a5b;
   --color-signal-warn: #f5b547;
@@ -57,8 +57,8 @@
      on white which fails AA for body text. New value is comfortable
      for secondary labels without feeling heavy. */
   --color-text-faint: #6c7380;
-  --color-accent: #b8a02e;
-  --color-accent-muted: #7a6c22;
+  --color-accent: #c9982a;
+  --color-accent-muted: #a07a1e;
   --color-brand: #e8b931;
   --color-signal-critical: #dc3d2e;
   --color-signal-warn: #c48a1a;
