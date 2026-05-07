@@ -20,8 +20,10 @@ import type {
   SessionAskRow,
 } from "@/lib/types";
 import AgendaPanel from "@/components/AgendaPanel";
+import AutoStopBanner from "@/components/AutoStopBanner";
 import Button from "@/components/Button";
 import GuidancePanel from "@/components/GuidancePanel";
+import { getSettings } from "@/lib/ipc";
 import {
   DemoNudgeCard,
   GuidanceMarginCard,
@@ -87,6 +89,33 @@ export default function LiveSession(): JSX.Element {
   const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
 
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
+
+  // ── Auto-stop state ─────────────────────────────────────────────────
+  /** True once the soft-stop countdown banner is showing. */
+  const [autoStopArmed, setAutoStopArmed] = useState(false);
+  /** Banner copy: "Meeting closed" / "Session at 4 hours" etc. */
+  const [autoStopReason, setAutoStopReason] = useState("");
+  /** Countdown duration for the current arm. Always 60s today; the
+   *  banner reads its starting value from this prop on (re-)arm. */
+  const [autoStopSeconds, setAutoStopSeconds] = useState(60);
+  /** "zoom" | "teams" | "meet" — the meeting app whose detection
+   *  anchored this session. Set when the first `meeting:detected` event
+   *  arrives; subsequent meeting starts/ends from other apps are
+   *  ignored (they're noise relative to the call we're recording). */
+  const startedWithRef = useRef<"zoom" | "teams" | "meet" | null>(null);
+  /** Wall-clock ms of the most recent transcript utterance. Powers the
+   *  recent-speech guard: even if the meeting window is gone, suppress
+   *  the auto-stop arm when speech arrived in the last 30s — almost
+   *  always means the call is genuinely still happening and the
+   *  detector tripped a false positive. */
+  const lastUtteranceAtRef = useRef<number>(0);
+  /** Settings toggle — when false, `meeting:ended` events are observed
+   *  but never trigger the banner. Loaded once on mount. */
+  const autoStopEnabledRef = useRef<boolean>(true);
+  /** Has the user explicitly cancelled the auto-stop for this detected
+   *  meeting cycle? If so, suppress re-arming until the detector
+   *  observes a fresh meeting:detected → meeting:ended cycle. */
+  const userCancelledAutoStopRef = useRef<boolean>(false);
 
   // First-call-only onboarding hint. Initialized from localStorage so it
   // sticks across navigations within an install. Cleared by removing the
@@ -165,6 +194,10 @@ export default function LiveSession(): JSX.Element {
 
     listen<UtteranceEvent>("transcript:utterance", (event) => {
       const u = event.payload;
+      // Touch the recent-speech timestamp on every utterance (interim
+      // or final) — interim arrivals also imply someone is speaking
+      // right now, which is exactly what the guard cares about.
+      lastUtteranceAtRef.current = Date.now();
       if (u.is_final && u.text.trim()) {
         setLines((prev) => {
           if (prev.length > 0) {
@@ -384,6 +417,97 @@ export default function LiveSession(): JSX.Element {
       el.scrollTop = el.scrollHeight;
     }
   }, [lines, currentInterim, isReview]);
+
+  // Load the auto-stop preference once on mount. Default to enabled if
+  // the settings shape is missing the field (older settings.json).
+  useEffect(() => {
+    let cancelled = false;
+    getSettings()
+      .then((raw) => {
+        if (cancelled) return;
+        const md = (raw as { meeting_detection?: { auto_stop_on_end?: boolean } })
+          .meeting_detection;
+        autoStopEnabledRef.current =
+          typeof md?.auto_stop_on_end === "boolean" ? md.auto_stop_on_end : true;
+      })
+      .catch(() => {
+        autoStopEnabledRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Anchor + arm/disarm logic for auto-stop. Reuses the meeting:detected
+  // events the meeting_detector already emits (cold_start + live), and
+  // listens for the new meeting:ended event to arm the soft-stop banner.
+  // Also handles the 4h cap path via session:cap_reached.
+  useEffect(() => {
+    if (isReview) return;
+    const unlisteners: UnlistenFn[] = [];
+
+    interface MeetingDetectedPayload {
+      app: "zoom" | "teams" | "meet";
+    }
+    interface MeetingEndedPayload {
+      app: "zoom" | "teams" | "meet";
+    }
+
+    listen<MeetingDetectedPayload>("meeting:detected", (event) => {
+      // First detected meeting in this session wins. Subsequent
+      // meeting:detected events from other apps are noise.
+      if (startedWithRef.current === null) {
+        startedWithRef.current = event.payload.app;
+      } else if (event.payload.app === startedWithRef.current) {
+        // Same meeting reappeared after a transient absence — clear the
+        // user-cancelled flag so a future end-event can re-arm.
+        userCancelledAutoStopRef.current = false;
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listen<MeetingEndedPayload>("meeting:ended", (event) => {
+      if (sessionComplete) return;
+      if (!autoStopEnabledRef.current) return;
+      // Only react to the meeting that anchored this session. Ignore
+      // incidental Teams/Meet/Zoom ending elsewhere on the user's
+      // machine while the real call is still going.
+      if (
+        startedWithRef.current === null ||
+        event.payload.app !== startedWithRef.current
+      ) {
+        return;
+      }
+      if (userCancelledAutoStopRef.current) {
+        return;
+      }
+      // Recent-speech guard: if Deepgram is still emitting utterances,
+      // the call is still happening — the detector saw the window flap
+      // and we should not auto-stop. The detector will re-fire after
+      // its next absence threshold if the window stays gone.
+      const RECENT_SPEECH_MS = 30_000;
+      if (Date.now() - lastUtteranceAtRef.current < RECENT_SPEECH_MS) {
+        console.log(
+          "[auto-stop] meeting:ended deferred — recent transcript utterance",
+        );
+        return;
+      }
+      setAutoStopReason("Meeting closed");
+      setAutoStopSeconds(60);
+      setAutoStopArmed(true);
+    }).then((u) => unlisteners.push(u));
+
+    listen<{ hours: number }>("session:cap_reached", (event) => {
+      if (sessionComplete) return;
+      const hrs = event.payload?.hours ?? 4;
+      setAutoStopReason(`Session has been running for ${hrs} hours`);
+      setAutoStopSeconds(60);
+      setAutoStopArmed(true);
+    }).then((u) => unlisteners.push(u));
+
+    return () => {
+      unlisteners.forEach((u) => u());
+    };
+  }, [isReview, sessionComplete]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -698,6 +822,20 @@ export default function LiveSession(): JSX.Element {
           )}
         </div>
       </header>
+
+      <AutoStopBanner
+        armed={autoStopArmed && !sessionComplete}
+        reason={autoStopReason}
+        totalSeconds={autoStopSeconds}
+        onKeep={() => {
+          setAutoStopArmed(false);
+          userCancelledAutoStopRef.current = true;
+        }}
+        onStop={() => {
+          setAutoStopArmed(false);
+          handleStop();
+        }}
+      />
 
       {/* Live agenda panel — only visible while recording is active */}
       {isLive && !sessionComplete && (

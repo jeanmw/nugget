@@ -195,6 +195,20 @@ On the eval set, Gemini 2.5 Flash hit 94% precision vs Haiku's 91% at half the p
 Prompt caching behavior verified. Config default updated in `apps/desktop/src-tauri/src/coach/defaults.rs`.
 -->
 
+### 2026-05-07 — soft-stop with 60s countdown for auto-stop on call end (not hard auto-stop)
+
+Shipped automatic session-stop when the detected meeting window goes away. Two design choices we'll second-guess:
+
+**Soft-stop with countdown vs. hard auto-stop.** A wrong auto-stop truncates a real call mid-flight, splits the audit, and loses the agenda — strictly worse than the current "session ran too long, eats Deepgram dollars" pain. So we never stop without a 60-second window for the user to click "Keep recording." The banner is the user's last line of defense against false positives.
+
+**60-second thresholds throughout.** The meeting detector emits `meeting:ended` once the meeting app's window has been continuously absent for `END_THRESHOLD = 60s` (deliberately the same value as `ABSENCE_RESET` so the dedup-state reset and the end-event fire on the same tick). The countdown banner is also 60s. Tightening either risks false-positive auto-stops when the user briefly minimizes the meeting window or moves it to another macOS Space.
+
+**Recent-speech guard.** The frontend tracks `lastUtteranceAtRef` from `transcript:utterance` events. Even if the meeting window is gone, the soft-stop is suppressed when an utterance arrived in the last 30s — Deepgram still emitting means the call is genuinely still happening. Without this guard, every brief Zoom-window-flap during a real call would arm the banner.
+
+**4h hard cap as a separate safety net.** `spawn_cap_watchdog` in `commands.rs` runs per-session, independent of the meeting detector. Same banner UX via `session:cap_reached`. Settings-driven; can be disabled.
+
+Defaulted both `auto_stop_on_end` and the 4h cap to **on** at first install. The soft-stop UX makes the worst case "an extra click the user wasn't expecting" rather than "a real call got truncated," so opt-in-by-default is appropriate for a behavior that helps the median session.
+
 ### 2026-04-20 — added "Ask a question" feature with multi-provider support
 
 The guidance panel now ships a user-driven Q&A area at the bottom: the founder

@@ -169,6 +169,7 @@ SmartScreen may warn you the first time you run an unsigned dev build. Click "Mo
 
 - **`cargo check` passes but `pnpm dev` fails at startup** — usually means the Tauri capability file (`apps/desktop/src-tauri/capabilities/default.json`) is missing a permission the Rust code uses. Check the Tauri console output for the missing permission identifier.
 - **Rust rebuilds take forever.** That's Rust. First build is 3–5 minutes, subsequent builds are seconds. `cargo clean` should be a last resort.
+- **Auto-stop on call end is on by default.** A 60-second countdown banner with a "Keep recording" button appears when the meeting window closes (or after 4 hours of recording). To disable in dev: Settings → Recording → toggle either / both off. To force-trigger for testing: open Zoom while a session is recording, then close Zoom and wait ~60 seconds without speaking. The banner re-arms cleanly across cycles, so you can repeatedly close-and-reopen the meeting app to exercise the path.
 
 ---
 

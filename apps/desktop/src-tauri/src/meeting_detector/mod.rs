@@ -422,6 +422,17 @@ pub struct MeetingDetectedEvent {
     pub source: &'static str,
 }
 
+/// Emitted exactly once per detected→ended cycle for a given meeting
+/// app, after the app's window has been continuously absent from scans
+/// for `END_THRESHOLD`. Frontend uses this to drive the auto-stop
+/// banner; the recent-speech guard lives on the frontend side so it
+/// can fold in transcript activity that this layer can't see.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeetingEndedEvent {
+    pub app: MeetingApp,
+    pub display_name: String,
+}
+
 impl MeetingDetectedEvent {
     fn new(obs: &Observation, source: &'static str) -> Self {
         Self {
@@ -579,6 +590,13 @@ const STABILITY_WINDOW: Duration = Duration::from_secs(15);
 /// call setup (title flicker, transient focus changes), and resetting
 /// on every flap produces duplicate notifications ~15s apart.
 const ABSENCE_RESET: Duration = Duration::from_secs(60);
+/// How long an app's window must be continuously absent before we
+/// emit `meeting:ended` for it. Reuses the same 60s value as
+/// `ABSENCE_RESET` deliberately: the two thresholds need to stay in
+/// lock-step so the dedup-state reset and the end-event fire on the
+/// same tick. Tightening this would risk false-positive auto-stops
+/// when the user briefly minimizes the meeting window.
+const END_THRESHOLD: Duration = ABSENCE_RESET;
 const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
 /// Long-running detector loop. Emits cold-start immediately for any
@@ -594,6 +612,10 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut first_seen: HashMap<MeetingApp, Instant> = HashMap::new();
     let mut fired: HashMap<MeetingApp, Instant> = HashMap::new();
     let mut missing_since: HashMap<MeetingApp, Instant> = HashMap::new();
+    // Apps for which we've already fired `meeting:ended` this cycle.
+    // Cleared when the app reappears, so a Zoom→ended→Zoom-rejoin path
+    // re-arms cleanly.
+    let mut ended: HashMap<MeetingApp, Instant> = HashMap::new();
 
     let initial = scan_signals(&mut sys);
     if !initial.is_empty() {
@@ -613,10 +635,39 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
         for app_kind in ALL_APPS {
             if current.contains_key(app_kind) {
                 missing_since.remove(app_kind);
+                ended.remove(app_kind);
             } else {
                 missing_since.entry(*app_kind).or_insert(now);
             }
         }
+
+        // Emit `meeting:ended` once per app that was previously detected
+        // and has now been continuously absent for END_THRESHOLD. Must
+        // run BEFORE the dedup reset below, since `fired` is the signal
+        // that this app was ever a real meeting (not just background
+        // noise) and we need to clear it on the same tick.
+        for app_kind in ALL_APPS {
+            if ended.contains_key(app_kind) {
+                continue;
+            }
+            if !fired.contains_key(app_kind) {
+                continue;
+            }
+            let absent_for = missing_since
+                .get(app_kind)
+                .map(|t| now.duration_since(*t))
+                .unwrap_or_default();
+            if absent_for >= END_THRESHOLD {
+                let event = MeetingEndedEvent {
+                    app: *app_kind,
+                    display_name: app_kind.display_name().to_string(),
+                };
+                let _ = app.emit("meeting:ended", &event);
+                tracing::info!(app = ?app_kind, "meeting ended");
+                ended.insert(*app_kind, now);
+            }
+        }
+
         let reset = |app_kind: &MeetingApp| -> bool {
             missing_since
                 .get(app_kind)
