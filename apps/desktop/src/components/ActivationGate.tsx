@@ -38,29 +38,66 @@ export default function ActivationGate({
       setError("Both email and activation code are required.");
       return;
     }
+    const trimmedCode = code.trim();
+    if (trimmedCode.length > 64) {
+      setError(
+        `Activation code is too long (${trimmedCode.length} characters). The code in your invite email is at most 64 characters — double-check you didn't paste any extra text around it.`,
+      );
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      await activateWithCode(email.trim().toLowerCase(), code.trim());
+      await activateWithCode(email.trim().toLowerCase(), trimmedCode);
       onActivated();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Backend collapses unknown_code / wrong_email / expired into a
-      // single 401 / invalid_activation. Surface a generic message so
-      // we don't leak which field was wrong.
-      if (msg.includes("too_many_attempts")) {
-        setError(
-          "Too many attempts on this code. Ask the admin for a new invite.",
-        );
-      } else if (msg.includes("invalid_activation")) {
-        setError(
-          "Couldn't verify that email + code combination. Double-check the code in your invite email, then try again.",
-        );
-      } else {
-        setError(`Activation failed: ${msg}`);
-      }
+      setError(humanizeActivationError(err));
       setSubmitting(false);
     }
+  }
+
+  function humanizeActivationError(err: unknown): string {
+    const raw = err instanceof Error ? err.message : String(err);
+    // Backend collapses unknown_code / wrong_email / expired into a
+    // single 401 / invalid_activation. Surface a generic message so
+    // we don't leak which field was wrong.
+    if (raw.includes("too_many_attempts")) {
+      return "Too many attempts on this code. Ask the admin for a new invite.";
+    }
+    if (raw.includes("invalid_activation")) {
+      return "Couldn't verify that email + code combination. Double-check the code in your invite email, then try again.";
+    }
+    // Backend Zod validation rejection: the body has shape
+    // { error: { issues: [{ message, path }, ...], name: "ZodError" } }.
+    // Pull out the first issue message — much friendlier than the raw JSON.
+    const zodMatch = raw.match(/\{[^]*?"name":"ZodError"[^]*?\}/);
+    if (zodMatch) {
+      try {
+        const start = raw.indexOf("{", raw.indexOf("error"));
+        const parsed = start >= 0 ? JSON.parse(raw.slice(start)) : null;
+        const firstIssue = parsed?.error?.issues?.[0];
+        const path = Array.isArray(firstIssue?.path) ? firstIssue.path.join(".") : "";
+        const message = firstIssue?.message;
+        if (message) {
+          return path
+            ? `${capitalize(String(path))}: ${String(message).toLowerCase()}.`
+            : String(message);
+        }
+      } catch {
+        /* fall through to generic */
+      }
+    }
+    if (raw.includes("400")) {
+      return "The activation code or email looks wrong — please double-check both and try again.";
+    }
+    if (raw.toLowerCase().includes("network") || raw.includes("ECONNREFUSED")) {
+      return "Couldn't reach the activation server. Check your connection and try again.";
+    }
+    return "Activation failed. Try again, or contact the admin if it keeps happening.";
+  }
+
+  function capitalize(s: string): string {
+    return s.length === 0 ? s : s[0]!.toUpperCase() + s.slice(1);
   }
 
   return (

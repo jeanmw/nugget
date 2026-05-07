@@ -18,9 +18,12 @@
 //!   service = "com.nugget.app", user = "auth-token"
 
 use anyhow::{Context, Result};
+#[cfg(not(debug_assertions))]
 use keyring::Entry;
 
+#[cfg(not(debug_assertions))]
 const KEYRING_SERVICE: &str = "com.nugget.app";
+#[cfg(not(debug_assertions))]
 const KEYRING_USER: &str = "auth-token";
 
 pub struct StoredAuthToken {
@@ -45,30 +48,24 @@ pub fn read() -> Result<Option<StoredAuthToken>> {
     }
 }
 
+// Debug builds intentionally do NOT fall back to the keychain when the
+// file is missing — debug recompiles change the binary signature, so a
+// keychain ACL granted to one debug binary is rejected by the next, and
+// the OS re-prompts in a tight loop on every backend call. If you used
+// to activate under the release path, either re-activate (writes the
+// file) or one-shot-copy your keychain value with:
+//
+//   security find-generic-password -s com.nugget.app -a auth-token -w \
+//     > "$HOME/Library/Application Support/com.nugget.app/dev-secrets/auth-token"
 #[cfg(debug_assertions)]
 pub fn read() -> Result<Option<StoredAuthToken>> {
     let path = dev_token_path();
-    if path.exists() {
-        let contents = std::fs::read_to_string(&path)
-            .with_context(|| format!("read dev auth token at {}", path.display()))?;
-        return Ok(parse_combined(contents.trim()));
+    if !path.exists() {
+        return Ok(None);
     }
-    // First debug read on a machine that activated under the release path:
-    // migrate the keychain entry into the dev file so subsequent reads
-    // bypass the keychain. Costs at most one keychain prompt; after that
-    // the file is the source of truth and recompiles don't re-prompt.
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).context("auth_token keyring entry")?;
-    match entry.get_password() {
-        Ok(combined) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).ok();
-            }
-            std::fs::write(&path, combined.as_bytes()).ok();
-            Ok(parse_combined(&combined))
-        }
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(anyhow::Error::from(e).context("reading auth_token keyring entry")),
-    }
+    let contents = std::fs::read_to_string(&path)
+        .with_context(|| format!("read dev auth token at {}", path.display()))?;
+    Ok(parse_combined(contents.trim()))
 }
 
 fn parse_combined(s: &str) -> Option<StoredAuthToken> {
