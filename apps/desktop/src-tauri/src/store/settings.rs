@@ -112,6 +112,27 @@ impl Default for PrivacyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeetingDetectionConfig {
     pub enabled: bool,
+    /// When true, a soft-stop banner with a 60s countdown appears in the
+    /// live session view shortly after the detected meeting window goes
+    /// away (`meeting:ended` from the detector). Defaults to true.
+    /// Suppressed while a transcript utterance has arrived recently —
+    /// see LiveSession's recent-speech guard.
+    #[serde(default = "default_auto_stop_on_end")]
+    pub auto_stop_on_end: bool,
+    /// Hard upper bound on a single recording session, in hours. None
+    /// disables the cap. Independent of `auto_stop_on_end` — fires from
+    /// a per-session watchdog spawned in start_*_session, regardless of
+    /// what the meeting detector does. Defaults to 4 hours.
+    #[serde(default = "default_max_session_hours")]
+    pub max_session_hours: Option<u32>,
+}
+
+fn default_auto_stop_on_end() -> bool {
+    true
+}
+
+fn default_max_session_hours() -> Option<u32> {
+    Some(4)
 }
 
 /// Tracks user acceptance of the Terms of Service and Privacy Policy.
@@ -146,7 +167,11 @@ pub struct FounderConfig {
 
 impl Default for MeetingDetectionConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            auto_stop_on_end: default_auto_stop_on_end(),
+            max_session_hours: default_max_session_hours(),
+        }
     }
 }
 

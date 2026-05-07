@@ -369,6 +369,40 @@ fn fire_guidance_notification(app: &tauri::AppHandle, card: &GuidanceCard) {
     }
 }
 
+/// Spawn the per-session hard-cap watchdog. Sleeps for `max_hours`
+/// hours; if the session is still active when the timer elapses (i.e.
+/// nothing has flipped `cancel_tx` yet), emits `session:cap_reached`
+/// so the frontend's AutoStopBanner shows the soft-stop countdown. If
+/// the session ends first, the cancel signal short-circuits the sleep
+/// and the watchdog exits cleanly. Independent of the meeting-detector
+/// auto-stop path — this is the safety net for sessions where
+/// detection misfires or the user simply forgot.
+fn spawn_cap_watchdog(
+    app: tauri::AppHandle,
+    session_id: String,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    max_hours: u32,
+) {
+    if max_hours == 0 {
+        return;
+    }
+    tokio::spawn(async move {
+        let dur = std::time::Duration::from_secs((max_hours as u64) * 3600);
+        tokio::select! {
+            _ = tokio::time::sleep(dur) => {
+                tracing::info!(session_id = %session_id, hours = max_hours, "session cap reached");
+                let _ = app.emit(
+                    "session:cap_reached",
+                    serde_json::json!({ "hours": max_hours }),
+                );
+            }
+            _ = cancel_rx.changed() => {
+                // Session ended before the cap fired — nothing to do.
+            }
+        }
+    });
+}
+
 /// Spawn background audit generation after a session stops.
 fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
     let app_handle_for_models = app.clone();
@@ -801,6 +835,7 @@ pub async fn start_file_session(
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
+    let cancel_rx_cap = cancel_tx.subscribe();
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -813,6 +848,12 @@ pub async fn start_file_session(
                 mic_muted: Arc::new(AtomicBool::new(false)),
             },
         );
+    }
+
+    // Hard cap safety net — independent of the meeting-detector
+    // auto-stop heuristic. Settings-driven; default 4 hours.
+    if let Some(max_hours) = settings.meeting_detection.max_session_hours {
+        spawn_cap_watchdog(app.clone(), session_id.clone(), cancel_rx_cap, max_hours);
     }
 
     // Shared transcript buffer for the coach
@@ -1129,6 +1170,7 @@ async fn run_live_recording(
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
+    let cancel_rx_cap = cancel_tx.subscribe();
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -1144,6 +1186,12 @@ async fn run_live_recording(
                 mic_muted,
             },
         );
+    }
+
+    // Hard cap safety net — independent of the meeting-detector
+    // auto-stop heuristic. Settings-driven; default 4 hours.
+    if let Some(max_hours) = settings.meeting_detection.max_session_hours {
+        spawn_cap_watchdog(app.clone(), session_id.clone(), cancel_rx_cap, max_hours);
     }
 
     let mut initial_buffer = TranscriptBuffer::new();

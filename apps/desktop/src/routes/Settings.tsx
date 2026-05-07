@@ -18,6 +18,8 @@ export default function Settings(): JSX.Element {
   }
   const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
+  const [autoStopOnEnd, setAutoStopOnEnd] = useState(true);
+  const [maxSessionHoursEnabled, setMaxSessionHoursEnabled] = useState(true);
   const [coachNotificationsEnabled, setCoachNotificationsEnabled] =
     useState(false);
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
@@ -29,10 +31,21 @@ export default function Settings(): JSX.Element {
   useEffect(() => {
     getSettings()
       .then((raw) => {
-        const md = (raw as { meeting_detection?: { enabled?: boolean } })
-          .meeting_detection;
+        const md = (raw as {
+          meeting_detection?: {
+            enabled?: boolean;
+            auto_stop_on_end?: boolean;
+            max_session_hours?: number | null;
+          };
+        }).meeting_detection;
         if (md && typeof md.enabled === "boolean") {
           setMeetingDetectionEnabled(md.enabled);
+        }
+        if (md && typeof md.auto_stop_on_end === "boolean") {
+          setAutoStopOnEnd(md.auto_stop_on_end);
+        }
+        if (md && (typeof md.max_session_hours === "number" || md.max_session_hours === null)) {
+          setMaxSessionHoursEnabled(md.max_session_hours !== null);
         }
         const coach = (raw as {
           coach?: { coach_notifications?: boolean; use_call_context_for_coaching?: boolean };
@@ -65,7 +78,11 @@ export default function Settings(): JSX.Element {
   useEffect(() => {
     if (!settingsLoaded) return;
     updateSettings({
-      meeting_detection: { enabled: meetingDetectionEnabled },
+      meeting_detection: {
+        enabled: meetingDetectionEnabled,
+        auto_stop_on_end: autoStopOnEnd,
+        max_session_hours: maxSessionHoursEnabled ? 4 : null,
+      },
       coach: {
         coach_notifications: coachNotificationsEnabled,
         use_call_context_for_coaching: useCallContextForCoaching,
@@ -74,6 +91,8 @@ export default function Settings(): JSX.Element {
   }, [
     settingsLoaded,
     meetingDetectionEnabled,
+    autoStopOnEnd,
+    maxSessionHoursEnabled,
     coachNotificationsEnabled,
     useCallContextForCoaching,
   ]);
@@ -149,6 +168,74 @@ export default function Settings(): JSX.Element {
                   size="sm"
                   variant={!meetingDetectionEnabled ? "primary" : "ghost"}
                   onClick={() => setMeetingDetectionEnabled(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Recording
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Nugget can stop a session for you when it looks like the call
+            has ended. Both checks show a 60-second countdown banner with
+            a &ldquo;Keep recording&rdquo; cancel — never a hard stop.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between border-b border-border-subtle px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Auto-stop when the meeting window closes
+                </div>
+                <div className="text-xs text-text-faint">
+                  Triggers ~60s after the detected meeting app
+                  disappears, and only if no transcript activity in the
+                  last 30s.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={autoStopOnEnd ? "primary" : "ghost"}
+                  onClick={() => setAutoStopOnEnd(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!autoStopOnEnd ? "primary" : "ghost"}
+                  onClick={() => setAutoStopOnEnd(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Auto-stop after 4 hours
+                </div>
+                <div className="text-xs text-text-faint">
+                  Safety net for sessions that run unattended. Independent
+                  of the meeting-window check above.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={maxSessionHoursEnabled ? "primary" : "ghost"}
+                  onClick={() => setMaxSessionHoursEnabled(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!maxSessionHoursEnabled ? "primary" : "ghost"}
+                  onClick={() => setMaxSessionHoursEnabled(false)}
                 >
                   Off
                 </Button>
