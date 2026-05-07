@@ -6,6 +6,7 @@ import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import Button from "@/components/Button";
 import ExportMenu from "@/components/ExportMenu";
+import PageHeader from "@/components/PageHeader";
 import type { Audit as AuditType } from "@/lib/types";
 
 type LoadState = "loading" | "ready" | "generating" | "no_transcript" | "error";
@@ -188,31 +189,21 @@ export default function Audit(): JSX.Element {
   }
 
   return (
-    <div className="min-h-screen bg-surface-0">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-surface-0/80 px-10 py-4 backdrop-blur">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => navigate(-1)}
-            className="flex items-center gap-1 text-sm text-text-faint transition-colors hover:text-text-primary"
-          >
-            <span className="text-lg leading-none">&larr;</span>
-          </button>
-          <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-          <span className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
-            Methodology Audit
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
+    <>
+      <PageHeader
+        title="Coaching report"
+        subtitle={sessionTitle ?? undefined}
+        actions={
           <ExportMenu
             sessionId={id ?? null}
             sessionTitle={sessionTitle}
             hasAudit={!!audit}
             variant="ghost"
           />
-        </div>
-      </header>
-
-      <article className="mx-auto max-w-3xl px-10 pb-24 pt-16">
+        }
+      />
+      <div className="bg-surface-0">
+      <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
         <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
           {new Date(audit.createdAt).toLocaleDateString("en-US", {
             year: "numeric",
@@ -385,6 +376,7 @@ export default function Audit(): JSX.Element {
         </section>
 
       </article>
-    </div>
+      </div>
+    </>
   );
 }

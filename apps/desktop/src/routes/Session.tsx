@@ -30,6 +30,7 @@ import CollapsibleSection from "@/components/CollapsibleSection";
 import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
 import GuidancePanel from "@/components/GuidancePanel";
+import PageHeader from "@/components/PageHeader";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
@@ -1009,19 +1010,10 @@ export default function Session(): JSX.Element {
     const finalCount = mergedLines.filter((l) => l.is_final).length;
 
     return (
-      <div className="flex h-screen flex-col bg-surface-0">
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-text-faint" />
-            </span>
-            <span className="flex-shrink-0 text-xs font-medium text-text-primary">
-              Review
-            </span>
-            <span className="flex-shrink-0 font-mono text-xs text-text-faint">
-              {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
-            </span>
-            {isEditingTitle ? (
+      <>
+        <PageHeader
+          title={
+            isEditingTitle ? (
               <input
                 ref={titleInputRef}
                 value={titleDraft}
@@ -1037,7 +1029,7 @@ export default function Session(): JSX.Element {
                   }
                 }}
                 maxLength={200}
-                className="min-w-0 flex-1 truncate rounded bg-surface-1 px-2 py-1 text-sm font-medium text-text-primary outline-none ring-1 ring-accent/40 focus:ring-accent"
+                className="min-w-0 w-full truncate rounded bg-surface-1 px-2 py-1 font-display text-2xl font-bold text-text-primary outline-none ring-1 ring-accent/40 focus:ring-accent"
                 aria-label="Session title"
               />
             ) : (
@@ -1045,36 +1037,45 @@ export default function Session(): JSX.Element {
                 type="button"
                 onClick={beginEditTitle}
                 title="Click to rename"
-                className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-sm font-medium text-text-primary transition-colors hover:bg-surface-1"
+                className="-mx-2 truncate rounded px-2 py-1 text-left transition-colors hover:bg-surface-1"
               >
                 {title}
               </button>
-            )}
-          </div>
-          <div className="flex flex-shrink-0 items-center gap-3">
-            <ExportMenu
-              sessionId={activeSessionId}
-              sessionTitle={title}
-              hasAudit={hasAudit}
-              variant="ghost"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => navigate(`/audit/${activeSessionId}`)}
-            >
-              View coaching report
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
-              Back to home
-            </Button>
-          </div>
-        </header>
+            )
+          }
+          subtitle={
+            <span className="inline-flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-text-faint" />
+              <span>Review</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono">
+                {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
+              </span>
+            </span>
+          }
+          actions={
+            <>
+              <ExportMenu
+                sessionId={activeSessionId}
+                sessionTitle={title}
+                hasAudit={hasAudit}
+                variant="ghost"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => navigate(`/audit/${activeSessionId}`)}
+              >
+                View coaching report
+              </Button>
+            </>
+          }
+        />
 
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="min-h-0 flex-1 overflow-y-auto px-8 py-8"
+          className="bg-surface-0 px-8 py-8"
         >
           <div className="mx-auto max-w-3xl">
             {/* 1. Call Summary — expanded */}
@@ -1181,7 +1182,7 @@ export default function Session(): JSX.Element {
           onAsk={handleAsk}
           readOnly={true}
         />
-      </div>
+      </>
     );
   }
 

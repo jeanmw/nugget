@@ -14,6 +14,7 @@ import {
 } from "@/lib/ipc";
 import type { AttachmentRow } from "@/lib/types";
 import Button from "@/components/Button";
+import PageHeader from "@/components/PageHeader";
 import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
 
 function defaultSessionTitle(): string {
@@ -261,20 +262,18 @@ export default function Plan(): JSX.Element {
   const countText = contextCountText();
 
   return (
-    <div className="flex min-h-screen flex-col items-center bg-surface-0 px-8 pt-12 pb-24">
+    <>
+      <PageHeader
+        title="Plan your call"
+        subtitle="Build your agenda now. Start recording when you're ready — could be later, could be right now."
+      />
+      <div className="flex flex-col items-center bg-surface-0 px-8 pt-8 pb-24">
       <motion.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3, ease: [0.2, 0.8, 0.2, 1] }}
         className="w-full max-w-lg"
       >
-        <h1 className="font-serif text-3xl leading-tight text-text-primary">
-          Plan your call
-        </h1>
-        <p className="mt-2 text-sm leading-relaxed text-text-muted">
-          Build your agenda now. Start recording when you're ready — could be
-          later, could be right now.
-        </p>
 
         {/* Title */}
         <div className="mt-8">
@@ -524,6 +523,7 @@ export default function Plan(): JSX.Element {
           </button>
         </div>
       </motion.div>
-    </div>
+      </div>
+    </>
   );
 }

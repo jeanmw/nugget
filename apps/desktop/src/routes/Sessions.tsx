@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { deleteSession, listSessions } from "@/lib/ipc";
 import type { SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
+import PageHeader from "@/components/PageHeader";
 
 type SortMode =
   | "date_desc"
@@ -186,23 +187,13 @@ export default function Sessions(): JSX.Element {
   }
 
   return (
-    <div className="min-h-screen bg-surface-0 px-8 py-10">
-      <div className="mx-auto max-w-3xl">
-        <div className="flex items-center justify-between gap-4">
-          <button
-            onClick={() => navigate("/")}
-            className="flex items-center gap-1 text-sm text-text-faint transition-colors hover:text-text-primary"
-          >
-            <span className="text-lg leading-none">&larr;</span> Home
-          </button>
-        </div>
-
-        <div className="mt-4 flex items-baseline gap-3">
-          <h1 className="font-serif text-3xl text-text-primary">Sessions</h1>
-          <span className="text-sm text-text-faint">
-            {loaded ? `${sessions.length} total` : "loading…"}
-          </span>
-        </div>
+    <>
+      <PageHeader
+        title="Calls"
+        subtitle={loaded ? `${sessions.length} total` : "loading…"}
+      />
+      <div className="bg-surface-0 px-8 py-8">
+        <div className="mx-auto max-w-3xl">
 
         {/* Insights strip — two tiles, one line each. Hidden when
             there are no sessions. Each tile falls back to a short hint
@@ -468,6 +459,7 @@ export default function Sessions(): JSX.Element {
           )}
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 }

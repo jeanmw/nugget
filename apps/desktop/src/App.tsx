@@ -8,6 +8,8 @@ import Sessions from "./routes/Sessions";
 import Settings from "./routes/Settings";
 import Audit from "./routes/Audit";
 import Legal from "./routes/Legal";
+import Reports from "./routes/Reports";
+import AppShell from "./components/AppShell";
 import PillWindow from "./routes/PillWindow";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
 import UpdateBanner from "./components/UpdateBanner";
@@ -103,15 +105,18 @@ export default function App(): JSX.Element {
   return (
     <>
       <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/onboarding" element={<Onboarding />} />
-        <Route path="/plan" element={<Plan />} />
-        <Route path="/plan/:id" element={<Plan />} />
-        <Route path="/sessions" element={<Sessions />} />
-        <Route path="/session/:id" element={<Session />} />
-        <Route path="/settings" element={<Settings />} />
-        <Route path="/audit/:id" element={<Audit />} />
-        <Route path="/legal" element={<Legal />} />
+        <Route element={<AppShell />}>
+          <Route path="/" element={<Home />} />
+          <Route path="/onboarding" element={<Onboarding />} />
+          <Route path="/plan" element={<Plan />} />
+          <Route path="/plan/:id" element={<Plan />} />
+          <Route path="/sessions" element={<Sessions />} />
+          <Route path="/session/:id" element={<Session />} />
+          <Route path="/settings" element={<Settings />} />
+          <Route path="/audit/:id" element={<Audit />} />
+          <Route path="/reports" element={<Reports />} />
+          <Route path="/legal" element={<Legal />} />
+        </Route>
         <Route path="/pill" element={<PillWindow />} />
       </Routes>
       {showDetector && <MeetingDetectedToast />}

@@ -118,18 +118,13 @@ export default function Home(): JSX.Element {
   const disabled = missingKeys.length > 0 || starting;
 
   return (
-    <div className="flex min-h-screen flex-col items-center bg-surface-0 px-8 pt-16">
+    <div className="flex flex-col items-center bg-surface-0 px-8 pt-16 pb-12">
       <motion.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4, ease: [0.2, 0.8, 0.2, 1] }}
         className="flex w-full max-w-md flex-col items-center text-center"
       >
-        <div className="mb-8">
-          <span className="font-display text-3xl font-bold tracking-[-0.02em] text-brand">
-            nugget
-          </span>
-        </div>
         <h1 className="font-serif text-4xl leading-tight text-text-primary">
           Ready when you are.
         </h1>
@@ -175,21 +170,6 @@ export default function Home(): JSX.Element {
             Add API keys above to enable sessions
           </p>
         )}
-
-        <div className="mt-10 flex items-center gap-3">
-          <Link
-            to="/settings"
-            className="inline-flex h-7 items-center justify-center rounded-md border border-border-strong bg-transparent px-3 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
-          >
-            Settings
-          </Link>
-          <Link
-            to="/sessions"
-            className="inline-flex h-7 items-center justify-center rounded-md border border-border-strong bg-transparent px-3 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
-          >
-            All sessions
-          </Link>
-        </div>
       </motion.div>
 
       {/* Upcoming planned sessions */}

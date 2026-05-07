@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { Link } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
+import PageHeader from "@/components/PageHeader";
 import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
-  const navigate = useNavigate();
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
   });
@@ -98,18 +98,11 @@ export default function Settings(): JSX.Element {
   }, [settingsLoaded, founderName]);
 
   return (
-    <div className="min-h-screen bg-surface-0 px-10 py-8">
-      <div className="mx-auto max-w-3xl">
-        <button
-          onClick={() => navigate(-1)}
-          className="mb-4 flex items-center gap-1 text-sm text-text-faint transition-colors hover:text-text-primary"
-        >
-          <span className="text-lg leading-none">&larr;</span> Back
-        </button>
-
-        <h1 className="font-serif text-4xl text-text-primary">Settings</h1>
-
-        <section className="mt-8">
+    <>
+      <PageHeader title="Settings" />
+      <div className="bg-surface-0 px-10 py-8">
+        <div className="mx-auto max-w-3xl">
+        <section className="mt-2">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
             Transcription
           </h2>
@@ -352,7 +345,8 @@ export default function Settings(): JSX.Element {
             </Link>
           </Card>
         </section>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

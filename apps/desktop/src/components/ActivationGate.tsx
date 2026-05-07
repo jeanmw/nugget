@@ -136,17 +136,6 @@ export default function ActivationGate({
             </Button>
           </div>
 
-          <p className="mt-6 text-center text-[11px] leading-relaxed text-text-faint">
-            Don&rsquo;t have a code?{" "}
-            <a
-              href="https://nugget.rocks/#download"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-text-muted"
-            >
-              Request beta access
-            </a>
-          </p>
         </form>
       </motion.div>
     </div>
