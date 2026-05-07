@@ -33,6 +33,10 @@ import GuidancePanel from "@/components/GuidancePanel";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
+/** localStorage key gating the first-call onboarding nudge. Presence of
+ *  any value means "user has already seen it; don't show again." */
+const DEMO_NUDGE_FLAG_KEY = "nugget.demoNudgeSeen";
+
 /** Map persisted session data into TranscriptLine[] with the `nudged`
  *  flag derived from each nudge's `tAnchor`. Mirrors the live handler's
  *  anchor-matching logic (line whose [t_start, t_end] contains the
@@ -276,9 +280,17 @@ export default function Session(): JSX.Element {
 
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
 
-  // TODO: gate to first-call-only once UI settles. For now show on every
-  // live call so we can iterate. State is per-page-load — refresh resets.
-  const [showDemoNudge, setShowDemoNudge] = useState(true);
+  // First-call-only onboarding hint. Initialized from localStorage so it
+  // sticks across navigations within an install. Cleared by removing the
+  // `nugget.demoNudgeSeen` key in DevTools → Application → Local Storage
+  // (or `localStorage.removeItem("nugget.demoNudgeSeen")` in the Console).
+  const [showDemoNudge, setShowDemoNudge] = useState(() => {
+    try {
+      return window.localStorage.getItem(DEMO_NUDGE_FLAG_KEY) === null;
+    } catch {
+      return false;
+    }
+  });
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // "Stick to bottom" flag: stays true while the user is scrolled near the
@@ -408,6 +420,19 @@ export default function Session(): JSX.Element {
     }, 1000);
     return () => clearInterval(timerRef.current);
   }, [sessionComplete, isReview]);
+
+  // Mark the demo nudge as seen the moment we enter live mode with it
+  // showing — that way even if the user kills the app before dismissing,
+  // their *next* call won't re-show it. Idempotent.
+  useEffect(() => {
+    if (isReview) return;
+    if (!showDemoNudge) return;
+    try {
+      window.localStorage.setItem(DEMO_NUDGE_FLAG_KEY, String(Date.now()));
+    } catch {
+      /* localStorage unavailable — fall through, nudge will re-show next launch */
+    }
+  }, [isReview, showDemoNudge]);
 
   // Listen for Tauri events (only in live/file mode)
   useEffect(() => {
