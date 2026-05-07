@@ -8,12 +8,21 @@
  * and @font-face them here.
  */
 
+@font-face {
+  font-family: "Playfair Display";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/PlayfairDisplay-Bold.woff2") format("woff2");
+}
+
 :root,
 [data-theme="dark"] {
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial,
     sans-serif;
   --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-display: "Playfair Display", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --font-mono: "SF Mono", "JetBrains Mono", "Menlo", "Consolas", monospace;
 
   --color-surface-0: #0a0b0d;
@@ -28,6 +37,7 @@
   --color-text-faint: #7e8590;
   --color-accent: #e6f268;
   --color-accent-muted: #9ba54a;
+  --color-brand: #e8b931;
   --color-signal-critical: #ff6a5b;
   --color-signal-warn: #f5b547;
   --color-signal-ok: #7adf9a;
@@ -49,6 +59,7 @@
   --color-text-faint: #6c7380;
   --color-accent: #b8a02e;
   --color-accent-muted: #7a6c22;
+  --color-brand: #e8b931;
   --color-signal-critical: #dc3d2e;
   --color-signal-warn: #c48a1a;
   --color-signal-ok: #2d8a4e;

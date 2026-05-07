@@ -125,10 +125,9 @@ export default function Home(): JSX.Element {
         transition={{ duration: 0.4, ease: [0.2, 0.8, 0.2, 1] }}
         className="flex w-full max-w-md flex-col items-center text-center"
       >
-        <div className="mb-8 flex items-center gap-2 text-text-faint">
-          <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-          <span className="text-[10px] uppercase tracking-[0.24em]">
-            Nugget
+        <div className="mb-8">
+          <span className="font-display text-3xl font-bold tracking-[-0.02em] text-brand">
+            nugget
           </span>
         </div>
         <h1 className="font-serif text-4xl leading-tight text-text-primary">

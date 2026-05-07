@@ -14,6 +14,7 @@ const config: Config = {
         "text-faint": "var(--color-text-faint)",
         accent: "var(--color-accent)",
         "accent-muted": "var(--color-accent-muted)",
+        brand: "var(--color-brand)",
         "signal-critical": "var(--color-signal-critical)",
         "signal-warn": "var(--color-signal-warn)",
         "signal-ok": "var(--color-signal-ok)",
@@ -23,6 +24,7 @@ const config: Config = {
       fontFamily: {
         sans: ["var(--font-sans)"],
         serif: ["var(--font-serif)"],
+        display: ["var(--font-display)"],
         mono: ["var(--font-mono)"],
       },
       boxShadow: {
