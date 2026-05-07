@@ -133,6 +133,21 @@ pub fn clear_auth_on_unauthorized(status: reqwest::StatusCode) -> bool {
     if status != reqwest::StatusCode::UNAUTHORIZED {
         return false;
     }
+    // Dev builds compiled without NUGGET_PROXY_SECRET send proxy requests
+    // unsigned. A backend that does enforce a secret (i.e. production at
+    // api.nugget.rocks) will reject them with 401 invalid_signature even
+    // when the bearer token is perfectly valid. Don't mistake that for a
+    // bearer revocation — wiping the auth-token in this case just locks
+    // the user out for no reason. Release builds always have the secret
+    // baked in, so they keep the original behaviour.
+    if COMPILE_TIME_PROXY_SECRET.is_none() {
+        tracing::warn!(
+            "proxy 401 received; build has no NUGGET_PROXY_SECRET (signature would be unsigned) — \
+             leaving auth-token in place. Either set NUGGET_PROXY_SECRET for `pnpm dev` or point \
+             NUGGET_TELEMETRY_URL at a local backend without a secret."
+        );
+        return false;
+    }
     // Only clear if there *is* a token. Saves a needless keychain
     // write when the request was already on the legacy unauthenticated
     // path (e.g. dev build whose keychain entry was never written).
