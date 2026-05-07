@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   askSession,
   dismissGuidanceCard,
@@ -58,6 +59,9 @@ export default function ReviewSession(): JSX.Element {
 
   const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
   const [asks, setAsks] = useState<SessionAskRow[]>([]);
+  /** Brief "Copied!" tag on the Share button after a successful clipboard
+   *  write; auto-clears so the affordance returns to its idle label. */
+  const [shareCopied, setShareCopied] = useState(false);
   /** Gates the audit-only options in the ExportMenu. */
   const [hasAudit, setHasAudit] = useState(false);
   /** The loaded audit — drives the CallSummarySection on the review page. */
@@ -201,6 +205,20 @@ export default function ReviewSession(): JSX.Element {
     setTitleDraft(title);
     setIsEditingTitle(false);
   }, [title]);
+
+  /** Share for now is local-only: copy the in-app /audit/:id link to the
+   *  clipboard. No cloud upload (see share_posture). When cloud sharing
+   *  ships, this same button is the natural place to wire it. */
+  const handleShare = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      await writeText(`/audit/${sessionId}`);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 1800);
+    } catch (e) {
+      console.error("share copy failed", e);
+    }
+  }, [sessionId]);
 
   /** Display-side merged transcript: consecutive finalized utterances
    *  from the same speaker collapse into one bubble so a single continuous
@@ -649,12 +667,22 @@ export default function ReviewSession(): JSX.Element {
             </span>
           }
           actions={
-            <ExportMenu
-              sessionId={activeSessionId}
-              sessionTitle={title}
-              hasAudit={hasAudit}
-              variant="ghost"
-            />
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void handleShare()}
+                title="Copy a link to this call's coaching report"
+              >
+                {shareCopied ? "Copied!" : "Share"}
+              </Button>
+              <ExportMenu
+                sessionId={activeSessionId}
+                sessionTitle={title}
+                hasAudit={hasAudit}
+                variant="ghost"
+              />
+            </>
           }
         />
 
