@@ -176,16 +176,16 @@ export default function Home(): JSX.Element {
           </p>
         )}
 
-        <div className="mt-10 flex items-center gap-6">
+        <div className="mt-10 flex items-center gap-3">
           <Link
             to="/settings"
-            className="text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
+            className="inline-flex h-7 items-center justify-center rounded-md border border-border-strong bg-transparent px-3 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
           >
             Settings
           </Link>
           <Link
             to="/sessions"
-            className="text-xs uppercase tracking-[0.12em] text-text-faint hover:text-text-muted"
+            className="inline-flex h-7 items-center justify-center rounded-md border border-border-strong bg-transparent px-3 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
           >
             All sessions
           </Link>
