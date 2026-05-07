@@ -145,6 +145,42 @@ function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element {
   );
 }
 
+/** Onboarding demo nudge shown in the right gutter at call start, so the
+ *  user knows where real coaching will appear. Visually echoes a real
+ *  nudge (same shape, accent color) but with a dashed border and an
+ *  explicit "Demo" tag so it can't be mistaken for actual coaching.
+ *  Frontend-only — never persists, never counted in metrics. Currently
+ *  shown on every live call for demo/dev iteration; will be gated to
+ *  first-call-only once we settle on the UI.
+ */
+function DemoNudgeCard({ onDismiss }: { onDismiss: () => void }): JSX.Element {
+  return (
+    <div className="group relative rounded-md border border-dashed border-accent/50 bg-accent/5 px-2.5 py-1.5 text-xs leading-snug">
+      <div className="flex items-start gap-1.5 pr-4">
+        <span className="text-sm leading-none">👋</span>
+        <div className="flex-1">
+          <span className="mb-0.5 inline-block rounded bg-accent/20 px-1 py-px text-[9px] font-semibold uppercase tracking-wider text-accent">
+            Demo
+          </span>
+          <p className="font-medium text-accent">
+            Live coaching nudges will appear here as you talk.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Dismiss demo nudge"
+        className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded text-text-faint opacity-60 transition-opacity hover:bg-accent/15 hover:opacity-100"
+      >
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 /** Guidance card shown in the right gutter alongside nudges. Content
  *  is the literal question the founder should ask next, so render it
  *  in italic with an "Ask →" prefix to signal "say this out loud".
@@ -239,6 +275,10 @@ export default function Session(): JSX.Element {
   const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
 
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
+
+  // TODO: gate to first-call-only once UI settles. For now show on every
+  // live call so we can iterate. State is per-page-load — refresh resets.
+  const [showDemoNudge, setShowDemoNudge] = useState(true);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // "Stick to bottom" flag: stays true while the user is scrolled near the
@@ -1237,6 +1277,22 @@ export default function Session(): JSX.Element {
               className="py-20 text-center text-sm text-text-faint"
             >
               Connecting to Deepgram... transcript will appear as audio streams.
+            </motion.div>
+          )}
+          {showDemoNudge && !sessionComplete && (
+            <motion.div
+              initial={{ opacity: 0, x: 8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ delay: 1.5, duration: 0.4 }}
+              className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5"
+            >
+              <div className="hidden items-center justify-end px-3 text-xs italic text-text-faint lg:flex">
+                <span aria-hidden="true">Coaching appears here →</span>
+              </div>
+              <aside className="lg:pt-1">
+                <DemoNudgeCard onDismiss={() => setShowDemoNudge(false)} />
+              </aside>
             </motion.div>
           )}
           {mergedLines.map((line, i) => {
