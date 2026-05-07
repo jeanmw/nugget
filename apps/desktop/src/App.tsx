@@ -3,7 +3,6 @@ import { Routes, Route, useLocation } from "react-router-dom";
 import Home from "./routes/Home";
 import Onboarding from "./routes/Onboarding";
 import Plan from "./routes/Plan";
-import Session from "./routes/Session";
 import Sessions from "./routes/Sessions";
 import Settings from "./routes/Settings";
 import Audit from "./routes/Audit";
@@ -11,6 +10,8 @@ import Legal from "./routes/Legal";
 import Reports from "./routes/Reports";
 import AppShell from "./components/AppShell";
 import PillWindow from "./routes/PillWindow";
+import LiveSession from "./routes/LiveSession";
+import ReviewSession from "./routes/ReviewSession";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
 import UpdateBanner from "./components/UpdateBanner";
 import TosAcceptanceGate from "./components/TosAcceptanceGate";
@@ -68,6 +69,16 @@ function useActivated(): {
   };
 }
 
+/** Route guard: branches /session/:id to LiveSession when the URL carries
+ *  a live `?sid=` or file-replay `?file=` query param, ReviewSession
+ *  otherwise. Keeps a single canonical URL space for callers that don't
+ *  need to know the mode. */
+function SessionRouter(): JSX.Element {
+  const { search } = useLocation();
+  const isLive = search.includes("sid=") || search.includes("file=");
+  return isLive ? <LiveSession /> : <ReviewSession />;
+}
+
 export default function App(): JSX.Element {
   const location = useLocation();
   const { accepted, markAccepted } = useTosAccepted();
@@ -111,7 +122,7 @@ export default function App(): JSX.Element {
           <Route path="/plan" element={<Plan />} />
           <Route path="/plan/:id" element={<Plan />} />
           <Route path="/sessions" element={<Sessions />} />
-          <Route path="/session/:id" element={<Session />} />
+          <Route path="/session/:id" element={<SessionRouter />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/audit/:id" element={<Audit />} />
           <Route path="/reports" element={<Reports />} />
