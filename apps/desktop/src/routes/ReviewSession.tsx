@@ -756,6 +756,7 @@ export default function ReviewSession(): JSX.Element {
           onDismiss={handleDismissGuidance}
           onAsk={handleAsk}
           readOnly={true}
+          hideTrigger={true}
         />
       </>
     );

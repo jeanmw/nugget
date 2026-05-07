@@ -130,6 +130,11 @@ interface GuidancePanelProps {
   onAsk: (question: string, provider: AskProvider, model: string) => Promise<void>;
   /** Hide the dismiss button and the empty-state hint in read-only views. */
   readOnly?: boolean;
+  /** When true, suppress the floating right-edge "Ask Nugget" tab — the
+   *  host (e.g. ReviewSession's Sidebar) is providing its own open
+   *  trigger, so the floating tab would just overlap. The slide-in panel
+   *  itself still renders normally when isOpen is true. */
+  hideTrigger?: boolean;
 }
 
 export default function GuidancePanel({
@@ -141,6 +146,7 @@ export default function GuidancePanel({
   onDismiss,
   onAsk,
   readOnly = false,
+  hideTrigger = false,
 }: GuidancePanelProps): JSX.Element {
   const visibleCards = cards.filter((c) => !c.dismissed);
 
@@ -209,23 +215,26 @@ export default function GuidancePanel({
 
   return (
     <>
-      {/* Collapsed tab — always visible so the panel can be reopened. */}
-      <button
-        type="button"
-        onClick={onToggle}
-        className={`fixed right-0 top-24 z-20 flex items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 ${
-          isOpen ? "translate-x-full opacity-0 pointer-events-none" : ""
-        }`}
-        aria-label="Open Ask Nugget"
-      >
-        <span className="text-base leading-none">💡</span>
-        <span className="font-medium">Ask Nugget</span>
-        {visibleCards.length > 0 && (
-          <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-accent/20 px-1.5 text-[10px] font-semibold text-accent">
-            {visibleCards.length}
-          </span>
-        )}
-      </button>
+      {/* Collapsed tab — hidden when the host is providing its own
+          open trigger (e.g. ReviewSession's Sidebar). */}
+      {!hideTrigger && (
+        <button
+          type="button"
+          onClick={onToggle}
+          className={`fixed right-0 top-24 z-20 flex items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 ${
+            isOpen ? "translate-x-full opacity-0 pointer-events-none" : ""
+          }`}
+          aria-label="Open Ask Nugget"
+        >
+          <span className="text-base leading-none">💡</span>
+          <span className="font-medium">Ask Nugget</span>
+          {visibleCards.length > 0 && (
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-accent/20 px-1.5 text-[10px] font-semibold text-accent">
+              {visibleCards.length}
+            </span>
+          )}
+        </button>
+      )}
 
       <AnimatePresence>
         {isOpen && (
