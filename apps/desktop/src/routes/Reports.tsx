@@ -5,6 +5,7 @@ import { listSessions } from "@/lib/ipc";
 import type { SessionSummary } from "@/lib/types";
 import { formatDate, formatDuration, scoreTone } from "@/lib/format";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 
 export default function Reports(): JSX.Element {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -35,6 +36,7 @@ export default function Reports(): JSX.Element {
             ? `${audits.length} coaching ${audits.length === 1 ? "report" : "reports"}`
             : "loading…"
         }
+        leading={<Breadcrumb items={[{ label: "Home", to: "/" }, { label: "Reports" }]} />}
       />
       <div className="bg-surface-0 px-8 py-8">
         <div className="mx-auto max-w-3xl">

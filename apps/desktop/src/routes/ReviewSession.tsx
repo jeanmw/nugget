@@ -24,6 +24,7 @@ import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
 import GuidancePanel from "@/components/GuidancePanel";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 import Sidebar from "@/components/Sidebar";
 import Tabs, { type TabSpec } from "@/components/Tabs";
 import {
@@ -627,6 +628,15 @@ export default function ReviewSession(): JSX.Element {
                 {title}
               </button>
             )
+          }
+          leading={
+            <Breadcrumb
+              items={[
+                { label: "Home", to: "/" },
+                { label: "Calls", to: "/sessions" },
+                { label: title },
+              ]}
+            />
           }
           subtitle={
             <span className="inline-flex items-center gap-2">

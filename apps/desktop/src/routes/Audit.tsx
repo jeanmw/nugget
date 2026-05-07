@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { useParams } from "react-router-dom";
 import ExportMenu from "@/components/ExportMenu";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 import CoachingReport from "@/components/CoachingReport";
 import type { Audit as AuditType } from "@/lib/types";
 
@@ -19,6 +20,15 @@ export default function Audit(): JSX.Element {
       <PageHeader
         title="Coaching report"
         subtitle={sessionTitle ?? undefined}
+        leading={
+          <Breadcrumb
+            items={[
+              { label: "Home", to: "/" },
+              { label: "Reports", to: "/reports" },
+              { label: sessionTitle ?? "Coaching report" },
+            ]}
+          />
+        }
         actions={
           <ExportMenu
             sessionId={id ?? null}

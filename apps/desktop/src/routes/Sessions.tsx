@@ -5,6 +5,7 @@ import { deleteSession, listSessions } from "@/lib/ipc";
 import type { SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 
 type SortMode =
   | "date_desc"
@@ -191,6 +192,7 @@ export default function Sessions(): JSX.Element {
       <PageHeader
         title="Calls"
         subtitle={loaded ? `${sessions.length} total` : "loading…"}
+        leading={<Breadcrumb items={[{ label: "Home", to: "/" }, { label: "Calls" }]} />}
       />
       <div className="bg-surface-0 px-8 py-8">
         <div className="mx-auto max-w-3xl">

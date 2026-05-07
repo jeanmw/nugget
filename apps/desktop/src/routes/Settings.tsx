@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
@@ -99,7 +100,10 @@ export default function Settings(): JSX.Element {
 
   return (
     <>
-      <PageHeader title="Settings" />
+      <PageHeader
+        title="Settings"
+        leading={<Breadcrumb items={[{ label: "Home", to: "/" }, { label: "Settings" }]} />}
+      />
       <div className="bg-surface-0 px-10 py-8">
         <div className="mx-auto max-w-3xl">
         <section className="mt-2">

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { TOS_TEXT, PP_TEXT } from "@/lib/legal";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 
 type Tab = "tos" | "pp";
 
@@ -11,7 +12,11 @@ export default function Legal(): JSX.Element {
 
   return (
     <>
-      <PageHeader title="Help" subtitle="Terms of Service and Privacy Policy" />
+      <PageHeader
+        title="Help"
+        subtitle="Terms of Service and Privacy Policy"
+        leading={<Breadcrumb items={[{ label: "Home", to: "/" }, { label: "Help" }]} />}
+      />
       <div className="bg-surface-0 px-10 py-8">
         <div className="mx-auto max-w-xl">
           <div className="flex gap-px">

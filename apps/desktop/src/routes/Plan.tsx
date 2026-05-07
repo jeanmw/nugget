@@ -15,6 +15,7 @@ import {
 import type { AttachmentRow } from "@/lib/types";
 import Button from "@/components/Button";
 import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
 import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
 
 function defaultSessionTitle(): string {
@@ -266,6 +267,15 @@ export default function Plan(): JSX.Element {
       <PageHeader
         title="Plan your call"
         subtitle="Build your agenda now. Start recording when you're ready — could be later, could be right now."
+        leading={
+          <Breadcrumb
+            items={[
+              { label: "Home", to: "/" },
+              { label: "Calls", to: "/sessions" },
+              { label: "Plan" },
+            ]}
+          />
+        }
       />
       <div className="flex flex-col items-center bg-surface-0 px-8 pt-8 pb-24">
       <motion.div
