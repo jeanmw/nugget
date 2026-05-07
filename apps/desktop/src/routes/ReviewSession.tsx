@@ -18,11 +18,14 @@ import type {
 import AgendaList from "@/components/AgendaList";
 import Button from "@/components/Button";
 import CallSummarySection from "@/components/CallSummarySection";
+import CoachingReport from "@/components/CoachingReport";
 import CollapsibleSection from "@/components/CollapsibleSection";
 import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
 import GuidancePanel from "@/components/GuidancePanel";
 import PageHeader from "@/components/PageHeader";
+import Sidebar from "@/components/Sidebar";
+import Tabs, { type TabSpec } from "@/components/Tabs";
 import {
   GuidanceMarginCard,
   NudgeMarginCard,
@@ -64,8 +67,6 @@ export default function ReviewSession(): JSX.Element {
   const [summarySkipped, setSummarySkipped] = useState(false);
   /** Set when session:audit_failed fires — surface error + retry in UI. */
   const [auditError, setAuditError] = useState<string | null>(null);
-  /** Controlled open state for the Transcript collapsible (so nudge-jump can expand it). */
-  const [transcriptOpen, setTranscriptOpen] = useState(false);
 
   /** Transcript-line index currently highlighted because the user clicked
    *  a nudge in review. Cleared by a timeout so the pulse is brief. */
@@ -316,14 +317,13 @@ export default function ReviewSession(): JSX.Element {
     );
   }, []);
 
-  /** Jump to a transcript line from the Nudge History. Expands the
-   *  Transcript section if collapsed so the target line is visible. */
+  /** Jump to a transcript line from the Nudge History. Already on the
+   *  Transcript tab when this is called (the nudge history list lives
+   *  there), so just scroll to the target. */
   const handleNudgeJump = useCallback(
     (nudge: ReviewNudge) => {
       const idx = findLineForNudge(nudge.tAnchor, nudge.evidenceQuote);
-      setTranscriptOpen(true);
-      // Wait for the expand animation before scrolling.
-      setTimeout(() => scrollToLine(idx), 250);
+      scrollToLine(idx);
     },
     [findLineForNudge, scrollToLine],
   );
@@ -453,12 +453,146 @@ export default function ReviewSession(): JSX.Element {
     </div>
   );
 
-  // Active session id for components — live session or review route param
+  // Active session id for components — review uses the route param.
   const activeSessionId = sessionId ?? id ?? "";
 
-  // ── Review layout (shown when reviewData is populated) ──────────────
   if (reviewData !== null) {
     const finalCount = mergedLines.filter((l) => l.is_final).length;
+
+    // The first item from the audit's "Ask next time" list, or the first
+    // missed follow-up — whichever exists — is the always-visible
+    // Recommended Next Action surfaced in the sidebar's pinned slot.
+    const recommendedAction =
+      audit?.recommendedNextQuestions?.[0] ??
+      audit?.missedFollowups?.[0]?.prompt ??
+      null;
+
+    const summaryTab: TabSpec = {
+      id: "summary",
+      label: "Summary",
+      content: (
+        <div className="px-8 py-8">
+          <div className="mx-auto max-w-3xl">
+            <CallSummarySection
+              audit={audit}
+              loading={summaryLoading}
+              skipped={summarySkipped}
+              auditError={auditError}
+              sessionId={activeSessionId}
+              onAuditRegenerated={(newAudit) => {
+                setAudit(newAudit);
+                setHasAudit(true);
+                setAuditError(null);
+              }}
+              onRetryAudit={() => setAuditError(null)}
+            />
+            {reviewData.callPlan.length > 0 && (
+              <div className="mt-10">
+                <CollapsibleSection
+                  title="Agenda"
+                  preview={`${reviewData.callPlan.length} questions`}
+                >
+                  <AgendaList questions={reviewData.callPlan} />
+                </CollapsibleSection>
+              </div>
+            )}
+          </div>
+        </div>
+      ),
+    };
+
+    const coachingTab: TabSpec = {
+      id: "coaching",
+      label: "Coaching report",
+      content: (
+        <div className="bg-surface-0">
+          <CoachingReport
+            sessionId={activeSessionId}
+            onAuditReady={(a) => {
+              if (a) {
+                setAudit(a);
+                setHasAudit(true);
+              }
+            }}
+          />
+        </div>
+      ),
+    };
+
+    const transcriptTab: TabSpec = {
+      id: "transcript",
+      label: "Transcript",
+      badge: finalCount > 0 ? (
+        <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] text-text-faint">
+          {finalCount}
+        </span>
+      ) : null,
+      content: (
+        <div className="px-8 py-8">
+          <div className="mx-auto max-w-4xl">
+            {transcriptContent}
+            {reviewNudges.length > 0 && (
+              <div className="mt-10">
+                <CollapsibleSection
+                  title="Nudge history"
+                  preview={`${reviewNudges.length} nudges`}
+                >
+                  <div className="space-y-3">
+                    {reviewNudges.map((nudge, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => handleNudgeJump(nudge)}
+                        className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
+                          nudge.severity === "suggestion" || nudge.severity === "info"
+                            ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
+                            : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
+                        }`}
+                        title="Jump to the moment in the transcript"
+                      >
+                        <span className="text-2xl leading-none">{nudge.emoji}</span>
+                        <div className="flex-1">
+                          <div
+                            className={`text-sm font-medium ${
+                              nudge.severity === "suggestion" || nudge.severity === "info"
+                                ? "text-accent"
+                                : "text-signal-warn"
+                            }`}
+                          >
+                            {nudge.text}
+                          </div>
+                          {nudge.evidenceQuote && (
+                            <p className="mt-1 text-xs italic text-text-muted">
+                              &ldquo;{nudge.evidenceQuote}&rdquo;
+                            </p>
+                          )}
+                          <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </CollapsibleSection>
+              </div>
+            )}
+          </div>
+        </div>
+      ),
+    };
+
+    const emailTab: TabSpec = {
+      id: "email",
+      label: "Follow-up email",
+      content: (
+        <div className="px-8 py-8">
+          <div className="mx-auto max-w-3xl">
+            <FollowupEmailSection
+              sessionId={activeSessionId}
+              nextSteps={audit?.callSummary?.nextSteps}
+            />
+          </div>
+        </div>
+      ),
+    };
 
     return (
       <>
@@ -505,122 +639,74 @@ export default function ReviewSession(): JSX.Element {
             </span>
           }
           actions={
-            <>
-              <ExportMenu
-                sessionId={activeSessionId}
-                sessionTitle={title}
-                hasAudit={hasAudit}
-                variant="ghost"
-              />
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => navigate(`/audit/${activeSessionId}`)}
-              >
-                View coaching report
-              </Button>
-            </>
+            <ExportMenu
+              sessionId={activeSessionId}
+              sessionTitle={title}
+              hasAudit={hasAudit}
+              variant="ghost"
+            />
           }
         />
 
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="bg-surface-0 px-8 py-8"
-        >
-          <div className="mx-auto max-w-3xl">
-            {/* 1. Call Summary — expanded */}
-            <CallSummarySection
-              audit={audit}
-              loading={summaryLoading}
-              skipped={summarySkipped}
-              auditError={auditError}
-              sessionId={activeSessionId}
-              onAuditRegenerated={(newAudit) => {
-                setAudit(newAudit);
-                setHasAudit(true);
-                setAuditError(null);
-              }}
-              onRetryAudit={() => setAuditError(null)}
+        <div className="flex" ref={scrollRef} onScroll={handleScroll}>
+          <main className="min-w-0 flex-1 bg-surface-0">
+            <Tabs
+              tabs={[summaryTab, coachingTab, transcriptTab, emailTab]}
+              defaultTabId="summary"
             />
-
-            {/* 2. Email draft — expanded */}
-            <div className="mt-10">
-              <FollowupEmailSection
-                sessionId={activeSessionId}
-                nextSteps={audit?.callSummary?.nextSteps}
-              />
-            </div>
-
-            {/* 3. Agenda — collapsed */}
-            {reviewData.callPlan.length > 0 && (
-              <div className="mt-4">
-                <CollapsibleSection
-                  title="Agenda"
-                  preview={`${reviewData.callPlan.length} questions`}
-                >
-                  <AgendaList questions={reviewData.callPlan} />
-                </CollapsibleSection>
-              </div>
-            )}
-
-            {/* 4. Transcript — collapsed, controlled so nudge-jump can expand it */}
-            <div className="mt-4">
-              <CollapsibleSection
-                title="Transcript"
-                preview={`${finalCount} utterances`}
-                isOpen={transcriptOpen}
-                onToggle={() => setTranscriptOpen((v) => !v)}
-              >
-                {transcriptContent}
-              </CollapsibleSection>
-            </div>
-
-            {/* 5. Nudge History — collapsed */}
-            {reviewNudges.length > 0 && (
-              <div className="mt-4 mb-16">
-                <CollapsibleSection
-                  title="Nudge History"
-                  preview={`${reviewNudges.length} nudges`}
-                >
-                  <div className="space-y-3">
-                    {reviewNudges.map((nudge, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => handleNudgeJump(nudge)}
-                        className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
-                          nudge.severity === "suggestion" || nudge.severity === "info"
-                            ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
-                            : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
-                        }`}
-                        title="Jump to the moment in the transcript"
-                      >
-                        <span className="text-2xl leading-none">{nudge.emoji}</span>
-                        <div className="flex-1">
-                          <div
-                            className={`text-sm font-medium ${
-                              nudge.severity === "suggestion" || nudge.severity === "info"
-                                ? "text-accent"
-                                : "text-signal-warn"
-                            }`}
-                          >
-                            {nudge.text}
-                          </div>
-                          {nudge.evidenceQuote && (
-                            <p className="mt-1 text-xs italic text-text-muted">
-                              &ldquo;{nudge.evidenceQuote}&rdquo;
-                            </p>
-                          )}
-                          <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
-                        </div>
-                      </button>
-                    ))}
+          </main>
+          <Sidebar
+            title="Coaching"
+            pinned={
+              recommendedAction ? (
+                <div>
+                  <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                    Recommended next action
                   </div>
-                </CollapsibleSection>
+                  <p className="mt-1 text-sm leading-snug text-text-primary">
+                    {recommendedAction}
+                  </p>
+                </div>
+              ) : (
+                <div className="text-xs text-text-faint">
+                  Generate the coaching report to see your recommended next action.
+                </div>
+              )
+            }
+          >
+            <div className="space-y-3">
+              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                Guidance for this call
               </div>
-            )}
-          </div>
+              {guidanceCards.length === 0 ? (
+                <p className="text-xs text-text-faint">
+                  No guidance was surfaced during this session.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {guidanceCards.map((card) => (
+                    <li
+                      key={card.id}
+                      className="rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-xs leading-snug"
+                    >
+                      <div className="flex items-start gap-2">
+                        <span className="text-sm leading-none">{card.emoji}</span>
+                        <span className="flex-1 text-text-primary">{card.text}</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                className="w-full"
+                onClick={() => setIsGuidanceOpen(true)}
+              >
+                Ask Nugget
+              </Button>
+            </div>
+          </Sidebar>
         </div>
 
         <GuidancePanel
