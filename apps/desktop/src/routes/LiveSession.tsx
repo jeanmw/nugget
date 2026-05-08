@@ -13,6 +13,11 @@ import {
   updateSessionTitle,
 } from "@/lib/ipc";
 import { Mic, MicOff } from "lucide-react";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 import type {
   AgendaQuestion,
   GuidanceCardRow,
@@ -44,6 +49,31 @@ const DEFAULT_SESSION_TITLE = "Untitled session";
 /** localStorage key gating the first-call onboarding nudge. Presence of
  *  any value means "user has already seen it; don't show again." */
 const DEMO_NUDGE_FLAG_KEY = "nugget.demoNudgeSeen";
+
+/** Fire a platform-native notification when auto-stop arms. The in-app
+ *  banner is the primary surface; this notification covers the case
+ *  where the user has alt-tabbed away from Nugget. macOS suppresses the
+ *  banner when Nugget is frontmost (which is fine — the in-app banner
+ *  is already visible). */
+async function notifyAutoStopArmed(
+  reason: string,
+  secondsLeft: number,
+): Promise<void> {
+  try {
+    let granted = await isPermissionGranted();
+    if (!granted) {
+      const perm = await requestPermission();
+      granted = perm === "granted";
+    }
+    if (!granted) return;
+    await sendNotification({
+      title: `${reason} — stopping in ${secondsLeft}s`,
+      body: "Open Nugget to keep recording.",
+    });
+  } catch (e) {
+    console.warn("auto-stop native notification failed", e);
+  }
+}
 
 
 export default function LiveSession(): JSX.Element {
@@ -428,18 +458,16 @@ export default function LiveSession(): JSX.Element {
 
     listen<MeetingEndedPayload>("meeting:ended", (event) => {
       if (!autoStopEnabledRef.current) return;
-      // Only react to the meeting that anchored this session. Ignore
-      // incidental Teams/Meet/Zoom ending elsewhere on the user's
-      // machine while the real call is still going.
-      if (
-        startedWithRef.current === null ||
-        event.payload.app !== startedWithRef.current
-      ) {
-        return;
-      }
-      if (userCancelledAutoStopRef.current) {
-        return;
-      }
+      if (userCancelledAutoStopRef.current) return;
+      // The detector only emits meeting:ended for apps it previously
+      // detected as real meetings (`fired` map in meeting_detector),
+      // so any meeting:ended that arrives here is by definition a
+      // real meeting that just ended. We deliberately do NOT require
+      // event.payload.app === startedWithRef.current — that anchor was
+      // too strict and missed the "user opened Zoom mid-session" /
+      // "user closed Zoom right before starting" cases. The
+      // recent-speech guard below remains the primary false-positive
+      // protection.
       // Recent-speech guard: if Deepgram is still emitting utterances,
       // the call is still happening — the detector saw the window flap
       // and we should not auto-stop. The detector will re-fire after
@@ -451,16 +479,20 @@ export default function LiveSession(): JSX.Element {
         );
         return;
       }
-      setAutoStopReason("Meeting closed");
+      const reason = `${event.payload.app === "zoom" ? "Zoom" : event.payload.app === "teams" ? "Teams" : "Meet"} call ended`;
+      setAutoStopReason(reason);
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
+      void notifyAutoStopArmed(reason, 60);
     }).then((u) => unlisteners.push(u));
 
     listen<{ hours: number }>("session:cap_reached", (event) => {
       const hrs = event.payload?.hours ?? 4;
-      setAutoStopReason(`Session has been running for ${hrs} hours`);
+      const reason = `Session has been running for ${hrs} hours`;
+      setAutoStopReason(reason);
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
+      void notifyAutoStopArmed(reason, 60);
     }).then((u) => unlisteners.push(u));
 
     return () => {
