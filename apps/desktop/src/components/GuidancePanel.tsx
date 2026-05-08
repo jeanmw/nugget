@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type {
-  AskProvider,
   GuidanceCardRow,
   GuidanceKind,
   SessionAskRow,
@@ -12,35 +11,6 @@ const KIND_LABEL: Record<GuidanceKind, string> = {
   might_be_missing: "You might be missing",
   verify: "Verify",
 };
-
-/** Provider-to-default-model table. Keep aligned with settings MODEL_OPTIONS. */
-const ASK_MODEL_OPTIONS: Record<AskProvider, { id: string; label: string }[]> = {
-  anthropic: [
-    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-    { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-  ],
-  google: [
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-  ],
-  openai: [
-    { id: "gpt-5-mini", label: "GPT-5 mini" },
-    { id: "gpt-5", label: "GPT-5" },
-    { id: "o3", label: "o3" },
-  ],
-};
-
-const ASK_PROVIDER_LABEL: Record<AskProvider, string> = {
-  anthropic: "Anthropic",
-  google: "Gemini",
-  openai: "OpenAI",
-};
-
-const DEFAULT_ASK_PROVIDER: AskProvider = "anthropic";
-const DEFAULT_ASK_MODEL = "claude-sonnet-4-6";
-const ASK_PROVIDER_STORAGE_KEY = "nugget.ask.provider";
-const ASK_MODEL_STORAGE_KEY = "nugget.ask.model";
 
 /** Tiny markdown renderer for the ask-answer surface.
  *
@@ -127,7 +97,7 @@ interface GuidancePanelProps {
   isOpen: boolean;
   onToggle: () => void;
   onDismiss: (id: number) => void;
-  onAsk: (question: string, provider: AskProvider, model: string) => Promise<void>;
+  onAsk: (question: string) => Promise<void>;
   /** Hide the dismiss button and the empty-state hint in read-only views. */
   readOnly?: boolean;
   /** When true, suppress the floating right-edge "Ask Nugget" tab — the
@@ -150,17 +120,6 @@ export default function GuidancePanel({
 }: GuidancePanelProps): JSX.Element {
   const visibleCards = cards.filter((c) => !c.dismissed);
 
-  // Ask state (persisted provider/model choice in localStorage; question
-  // itself is not persisted since it's being typed).
-  const [askProvider, setAskProvider] = useState<AskProvider>(() => {
-    const stored = localStorage.getItem(ASK_PROVIDER_STORAGE_KEY);
-    return stored === "anthropic" || stored === "google" || stored === "openai"
-      ? stored
-      : DEFAULT_ASK_PROVIDER;
-  });
-  const [askModel, setAskModel] = useState<string>(() => {
-    return localStorage.getItem(ASK_MODEL_STORAGE_KEY) || DEFAULT_ASK_MODEL;
-  });
   const [question, setQuestion] = useState("");
   const [isAsking, setIsAsking] = useState(false);
   // While the ask is in flight we clear the input but keep a copy of the
@@ -169,20 +128,6 @@ export default function GuidancePanel({
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const scrollbackRef = useRef<HTMLDivElement>(null);
-
-  const modelOptions = useMemo(
-    () => ASK_MODEL_OPTIONS[askProvider],
-    [askProvider],
-  );
-
-  // If the stored model is incompatible with the current provider, fall
-  // back to that provider's first option.
-  useEffect(() => {
-    if (!modelOptions.some((m) => m.id === askModel)) {
-      const fallback = modelOptions[0]?.id;
-      if (fallback) setAskModel(fallback);
-    }
-  }, [askProvider, askModel, modelOptions]);
 
   // Auto-scroll the scrollback when new asks land.
   useEffect(() => {
@@ -198,10 +143,8 @@ export default function GuidancePanel({
     setPendingQuestion(q);
     setQuestion(""); // clear input immediately so the pending card is the only echo
     setAskError(null);
-    localStorage.setItem(ASK_PROVIDER_STORAGE_KEY, askProvider);
-    localStorage.setItem(ASK_MODEL_STORAGE_KEY, askModel);
     try {
-      await onAsk(q, askProvider, askModel);
+      await onAsk(q);
     } catch (err) {
       setAskError(err instanceof Error ? err.message : String(err));
       // On failure, restore the question so the user can retry without
@@ -355,41 +298,9 @@ export default function GuidancePanel({
 
               {/* Bottom: Ask a question */}
               <div className="flex min-h-0 flex-col border-t border-border-subtle bg-surface-0">
-                <div className="flex items-center justify-between px-5 pt-4">
+                <div className="px-5 pt-4">
                   <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
                     Ask a question
-                  </div>
-                  <div className="flex items-center gap-1 text-[10px] text-text-faint">
-                    <select
-                      value={askProvider}
-                      onChange={(e) =>
-                        setAskProvider(e.target.value as AskProvider)
-                      }
-                      className="cursor-pointer rounded bg-surface-1 px-1.5 py-0.5 text-[10px] text-text-muted outline-none hover:bg-surface-2"
-                      disabled={isAsking}
-                      aria-label="Ask provider"
-                    >
-                      {(Object.keys(ASK_PROVIDER_LABEL) as AskProvider[]).map(
-                        (p) => (
-                          <option key={p} value={p}>
-                            {ASK_PROVIDER_LABEL[p]}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                    <select
-                      value={askModel}
-                      onChange={(e) => setAskModel(e.target.value)}
-                      className="cursor-pointer rounded bg-surface-1 px-1.5 py-0.5 text-[10px] text-text-muted outline-none hover:bg-surface-2"
-                      disabled={isAsking}
-                      aria-label="Ask model"
-                    >
-                      {modelOptions.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
                   </div>
                 </div>
 

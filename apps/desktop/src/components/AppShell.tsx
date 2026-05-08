@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useShortcut } from "@/lib/useShortcut";
+import { startLiveSession } from "@/lib/ipc";
+import Button from "@/components/Button";
 
 const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/sessions", label: "Calls" },
@@ -17,9 +20,27 @@ const NAV_ITEMS: { to: string; label: string }[] = [
 export default function AppShell(): JSX.Element {
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
+  const [starting, setStarting] = useState(false);
 
   useShortcut("cmd+,", () => navigate("/settings"));
   useShortcut("cmd+/", () => navigate("/legal"));
+
+  async function handleStartCall(): Promise<void> {
+    if (starting) return;
+    setStarting(true);
+    try {
+      const sid = await startLiveSession();
+      navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
+    } catch (e) {
+      // Most common failure is missing API keys; Home renders the
+      // explanatory warning, so route the user there rather than
+      // showing a half-helpful toast in the nav.
+      console.error("Failed to start live session from nav:", e);
+      navigate("/");
+    } finally {
+      setStarting(false);
+    }
+  }
 
   // Suppress the global nav while a live recording is in progress so the
   // call view stays focused. LiveSession navigates to `/session/:id`
@@ -41,7 +62,7 @@ export default function AppShell(): JSX.Element {
             >
               nugget
             </Link>
-            <ul className="flex items-center gap-1">
+            <ul className="flex flex-1 items-center gap-1">
               {NAV_ITEMS.map((item) => (
                 <li key={item.to}>
                   <NavLink
@@ -59,6 +80,14 @@ export default function AppShell(): JSX.Element {
                 </li>
               ))}
             </ul>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={starting}
+              onClick={() => void handleStartCall()}
+            >
+              {starting ? "Starting…" : "New call"}
+            </Button>
           </div>
         </nav>
       )}

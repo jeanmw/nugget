@@ -15,7 +15,6 @@ import {
 import { Mic, MicOff } from "lucide-react";
 import type {
   AgendaQuestion,
-  AskProvider,
   GuidanceCardRow,
   SessionAskRow,
 } from "@/lib/types";
@@ -613,13 +612,11 @@ export default function LiveSession(): JSX.Element {
   }, [guidanceCards, findLineForNudge]);
 
   const handleAsk = useCallback(
-    async (question: string, provider: AskProvider, model: string) => {
+    async (question: string) => {
       if (!sessionId) throw new Error("no active session");
       const row = await askSession({
         sessionId,
         question,
-        provider,
-        model,
       });
       setAsks((prev) => [...prev, row]);
     },
@@ -738,7 +735,6 @@ export default function LiveSession(): JSX.Element {
             items={[
               { label: "Home", to: "/" },
               { label: "Calls", to: "/sessions" },
-              { label: title },
             ]}
           />
         }

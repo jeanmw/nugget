@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AllApiKeyStatus,
   ApiKeyProvider,
-  AskProvider,
   AttachmentRow,
   Audit,
   PlannedSessionSummary,
@@ -49,14 +48,10 @@ export async function dismissGuidanceCard(cardId: number): Promise<void> {
 export async function askSession(params: {
   sessionId: SessionId;
   question: string;
-  provider: AskProvider;
-  model: string;
 }): Promise<SessionAskRow> {
   return invoke<SessionAskRow>("ask_session", {
     sessionId: params.sessionId,
     question: params.question,
-    provider: params.provider,
-    model: params.model,
   });
 }
 

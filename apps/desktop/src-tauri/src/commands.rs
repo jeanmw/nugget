@@ -2081,8 +2081,6 @@ pub async fn ask_session(
     app: tauri::AppHandle,
     session_id: String,
     question: String,
-    provider: String,
-    model: String,
 ) -> Result<store::SessionAskRow, String> {
     let trimmed_q = question.trim().to_string();
     if trimmed_q.is_empty() {
@@ -2090,6 +2088,15 @@ pub async fn ask_session(
     }
 
     let install_id_str = install_id(&app);
+
+    // Provider + model are owned by the backend's `ask` surface
+    // assignment. Admin can change them at /admin/models-ui without a
+    // desktop release. The cache falls back to default_surface_models
+    // (anthropic / claude-haiku-4-5) if the backend is unreachable.
+    let snapshot = surface_models(&app).await;
+    let assignment = backend::assignment_for(&snapshot, "ask");
+    let provider = assignment.provider;
+    let model = assignment.model;
 
     let db = app.state::<Arc<Store>>();
     let db_for_load = Arc::clone(&db);

@@ -10,7 +10,6 @@ import {
 } from "@/lib/ipc";
 import type {
   Audit as AuditType,
-  AskProvider,
   GuidanceCardRow,
   SessionAskRow,
   SessionDetail,
@@ -87,38 +86,55 @@ export default function ReviewSession(): JSX.Element {
 
     setSessionId(id);
 
-    getSession(id)
-      .then((data) => {
-        setReviewData(data);
-        setTitle(data.title || DEFAULT_SESSION_TITLE);
-        setLines(annotateNudgedLines(data));
-        setReviewNudges(
-          data.nudges.map((n) => ({
-            emoji: n.emoji,
-            text: n.text,
-            severity: n.severity,
-            rule: n.rule,
-            evidenceQuote: n.evidenceQuote,
-            tAnchor: n.tAnchor,
-          })),
-        );
-        setGuidanceCards(data.guidance ?? []);
-        setAsks(data.asks ?? []);
-        setElapsed(data.durationSec);
-      })
-      .catch((e) => {
-        setError(String(e));
-      });
+    // Resolve session + audit together so we can decide whether the audit
+    // is in-flight (just-stopped session, no audit yet) and show a loading
+    // state until session:audit_ready / _skipped / _failed lands.
+    let cancelled = false;
 
-    // Try to load existing audit (silent if not yet generated).
-    getAudit(id)
-      .then((data) => {
-        setAudit(data);
+    Promise.all([
+      getSession(id).catch((e) => {
+        if (!cancelled) setError(String(e));
+        return null;
+      }),
+      getAudit(id).catch(() => null),
+    ]).then(([data, auditData]) => {
+      if (cancelled || !data) return;
+
+      setReviewData(data);
+      setTitle(data.title || DEFAULT_SESSION_TITLE);
+      setLines(annotateNudgedLines(data));
+      setReviewNudges(
+        data.nudges.map((n) => ({
+          emoji: n.emoji,
+          text: n.text,
+          severity: n.severity,
+          rule: n.rule,
+          evidenceQuote: n.evidenceQuote,
+          tAnchor: n.tAnchor,
+        })),
+      );
+      setGuidanceCards(data.guidance ?? []);
+      setAsks(data.asks ?? []);
+      setElapsed(data.durationSec);
+
+      if (auditData) {
+        setAudit(auditData);
         setHasAudit(true);
-      })
-      .catch(() => {
+      } else {
         setHasAudit(false);
-      });
+        // Session is complete but the audit hasn't materialized yet —
+        // it's almost certainly still being generated upstream. Show
+        // the loading spinner; session:audit_ready / _skipped / _failed
+        // will flip this back off when the pipeline finishes.
+        if (data.status === "complete") {
+          setSummaryLoading(true);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
   // Listen for audit terminal events in all modes.
@@ -330,13 +346,11 @@ export default function ReviewSession(): JSX.Element {
   );
 
   const handleAsk = useCallback(
-    async (question: string, provider: AskProvider, model: string) => {
+    async (question: string) => {
       if (!sessionId) throw new Error("no active session");
       const row = await askSession({
         sessionId,
         question,
-        provider,
-        model,
       });
       setAsks((prev) => [...prev, row]);
     },
@@ -634,7 +648,6 @@ export default function ReviewSession(): JSX.Element {
               items={[
                 { label: "Home", to: "/" },
                 { label: "Calls", to: "/sessions" },
-                { label: title },
               ]}
             />
           }
