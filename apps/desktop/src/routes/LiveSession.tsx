@@ -21,8 +21,10 @@ import type {
 } from "@/lib/types";
 import AgendaPanel from "@/components/AgendaPanel";
 import AutoStopBanner from "@/components/AutoStopBanner";
+import Breadcrumb from "@/components/Breadcrumb";
 import Button from "@/components/Button";
 import GuidancePanel from "@/components/GuidancePanel";
+import PageHeader from "@/components/PageHeader";
 import { getSettings } from "@/lib/ipc";
 import {
   DemoNudgeCard,
@@ -30,7 +32,6 @@ import {
   NudgeMarginCard,
 } from "@/components/TranscriptCards";
 import {
-  annotateNudgedLines,
   type GuidanceCardEvent,
   type NudgeEvent,
   type ReviewNudge,
@@ -66,7 +67,6 @@ export default function LiveSession(): JSX.Element {
   const [stats, setStats] = useState<SpeakerStatsEvent | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [currentInterim, setCurrentInterim] = useState<UtteranceEvent | null>(null);
-  const [sessionComplete, setSessionComplete] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
   // For live sessions, we verify the session is still actively recording before
@@ -166,12 +166,12 @@ export default function LiveSession(): JSX.Element {
 
   // Elapsed timer
   useEffect(() => {
-    if (sessionComplete || isReview) return;
+    if (isReview) return;
     timerRef.current = setInterval(() => {
       setElapsed((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timerRef.current);
-  }, [sessionComplete, isReview]);
+  }, [isReview]);
 
   // Once the session is complete, tag the URL with `done=1` so AppShell
   // un-suppresses the global nav. We keep `sid=` / `file=` in place so the
@@ -332,34 +332,8 @@ export default function LiveSession(): JSX.Element {
     }).then((u) => unlisteners.push(u));
 
     listen<string>("session:complete", (event) => {
-      console.log("[Session event:session:complete]", { payload: event.payload, sessionId });
-      setSessionComplete(true);
-      clearInterval(timerRef.current);
-      // Hydrate the post-session review layout in-place so the user doesn't
-      // have to navigate away. summaryLoading was set on Stop click; it stays
-      // true until session:audit_ready fires.
       const sid = event.payload || sessionId;
-      if (!sid) return;
-      getSession(sid)
-        .then((data) => {
-          console.log("[Session event:session:complete] getSession resolved", { sid, status: data.status, utteranceCount: data.utterances.length });
-          setReviewNudges(
-            data.nudges.map((n) => ({
-              emoji: n.emoji,
-              text: n.text,
-              severity: n.severity,
-              rule: n.rule,
-              evidenceQuote: n.evidenceQuote,
-              tAnchor: n.tAnchor,
-            })),
-          );
-          setGuidanceCards(data.guidance ?? []);
-          setAsks(data.asks ?? []);
-        })
-        .catch(() => {
-          // Non-fatal — the live state is already on screen.
-        });
-      // Audit display is the ReviewSession's job; live just stops here.
+      if (sid) navigate(`/session/${sid}`);
     }).then((u) => unlisteners.push(u));
 
     return () => {
@@ -388,24 +362,12 @@ export default function LiveSession(): JSX.Element {
             })),
           );
         }
-        // If the session is already complete (e.g. back-navigation from /audit/:id
-        // via a history URL that still carries ?sid=), switch to review mode.
+        // If the session is already complete (e.g. back-navigation from
+        // /audit/:id via a history URL that still carries ?sid=), redirect
+        // to the review page instead of showing a stale recording UI.
         if (data.status === "complete") {
-          setSessionComplete(true);
-          setLines(annotateNudgedLines(data));
-          setReviewNudges(
-            data.nudges.map((n) => ({
-              emoji: n.emoji,
-              text: n.text,
-              severity: n.severity,
-              rule: n.rule,
-              evidenceQuote: n.evidenceQuote,
-              tAnchor: n.tAnchor,
-            })),
-          );
-          setGuidanceCards(data.guidance ?? []);
-          setAsks(data.asks ?? []);
-          setElapsed(data.durationSec);
+          if (!cancelled) navigate(`/session/${sessionId}`, { replace: true });
+          return;
         }
         setLiveSessionVerified(true);
       })
@@ -478,7 +440,6 @@ export default function LiveSession(): JSX.Element {
     }).then((u) => unlisteners.push(u));
 
     listen<MeetingEndedPayload>("meeting:ended", (event) => {
-      if (sessionComplete) return;
       if (!autoStopEnabledRef.current) return;
       // Only react to the meeting that anchored this session. Ignore
       // incidental Teams/Meet/Zoom ending elsewhere on the user's
@@ -509,7 +470,6 @@ export default function LiveSession(): JSX.Element {
     }).then((u) => unlisteners.push(u));
 
     listen<{ hours: number }>("session:cap_reached", (event) => {
-      if (sessionComplete) return;
       const hrs = event.payload?.hours ?? 4;
       setAutoStopReason(`Session has been running for ${hrs} hours`);
       setAutoStopSeconds(60);
@@ -519,7 +479,7 @@ export default function LiveSession(): JSX.Element {
     return () => {
       unlisteners.forEach((u) => u());
     };
-  }, [isReview, sessionComplete]);
+  }, [isReview]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -697,17 +657,20 @@ export default function LiveSession(): JSX.Element {
     [],
   );
 
-  const handleStop = useCallback(() => {
-    if (sessionId) {
-      if (isLive) {
-        stopLiveSession(sessionId).catch(() => {});
-      } else {
-        stopFileSession(sessionId).catch(() => {});
-      }
-    }
-    setSessionComplete(true);
+  const handleStop = useCallback(async () => {
+    if (!sessionId) return;
     clearInterval(timerRef.current);
-  }, [sessionId, isLive]);
+    try {
+      if (isLive) {
+        await stopLiveSession(sessionId);
+      } else {
+        await stopFileSession(sessionId);
+      }
+    } catch {
+      // Still navigate even if the stop call fails
+    }
+    navigate(`/session/${sessionId}`);
+  }, [sessionId, isLive, navigate]);
 
   const handleToggleMute = useCallback(async () => {
     if (!sessionId) return;
@@ -750,25 +713,9 @@ export default function LiveSession(): JSX.Element {
   // ── Live / file recording layout ────────────────────────────────────
   return (
     <div className="flex h-screen flex-col bg-surface-0">
-      <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-border-subtle bg-surface-0/80 px-8 py-3 backdrop-blur">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          {!sessionComplete ? (
-            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
-            </span>
-          ) : (
-            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500" />
-            </span>
-          )}
-          <span className="flex-shrink-0 text-xs font-medium text-text-primary">
-            {sessionComplete ? "Complete" : "Transcribing"}
-          </span>
-          <span className="flex-shrink-0 font-mono text-xs text-text-faint">
-            {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
-          </span>
-          {isEditingTitle ? (
+      <PageHeader
+        title={
+          isEditingTitle ? (
             <input
               ref={titleInputRef}
               value={titleDraft}
@@ -784,7 +731,7 @@ export default function LiveSession(): JSX.Element {
                 }
               }}
               maxLength={200}
-              className="min-w-0 flex-1 truncate rounded bg-surface-1 px-2 py-1 text-sm font-medium text-text-primary outline-none ring-1 ring-accent/40 focus:ring-accent"
+              className="min-w-0 w-full truncate rounded bg-surface-1 px-2 py-1 font-display text-2xl font-bold text-text-primary outline-none ring-1 ring-accent/40 focus:ring-accent"
               aria-label="Session title"
             />
           ) : (
@@ -792,51 +739,65 @@ export default function LiveSession(): JSX.Element {
               type="button"
               onClick={beginEditTitle}
               title="Click to rename"
-              className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-sm font-medium text-text-primary transition-colors hover:bg-surface-1"
+              className="-mx-2 truncate rounded px-2 py-1 text-left transition-colors hover:bg-surface-1"
             >
               {title}
             </button>
-          )}
-        </div>
-        <div className="flex flex-shrink-0 items-center gap-3">
-          {stats && (
-            <span className="text-xs text-text-faint">
-              You: {Math.round(stats.founder_ratio * 100)}%
+          )
+        }
+        leading={
+          <Breadcrumb
+            items={[
+              { label: "Home", to: "/" },
+              { label: "Calls", to: "/sessions" },
+              { label: title },
+            ]}
+          />
+        }
+        subtitle={
+          <span className="inline-flex items-center gap-2">
+            <span className="relative flex h-2 w-2">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
             </span>
-          )}
-          <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
-          {!sessionComplete && isLive && (
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              title={micMuted ? "Unmute mic (you are off-record)" : "Mute mic (go off-record)"}
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-                micMuted
-                  ? "bg-signal-critical/15 text-signal-critical hover:bg-signal-critical/25"
-                  : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
-              }`}
-            >
-              {micMuted ? <MicOff size={16} /> : <Mic size={16} />}
-            </button>
-          )}
-          {!sessionComplete ? (
+            <span>Transcribing</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono">
+              {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
+            </span>
+          </span>
+        }
+        actions={
+          <div className="flex items-center gap-3">
+            {stats && (
+              <span className="text-xs text-text-faint">
+                You: {Math.round(stats.founder_ratio * 100)}%
+              </span>
+            )}
+            <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
+            {isLive && (
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                title={micMuted ? "Unmute mic (you are off-record)" : "Mute mic (go off-record)"}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  micMuted
+                    ? "bg-signal-critical/15 text-signal-critical hover:bg-signal-critical/25"
+                    : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
+                }`}
+              >
+                {micMuted ? <MicOff size={16} /> : <Mic size={16} />}
+              </button>
+            )}
             <Button size="sm" variant="danger" onClick={handleStop}>
               Stop session
             </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => sessionId && navigate(`/session/${sessionId}`)}
-            >
-              See review
-            </Button>
-          )}
-        </div>
-      </header>
+          </div>
+        }
+      />
 
       <AutoStopBanner
-        armed={autoStopArmed && !sessionComplete}
+        armed={autoStopArmed}
         reason={autoStopReason}
         totalSeconds={autoStopSeconds}
         onKeep={() => {
@@ -850,7 +811,7 @@ export default function LiveSession(): JSX.Element {
       />
 
       {/* Live agenda panel — only visible while recording is active */}
-      {isLive && !sessionComplete && (
+      {isLive && (
         <AgendaPanel
           questions={agendaQuestions}
           sessionId={sessionId}
@@ -864,7 +825,7 @@ export default function LiveSession(): JSX.Element {
         className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
       >
         <div className="mx-auto max-w-4xl space-y-4">
-          {lines.length === 0 && !sessionComplete && (
+          {lines.length === 0 && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -873,7 +834,7 @@ export default function LiveSession(): JSX.Element {
               Connecting to Deepgram... transcript will appear as audio streams.
             </motion.div>
           )}
-          {showDemoNudge && !sessionComplete && (
+          {showDemoNudge && (
             <motion.div
               initial={{ opacity: 0, x: 8 }}
               animate={{ opacity: 1, x: 0 }}
@@ -946,7 +907,7 @@ export default function LiveSession(): JSX.Element {
               </div>
             );
           })}
-          {currentInterim && !sessionComplete && (
+          {currentInterim && (
             <div className="flex gap-3 opacity-50">
               <div className="mt-1 h-6 w-6 flex-shrink-0 rounded-full bg-surface-1 text-center text-[10px] font-bold leading-6 text-text-faint">
                 {currentInterim.speaker === "founder" ? "Y" : "T"}
@@ -955,15 +916,6 @@ export default function LiveSession(): JSX.Element {
                 {currentInterim.text}
               </p>
             </div>
-          )}
-          {sessionComplete && lines.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="py-8 text-center text-sm text-text-faint"
-            >
-              Session complete.
-            </motion.div>
           )}
         </div>
       </div>
