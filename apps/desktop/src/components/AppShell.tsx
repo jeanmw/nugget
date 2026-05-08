@@ -22,10 +22,12 @@ export default function AppShell(): JSX.Element {
   useShortcut("cmd+/", () => navigate("/legal"));
 
   // Suppress the global nav while a live recording is in progress so the
-  // call view stays focused. Detected the same way App.tsx detects it.
+  // call view stays focused. Once the session is complete the LiveSession
+  // view tags the URL with `done=1` so the user can navigate away again.
   const inLiveSession =
     pathname.startsWith("/session/") &&
-    (search.includes("sid=") || search.includes("file="));
+    (search.includes("sid=") || search.includes("file=")) &&
+    !search.includes("done=1");
 
   return (
     <div className="flex min-h-screen flex-col bg-surface-0">
