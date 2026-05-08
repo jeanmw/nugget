@@ -50,7 +50,7 @@ const DEMO_NUDGE_FLAG_KEY = "nugget.demoNudgeSeen";
 export default function LiveSession(): JSX.Element {
   const navigate = useNavigate();
   useParams<{ id: string }>();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const filePath = searchParams.get("file");
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
@@ -172,18 +172,6 @@ export default function LiveSession(): JSX.Element {
     }, 1000);
     return () => clearInterval(timerRef.current);
   }, [isReview]);
-
-  // Once the session is complete, tag the URL with `done=1` so AppShell
-  // un-suppresses the global nav. We keep `sid=` / `file=` in place so the
-  // SessionRouter still mounts LiveSession (its complete-state branch is
-  // what's on screen).
-  useEffect(() => {
-    if (!sessionComplete) return;
-    if (searchParams.get("done") === "1") return;
-    const next = new URLSearchParams(searchParams);
-    next.set("done", "1");
-    setSearchParams(next, { replace: true });
-  }, [sessionComplete, searchParams, setSearchParams]);
 
   // Mark the demo nudge as seen the moment we enter live mode with it
   // showing — that way even if the user kills the app before dismissing,
