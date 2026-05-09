@@ -138,6 +138,37 @@ Settings toggle under "Meeting detection". See `meeting_detector/`,
 
 ---
 
+## Restore in-place auto-update with minisign signature verification
+
+**Goal.** Replace the current "browser-redirect" update flow (banner →
+opens DMG/MSI in browser → user manually installs) with `tauri-plugin-updater`'s
+in-place download + relaunch. Adds back the minisign signature layer
+on the update bundle as a defense-in-depth check on top of OS-level
+code signing (Apple Developer ID, Azure Trusted Signing).
+
+**Why deferred.** `tauri-action@v0`'s `latest.json` emission was
+unreliable in our CI — every release on both macOS and Windows logged
+`Signature not found for the updater JSON. Skipping upload...` even
+with all signing secrets correctly set, so no manifest ever made it to
+R2. Fixing it is a ~60–90 min CI rewrite (build artifacts as GH Actions
+artifacts → compose `latest.json` ourselves → upload directly to R2)
+that didn't make sense for pre-PMF beta.
+
+**Why safe to defer.** Per-install activation (`install_allowlist` +
+keychain `auth-token`) is the actual access boundary; the public DMG
+URL is a paperweight without admin approval. OS-level signatures
+catch tampered binaries at install time. The only attack the missing
+minisign layer leaves open is a CDN swap of an Apple-signed binary
+that *also* has a valid Apple cert — far down the threat stack for a
+beta with hand-managed installs.
+
+**When to do it.** Audience >~50 users (manual reinstall stops
+scaling) OR a "force update within hours" security use case appears
+OR we move off OS-trusted CAs. Full plan + threat-model table in
+`docs/DISTRIBUTION.md` "TODO — restore in-place auto-update".
+
+---
+
 ## Pre-distribution: managed model proxy (replaces BYO API keys)
 
 **Goal.** Once we ship a public distributable, end users will no longer pick

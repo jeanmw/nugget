@@ -299,6 +299,35 @@ The desktop derives this URL via `downloadUrlForVersion()` in `UpdateBanner.tsx`
 
 **Rollback:** push a release tag for the prior good version (or just keep the prior tag's R2 dir intact — they're immutable). Drop `min_version` back to that prior version. Users on the broken build get the banner pointing at the prior URL.
 
+### TODO — restore in-place auto-update with minisign signature verification (deferred)
+
+**Status:** browser-redirect is the deliberate stop-gap. Re-introduce the Tauri updater (or our own equivalent) when distribution scales beyond hand-managed beta.
+
+**Why we deferred it:** see "Why not Tauri's auto-updater plugin?" above. `tauri-action`'s `latest.json` emission was failing on every release (signature path-resolution heuristic mismatch on universal-darwin + Windows MSI), and switching to a self-rolled updater pipeline is ~60–90 min of careful work that didn't make sense for pre-PMF beta.
+
+**Why it's safe to defer for now:** every layer of the threat model except minisign-on-update is already covered.
+
+| Concern | Covered by |
+|---|---|
+| Random person finds the public download URL and installs the app | Per-install activation: `/v1/activate` requires `install_id` to be in `install_allowlist` (admin-managed), proxy returns 403 for unactivated installs. Sharing the URL gives someone a paperweight. See `apps/desktop/src-tauri/src/store/auth_token.rs` for the keychain binding. |
+| Tampered binary at install time | Apple Developer ID (DMG) + Azure Trusted Signing (MSI). Gatekeeper / SmartScreen reject altered binaries before launch. |
+| CDN swap of an Apple-signed binary that *also* has a valid Apple cert | **NOT covered.** This is the layer minisign-on-update would have added. Realistic only against an attacker who has compromised both R2 *and* an Apple Developer cert; far down the stack from any plausible attack on a beta product. |
+| Auth-token stolen from one machine | Keychain ACLs scope reads to the signed binary; copying the app data folder doesn't carry keychain access. Server-side revocation flips `auth_token_revoked_at` and kills future calls. |
+
+**When to revisit:**
+
+- Distribution audience grows past ~50 users (manual reinstall on every release stops scaling).
+- We add a "force-update for security" use case (e.g. backend secret rotation that needs every install on the new build within hours, not days).
+- We start signing artifacts with a cert that isn't from a major OS-trusted CA (then OS-level signature verification matters less; minisign matters more).
+
+**Rough plan for re-introduction:**
+
+1. Bypass `tauri-action`'s GH-release upload step. Have each platform job export the bundle directory as a GitHub Actions artifact (cross-job).
+2. New "compose-and-publish" job downloads both, reads `.sig` files from disk, writes a valid `latest.json` from a template, uploads everything to R2 + creates the GH Release.
+3. Re-add `tauri-plugin-updater` to Cargo.toml + lib.rs registration with endpoint set to the static `https://releases.nugget.rocks/updater/latest.json` (NOT the placeholder pattern — that's what was broken).
+4. Re-add the `pubkey` (minisign public key) to `tauri.conf.json`'s `plugins.updater` block. The matching private key (`TAURI_SIGNING_PRIVATE_KEY` + password) is already a configured GitHub secret.
+5. Keep the browser-redirect path as a fallback for when the updater plugin can't fetch the manifest (e.g. partial outage of R2's CDN edge).
+
 ---
 
 ## Release pipeline (GitHub Actions)
