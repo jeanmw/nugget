@@ -134,6 +134,7 @@ type AdminSection =
   | 'invites'
   | 'installs'
   | 'version'
+  | 'versions-live'
   | 'keys';
 
 const ADMIN_NAV: ReadonlyArray<{ id: AdminSection; label: string; href: string }> = [
@@ -143,6 +144,7 @@ const ADMIN_NAV: ReadonlyArray<{ id: AdminSection; label: string; href: string }
   { id: 'invites', label: 'Invites', href: '/admin/invites-ui' },
   { id: 'installs', label: 'Installs', href: '/admin/installs-ui' },
   { id: 'version', label: 'Min version', href: '/admin/version-ui' },
+  { id: 'versions-live', label: 'Live versions', href: '/admin/versions-live' },
   { id: 'keys', label: 'Provider keys', href: '/admin/keys-ui' },
 ];
 
@@ -1078,6 +1080,47 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     }
   });
 
+  // Live-versions report: which install is on which version, and
+  // aggregate counts. Sourced from telemetry_events (one row per
+  // install, latest server_ts wins) LEFT JOIN'd with install_allowlist
+  // so installs that exist but haven't sent telemetry yet still show up
+  // marked "never seen". Telemetry-disabled installs won't appear in
+  // the per-version list — that's a known gap; the install_allowlist
+  // join surfaces them as "never seen" so they're not invisible.
+  app.get('/versions-live', (c) => {
+    type LiveRow = {
+      install_id: string;
+      app_version: string | null;
+      os: string | null;
+      last_seen: number | null;
+      note: string | null;
+      status: string | null;
+    };
+    const rows = db
+      .prepare<[], LiveRow>(
+        `WITH latest AS (
+           SELECT install_id,
+                  app_version,
+                  os,
+                  server_ts,
+                  ROW_NUMBER() OVER (PARTITION BY install_id ORDER BY server_ts DESC) AS rn
+             FROM telemetry_events
+         )
+         SELECT a.install_id   AS install_id,
+                l.app_version  AS app_version,
+                l.os           AS os,
+                l.server_ts    AS last_seen,
+                a.note         AS note,
+                a.status       AS status
+           FROM install_allowlist a
+           LEFT JOIN latest l
+             ON l.install_id = a.install_id AND l.rn = 1
+          ORDER BY (l.server_ts IS NULL) ASC, l.server_ts DESC`,
+      )
+      .all();
+    return c.html(renderLiveVersions(rows));
+  });
+
   // HTML form for /admin/models — same login as the metrics page,
   // posts back to itself, no JS needed.
   app.get('/models-ui', (c) => {
@@ -1343,6 +1386,108 @@ ${flashLine}
 <table>
   <tr><th>install_id</th><th>status</th><th>note</th><th>added</th><th>revoked</th><th>actions</th></tr>
   ${rowHtml || '<tr><td colspan="6">no installs yet</td></tr>'}
+</table>
+</body></html>`;
+}
+
+function renderLiveVersions(
+  rows: ReadonlyArray<{
+    install_id: string;
+    app_version: string | null;
+    os: string | null;
+    last_seen: number | null;
+    note: string | null;
+    status: string | null;
+  }>,
+): string {
+  // Aggregate version histogram from rows that have actually been seen.
+  const histogram = new Map<string, number>();
+  let neverSeen = 0;
+  for (const r of rows) {
+    if (r.app_version === null) {
+      neverSeen += 1;
+    } else {
+      histogram.set(r.app_version, (histogram.get(r.app_version) ?? 0) + 1);
+    }
+  }
+  const histogramRows = [...histogram.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(
+      ([v, n]) =>
+        `<tr><td><code>${escapeHtml(v)}</code></td><td>${n}</td></tr>`,
+    )
+    .join('');
+
+  const installRows = rows
+    .map((r) => {
+      const ago = r.last_seen
+        ? new Date(r.last_seen).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+        : '<span style="color:#999">never seen</span>';
+      const version = r.app_version
+        ? `<code>${escapeHtml(r.app_version)}</code>`
+        : '<span style="color:#999">—</span>';
+      const os = r.os ? escapeHtml(r.os) : '<span style="color:#999">—</span>';
+      const noteCell = r.note ? escapeHtml(r.note) : '<span style="color:#999">—</span>';
+      const statusBadge =
+        r.status === 'active' ? '<span style="color:#0a7c2f">active</span>'
+        : r.status === 'revoked' ? '<span style="color:#b00">revoked</span>'
+        : `<span style="color:#999">${escapeHtml(r.status ?? '?')}</span>`;
+      return `<tr>
+        <td><code>${escapeHtml(r.install_id.slice(0, 8))}…</code></td>
+        <td>${noteCell}</td>
+        <td>${statusBadge}</td>
+        <td>${version}</td>
+        <td>${os}</td>
+        <td>${ago}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Discovery — live versions</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
+  h1 { margin: 0 0 4px; }
+  .desc { color: #666; font-size: 13px; margin-bottom: 18px; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin-bottom: 24px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  h2 { font-size: 14px; font-weight: 600; margin: 24px 0 8px; color: #333; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+  .topbar strong { font-size: 12px; font-weight: 600; }
+  code { font-size: 12px; }
+</style></head>
+<body>
+${renderAdminTopbar('versions-live', 'Live desktop versions')}
+<p class="desc">
+  Per-install last-seen version, sourced from <code>telemetry_events</code>
+  (latest event per install wins). Installs in the allowlist that haven't
+  sent any telemetry are listed at the bottom as "never seen" — usually
+  newly-invited testers who haven't launched yet, or installs that
+  disabled <code>share_anonymized_metrics</code>. Telemetry only fires
+  from official release builds, so local dev runs don't appear here.
+</p>
+
+<h2>Version distribution</h2>
+<table>
+  <tr><th>version</th><th>installs</th></tr>
+  ${histogramRows || '<tr><td colspan="2"><em>no telemetry yet</em></td></tr>'}
+  ${neverSeen > 0 ? `<tr><td><em>never seen</em></td><td>${neverSeen}</td></tr>` : ''}
+</table>
+
+<h2>Per-install detail</h2>
+<table>
+  <tr>
+    <th>install</th>
+    <th>note</th>
+    <th>status</th>
+    <th>version</th>
+    <th>os</th>
+    <th>last seen</th>
+  </tr>
+  ${installRows || '<tr><td colspan="6"><em>no installs yet</em></td></tr>'}
 </table>
 </body></html>`;
 }
