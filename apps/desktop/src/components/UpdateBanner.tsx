@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { check } from "@tauri-apps/plugin-updater";
+import { open } from "@tauri-apps/plugin-shell";
 
 interface UpdateStatus {
   current: string;
@@ -10,15 +10,38 @@ interface UpdateStatus {
 
 const POLL_MS = 5 * 60 * 1000;
 
+/** Construct the public-R2 download URL for a given version + the running
+ *  platform. The path pattern has been stable since beta.1 and is baked
+ *  into release.yml's R2 upload step (`destination-dir: ${{ github.ref_name }}`),
+ *  so deriving the URL here means there's a single source of truth — bump
+ *  min_version on the backend and the download link is automatically right. */
+function downloadUrlForVersion(version: string): string {
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad/i.test(navigator.platform);
+  const filename = isMac
+    ? `Nugget_${version}_universal.dmg`
+    : `Nugget_${version}_x64_en-US.msi`;
+  return `https://releases.nugget.rocks/v${version}/${filename}`;
+}
+
 /**
- * Banner that surfaces when the backend has flagged this build as
- * below the minimum required version. The kill-switch is server-side
- * (every /v1/proxy/* call returns 426 from a stale build); this
- * banner gives the user a heads-up before they hit that wall mid-call.
+ * Banner that surfaces when the backend has flagged this build as below
+ * the minimum required version. The kill-switch is server-side (every
+ * /v1/proxy/* call returns 426 from a stale build); this banner gives
+ * the user a heads-up before they hit that wall mid-call.
+ *
+ * "Install update" opens the platform-appropriate DMG/MSI in the user's
+ * default browser — they download and reinstall manually. We do NOT use
+ * tauri-plugin-updater because (a) its dynamic-endpoint URL pattern needs
+ * a server-side handler R2 doesn't have, and (b) tauri-action's
+ * latest.json publishing was unreliable. The OS-level signature on the
+ * DMG (Apple Developer ID) and MSI (Azure Trusted Signing) provides
+ * binary-integrity verification at install time.
  */
 export default function UpdateBanner(): JSX.Element | null {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [installing, setInstalling] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -42,21 +65,19 @@ export default function UpdateBanner(): JSX.Element | null {
   if (!status?.update_required) return null;
 
   async function handleInstall(): Promise<void> {
-    setInstalling(true);
+    if (!status?.min_required) {
+      setError("Backend hasn't reported a minimum version yet — try again in a moment.");
+      return;
+    }
+    setOpening(true);
     setError(null);
     try {
-      const update = await check();
-      if (update?.available) {
-        await update.downloadAndInstall();
-        // downloadAndInstall typically triggers an app restart on success
-      } else {
-        setError("No update package available yet — try again in a few minutes.");
-      }
+      await open(downloadUrlForVersion(status.min_required));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
     } finally {
-      setInstalling(false);
+      setOpening(false);
     }
   }
 
@@ -72,10 +93,10 @@ export default function UpdateBanner(): JSX.Element | null {
       <button
         type="button"
         onClick={handleInstall}
-        disabled={installing}
+        disabled={opening}
         className="rounded bg-black px-3 py-1 text-xs font-medium text-amber-100 hover:bg-neutral-900 disabled:opacity-50"
       >
-        {installing ? "Installing…" : "Install update"}
+        {opening ? "Opening…" : "Download update"}
       </button>
       {error && <span className="text-xs text-red-900">Error: {error}</span>}
     </div>

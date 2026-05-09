@@ -124,12 +124,17 @@ pub fn run() {
                 }
             }
         })
-        // Auto-update via Tauri Updater. Manifest URL + minisign pubkey
-        // configured in tauri.conf.json. The plugin polls on launch and
-        // every 6h while the app is running; the user is prompted before
-        // install. Independent of our backend min-version gate (which
-        // hard-blocks; this just nudges).
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Updates: not in-place auto-install. The UpdateBanner in the
+        // webview surfaces "you need to update" when the backend's
+        // min_version moves above this build, and its button calls
+        // shell::open() on the platform-appropriate public R2 URL —
+        // user installs in the browser. We deliberately do NOT use
+        // tauri-plugin-updater: its dynamic-endpoint URL pattern needs
+        // a server-side handler R2 doesn't have, and tauri-action's
+        // latest.json publishing was unreliable in CI. The OS-level
+        // signature on the DMG (Apple Developer ID) and MSI (Azure
+        // Trusted Signing) is the integrity check.
+        .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let handle = app.handle();
 

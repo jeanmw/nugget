@@ -166,8 +166,7 @@ What you actually do, end-to-end, when a request lands. Time per tester: ~90 sec
 Built and signed by `.github/workflows/release.yml` on every `v*` tag. Each tag produces:
 
 1. A **GitHub Release** at `https://github.com/jeanmw/discovery/releases/tag/v<version>` — same artifacts attached as downloadable assets.
-2. The same artifacts uploaded to **Cloudflare R2** (bucket served via `releases.nugget.rocks`) at predictable, version-pinned URLs.
-3. An **updater manifest** in R2 (`latest.json`) consumed by running installs to know there's an update available.
+2. The same artifacts uploaded to **Cloudflare R2** (bucket served via `releases.nugget.rocks`) at predictable, version-pinned URLs (see "Auto-update infrastructure" below for how the desktop derives them at update time).
 
 **Critical:** the repo is private. GitHub Releases pages and `releases/latest` 404 for anyone who isn't a repo collaborator — i.e., for every tester. The only tester-facing distribution surface is **R2** at `releases.nugget.rocks`, which is a public Cloudflare bucket served via custom domain.
 
@@ -175,7 +174,7 @@ Built and signed by `.github/workflows/release.yml` on every `v*` tag. Each tag 
 
 For internal verification (collaborators only):
 - `gh release list --limit 5` — what's been published
-- `curl -s https://releases.nugget.rocks/updater/latest.json | jq .version` — what the auto-updater is currently telling installs to upgrade to. Should match the most recent `gh release list` entry. If it doesn't, the updater step in the workflow regressed.
+- `curl -sI -o /dev/null -w "%{http_code}\n" https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg` — confirms the latest tag's macOS DMG is live in R2 before bumping `min_version` to it.
 
 **Predictable per-release URLs** in R2:
 
@@ -183,8 +182,6 @@ For internal verification (collaborators only):
 | --- | --- |
 | macOS (universal) — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg` |
 | Windows x64 — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_x64_en-US.msi` |
-| Updater manifest | `https://releases.nugget.rocks/updater/latest.json` |
-| Updater per-version artifacts | `https://releases.nugget.rocks/updater/Nugget_<version>_*.{dmg,msi}` |
 
 `<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.7`, not `v0.1.0-beta.9`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
 
@@ -262,9 +259,9 @@ If a tester reports "404, can't download": you almost certainly forgot to update
 
 ### Minimum-version floor (kill-switch)
 
-The desktop sends `X-Nugget-Version` on every proxy call. The backend checks against `min_version` (single-row table). Any build below the floor gets `426 Upgrade Required`. The desktop polls `/v1/version/min` on launch (5-min TTL) and surfaces the Update modal proactively, so users see "please update" before they hit a 426 mid-call.
+The desktop sends `X-Nugget-Version` on every proxy call. The backend checks against `min_version` (single-row table). Any build below the floor gets `426 Upgrade Required`. The desktop polls `/v1/version/min` on launch (5-min TTL) and surfaces the `UpdateBanner` proactively, so users see "please update" before they hit a 426 mid-call. The banner's "Download update" button calls `tauri-plugin-shell`'s `open()` on the platform-appropriate public R2 URL — see "Auto-update infrastructure" below for the URL construction.
 
-Set the floor at `https://releases.<domain>/admin/version-ui` only **after** the new release is in R2 and the updater manifest points at it — otherwise users get stuck on "please update" with nothing to update to.
+Set the floor at `https://releases.<domain>/admin/version-ui` only **after** the new release is in R2 — otherwise users get stuck on "please update" with nothing to update to.
 
 ### HMAC envelope (optional, recommended for public beta and beyond)
 
@@ -280,18 +277,27 @@ Officially unsupported by Tauri. **You don't need to.** GitHub Actions' `windows
 
 ## Auto-update infrastructure
 
-Shared between both platforms. Design:
+**Browser-redirect model, not in-place auto-install.** When the backend's `min_version` rises above a running build:
 
-- **Updater manifest** at `https://releases.nugget.rocks/updater.json` — the single JSON file Tauri polls.
-- **Binary hosting** at `https://releases.nugget.rocks/<version>/<filename>` — Cloudflare R2 or AWS S3 behind a CDN. Immutable — once a version is published, we never overwrite.
-- **Manifest generator** — a small script run at release time that:
-  1. Reads the release artifacts (DMG, MSI) from the GitHub Actions run
-  2. Computes minisign signatures for each
-  3. Writes a new `updater.json` with the new version + previous versions preserved
-  4. Uploads to R2/S3
-  5. Purges the CDN cache for `updater.json` (and only `updater.json` — binaries are immutable, don't need purging)
-- **Rollback:** publish a new manifest that points the "latest" version back to an older DMG/MSI. Users on the broken version get the rollback on next check.
-- **Staged rollout:** initially we don't need it; when we do, we can shard users by a hash of their installation ID and only serve the new version to the first 10%, then 50%, then 100%.
+1. The desktop's poll of `/v1/version/min` (or the next `/v1/proxy/*` call returning 426) flips `update_required = true` in `get_update_status`.
+2. `apps/desktop/src/components/UpdateBanner.tsx` shows the orange "Update required" strip.
+3. The user clicks "Download update". The button calls `tauri-plugin-shell`'s `open()` on a URL constructed from `min_version` + the running platform — opens the DMG / MSI in the user's default browser.
+4. They download, drag-to-Applications (mac) or run the MSI (windows), relaunch.
+
+**No `latest.json`. No minisign verification on the desktop side.** Binary integrity is provided by Apple Developer ID (DMG) and Azure Trusted Signing (MSI), which the OS verifies at install time.
+
+URL pattern (stable since beta.1, baked into the `Upload to Cloudflare R2` step's `destination-dir: ${{ github.ref_name }}`):
+
+| Platform | URL |
+|---|---|
+| macOS (universal) | `https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg` |
+| Windows (x64) | `https://releases.nugget.rocks/v<version>/Nugget_<version>_x64_en-US.msi` |
+
+The desktop derives this URL via `downloadUrlForVersion()` in `UpdateBanner.tsx` from the `min_required` value the backend reports — single source of truth, no separate "latest" variable to drift, no admin step to remember.
+
+**Why not Tauri's auto-updater plugin?** We used to ship `tauri-plugin-updater` with a dynamic-endpoint pattern (`https://releases.nugget.rocks/updater/{{target}}/{{arch}}/{{current_version}}`), which needs a server-side handler R2 doesn't have. `tauri-action`'s static `latest.json` emission was also unreliable in CI — it consistently logged `Signature not found for the updater JSON. Skipping upload...` for both macOS and Windows builds even with all signing secrets correctly set, so no manifest ever made it to R2. Browser-redirect sidesteps the whole stack.
+
+**Rollback:** push a release tag for the prior good version (or just keep the prior tag's R2 dir intact — they're immutable). Drop `min_version` back to that prior version. Users on the broken build get the banner pointing at the prior URL.
 
 ---
 
@@ -314,12 +320,9 @@ One workflow, two platform jobs, triggered on `v*` tags.
 │   ├── upload .msi as artifact
 │   └── post-build: verify with signtool
 └── publish (runs-on: ubuntu-latest, needs: [build-macos, build-windows])
-    ├── download artifacts
-    ├── generate minisign signatures for updater.json
-    ├── upload artifacts to R2
-    ├── update updater.json
-    ├── create GitHub Release with changelog
-    └── purge CDN cache for updater.json
+    ├── download release assets (DMG + MSI) from the draft GH Release
+    ├── upload them to R2 under /v<tag>/
+    └── promote the draft GH Release to published
 ```
 
 Secrets needed:
