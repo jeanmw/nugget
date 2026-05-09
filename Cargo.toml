@@ -5,7 +5,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-beta.1"
+# IMPORTANT: keep this in lock-step with apps/desktop/package.json and
+# apps/desktop/src-tauri/tauri.conf.json (top-level + wix). The Rust
+# binary reads CARGO_PKG_VERSION at compile time for the X-Nugget-Version
+# header, the UpdateBanner's "current build" text, and telemetry's
+# app_version field — all three were silently stuck at "0.1.0-beta.1"
+# until beta.17 because this file wasn't being bumped on release.
+# CLAUDE.md "When releasing" lists all three files explicitly.
+version = "0.1.0-beta.17"
 edition = "2021"
 authors = ["Nugget team"]
 license = "UNLICENSED"

@@ -118,8 +118,12 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 
 Read `docs/DISTRIBUTION.md` first; it has the full checklist. The short version:
 
-1. Bump the version in `apps/desktop/package.json` and `apps/desktop/src-tauri/tauri.conf.json` and commit. Tag with `git tag v0.X.Y && git push origin v0.X.Y` — the GitHub Actions workflow at `.github/workflows/release.yml` builds, signs, notarizes, and publishes to R2 + a GitHub Release.
-2. After the release artifacts and the updater manifest are live in R2, bump the backend `min_version` to the new tag at `https://releases.<domain>/admin/version-ui`. **Do not bump the floor before the release lands** — older clients will be told to update with nothing to update to.
+1. Bump the version in **THREE** places and commit:
+   - `apps/desktop/package.json` (`version`)
+   - `apps/desktop/src-tauri/tauri.conf.json` (top-level `version` AND `bundle.windows.wix.version` — the latter uses dot-only format, e.g. `0.1.0.17`, since MSI rejects pre-release suffixes)
+   - `Cargo.toml` (`workspace.package.version`) — the Rust binary reads `CARGO_PKG_VERSION` at compile time for the `X-Nugget-Version` header, the UpdateBanner's "current build" text, and telemetry's `app_version`. Forgetting this file silently bakes a stale version into every release; that's how every build through beta.16 self-reported as `0.1.0-beta.1`.
+   Tag with `git tag v0.X.Y && git push origin v0.X.Y` — the GitHub Actions workflow at `.github/workflows/release.yml` builds, signs, notarizes, and publishes to R2 + a GitHub Release.
+2. After the release artifacts are live in R2 (verify with `curl -sI https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg`), bump the backend `min_version` to the new tag at `https://api.nugget.rocks/admin/version-ui`. **Do not bump the floor before the release lands** — older clients will be told to update with nothing to update to.
 3. New beta tester? They paste their `install_id` from `Settings → About`; you add it at `/admin/installs-ui`. Revoking flips status to `revoked` without losing the audit row.
 4. Cross-compile from a Mac: don't. `windows-2022` runner in CI handles it. Just push the tag.
 

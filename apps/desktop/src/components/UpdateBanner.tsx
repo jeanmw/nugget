@@ -84,11 +84,11 @@ export default function UpdateBanner(): JSX.Element | null {
   return (
     <div
       role="alert"
-      className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 bg-amber-500 px-4 py-2 text-sm text-black shadow"
+      className="flex items-center justify-center gap-3 bg-amber-500 px-4 py-2 text-sm text-black shadow"
     >
       <span>
-        Update required — this build ({status.current}) is below the minimum supported version
-        {status.min_required ? ` (${status.min_required})` : ""}. Sessions are blocked until you update.
+        Update available — this build ({status.current}) is below the recommended version
+        {status.min_required ? ` (${status.min_required})` : ""}. The app keeps working; updating gets you the latest fixes.
       </span>
       <button
         type="button"

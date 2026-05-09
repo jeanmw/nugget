@@ -267,17 +267,19 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       }
     }
 
-    // Min-version gate. The desktop sends X-Nugget-Version when
-    // the build is new enough to know about the header. Builds older
-    // than this PR don't send it; we admit those (they'll get the
-    // gate once they update). Once a build IS sending the header, we
-    // enforce: below the floor → 426 Upgrade Required, which the
-    // desktop catches to pop the Update modal.
+    // Min-version is advisory, not a hard gate. The desktop polls
+    // /v1/version/min on launch and surfaces UpdateBanner when its
+    // build is below the floor — that's the user-visible nudge.
+    // Proxy calls themselves are NOT blocked: a user mid-call shouldn't
+    // suddenly lose live coaching / audit because we bumped the floor
+    // server-side. If we ever need a true kill-switch (e.g. security
+    // incident on a leaked build), reintroduce a separate hard-floor
+    // field rather than turning min_version into a block-on-stale.
     const versionHeader = c.req.header('x-nugget-version') ?? '';
     if (semverSchema.safeParse(versionHeader).success) {
       const floor = minVersion.get().value;
       if (compareSemver(versionHeader, floor) < 0) {
-        return c.json({ error: 'upgrade_required', min: floor }, 426);
+        log.debug({ installId, version: versionHeader, floor }, 'proxy below soft floor — letting call through');
       }
     }
 

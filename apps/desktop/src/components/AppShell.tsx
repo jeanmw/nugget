@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import { useShortcut } from "@/lib/useShortcut";
 import { startLiveSession } from "@/lib/ipc";
 import Button from "@/components/Button";
+import UpdateBanner from "@/components/UpdateBanner";
 
 const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/sessions", label: "Calls" },
@@ -52,6 +53,13 @@ export default function AppShell(): JSX.Element {
 
   return (
     <div className="flex min-h-screen flex-col bg-surface-0">
+      {/* Update banner sits above the nav and flows in the document so
+          it pushes the nav + page content down rather than overlaying
+          them — the user can keep navigating + recording while the
+          nudge is visible. Banner self-renders null when no update is
+          pending, so this row collapses to zero height the rest of the
+          time. */}
+      <UpdateBanner />
       {!inLiveSession && (
         <nav className="sticky top-0 z-40 border-b border-border-subtle bg-surface-0/85 backdrop-blur">
           <div className="mx-auto flex max-w-6xl items-center gap-6 px-8 py-3">
