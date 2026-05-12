@@ -847,7 +847,7 @@ export default function LiveSession(): JSX.Element {
               animate={{ opacity: 1 }}
               className="py-20 text-center text-sm text-text-faint"
             >
-              Connecting to Deepgram... transcript will appear as audio streams.
+              Listening… transcript will appear here.
             </motion.div>
           )}
           {showDemoNudge && (
