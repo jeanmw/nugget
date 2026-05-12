@@ -735,8 +735,25 @@ pub async fn activate_with_code(
         .app_data_dir()
         .map_err(|e| format!("data_dir: {e}"))?;
     let mut settings = crate::store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
-    settings.privacy.install_id = Some(install_id);
+    settings.privacy.install_id = Some(install_id.clone());
     let _ = crate::store::settings::save(&data_dir, &settings);
+
+    // Fetch the Deepgram key now — without this, lib.rs's launch-time
+    // fetch is the only path that populates api_keys.json, so a freshly
+    // activated user sees the "Deepgram missing" banner until they
+    // restart the app.
+    match crate::backend::fetch_deepgram_key(&install_id).await {
+        Ok(key) => match app.store("api_keys.json") {
+            Ok(store) => {
+                store.set("api_key_deepgram", serde_json::Value::String(key));
+                if let Err(e) = store.save() {
+                    tracing::warn!("deepgram key cache save failed: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("deepgram key cache open failed: {e}"),
+        },
+        Err(e) => tracing::info!("deepgram key fetch after activation failed: {e}"),
+    }
     Ok(())
 }
 
