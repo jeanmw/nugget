@@ -23,6 +23,7 @@ import { createTelemetryRoutes } from './routes/telemetry.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createProxyRoutes } from './routes/proxy.js';
 import { createActivateRoutes } from './routes/activate.js';
+import { createBetaRequestRoutes } from './routes/beta_request.js';
 import { loadMasterKey } from './lib/crypto.js';
 
 export interface AppDeps {
@@ -58,10 +59,19 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
+  // The desktop app fetches with its own origin; the marketing site at
+  // nugget.rocks calls /v1/beta-request from a browser. Both are allowed;
+  // anything else gets a CORS rejection (the strict bearer middleware on
+  // authed routes is the real authorization gate).
+  const allowedOrigins = new Set<string>([
+    config.APP_BASE_URL,
+    'https://nugget.rocks',
+    'https://www.nugget.rocks',
+  ]);
   app.use(
     '*',
     cors({
-      origin: [config.APP_BASE_URL],
+      origin: (origin) => (allowedOrigins.has(origin) ? origin : null),
       allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
       allowHeaders: ['Content-Type', 'Authorization'],
       credentials: true,
@@ -130,6 +140,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
     }),
   );
   app.route('/v1', createActivateRoutes({ activation: activationService, log }));
+  app.route('/v1', createBetaRequestRoutes({ mailer, log }));
 
   const authed = new Hono<{ Variables: AuthVariables }>();
   authed.use(

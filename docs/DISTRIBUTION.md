@@ -136,6 +136,32 @@ CI setup:
 
 ---
 
+## Marketing site
+
+The landing page at **`https://nugget.rocks`** (and `https://www.nugget.rocks`) is a single static `index.html` plus an `assets/` folder, all under `site/` in this repo. It is the public-facing surface that explains what Nugget is and hosts the "Request beta access" form.
+
+### Hosting
+
+Served by **Cloudflare Pages** on the `nugget.rocks` zone, behind Cloudflare's CDN. Both the apex and `www` subdomain point at the same Pages project (custom domains in Workers & Pages → Pages → the site's project → Custom domains). The site has no build step — Pages serves `site/index.html` as-is.
+
+DNS lives in the same Cloudflare zone as `releases.nugget.rocks` (R2) and `api.nugget.rocks` (Fly backend / Hono); the three subdomains are independent surfaces. The `howdy@` Email Routing worker described under [Per-tester onboarding playbook](#per-tester-onboarding-playbook) sits on the same zone too.
+
+### Updating the site
+
+Edit `site/index.html` (or anything under `site/assets/`) and push to whichever branch Pages is wired to — Pages auto-deploys on push. There's no separate workflow; the regular `git push` is the deploy. Verify with `curl -sI https://nugget.rocks` after a minute; the `cf-ray` header confirms it served from Cloudflare.
+
+### Request-access form
+
+The "Stake your claim" CTA opens a modal that POSTs to **`https://api.nugget.rocks/v1/beta-request`** (the Hono backend on Fly). The backend validates with Zod, applies a per-IP rate limit (5 requests/hour), and uses Resend to send an email **from `howdy@nugget.rocks`** to a hardcoded recipient list (`services/backend/src/lib/mailer.ts` → `BETA_REQUEST_RECIPIENTS`), with `Reply-To` set to the submitter so a reply lands in their inbox directly.
+
+To add or remove a recipient, edit `BETA_REQUEST_RECIPIENTS` and redeploy the backend (see [BACKEND.md](BACKEND.md)). This is intentionally **not** env-driven — changing who receives prospective-tester mail is a reviewed code change.
+
+For sending to work in production, the `nugget.rocks` domain must be verified in Resend (SPF + DKIM + DMARC). If sends fail with a 502 / "Resend error: ... not verified", that's the fix.
+
+CORS on the backend allows exactly `https://nugget.rocks`, `https://www.nugget.rocks`, and the desktop `APP_BASE_URL` — anything else from a browser is rejected. The new endpoint is also covered by the global CORS allow-list in `services/backend/src/app.ts`.
+
+---
+
 ## Build revocation
 
 Two complementary mechanisms — both gated server-side, neither requires a desktop release to take effect.

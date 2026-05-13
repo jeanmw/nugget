@@ -678,6 +678,214 @@
       opacity: 1;
       transform: translateY(0);
     }
+
+    /* --- Request access modal --- */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 5, 3, 0.78);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .modal-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .modal {
+      background: var(--surface-1);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 2.25rem 2rem 1.75rem;
+      width: 100%;
+      max-width: 460px;
+      max-height: calc(100vh - 3rem);
+      overflow-y: auto;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border-subtle);
+      transform: translateY(12px) scale(0.98);
+      transition: transform 0.25s ease;
+      position: relative;
+    }
+
+    .modal-backdrop.open .modal {
+      transform: translateY(0) scale(1);
+    }
+
+    .modal-close {
+      position: absolute;
+      top: 0.75rem;
+      right: 0.75rem;
+      background: none;
+      border: none;
+      color: var(--text-faint);
+      cursor: pointer;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: color 0.2s, background 0.2s;
+    }
+
+    .modal-close:hover {
+      color: var(--gold-bright);
+      background: rgba(232, 185, 49, 0.08);
+    }
+
+    .modal-close svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    .modal-eyebrow {
+      font-family: var(--font-display);
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.2em;
+      color: var(--gold-mid);
+      margin-bottom: 0.75rem;
+    }
+
+    .modal h3 {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1.55rem;
+      line-height: 1.2;
+      letter-spacing: -0.01em;
+      margin-bottom: 0.5rem;
+    }
+
+    .modal-sub {
+      color: var(--text-muted);
+      font-size: 0.875rem;
+      line-height: 1.6;
+      margin-bottom: 1.5rem;
+    }
+
+    .modal-form {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 0.4rem;
+    }
+
+    .field label .optional {
+      color: var(--text-faint);
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: normal;
+      margin-left: 0.4rem;
+    }
+
+    .field input,
+    .field textarea {
+      width: 100%;
+      background: var(--surface-0);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+      color: var(--text-primary);
+      font-family: var(--font-body);
+      font-size: 0.95rem;
+      line-height: 1.4;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .field input:focus,
+    .field textarea:focus {
+      outline: none;
+      border-color: var(--gold-mid);
+      background: var(--surface-2);
+    }
+
+    .field textarea {
+      resize: vertical;
+      min-height: 80px;
+      max-height: 220px;
+    }
+
+    .modal-actions {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      justify-content: flex-end;
+      margin-top: 0.5rem;
+    }
+
+    .modal-actions .btn {
+      padding: 0.7rem 1.4rem;
+      font-size: 0.9rem;
+    }
+
+    .modal-status {
+      font-size: 0.85rem;
+      line-height: 1.5;
+      min-height: 1.2em;
+      margin-top: 0.25rem;
+    }
+
+    .modal-status.error { color: #ef9d6a; }
+    .modal-status.success { color: var(--gold-pale); }
+
+    .modal-success {
+      text-align: center;
+      padding: 1rem 0 0.25rem;
+    }
+
+    .modal-success .checkmark {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: rgba(232, 185, 49, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 1rem;
+      color: var(--gold-bright);
+    }
+
+    .modal-success .checkmark svg {
+      width: 28px;
+      height: 28px;
+    }
+
+    .modal-success h3 {
+      margin-bottom: 0.5rem;
+    }
+
+    .modal-success p {
+      color: var(--text-muted);
+      font-size: 0.9rem;
+      line-height: 1.6;
+    }
+
+    [hidden] { display: none !important; }
+
+    @media (max-width: 480px) {
+      .modal { padding: 1.75rem 1.25rem 1.25rem; }
+      .modal-actions { flex-direction: column-reverse; align-items: stretch; }
+      .modal-actions .btn { width: 100%; justify-content: center; }
+    }
   </style>
 </head>
 <body>
@@ -704,9 +912,9 @@
       get live coaching as you talk, and mine real signal from every conversation.
     </p>
     <div class="hero-actions">
-      <a href="#download" class="btn btn-primary">
+      <button type="button" class="btn btn-primary" data-open-request-modal>
         <span>Request Beta Access<span class="platform-note">macOS &amp; Windows</span></span>
-      </a>
+      </button>
       <a href="#how-it-works" class="btn btn-secondary">See How It Works</a>
     </div>
   </section>
@@ -859,9 +1067,9 @@
           <span class="pickaxe-icon" aria-hidden="true"></span>
           <h3>Stake your claim</h3>
           <p class="version">Get an activation code by email — usually within a day.</p>
-          <a href="mailto:howdy@nugget.rocks?subject=Beta%20access%20request&amp;body=Hi%20there%20%E2%80%94%20I%27d%20like%20to%20try%20Nugget.%0A%0AA%20few%20words%20about%20me%3A%0A%0AWhat%20I%27m%20building%3A%0A%0A" class="btn btn-primary">
+          <button type="button" class="btn btn-primary" data-open-request-modal>
             Request access
-          </a>
+          </button>
         </div>
       </div>
     </div>
@@ -883,6 +1091,58 @@
       <p>&copy; 2026 Nugget. All rights reserved.</p>
     </div>
   </footer>
+
+  <!-- Request access modal -->
+  <div class="modal-backdrop" id="request-modal" role="dialog" aria-modal="true" aria-labelledby="request-modal-title" hidden>
+    <div class="modal" role="document">
+      <button type="button" class="modal-close" data-close-request-modal aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+
+      <div data-modal-view="form">
+        <p class="modal-eyebrow">Stake your claim</p>
+        <h3 id="request-modal-title">Request beta access</h3>
+        <p class="modal-sub">
+          Tell us who you are and we'll send you an activation code — usually within a day.
+        </p>
+        <form class="modal-form" id="request-form" novalidate>
+          <div class="field">
+            <label for="rf-email">Email</label>
+            <input id="rf-email" name="email" type="email" required autocomplete="email" inputmode="email" maxlength="254">
+          </div>
+          <div class="field">
+            <label for="rf-name">Name</label>
+            <input id="rf-name" name="name" type="text" required autocomplete="name" maxlength="120">
+          </div>
+          <div class="field">
+            <label for="rf-building">What you're building <span class="optional">— optional, link is fine</span></label>
+            <textarea id="rf-building" name="building" rows="3" maxlength="2000" placeholder="Founder of acme.com — building an AI scheduling assistant for SMBs."></textarea>
+          </div>
+          <p class="modal-status" id="rf-status" aria-live="polite"></p>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" data-close-request-modal>Cancel</button>
+            <button type="submit" class="btn btn-primary" id="rf-submit">Send request</button>
+          </div>
+        </form>
+      </div>
+
+      <div data-modal-view="success" hidden>
+        <div class="modal-success">
+          <div class="checkmark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </div>
+          <h3>Request received</h3>
+          <p>
+            Thanks — we'll be in touch soon with an activation code.
+            Check your inbox (and spam folder) over the next day or so.
+          </p>
+          <div class="modal-actions" style="justify-content: center; margin-top: 1.5rem;">
+            <button type="button" class="btn btn-secondary" data-close-request-modal>Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Scripts -->
   <script>
@@ -941,6 +1201,123 @@
       }
 
       resetTimer();
+    })();
+
+    // Request access modal
+    (function () {
+      const API_URL = 'https://api.nugget.rocks/v1/beta-request';
+      const backdrop = document.getElementById('request-modal');
+      const form = document.getElementById('request-form');
+      const statusEl = document.getElementById('rf-status');
+      const submitBtn = document.getElementById('rf-submit');
+      const formView = backdrop.querySelector('[data-modal-view="form"]');
+      const successView = backdrop.querySelector('[data-modal-view="success"]');
+      let lastFocus = null;
+
+      function open(trigger) {
+        lastFocus = trigger || document.activeElement;
+        backdrop.hidden = false;
+        // next frame so the CSS transition runs
+        requestAnimationFrame(() => backdrop.classList.add('open'));
+        document.body.style.overflow = 'hidden';
+        resetForm();
+        setTimeout(() => document.getElementById('rf-email').focus(), 60);
+      }
+
+      function close() {
+        backdrop.classList.remove('open');
+        document.body.style.overflow = '';
+        setTimeout(() => {
+          backdrop.hidden = true;
+          resetForm();
+          if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+        }, 240);
+      }
+
+      function resetForm() {
+        statusEl.textContent = '';
+        statusEl.className = 'modal-status';
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Send request';
+        formView.hidden = false;
+        successView.hidden = true;
+      }
+
+      function showSuccess() {
+        formView.hidden = true;
+        successView.hidden = false;
+      }
+
+      document.querySelectorAll('[data-open-request-modal]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          open(btn);
+        });
+      });
+
+      document.querySelectorAll('[data-close-request-modal]').forEach(btn => {
+        btn.addEventListener('click', close);
+      });
+
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) close();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !backdrop.hidden) close();
+      });
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const email = String(fd.get('email') || '').trim();
+        const name = String(fd.get('name') || '').trim();
+        const building = String(fd.get('building') || '').trim();
+
+        if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+          statusEl.textContent = 'Please enter a valid email.';
+          statusEl.className = 'modal-status error';
+          return;
+        }
+        if (!name) {
+          statusEl.textContent = 'Please enter your name.';
+          statusEl.className = 'modal-status error';
+          return;
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Sending…';
+        statusEl.textContent = '';
+        statusEl.className = 'modal-status';
+
+        try {
+          const res = await fetch(API_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ email, name, building: building || undefined }),
+          });
+
+          if (res.ok) {
+            showSuccess();
+            return;
+          }
+
+          if (res.status === 429) {
+            statusEl.textContent = "You've sent a few requests already — give it an hour, or email howdy@nugget.rocks.";
+          } else if (res.status === 400) {
+            statusEl.textContent = 'That submission looks off — double-check your email and name.';
+          } else {
+            statusEl.textContent = 'Something went wrong on our end. Try again, or email howdy@nugget.rocks.';
+          }
+          statusEl.className = 'modal-status error';
+        } catch (err) {
+          statusEl.textContent = "Couldn't reach the server. Check your connection or email howdy@nugget.rocks.";
+          statusEl.className = 'modal-status error';
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Send request';
+        }
+      });
     })();
   </script>
 
