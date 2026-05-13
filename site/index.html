@@ -1115,12 +1115,8 @@
             <input id="rf-name" name="name" type="text" required autocomplete="name" maxlength="120">
           </div>
           <div class="field">
-            <label for="rf-building">What you're building <span class="optional">— optional, link is fine</span></label>
-            <textarea id="rf-building" name="building" rows="3" maxlength="2000" placeholder="Founder of acme.com — building an AI scheduling assistant for SMBs."></textarea>
-          </div>
-          <div class="field">
-            <label for="rf-heard-from">How did you hear about Nugget? <span class="optional">— optional</span></label>
-            <input id="rf-heard-from" name="heardFrom" type="text" maxlength="500" placeholder="Through which organization or person?">
+            <label for="rf-heard-from">How did you hear about Nugget?</label>
+            <input id="rf-heard-from" name="heardFrom" type="text" required maxlength="500" placeholder="Through which organization or person?">
           </div>
           <p class="modal-status" id="rf-status" aria-live="polite"></p>
           <div class="modal-actions">
@@ -1276,7 +1272,6 @@
         const fd = new FormData(form);
         const email = String(fd.get('email') || '').trim();
         const name = String(fd.get('name') || '').trim();
-        const building = String(fd.get('building') || '').trim();
         const heardFrom = String(fd.get('heardFrom') || '').trim();
 
         if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
@@ -1286,6 +1281,11 @@
         }
         if (!name) {
           statusEl.textContent = 'Please enter your name.';
+          statusEl.className = 'modal-status error';
+          return;
+        }
+        if (!heardFrom) {
+          statusEl.textContent = 'Please tell us how you heard about Nugget.';
           statusEl.className = 'modal-status error';
           return;
         }
@@ -1299,12 +1299,7 @@
           const res = await fetch(API_URL, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              email,
-              name,
-              building: building || undefined,
-              heardFrom: heardFrom || undefined,
-            }),
+            body: JSON.stringify({ email, name, heardFrom }),
           });
 
           if (res.ok) {

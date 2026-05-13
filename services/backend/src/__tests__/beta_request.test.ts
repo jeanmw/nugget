@@ -43,7 +43,6 @@ describe('POST /v1/beta-request', () => {
       body: JSON.stringify({
         email: 'alice@example.com',
         name: 'Alice',
-        building: 'A landing page for puppies',
         heardFrom: 'Twitter post by @paulg',
       }),
     });
@@ -54,30 +53,9 @@ describe('POST /v1/beta-request', () => {
     expect(spy.mock.calls[0]![0]).toEqual({
       email: 'alice@example.com',
       name: 'Alice',
-      building: 'A landing page for puppies',
       heardFrom: 'Twitter post by @paulg',
     });
 
-    db.close();
-  });
-
-  it('treats blank building as undefined', async () => {
-    const db = openDb({ url: ':memory:' });
-    runMigrations(db);
-
-    const log = createLogger('test');
-    const mailer = new ConsoleMailer(log);
-    const spy = vi.spyOn(mailer, 'sendBetaRequest');
-    const app = createApp({ db, mailer, config: testConfig, log, version: 'test' });
-
-    const res = await app.request('/v1/beta-request', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'b@example.com', name: 'Bob', building: '   ' }),
-    });
-
-    expect(res.status).toBe(200);
-    expect(spy.mock.calls[0]![0].building).toBeUndefined();
     db.close();
   });
 
@@ -92,7 +70,7 @@ describe('POST /v1/beta-request', () => {
     const res = await app.request('/v1/beta-request', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'nope', name: 'Eve' }),
+      body: JSON.stringify({ email: 'nope', name: 'Eve', heardFrom: 'HN' }),
     });
 
     expect(res.status).toBe(400);
@@ -110,7 +88,43 @@ describe('POST /v1/beta-request', () => {
     const res = await app.request('/v1/beta-request', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'a@b.co', name: '' }),
+      body: JSON.stringify({ email: 'a@b.co', name: '', heardFrom: 'HN' }),
+    });
+
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
+  it('rejects missing heardFrom with 400', async () => {
+    const db = openDb({ url: ':memory:' });
+    runMigrations(db);
+
+    const log = createLogger('test');
+    const mailer = new ConsoleMailer(log);
+    const app = createApp({ db, mailer, config: testConfig, log, version: 'test' });
+
+    const res = await app.request('/v1/beta-request', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'a@b.co', name: 'Alice' }),
+    });
+
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
+  it('rejects blank-after-trim heardFrom with 400', async () => {
+    const db = openDb({ url: ':memory:' });
+    runMigrations(db);
+
+    const log = createLogger('test');
+    const mailer = new ConsoleMailer(log);
+    const app = createApp({ db, mailer, config: testConfig, log, version: 'test' });
+
+    const res = await app.request('/v1/beta-request', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'a@b.co', name: 'Alice', heardFrom: '   ' }),
     });
 
     expect(res.status).toBe(400);
@@ -129,7 +143,7 @@ describe('POST /v1/beta-request', () => {
       app.request('/v1/beta-request', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.7' },
-        body: JSON.stringify({ email: 'a@b.co', name: 'Alice' }),
+        body: JSON.stringify({ email: 'a@b.co', name: 'Alice', heardFrom: 'HN' }),
       });
 
     for (let i = 0; i < 5; i++) {
@@ -154,7 +168,7 @@ describe('POST /v1/beta-request', () => {
     const res = await app.request('/v1/beta-request', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'c@d.co', name: 'Carol' }),
+      body: JSON.stringify({ email: 'c@d.co', name: 'Carol', heardFrom: 'HN' }),
     });
 
     expect(res.status).toBe(502);

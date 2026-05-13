@@ -12,18 +12,7 @@ export interface BetaRequestRouteDeps {
 const BetaRequestBody = z.object({
   email: z.string().trim().email().max(254),
   name: z.string().trim().min(1).max(120),
-  building: z
-    .string()
-    .trim()
-    .max(2000)
-    .optional()
-    .transform((v) => (v && v.length > 0 ? v : undefined)),
-  heardFrom: z
-    .string()
-    .trim()
-    .max(500)
-    .optional()
-    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  heardFrom: z.string().trim().min(1).max(500),
 });
 
 // Per-IP token bucket. The marketing form is public and unauthenticated,
