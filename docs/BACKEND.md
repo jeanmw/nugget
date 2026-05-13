@@ -43,7 +43,7 @@ Validated by `services/backend/src/config.ts` (Zod). The server fails to boot if
 | `ARTIFACT_ENCRYPTION_KEY` | yes | AES-256 master key (base64, 32 bytes). Encrypts `shared_artifacts` ciphertext **and** `provider_keys` ciphertext. Rotating this invalidates both — acceptable for v1; revisit when stakes are higher. |
 | `ADMIN_TOKEN` | yes | Bearer for `/admin/*`. ≥ 24 chars. |
 | `DATABASE_URL` | no, defaults to `./data/discovery.db` | SQLite file path. On Fly we override to `/data/discovery.db` (mounted volume). |
-| `RESEND_API_KEY` | no | Magic-link email delivery. Leave unset to fall back to the console mailer. Not needed for telemetry or admin-keys flows. Beta-invite emails are also not yet wired through Resend — admin copies the activation code from `/admin/invites-ui` and emails it manually for now. |
+| `RESEND_API_KEY` | yes in production | Outbound email. Required for the marketing-site request-access form (`POST /v1/beta-request`) and for magic-link delivery. Local dev leaves it unset and falls back to `ConsoleMailer` (logs payloads instead of sending). The production Fly app has this set and the `nugget.rocks` domain is verified in Resend. Beta-invite *activation codes* are still emailed manually from `/admin/invites-ui` — that flow could be automated against this same mailer when desired. |
 | `NUGGET_PROXY_SECRET` | no | HMAC envelope shared secret. When set, every `/v1/proxy/*` call must carry a matching `X-Nugget-Sig` + `X-Nugget-Ts`. Same value is baked into release-build desktops at compile time. Leave unset for dogfood. ≥ 32 chars. |
 | `APP_BASE_URL`, `WEB_BASE_URL` | no, dev defaults provided | CORS allowlist + magic-link URL composition. |
 | `MAGIC_LINK_TTL_MINUTES`, `INVITE_TOKEN_TTL_HOURS`, `FROM_EMAIL`, `NODE_ENV`, `PORT` | no | Sensible defaults. |
@@ -74,6 +74,7 @@ fly secrets set \
   SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('base64'))")" \
   ARTIFACT_ENCRYPTION_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" \
   ADMIN_TOKEN="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")" \
+  RESEND_API_KEY="re_xxxxxxxxxxxxxxx" \
   APP_BASE_URL="https://api.nugget.rocks" \
   WEB_BASE_URL="https://api.nugget.rocks"
 
@@ -81,6 +82,8 @@ fly deploy
 ```
 
 Save the generated `ADMIN_TOKEN` — you'll need it to read metrics or rotate keys.
+
+**Wiring Resend.** Before setting `RESEND_API_KEY`, verify the sending domain in Resend (dashboard → Domains → Add `nugget.rocks`). It returns 3 DNS records (SPF + DKIM + DMARC) to add on the Cloudflare zone — keep them **DNS-only** (gray cloud), since proxied records break mail auth. Then create an API key scoped to the verified domain (dashboard → API Keys → `Sending access`) and paste it into the secret above. Without this the backend boots fine but logs `RESEND_API_KEY not set — falling back to ConsoleMailer (dev only)` and the marketing-site request-access form returns 200 without ever sending mail.
 
 Smoke test:
 
