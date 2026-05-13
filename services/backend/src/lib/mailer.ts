@@ -8,6 +8,7 @@ export interface BetaRequestSubmission {
   email: string;
   name: string;
   building?: string;
+  heardFrom?: string;
 }
 
 // Where the marketing-site request-access form lands. Hardcoded
@@ -176,6 +177,10 @@ function betaRequestEmailHtml(s: BetaRequestSubmission): string {
     ? `<p style="margin-top:18px;"><strong>What they're building / company URL:</strong></p>
        <p style="white-space:pre-wrap;color:#333;">${escapeHtml(s.building)}</p>`
     : '';
+  const heardFromBlock = s.heardFrom
+    ? `<p style="margin-top:18px;"><strong>How they heard about Nugget:</strong></p>
+       <p style="white-space:pre-wrap;color:#333;">${escapeHtml(s.heardFrom)}</p>`
+    : '';
   return `<!doctype html>
 <html>
   <body style="font-family: -apple-system, system-ui, sans-serif; padding: 24px; color:#111;">
@@ -184,6 +189,7 @@ function betaRequestEmailHtml(s: BetaRequestSubmission): string {
     <p><strong>Name:</strong> ${escapeHtml(s.name)}</p>
     <p><strong>Email:</strong> <a href="mailto:${escapeHtml(s.email)}">${escapeHtml(s.email)}</a></p>
     ${buildingBlock}
+    ${heardFromBlock}
     <hr style="margin:24px 0;border:none;border-top:1px solid #eee;">
     <p style="color:#666;font-size:12px;">Reply to this email to respond directly to ${escapeHtml(s.name)}.</p>
   </body>
@@ -199,6 +205,9 @@ function betaRequestEmailText(s: BetaRequestSubmission): string {
   ];
   if (s.building) {
     lines.push('', "What they're building / company URL:", s.building);
+  }
+  if (s.heardFrom) {
+    lines.push('', 'How they heard about Nugget:', s.heardFrom);
   }
   lines.push('', `Reply to this email to respond directly to ${s.name}.`);
   return lines.join('\n');

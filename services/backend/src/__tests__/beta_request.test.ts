@@ -44,6 +44,7 @@ describe('POST /v1/beta-request', () => {
         email: 'alice@example.com',
         name: 'Alice',
         building: 'A landing page for puppies',
+        heardFrom: 'Twitter post by @paulg',
       }),
     });
 
@@ -54,6 +55,7 @@ describe('POST /v1/beta-request', () => {
       email: 'alice@example.com',
       name: 'Alice',
       building: 'A landing page for puppies',
+      heardFrom: 'Twitter post by @paulg',
     });
 
     db.close();

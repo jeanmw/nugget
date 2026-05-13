@@ -18,6 +18,12 @@ const BetaRequestBody = z.object({
     .max(2000)
     .optional()
     .transform((v) => (v && v.length > 0 ? v : undefined)),
+  heardFrom: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
 });
 
 // Per-IP token bucket. The marketing form is public and unauthenticated,
