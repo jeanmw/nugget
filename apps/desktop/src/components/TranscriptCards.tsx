@@ -1,5 +1,62 @@
+import { motion } from "framer-motion";
 import type { GuidanceCardRow } from "@/lib/types";
 import type { ReviewNudge } from "@/lib/transcript";
+
+/** Rich nudge card used in the live-call primary feed. Shows the
+ *  actionable instruction prominently and quotes the exact line that
+ *  triggered the nudge so the founder can identify the moment without
+ *  reading the transcript. Visual sibling of the GuidancePanel card,
+ *  which we already use for the side-panel "Ask Nugget" history — making
+ *  live and post-call cards feel like one product surface.
+ *
+ *  `lagSec` is shown as "Ns ago" only when the gap between the nudge's
+ *  anchor and the latest utterance is meaningful (>6s) — otherwise the
+ *  nudge is fresh and the badge is noise. */
+export function LiveNudgeCard({
+  nudge,
+  lagSec = 0,
+}: {
+  nudge: ReviewNudge;
+  lagSec?: number;
+}): JSX.Element {
+  const isSuggestion =
+    nudge.severity === "suggestion" || nudge.severity === "info";
+  const label = isSuggestion ? "Suggestion" : "Try this";
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 8, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ type: "spring", stiffness: 400, damping: 32 }}
+      className="rounded-xl border border-border-subtle bg-surface-1 px-4 py-3 shadow-sm"
+    >
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 text-xl leading-none">{nudge.emoji}</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-text-faint">
+            <span>{label}</span>
+            {lagSec > 6 && (
+              <span
+                className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
+                title="This nudge is about earlier content in the call"
+              >
+                {Math.round(lagSec)}s ago
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-sm font-medium leading-relaxed text-text-primary">
+            {nudge.text}
+          </p>
+          {nudge.evidenceQuote && (
+            <p className="mt-2 text-xs italic leading-snug text-text-muted">
+              &ldquo;{nudge.evidenceQuote}&rdquo;
+            </p>
+          )}
+        </div>
+      </div>
+    </motion.div>
+  );
+}
 
 /** Compact nudge card shown in the right gutter next to the transcript
  *  line it anchors to. Drops the evidence quote — the adjacent line IS
@@ -46,6 +103,43 @@ export function GuidanceMarginCard({
         <span className="flex-1 italic text-text-primary">{card.text}</span>
       </div>
     </div>
+  );
+}
+
+/** Rich guidance card used in the live-call primary feed. Mirrors
+ *  LiveNudgeCard's shape so the two card kinds compose into one
+ *  uniform vertical stream. Italicized text signals "say this out loud". */
+export function LiveGuidanceCard({
+  card,
+}: {
+  card: GuidanceCardRow;
+}): JSX.Element {
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 8, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ type: "spring", stiffness: 400, damping: 32 }}
+      className="rounded-xl border border-accent/25 bg-accent/5 px-4 py-3 shadow-sm"
+    >
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 text-xl leading-none">{card.emoji}</span>
+        <div className="min-w-0 flex-1">
+          <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+            Ask next
+          </div>
+          <p className="mt-1 text-sm italic leading-relaxed text-text-primary">
+            {card.text}
+          </p>
+          {card.evidenceQuote && (
+            <p className="mt-2 text-xs leading-snug text-text-muted">
+              <span className="not-italic">In response to:</span>{" "}
+              <span className="italic">&ldquo;{card.evidenceQuote}&rdquo;</span>
+            </p>
+          )}
+        </div>
+      </div>
+    </motion.div>
   );
 }
 
