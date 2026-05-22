@@ -12,7 +12,7 @@ import {
   toggleMicMute,
   updateSessionTitle,
 } from "@/lib/ipc";
-import { Mic, MicOff } from "lucide-react";
+import { Mic, MicOff, Square } from "lucide-react";
 import {
   isPermissionGranted,
   requestPermission,
@@ -251,6 +251,58 @@ async function notifyAutoStopArmed(
 }
 
 
+const EMPTY_MESSAGES_PRE = [
+  "Listening…",
+  "Waiting for speech…",
+  "Coaching nudges will appear here",
+];
+const EMPTY_MESSAGES_POST = [
+  "Transcribing…",
+  "Coaching nudges will appear here",
+  "Analyzing conversation…",
+];
+
+function EmptyCoachingState({ hasTranscript }: { hasTranscript: boolean }) {
+  const messages = hasTranscript ? EMPTY_MESSAGES_POST : EMPTY_MESSAGES_PRE;
+  const [idx, setIdx] = useState(0);
+
+  useEffect(() => {
+    setIdx(0);
+  }, [hasTranscript]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setIdx((prev) => (prev + 1) % messages.length);
+    }, 3000);
+    return () => clearInterval(id);
+  }, [messages]);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      className="flex flex-col items-center justify-center gap-3 py-24"
+    >
+      <span className="relative flex h-3 w-3">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+        <span className="relative inline-flex h-3 w-3 rounded-full bg-red-500" />
+      </span>
+      <AnimatePresence mode="wait">
+        <motion.span
+          key={`${hasTranscript}-${idx}`}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.4 }}
+          className="text-sm text-text-muted"
+        >
+          {messages[idx]}
+        </motion.span>
+      </AnimatePresence>
+    </motion.div>
+  );
+}
+
 export default function LiveSession(): JSX.Element {
   const navigate = useNavigate();
   useParams<{ id: string }>();
@@ -414,6 +466,7 @@ export default function LiveSession(): JSX.Element {
   useEffect(() => {
     if (isReview) return;
 
+    let cancelled = false;
     const unlisteners: UnlistenFn[] = [];
 
     listen<UtteranceEvent>("transcript:utterance", (event) => {
@@ -442,7 +495,7 @@ export default function LiveSession(): JSX.Element {
       } else if (!u.is_final) {
         setCurrentInterim(u);
       }
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<NudgeEvent>("coach:nudge", (event) => {
       const nudge = event.payload;
@@ -507,11 +560,11 @@ export default function LiveSession(): JSX.Element {
         updated[bestIdx] = { ...updated[bestIdx]!, nudged: true };
         return updated;
       });
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<SpeakerStatsEvent>("transcript:speaker_stats", (event) => {
       setStats(event.payload);
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<GuidanceCardEvent>("coach:guidance", (event) => {
       const c = event.payload;
@@ -528,14 +581,15 @@ export default function LiveSession(): JSX.Element {
           dismissed: false,
         },
       ]);
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<string>("session:complete", (event) => {
       const sid = event.payload || sessionId;
       if (sid) navigate(`/session/${sid}`);
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     return () => {
+      cancelled = true;
       unlisteners.forEach((u) => u());
       if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
     };
@@ -616,6 +670,7 @@ export default function LiveSession(): JSX.Element {
   // Also handles the 4h cap path via session:cap_reached.
   useEffect(() => {
     if (isReview) return;
+    let cancelled = false;
     const unlisteners: UnlistenFn[] = [];
 
     interface MeetingDetectedPayload {
@@ -635,7 +690,7 @@ export default function LiveSession(): JSX.Element {
         // user-cancelled flag so a future end-event can re-arm.
         userCancelledAutoStopRef.current = false;
       }
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<MeetingEndedPayload>("meeting:ended", (event) => {
       if (!autoStopEnabledRef.current) return;
@@ -665,7 +720,7 @@ export default function LiveSession(): JSX.Element {
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
       void notifyAutoStopArmed(reason, 60);
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<{ hours: number }>("session:cap_reached", (event) => {
       const hrs = event.payload?.hours ?? 4;
@@ -674,9 +729,10 @@ export default function LiveSession(): JSX.Element {
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
       void notifyAutoStopArmed(reason, 60);
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     return () => {
+      cancelled = true;
       unlisteners.forEach((u) => u());
     };
   }, [isReview]);
@@ -1055,7 +1111,8 @@ export default function LiveSession(): JSX.Element {
                 {micMuted ? <MicOff size={16} /> : <Mic size={16} />}
               </button>
             )}
-            <Button size="sm" variant="danger" onClick={handleStop}>
+            <Button size="md" variant="danger-solid" onClick={handleStop}>
+              <Square size={14} fill="currentColor" />
               Stop session
             </Button>
           </div>
@@ -1095,15 +1152,7 @@ export default function LiveSession(): JSX.Element {
       >
         <div className="mx-auto max-w-2xl space-y-3">
           {coachingFeed.length === 0 && !showDemoNudge && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="py-24 text-center text-sm text-text-faint"
-            >
-              {lines.length === 0
-                ? "Listening… coaching will appear here."
-                : "Listening for Mom Test moments…"}
-            </motion.div>
+            <EmptyCoachingState hasTranscript={lines.length > 0} />
           )}
           {showDemoNudge && (
             <motion.div

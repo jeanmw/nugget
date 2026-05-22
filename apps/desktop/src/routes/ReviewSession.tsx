@@ -568,6 +568,11 @@ export default function ReviewSession(): JSX.Element {
                       >
                         <span className="text-2xl leading-none">{nudge.emoji}</span>
                         <div className="flex-1">
+                          {nudge.label && (
+                            <span className="mb-0.5 block text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                              {nudge.label}
+                            </span>
+                          )}
                           <div
                             className={`text-sm font-medium ${
                               nudge.severity === "suggestion" || nudge.severity === "info"
