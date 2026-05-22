@@ -228,6 +228,10 @@ struct UtteranceEvent {
 #[derive(Debug, Clone, Serialize)]
 struct NudgeEvent {
     emoji: String,
+    /// Short category prefix (1–3 words). Empty when the model omits it
+    /// — the UI falls back to no prefix in that case.
+    #[serde(default)]
+    label: String,
     text: String,
     severity: String,
     rule: String,
@@ -983,6 +987,7 @@ pub async fn start_file_session(
         while let Some(nudge) = nudge_rx.recv().await {
             let event = NudgeEvent {
                 emoji: nudge.emoji.clone(),
+                label: nudge.label.clone(),
                 text: nudge.text.clone(),
                 severity: nudge.severity.clone(),
                 rule: nudge.rule.clone(),
@@ -1003,6 +1008,7 @@ pub async fn start_file_session(
                 if let Err(e) = db.insert_nudge(
                     &sid,
                     &nudge.emoji,
+                    &nudge.label,
                     &nudge.text,
                     &nudge.severity,
                     &nudge.rule,
@@ -1502,6 +1508,7 @@ async fn run_live_recording(
         while let Some(nudge) = nudge_rx.recv().await {
             let event = NudgeEvent {
                 emoji: nudge.emoji.clone(),
+                label: nudge.label.clone(),
                 text: nudge.text.clone(),
                 severity: nudge.severity.clone(),
                 rule: nudge.rule.clone(),
@@ -1521,6 +1528,7 @@ async fn run_live_recording(
                 if let Err(e) = db.insert_nudge(
                     &sid,
                     &nudge.emoji,
+                    &nudge.label,
                     &nudge.text,
                     &nudge.severity,
                     &nudge.rule,

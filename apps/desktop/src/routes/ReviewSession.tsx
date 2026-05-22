@@ -106,6 +106,7 @@ export default function ReviewSession(): JSX.Element {
       setReviewNudges(
         data.nudges.map((n) => ({
           emoji: n.emoji,
+          label: n.label ?? "",
           text: n.text,
           severity: n.severity,
           rule: n.rule,

@@ -187,6 +187,10 @@ pub struct UtteranceRow {
 pub struct NudgeRow {
     pub id: i64,
     pub emoji: String,
+    /// Short category prefix (e.g. "Pitching"). Empty for nudges
+    /// captured before beta.21 — the UI tolerates that.
+    #[serde(default)]
+    pub label: String,
     pub text: String,
     pub severity: String,
     pub rule: String,
@@ -355,6 +359,11 @@ impl Store {
         // Most-recent email draft per session: JSON blob {kind, subject, body, generated_at}.
         // Nullable; sessions without a draft show empty state.
         add_column_if_missing(&conn, "sessions", "last_email_draft", "TEXT")?;
+        // 1-3 word category prefix shown ahead of nudge.text on the live
+        // card (e.g. "Pitching", "Compliment", "Dig deeper"). Added in
+        // beta.21. Default empty so old rows still render — UI falls
+        // back to no prefix.
+        add_column_if_missing(&conn, "nudges", "label", "TEXT NOT NULL DEFAULT ''")?;
         Ok(())
     }
 
@@ -433,6 +442,7 @@ impl Store {
         &self,
         session_id: &str,
         emoji: &str,
+        label: &str,
         text: &str,
         severity: &str,
         rule: &str,
@@ -441,8 +451,8 @@ impl Store {
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
-            "INSERT INTO nudges (session_id, emoji, text, severity, rule, evidence_quote, t_anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![session_id, emoji, text, severity, rule, evidence_quote, t_anchor],
+            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor],
         )?;
         Ok(())
     }
@@ -557,7 +567,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
 
         let mut n_stmt = conn.prepare(
-            "SELECT id, emoji, text, severity, rule, evidence_quote, t_anchor
+            "SELECT id, emoji, label, text, severity, rule, evidence_quote, t_anchor
              FROM nudges WHERE session_id = ?1 ORDER BY t_anchor ASC",
         )?;
         let nudges: Vec<NudgeRow> = n_stmt
@@ -565,11 +575,12 @@ impl Store {
                 Ok(NudgeRow {
                     id: row.get(0)?,
                     emoji: row.get(1)?,
-                    text: row.get(2)?,
-                    severity: row.get(3)?,
-                    rule: row.get(4)?,
-                    evidence_quote: row.get(5)?,
-                    t_anchor: row.get(6)?,
+                    label: row.get(2)?,
+                    text: row.get(3)?,
+                    severity: row.get(4)?,
+                    rule: row.get(5)?,
+                    evidence_quote: row.get(6)?,
+                    t_anchor: row.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

@@ -48,6 +48,179 @@ import {
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
+/** Bottom-pinned transcript drawer. Collapsed = a clickable strip
+ *  showing the most recent spoken line. Expanded = a fixed-height
+ *  scrollable transcript that overlays the bottom of the viewport
+ *  (the coaching feed above is not pushed up). Designed to look like a
+ *  Granola-style transcript drawer — click anywhere on the header to
+ *  open/close. */
+function TranscriptDrawer({
+  open,
+  onToggle,
+  lines,
+  nudgesByLineIdx,
+  guidanceByLineIdx,
+  currentInterim,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  lines: TranscriptLine[];
+  nudgesByLineIdx: Map<number, ReviewNudge[]>;
+  guidanceByLineIdx: Map<number, GuidanceCardRow[]>;
+  currentInterim: UtteranceEvent | null;
+}): JSX.Element {
+  // Ref + auto-scroll-to-bottom for the expanded transcript so newly
+  // arriving lines stay visible without the user manually scrolling.
+  const expandedScrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  useEffect(() => {
+    const el = expandedScrollRef.current;
+    if (!el || !open) return;
+    if (stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [lines, currentInterim, open]);
+
+  const lastLine = lines[lines.length - 1];
+  const tickerSpeaker =
+    currentInterim?.speaker ?? lastLine?.speaker ?? "unknown";
+  const tickerText = currentInterim?.text ?? lastLine?.text ?? "";
+
+  return (
+    <div className="border-t border-border-subtle bg-surface-0/95 backdrop-blur">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-3 px-8 py-2 text-left transition-colors hover:bg-surface-1/60"
+        aria-expanded={open}
+        aria-label={open ? "Collapse transcript" : "Expand transcript"}
+      >
+        <span className="flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+          Transcript
+        </span>
+        <span className="flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+          {tickerSpeaker === "founder"
+            ? "You"
+            : tickerSpeaker === "prospect"
+              ? "Them"
+              : "—"}
+        </span>
+        <span
+          className={`min-w-0 flex-1 truncate text-xs ${
+            currentInterim ? "italic text-text-faint" : "text-text-muted"
+          }`}
+        >
+          {tickerText || (open ? "" : "Click to expand")}
+        </span>
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          fill="none"
+          aria-hidden="true"
+          className={`flex-shrink-0 text-text-faint transition-transform ${
+            open ? "rotate-180" : ""
+          }`}
+        >
+          <path
+            d="M3 9l4-4 4 4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="expanded"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "40vh", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+            className="overflow-hidden border-t border-border-subtle"
+          >
+            <div
+              ref={expandedScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const distance =
+                  el.scrollHeight - el.scrollTop - el.clientHeight;
+                stickRef.current = distance < 80;
+              }}
+              className="h-full overflow-y-auto px-8 py-4"
+            >
+              <div className="mx-auto max-w-3xl space-y-3">
+                {lines.length === 0 && (
+                  <div className="py-8 text-center text-xs text-text-faint">
+                    Waiting for the first utterance…
+                  </div>
+                )}
+                {lines.map((line, i) => {
+                  const lineNudges = nudgesByLineIdx.get(i) ?? [];
+                  const lineGuidance = guidanceByLineIdx.get(i) ?? [];
+                  return (
+                    <div
+                      key={i}
+                      id={`transcript-line-${i}`}
+                      className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_14rem] lg:gap-4"
+                    >
+                      <div
+                        className={`flex gap-3 rounded-md px-2 py-1.5 ${
+                          line.nudged
+                            ? "border-l-2 border-signal-warn bg-signal-warn/10"
+                            : ""
+                        }`}
+                      >
+                        <span className="mt-0.5 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+                          {line.speaker === "founder"
+                            ? "You"
+                            : line.speaker === "prospect"
+                              ? "Them"
+                              : "—"}
+                        </span>
+                        <p
+                          className={`text-xs leading-relaxed ${
+                            line.is_final
+                              ? "text-text-primary"
+                              : "italic text-text-muted"
+                          }`}
+                        >
+                          {line.text}
+                        </p>
+                      </div>
+                      {(lineNudges.length > 0 || lineGuidance.length > 0) && (
+                        <aside className="space-y-1">
+                          {lineNudges.map((nudge, k) => (
+                            <NudgeMarginCard key={`n${k}`} nudge={nudge} />
+                          ))}
+                          {lineGuidance.map((card) => (
+                            <GuidanceMarginCard key={`g${card.id}`} card={card} />
+                          ))}
+                        </aside>
+                      )}
+                    </div>
+                  );
+                })}
+                {currentInterim && (
+                  <div className="flex gap-3 px-2 opacity-50">
+                    <span className="mt-0.5 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+                      {currentInterim.speaker === "founder" ? "You" : "Them"}
+                    </span>
+                    <p className="text-xs italic leading-relaxed text-text-muted">
+                      {currentInterim.text}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 /** localStorage key gating the first-call onboarding nudge. Presence of
  *  any value means "user has already seen it; don't show again." */
 const DEMO_NUDGE_FLAG_KEY = "nugget.demoNudgeSeen";
@@ -277,6 +450,7 @@ export default function LiveSession(): JSX.Element {
         ...prev,
         {
           emoji: nudge.emoji,
+          label: nudge.label ?? "",
           text: nudge.text,
           severity: nudge.severity,
           rule: nudge.rule,
@@ -650,6 +824,42 @@ export default function LiveSession(): JSX.Element {
     return m;
   }, [guidanceCards, findLineForNudge]);
 
+  /** Return a small window of merged transcript lines around `tAnchor`
+   *  so a clicked nudge card can show the context inline. Mirrors the
+   *  anchor-resolution rules used elsewhere (containing line wins; else
+   *  nearest by |t_end - t_anchor|), then takes 2 lines before and 2
+   *  after for ~5 lines of surrounding context. */
+  const getContextLines = useCallback(
+    (tAnchor: number): TranscriptLine[] => {
+      if (tAnchor <= 0 || mergedLines.length === 0) return [];
+      let bestIdx = -1;
+      const containing = mergedLines.findIndex(
+        (l) =>
+          l.is_final &&
+          l.t_start <= tAnchor &&
+          tAnchor <= l.t_end + 0.05,
+      );
+      if (containing >= 0) {
+        bestIdx = containing;
+      } else {
+        let bestDelta = Infinity;
+        mergedLines.forEach((l, i) => {
+          if (!l.is_final) return;
+          const d = Math.abs(l.t_end - tAnchor);
+          if (d < bestDelta) {
+            bestDelta = d;
+            bestIdx = i;
+          }
+        });
+      }
+      if (bestIdx < 0) return [];
+      const start = Math.max(0, bestIdx - 2);
+      const end = Math.min(mergedLines.length, bestIdx + 3);
+      return mergedLines.slice(start, end);
+    },
+    [mergedLines],
+  );
+
   /** Unified chronological feed of nudges + non-dismissed guidance cards
    *  for the default "coaching feed" view. Sorted ascending by tAnchor so
    *  the most recent coaching lands at the bottom — matches the visual
@@ -829,18 +1039,6 @@ export default function LiveSession(): JSX.Element {
               </span>
             )}
             <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
-            <button
-              type="button"
-              onClick={toggleTranscript}
-              title={showTranscript ? "Hide transcript" : "Show transcript"}
-              className={`inline-flex h-7 items-center rounded-md px-2 text-xs font-medium transition-colors ${
-                showTranscript
-                  ? "bg-surface-2 text-text-primary"
-                  : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
-              }`}
-            >
-              {showTranscript ? "Hide transcript" : "Show transcript"}
-            </button>
             {isLive && (
               <button
                 type="button"
@@ -885,171 +1083,67 @@ export default function LiveSession(): JSX.Element {
         />
       )}
 
+      {/* Primary: coaching feed. Nudge + guidance cards are always the
+          dominant element; opening the transcript drawer below does NOT
+          reflow this region. */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
       >
-        {showTranscript ? (
-          /* Transcript view — original layout with right-gutter nudge cards.
-             Hidden by default; surfaced via the header toggle when the user
-             wants to scroll back through what was said. */
-          <div className="mx-auto max-w-4xl space-y-4">
-            {lines.length === 0 && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                className="py-20 text-center text-sm text-text-faint"
-              >
-                Listening… transcript will appear here.
-              </motion.div>
+        <div className="mx-auto max-w-2xl space-y-3">
+          {coachingFeed.length === 0 && !showDemoNudge && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className="py-24 text-center text-sm text-text-faint"
+            >
+              {lines.length === 0
+                ? "Listening… coaching will appear here."
+                : "Listening for Mom Test moments…"}
+            </motion.div>
+          )}
+          {showDemoNudge && (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ delay: 1.5, duration: 0.4 }}
+            >
+              <DemoNudgeCard onDismiss={() => setShowDemoNudge(false)} />
+            </motion.div>
+          )}
+          <AnimatePresence initial={false}>
+            {coachingFeed.map((item) =>
+              item.kind === "nudge" ? (
+                <LiveNudgeCard
+                  key={item.key}
+                  nudge={item.nudge}
+                  lagSec={item.lagSec}
+                  getContext={getContextLines}
+                />
+              ) : (
+                <LiveGuidanceCard key={item.key} card={item.card} />
+              ),
             )}
-            {mergedLines.map((line, i) => {
-              const lineNudges = nudgesByLineIdx.get(i) ?? [];
-              const lineGuidance = guidanceByLineIdx.get(i) ?? [];
-              const hasGutter = lineNudges.length > 0 || lineGuidance.length > 0;
-              return (
-                <div
-                  key={i}
-                  id={`transcript-line-${i}`}
-                  className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5"
-                >
-                  <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.25 }}
-                    className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
-                      line.nudged
-                        ? "border-l-2 border-signal-warn bg-signal-warn/10"
-                        : ""
-                    }`}
-                  >
-                    <div
-                      className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
-                        line.speaker === "founder"
-                          ? "bg-accent/20 text-accent"
-                          : line.speaker === "prospect"
-                            ? "bg-surface-2 text-text-faint"
-                            : "bg-surface-1 text-text-faint"
-                      }`}
-                    >
-                      {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
-                    </div>
-                    <div>
-                      <div className="text-[10px] uppercase tracking-widest text-text-faint">
-                        {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
-                      </div>
-                      <p
-                        className={`mt-0.5 text-sm leading-relaxed ${
-                          line.is_final ? "text-text-primary" : "text-text-muted italic"
-                        }`}
-                      >
-                        {line.text}
-                      </p>
-                    </div>
-                  </motion.div>
-                  {hasGutter && (
-                    <aside className="space-y-1.5 lg:pt-1">
-                      {lineNudges.map((nudge, k) => (
-                        <NudgeMarginCard key={`n${k}`} nudge={nudge} />
-                      ))}
-                      {lineGuidance.map((card) => (
-                        <GuidanceMarginCard key={`g${card.id}`} card={card} />
-                      ))}
-                    </aside>
-                  )}
-                </div>
-              );
-            })}
-            {currentInterim && (
-              <div className="flex gap-3 opacity-50">
-                <div className="mt-1 h-6 w-6 flex-shrink-0 rounded-full bg-surface-1 text-center text-[10px] font-bold leading-6 text-text-faint">
-                  {currentInterim.speaker === "founder" ? "Y" : "T"}
-                </div>
-                <p className="mt-1 text-sm italic leading-relaxed text-text-muted">
-                  {currentInterim.text}
-                </p>
-              </div>
-            )}
-          </div>
-        ) : (
-          /* Default — coaching feed. Nudges + guidance cards are the
-             primary surface; the transcript is hidden behind a toggle.
-             A small ticker at the bottom shows the latest finalized line
-             plus the current interim so the user can confirm Nugget is
-             still hearing the call. */
-          <div className="mx-auto max-w-2xl space-y-3">
-            {coachingFeed.length === 0 && !showDemoNudge && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                className="py-24 text-center text-sm text-text-faint"
-              >
-                {lines.length === 0
-                  ? "Listening… coaching will appear here."
-                  : "Listening for Mom Test moments…"}
-              </motion.div>
-            )}
-            {showDemoNudge && (
-              <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                transition={{ delay: 1.5, duration: 0.4 }}
-              >
-                <DemoNudgeCard onDismiss={() => setShowDemoNudge(false)} />
-              </motion.div>
-            )}
-            <AnimatePresence initial={false}>
-              {coachingFeed.map((item) =>
-                item.kind === "nudge" ? (
-                  <LiveNudgeCard
-                    key={item.key}
-                    nudge={item.nudge}
-                    lagSec={item.lagSec}
-                  />
-                ) : (
-                  <LiveGuidanceCard key={item.key} card={item.card} />
-                ),
-              )}
-            </AnimatePresence>
-          </div>
-        )}
+          </AnimatePresence>
+        </div>
       </div>
 
-      {/* Bottom ticker — compact "what was just said" strip that keeps
-          the transcript accessible without dominating. Hidden when the
-          full transcript view is open (redundant) or before any speech
-          arrives. */}
-      {!showTranscript &&
-        (currentInterim || lines.length > 0) && (
-          <div className="border-t border-border-subtle bg-surface-0/90 px-8 py-2 backdrop-blur">
-            <div className="mx-auto flex max-w-2xl items-center gap-2 overflow-hidden text-xs">
-              <span className="flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
-                {currentInterim
-                  ? currentInterim.speaker === "founder"
-                    ? "You"
-                    : currentInterim.speaker === "prospect"
-                      ? "Them"
-                      : "…"
-                  : lines[lines.length - 1]?.speaker === "founder"
-                    ? "You"
-                    : lines[lines.length - 1]?.speaker === "prospect"
-                      ? "Them"
-                      : "…"}
-              </span>
-              <span
-                className={`truncate ${
-                  currentInterim
-                    ? "italic text-text-faint"
-                    : "text-text-muted"
-                }`}
-              >
-                {currentInterim?.text ?? lines[lines.length - 1]?.text ?? ""}
-              </span>
-            </div>
-          </div>
-        )}
+      {/* Transcript drawer pinned to the bottom. Header is always visible
+          and clickable — that's the Granola-style affordance the user
+          asked for. Expanded body slides up with a scrollable transcript
+          list. Reflowing the nudge feed is deliberately avoided: the
+          drawer overlays a height cap on the page bottom, never moves
+          the cards above. */}
+      <TranscriptDrawer
+        open={showTranscript}
+        onToggle={toggleTranscript}
+        lines={mergedLines}
+        nudgesByLineIdx={nudgesByLineIdx}
+        guidanceByLineIdx={guidanceByLineIdx}
+        currentInterim={currentInterim}
+      />
 
       <GuidancePanel
         cards={guidanceCards}

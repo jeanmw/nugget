@@ -1,46 +1,85 @@
-import { motion } from "framer-motion";
+import { useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import type { GuidanceCardRow } from "@/lib/types";
-import type { ReviewNudge } from "@/lib/transcript";
+import type { ReviewNudge, TranscriptLine } from "@/lib/transcript";
+
+/** "Ns ago" / "Nm ago" formatter for the lag badge. Seconds while
+ *  under a minute (rounded), then minutes (floored) once we cross 60s
+ *  — sub-minute precision past that point is just noise. */
+function formatAgo(lagSec: number): string {
+  if (lagSec < 60) return `${Math.round(lagSec)}s ago`;
+  return `${Math.floor(lagSec / 60)}m ago`;
+}
+
+/** Derive the headline label shown ahead of the action text. Prefers
+ *  the model-supplied 1–3 word `label` field; falls back to a
+ *  severity-based default for legacy nudges where the model didn't
+ *  emit one yet. Title-cased; we trust the model's choice when present. */
+function headlineFor(nudge: ReviewNudge): string {
+  const fromModel = nudge.label?.trim();
+  if (fromModel) return fromModel;
+  const isSuggestion =
+    nudge.severity === "suggestion" || nudge.severity === "info";
+  return isSuggestion ? "Suggestion" : "Heads up";
+}
 
 /** Rich nudge card used in the live-call primary feed. Shows the
  *  actionable instruction prominently and quotes the exact line that
  *  triggered the nudge so the founder can identify the moment without
- *  reading the transcript. Visual sibling of the GuidancePanel card,
- *  which we already use for the side-panel "Ask Nugget" history — making
- *  live and post-call cards feel like one product surface.
- *
- *  `lagSec` is shown as "Ns ago" only when the gap between the nudge's
- *  anchor and the latest utterance is meaningful (>6s) — otherwise the
- *  nudge is fresh and the badge is noise. */
+ *  reading the transcript. Clicking expands an inline context strip
+ *  with the surrounding transcript lines (uses the optional
+ *  `getContext` callback to look up lines by t_anchor). */
 export function LiveNudgeCard({
   nudge,
   lagSec = 0,
+  getContext,
 }: {
   nudge: ReviewNudge;
   lagSec?: number;
+  /** Returns up to ~5 transcript lines around the nudge's anchor for the
+   *  expanded view. When omitted, the card falls back to a plain
+   *  non-clickable display. */
+  getContext?: (tAnchor: number) => TranscriptLine[];
 }): JSX.Element {
-  const isSuggestion =
-    nudge.severity === "suggestion" || nudge.severity === "info";
-  const label = isSuggestion ? "Suggestion" : "Try this";
+  const [expanded, setExpanded] = useState(false);
+  const canExpand = Boolean(getContext);
+  const contextLines = expanded && getContext ? getContext(nudge.tAnchor) : [];
+  const headline = headlineFor(nudge);
+
   return (
     <motion.div
       layout
       initial={{ opacity: 0, y: 8, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ type: "spring", stiffness: 400, damping: 32 }}
-      className="rounded-xl border border-border-subtle bg-surface-1 px-4 py-3 shadow-sm"
+      className={`rounded-xl border border-border-subtle bg-surface-1 px-4 py-3 shadow-sm ${
+        canExpand ? "cursor-pointer transition-colors hover:bg-surface-2/60" : ""
+      }`}
+      onClick={canExpand ? () => setExpanded((v) => !v) : undefined}
+      role={canExpand ? "button" : undefined}
+      tabIndex={canExpand ? 0 : undefined}
+      onKeyDown={
+        canExpand
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setExpanded((v) => !v);
+              }
+            }
+          : undefined
+      }
     >
       <div className="flex items-start gap-3">
         <span className="mt-0.5 text-xl leading-none">{nudge.emoji}</span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-text-faint">
-            <span>{label}</span>
+            <span className="font-semibold text-text-muted">{headline}</span>
             {lagSec > 6 && (
               <span
                 className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
                 title="This nudge is about earlier content in the call"
               >
-                {Math.round(lagSec)}s ago
+                {formatAgo(lagSec)}
               </span>
             )}
           </div>
@@ -52,6 +91,51 @@ export function LiveNudgeCard({
               &ldquo;{nudge.evidenceQuote}&rdquo;
             </p>
           )}
+          <AnimatePresence initial={false}>
+            {expanded && contextLines.length > 0 && (
+              <motion.div
+                key="context"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18 }}
+                className="mt-3 overflow-hidden rounded-md border border-border-subtle bg-surface-0/60 px-3 py-2"
+              >
+                <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                  Transcript around this moment
+                </div>
+                <div className="mt-1 space-y-1">
+                  {contextLines.map((l, i) => {
+                    const isAnchor =
+                      nudge.tAnchor > 0 &&
+                      l.t_start <= nudge.tAnchor &&
+                      nudge.tAnchor <= l.t_end + 0.05;
+                    return (
+                      <div
+                        key={i}
+                        className={`flex gap-2 text-xs leading-snug ${
+                          isAnchor
+                            ? "text-text-primary"
+                            : "text-text-muted"
+                        }`}
+                      >
+                        <span className="flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+                          {l.speaker === "founder"
+                            ? "You"
+                            : l.speaker === "prospect"
+                              ? "Them"
+                              : "—"}
+                        </span>
+                        <span className={isAnchor ? "font-medium" : ""}>
+                          {l.text}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </motion.div>

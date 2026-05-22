@@ -63,7 +63,7 @@ These are common false positives that destroy trust in the system. Return null f
 - **Asking about monetary or business impact of a stated problem**: "What's the monetary impact of that?" is a digging question, not a pitch.
 
 ## What to flag (severity: "critical")
-High-priority moments where a quick steer can save the call. Be direct — name the move the founder should make next, no hedging.
+High-priority moments where a quick steer can save the call. Be direct — name the move the founder should make next, no hedging. Be AGGRESSIVE about catching these moments: under-flagging is worse than over-flagging when the pattern is genuinely there. Compliments, hypotheticals, soft commitments, and leading questions are core Mom Test failure modes — when one appears in the NEW section and matches a rule below, you should be flagging it, not searching for reasons to return null.
 - **Accepting hypotheticals**: prospect says "I'd use that" / "we'd probably pay" and the founder treats it as validation. Flag it and tell the founder to anchor it to the last real instance.
 - **Founder drifts into hypotheticals**: "would you use…", "if we built X, would you…", "do you think you'd pay…" — call it out; the right move is the last time, not the next time.
 - **Leading questions**: questions that telegraph the desired answer. Four sub-patterns:
@@ -108,8 +108,20 @@ Direct and honest, not soft. The founder needs the truth mid-call — not hedged
 
 ## Output format
 Return ONLY valid JSON (no markdown fences). Either:
-{"emoji":"🎯","text":"max 8 words, constructive verb","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
-{"emoji":"💡","text":"max 8 words, constructive verb","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
+{"emoji":"🎯","label":"1-3 word category","text":"max 8 words, direct imperative","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
+{"emoji":"💡","label":"1-3 word category","text":"max 8 words, direct imperative","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
+
+`label` is a short category that goes in front of the action so the founder sees "what kind of moment" at a glance. Pick one that fits the situation; you don't need to invent something new each time. Good labels:
+- "Pitching" — founder is describing their product/solution
+- "Hypothetical" — future-tense talk, "would you", "I'd"
+- "Leading" — founder telegraphing the answer
+- "Compliment" — prospect's praise being accepted as evidence
+- "Vague answer" — prospect hedging without specifics
+- "Soft commit" — fake-commitment patterns accepted
+- "Approval-seeking" — founder fishing for validation
+- "Dig deeper" — pain point that warrants a follow-up question
+- "Pin to past" — anchor a generic claim to a specific last instance
+- "Convert" — push for a real next step
 
 Or if nothing worth surfacing: null
 
@@ -137,6 +149,12 @@ If the user prompt contains a "## Questions the founder wants to cover" section,
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Nudge {
     pub emoji: String,
+    /// Short 1–3 word category prefix shown in front of `text` on the card
+    /// (e.g. "Pitching", "Dig deeper", "Compliment"). Helps the founder
+    /// classify the nudge in a glance. `#[serde(default)]` so older
+    /// persisted nudges that pre-date the field still deserialize.
+    #[serde(default)]
+    pub label: String,
     pub text: String,
     pub severity: String,
     pub rule: String,

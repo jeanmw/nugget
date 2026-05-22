@@ -13,6 +13,10 @@ export interface TranscriptLine {
  *  from persisted rows; live side derived from live coach events). */
 export interface ReviewNudge {
   emoji: string;
+  /** Short 1–3 word category prefix shown ahead of `text` (e.g.
+   *  "Pitching", "Compliment", "Dig deeper"). May be empty for nudges
+   *  persisted before the field was added — the UI handles that. */
+  label: string;
   text: string;
   severity: string;
   rule: string;
@@ -30,6 +34,8 @@ export interface UtteranceEvent {
 
 export interface NudgeEvent {
   emoji: string;
+  /** 1–3 word category prefix; may be empty. */
+  label?: string;
   text: string;
   severity: string;
   rule: string;

@@ -60,6 +60,8 @@ export interface UtteranceRow {
 export interface NudgeRow {
   id: number;
   emoji: string;
+  /** Short 1–3 word category prefix; may be empty for older nudges. */
+  label?: string;
   text: string;
   severity: string;
   rule: string;
