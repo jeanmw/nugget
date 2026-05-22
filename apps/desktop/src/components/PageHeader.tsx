@@ -15,16 +15,18 @@ export default function PageHeader({
   leading,
 }: PageHeaderProps): JSX.Element {
   return (
-    <header className="border-b border-border-subtle bg-surface-0 px-8 py-5">
+    <header className="border-b border-border-subtle bg-surface-0 px-4 py-3 sm:px-8 sm:py-5">
       <div className="mx-auto max-w-6xl">
         {leading && <div className="mb-2">{leading}</div>}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <h1 className="font-display text-2xl font-bold leading-tight text-text-primary">
+            <h1 className="truncate font-display text-base font-bold leading-tight text-text-primary sm:text-2xl">
               {title}
             </h1>
             {subtitle && (
-              <div className="mt-1 text-sm text-text-muted">{subtitle}</div>
+              <div className="mt-1 text-xs text-text-muted sm:text-sm">
+                {subtitle}
+              </div>
             )}
           </div>
           {actions && (

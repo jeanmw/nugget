@@ -89,7 +89,7 @@ function TranscriptDrawer({
       <button
         type="button"
         onClick={onToggle}
-        className="flex w-full items-center gap-3 px-8 py-2 text-left transition-colors hover:bg-surface-1/60"
+        className="flex w-full items-center gap-2 px-4 py-2 text-left transition-colors hover:bg-surface-1/60 sm:gap-3 sm:px-8"
         aria-expanded={open}
         aria-label={open ? "Collapse transcript" : "Expand transcript"}
       >
@@ -148,7 +148,7 @@ function TranscriptDrawer({
                   el.scrollHeight - el.scrollTop - el.clientHeight;
                 stickRef.current = distance < 80;
               }}
-              className="h-full overflow-y-auto px-8 py-4"
+              className="h-full overflow-y-auto px-4 py-3 sm:px-8 sm:py-4"
             >
               <div className="mx-auto max-w-3xl space-y-3">
                 {lines.length === 0 && (
@@ -1032,13 +1032,15 @@ export default function LiveSession(): JSX.Element {
           </span>
         }
         actions={
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             {stats && (
-              <span className="text-xs text-text-faint">
+              <span className="hidden text-xs text-text-faint sm:inline">
                 You: {Math.round(stats.founder_ratio * 100)}%
               </span>
             )}
-            <span className="text-xs text-text-faint">{lines.filter((l) => l.is_final).length} utterances</span>
+            <span className="hidden text-xs text-text-faint sm:inline">
+              {lines.filter((l) => l.is_final).length} utterances
+            </span>
             {isLive && (
               <button
                 type="button"
@@ -1089,7 +1091,7 @@ export default function LiveSession(): JSX.Element {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-8 py-6"
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-8 sm:py-6"
       >
         <div className="mx-auto max-w-2xl space-y-3">
           {coachingFeed.length === 0 && !showDemoNudge && (

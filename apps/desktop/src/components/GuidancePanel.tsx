@@ -159,12 +159,15 @@ export default function GuidancePanel({
   return (
     <>
       {/* Collapsed tab — hidden when the host is providing its own
-          open trigger (e.g. ReviewSession's Sidebar). */}
+          open trigger (e.g. ReviewSession's Sidebar). Also hidden below
+          the `sm` breakpoint (640px) — at narrow widths the tab
+          overlaps the page content, and the slide-in panel itself takes
+          the whole window anyway. */}
       {!hideTrigger && (
         <button
           type="button"
           onClick={onToggle}
-          className={`fixed right-0 top-24 z-20 flex items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 ${
+          className={`fixed right-0 top-24 z-20 hidden items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 sm:flex ${
             isOpen ? "translate-x-full opacity-0 pointer-events-none" : ""
           }`}
           aria-label="Open Ask Nugget"
