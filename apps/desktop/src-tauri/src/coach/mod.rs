@@ -3,11 +3,21 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 pub mod providers;
+pub mod prompts;
 #[path = "loop.rs"]
 pub mod coach_loop;
 pub mod ask;
 pub mod context;
 pub mod guidance;
+pub mod state;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    #[default]
+    Discovery,
+    Sales,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProviderKind {

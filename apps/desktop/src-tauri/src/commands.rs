@@ -278,6 +278,7 @@ fn spawn_guidance_pipeline(
     session_id: String,
     db: Arc<Store>,
     coach_notify: bool,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -288,6 +289,7 @@ fn spawn_guidance_pipeline(
         buffer_for_guidance,
         card_tx,
         cancel_rx_guidance,
+        call_state,
     ));
 
     let app_for_cards = app.clone();
@@ -775,9 +777,11 @@ pub async fn clear_activation() -> Result<(), String> {
 pub async fn start_file_session(
     app: tauri::AppHandle,
     file_path: String,
+    mode: Option<String>,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
+    let session_mode = mode.as_deref().unwrap_or("discovery");
 
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
@@ -793,10 +797,9 @@ pub async fn start_file_session(
     let sid_for_db = session_id.clone();
     let started_str = now.to_rfc3339();
     let title = default_session_title(chrono::Local::now());
-    // File sessions replay fixed audio and don't carry a pre-call plan
-    // or planned duration — those belong to live sessions.
+    let mode_for_db = session_mode.to_string();
     tokio::task::spawn_blocking(move || {
-        db_ref.create_session(&sid_for_db, &started_str, &title, None, None)
+        db_ref.create_session(&sid_for_db, &started_str, &title, None, None, &mode_for_db)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -815,17 +818,27 @@ pub async fn start_file_session(
     let coach_model = coach_assignment.model;
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    // Compose the effective system prompts once per session. The
-    // founder-context block is stable across all ticks, so the
-    // Anthropic prompt cache still hits on every tick after the first.
     let founder_context = settings.founder.what_youre_working_on.clone();
+    let is_sales = session_mode == "sales";
+
+    let (coach_base, guidance_base) = if is_sales {
+        (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            crate::coach::prompts::sales::guidance_system_prompt(),
+        )
+    } else {
+        (
+            coach_loop::SYSTEM_PROMPT.to_string(),
+            guidance::SYSTEM_PROMPT.to_string(),
+        )
+    };
     let coach_system_prompt = crate::coach::compose_system_prompt(
-        coach_loop::SYSTEM_PROMPT,
+        &coach_base,
         founder_context.as_deref(),
         None,
     );
     let guidance_system_prompt = crate::coach::compose_system_prompt(
-        guidance::SYSTEM_PROMPT,
+        &guidance_base,
         founder_context.as_deref(),
         None,
     );
@@ -857,6 +870,7 @@ pub async fn start_file_session(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
+    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -882,13 +896,12 @@ pub async fn start_file_session(
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
+        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
-
-    // File sessions carry no pre-call plan; the empty default context
-    // on `TranscriptBuffer::new()` is correct here. Live sessions set
-    // the plan explicitly at their site.
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
@@ -899,20 +912,38 @@ pub async fn start_file_session(
         nudge_tx,
         stats_tx,
         cancel_rx,
+        call_state.clone(),
     ));
 
     // Spawn guidance loop (slower cadence, side-panel cards)
     spawn_guidance_pipeline(
         &app,
         install_id_str.clone(),
-        guidance_model,
+        guidance_model.clone(),
         guidance_system_prompt,
         buffer_for_guidance,
         cancel_rx_guidance,
         session_id.clone(),
         Arc::clone(&db),
         coach_notifications_enabled,
+        call_state.clone(),
     );
+
+    // Spawn state extraction loop for Sales mode
+    if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
+        let state_model = backend::assignment_for(&snapshot, "live").model;
+        let buffer_for_state = Arc::clone(&buffer);
+        tokio::spawn(crate::coach::state::run_state_loop(
+            install_id_str.clone(),
+            state_model,
+            buffer_for_state,
+            state,
+            Arc::clone(&db),
+            session_id.clone(),
+            cancel_rx_st,
+            0,
+        ));
+    }
 
     // Spawn audio sender — streams at real-time pace
     let chunk_size = deepgram::chunk_size();
@@ -1097,6 +1128,7 @@ async fn run_live_recording(
     plan: Vec<String>,
     planned_duration_sec: Option<i64>,
     now: chrono::DateTime<chrono::Utc>,
+    mode: &str,
 ) -> Result<(), String> {
     let dg_key = read_api_key(app, "deepgram")?;
 
@@ -1108,6 +1140,7 @@ async fn run_live_recording(
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
+    let is_sales = mode == "sales";
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -1141,13 +1174,25 @@ async fn run_live_recording(
 
     let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
 
+    let (coach_base, guidance_base) = if is_sales {
+        (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            crate::coach::prompts::sales::guidance_system_prompt(),
+        )
+    } else {
+        (
+            coach_loop::SYSTEM_PROMPT.to_string(),
+            guidance::SYSTEM_PROMPT.to_string(),
+        )
+    };
+
     let coach_system_prompt = crate::coach::compose_system_prompt(
-        coach_loop::SYSTEM_PROMPT,
+        &coach_base,
         founder_context.as_deref(),
         context_for_prompts,
     );
     let guidance_system_prompt = crate::coach::compose_system_prompt(
-        guidance::SYSTEM_PROMPT,
+        &guidance_base,
         founder_context.as_deref(),
         context_for_prompts,
     );
@@ -1194,6 +1239,7 @@ async fn run_live_recording(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
+    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -1228,6 +1274,8 @@ async fn run_live_recording(
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
+        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
@@ -1240,6 +1288,7 @@ async fn run_live_recording(
         nudge_tx,
         stats_tx,
         cancel_rx,
+        call_state.clone(),
     ));
 
     spawn_guidance_pipeline(
@@ -1252,7 +1301,23 @@ async fn run_live_recording(
         session_id.clone(),
         Arc::clone(&db),
         coach_notifications_enabled,
+        call_state.clone(),
     );
+
+    if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
+        let state_model = backend::assignment_for(&snapshot, "live").model;
+        let buffer_for_state = Arc::clone(&buffer);
+        tokio::spawn(crate::coach::state::run_state_loop(
+            install_id_str.clone(),
+            state_model,
+            buffer_for_state,
+            state,
+            Arc::clone(&db),
+            session_id.clone(),
+            cancel_rx_st,
+            0,
+        ));
+    }
 
     // Spawn audio forwarder.
     // Stereo: buffer per-channel f32 samples, emit L/R-interleaved frames on a
@@ -1566,6 +1631,7 @@ pub async fn start_live_session(
     title: Option<String>,
     call_plan: Option<Vec<String>>,
     planned_duration_sec: Option<i64>,
+    mode: Option<String>,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
@@ -1582,6 +1648,8 @@ pub async fn start_live_session(
         .unwrap_or_else(|| default_session_title(chrono::Local::now()));
     let plan = sanitize_call_plan(call_plan);
     let plan_for_db = plan.clone();
+    let session_mode = mode.as_deref().unwrap_or("discovery").to_string();
+    let mode_for_db = session_mode.clone();
     tokio::task::spawn_blocking(move || {
         db_ref.create_session(
             &sid_for_db,
@@ -1589,13 +1657,14 @@ pub async fn start_live_session(
             &resolved_title,
             if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
             planned_duration_sec,
+            &mode_for_db,
         )
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
+    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now, &session_mode).await?;
     Ok(session_id)
 }
 
@@ -1715,6 +1784,7 @@ pub async fn create_planned_session(
     planned_duration_sec: Option<i64>,
     prospect_context: Option<String>,
     call_context: Option<String>,
+    mode: Option<String>,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let created_at = chrono::Utc::now().to_rfc3339();
@@ -1735,6 +1805,7 @@ pub async fn create_planned_session(
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     let sid = session_id.clone();
+    let session_mode = mode.as_deref().unwrap_or("discovery").to_string();
     tokio::task::spawn_blocking(move || {
         db.create_planned_session(
             &sid,
@@ -1744,6 +1815,7 @@ pub async fn create_planned_session(
             planned_duration_sec,
             prospect_ctx.as_deref(),
             call_ctx.as_deref(),
+            &session_mode,
         )
     })
     .await
@@ -1762,6 +1834,7 @@ pub async fn update_planned_session(
     planned_duration_sec: Option<i64>,
     prospect_context: Option<String>,
     call_context: Option<String>,
+    mode: Option<String>,
 ) -> Result<(), String> {
     let resolved_title: String = {
         let t = title.trim();
@@ -1778,6 +1851,7 @@ pub async fn update_planned_session(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let session_mode = mode.as_deref().unwrap_or("discovery").to_string();
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || {
@@ -1788,6 +1862,7 @@ pub async fn update_planned_session(
             planned_duration_sec,
             prospect_ctx.as_deref(),
             call_ctx.as_deref(),
+            &session_mode,
         )
     })
     .await
@@ -1838,7 +1913,14 @@ pub async fn start_recording_from_plan(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now).await?;
+    let db_mode = Arc::clone(&db);
+    let sid_mode = session_id.clone();
+    let session_mode = tokio::task::spawn_blocking(move || db_mode.get_session_mode(&sid_mode))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now, &session_mode).await?;
     Ok(session_id)
 }
 
@@ -2215,6 +2297,23 @@ pub async fn update_session_title(
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.update_session_title(&id, &normalized))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn switch_session_mode(
+    app: tauri::AppHandle,
+    session_id: String,
+    mode: String,
+) -> Result<(), String> {
+    if mode != "discovery" && mode != "sales" {
+        return Err(format!("invalid mode: {mode}"));
+    }
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &mode))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))

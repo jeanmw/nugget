@@ -29,6 +29,8 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
+export type SessionMode = "discovery" | "sales";
+
 export interface SessionSummary {
   id: SessionId;
   title: string;
@@ -36,6 +38,7 @@ export interface SessionSummary {
   endedAt: string | null;
   durationSec: number;
   status: string;
+  mode: SessionMode;
   nudgeCount: number;
   /** Count of nudges with severity == "critical" (distinct from total
    *  nudge count, which also includes positive "suggestion" nudges). */
@@ -120,6 +123,7 @@ export interface PlannedSessionSummary {
   id: SessionId;
   title: string;
   createdAt: string;
+  mode: SessionMode;
   callPlan: string[];
   plannedDurationSec: number | null;
   prospectContext: string | null;

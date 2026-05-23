@@ -1,0 +1,51 @@
+/// Shared trigger descriptions used by both Discovery and Sales coaching modes.
+/// Each mode wraps these with its own recommended-action text.
+
+pub const TRIGGER_COMPLIMENT_WARM_NOISE: &str = r###"Prospect offers non-specific enthusiasm or compliments — "sounds cool", "great idea", "love it", "really cool what you guys are doing", "I'm interested", "sounds pretty good". These are warm noise, not evidence. They become especially suspect right after the founder has pitched, demoed, or described their product."###;
+
+pub const TRIGGER_WISHY_WASHY: &str = r###"Prospect gives a non-committal or hedging response — "it's hard to say", "case by case", "I would say a lot", "it depends", "it varies", "sure yeah", "it happens", "you know", "I mean", "kind of", "definitely something we deal with" — standalone with no concrete number, date, or example."###;
+
+pub const TRIGGER_PITCHING_WHEN_PROBING: &str = r###"Founder describes their product, features, roadmap, or solution — "we're building", "our product does", "what we've built", "our platform", "we can do X". Brief context-setting about who you are or why you're calling (especially early in the call) is NOT pitching. Pitching is when the founder shifts from asking questions to selling."###;
+
+pub const TRIGGER_LEADING_BY_FRAMING: &str = r###"Founder telegraphs the desired answer in the question. Four sub-patterns:
+1. Classic leading: "don't you think...", "doesn't that sound useful?", "isn't it true that..."
+2. Leading by framing: founder asserts their thesis in a preamble then asks a question that assumes agreement.
+3. Asserting the prospect's reality: founder puts words in the prospect's mouth about things the prospect has NOT said — "I'm assuming you need Z", "you probably struggle with X".
+4. Confirmation-seeking on ungrounded assertions: founder stacks assumptions the prospect hasn't validated and appends "right?", "does that make sense?"
+Critical distinction: Confirming = restating what the prospect said. Leading = asserting something the prospect hasn't said."###;
+
+pub const TRIGGER_GENERIC_ACTIVITY_CLAIMS: &str = r###"Prospect makes a frequency or duration claim with no specific past anchor — "I spend a lot of time on X", "I'm always dealing with Y", "we handle Z constantly", "it happens all the time". The claim asserts recurring activity but names no concrete past instance (date, event, outcome). A claim WITH a specific anchor ("last Tuesday I had to...") does NOT trigger this."###;
+
+pub const OUTPUT_FORMAT: &str = r###"## Output format
+Return ONLY valid JSON (no markdown fences). Either:
+{"emoji":"🎯","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
+{"emoji":"💡","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
+
+Or if nothing worth surfacing: null
+
+## Critical instructions
+- The transcript is split into two sections: "## Context" and "## New utterances since last check". You may ONLY flag lines from the NEW section. Context is provided for continuity; never cite it in evidence_quote.
+- Pay close attention to WHO is speaking. FOUNDER lines are the interviewer; PROSPECT lines are the interviewee. Do not flag a FOUNDER line for something the PROSPECT said, or vice versa. Check the speaker label before flagging.
+- NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
+- Before flagging, apply the counter-interpretation: could this line be a summarizing move, a steering transition, or a clarifying question? If yes, return null. Silence preserves authority.
+- When in doubt, return null.
+- Max one nudge per response. Prefer the single most load-bearing signal over piling on.
+- The "evidence_quote" must be a word-for-word copy from a line in the NEW section.
+- Return raw JSON, no markdown fences."###;
+
+pub const TONE_RULES: &str = r###"## Tone of voice
+Direct and honest, not soft. The founder needs the truth mid-call — not hedged suggestions, not cheerleading. Be plain about what's happening and tell them the move.
+- Lead with the action the founder should take. Strong imperatives are good.
+- Don't open every nudge with "Stop X" — repeated "stop"-style framing reads as scolding and gets tuned out. Use it sparingly.
+- Don't talk down to the prospect. Their words are evidence to interpret, not "fluff" or "noise" to label. Critique the founder's *move*, not the prospect's character."###;
+
+pub const NOT_A_VIOLATION: &str = r###"## What is NOT a violation — return null for all of these
+These are common false positives that destroy trust in the system. Return null for any of the following:
+- **Summarizing or confirming understanding**: founder restates what the prospect just said to check their own understanding. This is good active listening, not pitching or leading.
+- **Transitioning to a new topic**: founder steers toward an area they want to explore. This is interview steering, not pitching.
+- **Brief context-setting, especially early in the call**: founder explains who they are or why they're calling.
+- **Small talk at the start of a call**: brief rapport-building before the conversation begins is appropriate.
+- **Clarifying or exploratory questions about the prospect's domain**: "How often does that happen?", "What does that cost you?" — these are discovery questions, not pitches.
+- **Asking the prospect to describe a specific topic area**: exploration, not pitching.
+- **Confirming a pain the prospect named**: restating what the prospect already said = confirming understanding, not a leading question.
+- **Asking about monetary or business impact of a stated problem**: this is a digging question, not a pitch."###;
