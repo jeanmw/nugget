@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
+import SalesReport from "@/components/SalesReport";
 import Button from "@/components/Button";
 import type { Audit as AuditType } from "@/lib/types";
 
@@ -199,20 +200,26 @@ export default function CoachingReport({
     );
   }
 
+  if (audit.mode === "sales") {
+    return <SalesReport audit={audit} />;
+  }
+
+  const discoveryAudit = audit;
+
   return (
     <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
       <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
-        {new Date(audit.createdAt).toLocaleDateString("en-US", {
+        {new Date(discoveryAudit.createdAt).toLocaleDateString("en-US", {
           year: "numeric",
           month: "long",
           day: "numeric",
         })}
       </div>
       <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
-        {audit.headline}
+        {discoveryAudit.headline}
       </h1>
       <p className="mt-8 max-w-2xl text-lg leading-relaxed text-text-muted">
-        {audit.summary}
+        {discoveryAudit.summary}
       </p>
 
       <section className="mt-16">
@@ -222,35 +229,35 @@ export default function CoachingReport({
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
           <ScoreChip
             label="Specificity"
-            value={audit.scorecard.specificityScore}
+            value={discoveryAudit.scorecard.specificityScore}
             format="percent"
             tone="good"
             hint="Share of answers grounded in real past events."
           />
           <ScoreChip
             label="Past Evidence"
-            value={audit.scorecard.pastEvidenceScore}
+            value={discoveryAudit.scorecard.pastEvidenceScore}
             format="percent"
             tone="warn"
             hint="Answers about things that actually happened."
           />
           <ScoreChip
             label="Founder Talk"
-            value={audit.scorecard.founderTalkRatio}
+            value={discoveryAudit.scorecard.founderTalkRatio}
             format="percent"
             tone="good"
             hint="Lower is usually better. Target: under 40%."
           />
           <ScoreChip
             label="Leading Qs"
-            value={audit.scorecard.leadingQuestionRate}
+            value={discoveryAudit.scorecard.leadingQuestionRate}
             format="percent"
             tone="warn"
             hint="Questions that imply the answer you want."
           />
           <ScoreChip
             label="Hypothetical Accept"
-            value={audit.scorecard.hypotheticalAcceptanceRate}
+            value={discoveryAudit.scorecard.hypotheticalAcceptanceRate}
             format="percent"
             tone="critical"
             hint="Future-tense promises treated as evidence."
@@ -259,7 +266,7 @@ export default function CoachingReport({
       </section>
 
       <section className="mt-20 flex flex-col gap-14">
-        {audit.highlights.map((h, i) => (
+        {discoveryAudit.highlights.map((h, i) => (
           <QuoteBlock
             key={i}
             quote={h.quote}
@@ -275,7 +282,7 @@ export default function CoachingReport({
           Follow-ups you skipped
         </div>
         <ol className="flex flex-col gap-8">
-          {audit.missedFollowups.map((f, i) => (
+          {discoveryAudit.missedFollowups.map((f, i) => (
             <li
               key={i}
               className="grid grid-cols-[32px_1fr] gap-4 border-t border-border-subtle pt-6"
@@ -296,7 +303,7 @@ export default function CoachingReport({
         </ol>
       </section>
 
-      {audit.planCoverage && audit.planCoverage.length > 0 && (
+      {discoveryAudit.planCoverage && discoveryAudit.planCoverage.length > 0 && (
         <section className="mt-20">
           <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
             Plan coverage
@@ -306,7 +313,7 @@ export default function CoachingReport({
             real answer. Not scored — treat as a memo, not a grade.
           </p>
           <ul className="flex flex-col gap-5 border-t border-border-subtle pt-6">
-            {audit.planCoverage.map((entry, i) => {
+            {discoveryAudit.planCoverage.map((entry, i) => {
               const tone =
                 entry.covered === "yes"
                   ? "text-accent"
@@ -358,7 +365,7 @@ export default function CoachingReport({
           Ask next time
         </div>
         <ul className="flex flex-col gap-4 border-t border-border-subtle pt-6">
-          {audit.recommendedNextQuestions.map((q, i) => (
+          {discoveryAudit.recommendedNextQuestions.map((q, i) => (
             <li
               key={i}
               className="font-serif text-xl leading-snug text-text-primary"

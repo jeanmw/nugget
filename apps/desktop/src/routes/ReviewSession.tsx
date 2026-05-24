@@ -21,6 +21,7 @@ import CoachingReport from "@/components/CoachingReport";
 import CollapsibleSection from "@/components/CollapsibleSection";
 import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
+import ModeBadge from "@/components/ModeBadge";
 import GuidancePanel from "@/components/GuidancePanel";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
@@ -480,7 +481,7 @@ export default function ReviewSession(): JSX.Element {
     // Recommended Next Action surfaced in the sidebar's pinned slot.
     const recommendedAction =
       audit?.recommendedNextQuestions?.[0] ??
-      audit?.missedFollowups?.[0]?.prompt ??
+      (audit?.mode === "discovery" ? audit.missedFollowups?.[0]?.prompt : null) ??
       null;
 
     const summaryTab: TabSpec = {
@@ -609,6 +610,8 @@ export default function ReviewSession(): JSX.Element {
             <FollowupEmailSection
               sessionId={activeSessionId}
               nextSteps={audit?.callSummary?.nextSteps}
+              mode={reviewData.mode}
+              audit={audit}
             />
           </div>
         </div>
@@ -665,6 +668,8 @@ export default function ReviewSession(): JSX.Element {
               <span className="font-mono">
                 {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
               </span>
+              <span aria-hidden="true">·</span>
+              <ModeBadge mode={reviewData.mode} />
             </span>
           }
           actions={

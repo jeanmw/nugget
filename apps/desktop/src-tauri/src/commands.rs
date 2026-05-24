@@ -545,8 +545,11 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 }
 
                 // Emit event to frontend
-                let audit_value: serde_json::Value = serde_json::from_str(&audit_json)
+                let mut audit_value: serde_json::Value = serde_json::from_str(&audit_json)
                     .unwrap_or_else(|_| serde_json::json!({}));
+                if audit_value.get("mode").is_none() {
+                    audit_value["mode"] = serde_json::Value::String("discovery".to_string());
+                }
                 let event = AuditReadyEvent {
                     session_id: session_id.clone(),
                     audit: audit_value,
@@ -2792,7 +2795,7 @@ pub async fn share_session(_id: String, _audience: String) -> Result<ShareResult
 }
 
 #[tauri::command]
-pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyAudit, String> {
+pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<serde_json::Value, String> {
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     let audit_json = tokio::task::spawn_blocking(move || db.get_audit(&id))
@@ -2801,9 +2804,12 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyA
         .map_err(|e| format!("db error: {e}"))?
         .ok_or_else(|| "audit not found".to_string())?;
 
-    let audit: MethodologyAudit =
+    let mut val: serde_json::Value =
         serde_json::from_str(&audit_json).map_err(|e| format!("failed to parse audit: {e}"))?;
-    Ok(audit)
+    if val.get("mode").is_none() {
+        val["mode"] = serde_json::Value::String("discovery".to_string());
+    }
+    Ok(val)
 }
 
 /// Re-run the full audit for a session. Used by the review page "Generate
@@ -2813,7 +2819,7 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<MethodologyA
 pub async fn regenerate_audit(
     app: tauri::AppHandle,
     session_id: String,
-) -> Result<MethodologyAudit, String> {
+) -> Result<serde_json::Value, String> {
     let install_id_str = install_id(&app);
     let snapshot = surface_models(&app).await;
     let audit_assignment = backend::assignment_for(&snapshot, "audit");
@@ -2841,31 +2847,55 @@ pub async fn regenerate_audit(
     };
 
     let client = reqwest::Client::new();
-    let (audit, _usage) = audit::generate_audit(
-        &audit_provider,
-        &install_id_str,
-        &client,
-        &audit_model,
-        &session_id,
-        &session_data.utterances,
-        &session_data.nudges,
-        &audit_ctx,
-    )
-    .await
-    .map_err(|e| format!("audit generation failed: {e}"))?;
+    let session_mode = session_data.session.mode.as_str();
 
-    let audit_json =
-        serde_json::to_string(&audit).map_err(|e| format!("serialize audit: {e}"))?;
+    let audit_json = if session_mode == "sales" {
+        let (sales_audit, _usage) = audit::sales::generate_sales_audit(
+            &audit_provider,
+            &install_id_str,
+            &client,
+            &audit_model,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+            &audit_ctx,
+        )
+        .await
+        .map_err(|e| format!("audit generation failed: {e}"))?;
+        serde_json::to_string(&sales_audit)
+            .map_err(|e| format!("serialize audit: {e}"))?
+    } else {
+        let (audit, _usage) = audit::generate_audit(
+            &audit_provider,
+            &install_id_str,
+            &client,
+            &audit_model,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+            &audit_ctx,
+        )
+        .await
+        .map_err(|e| format!("audit generation failed: {e}"))?;
+        serde_json::to_string(&audit)
+            .map_err(|e| format!("serialize audit: {e}"))?
+    };
 
     let db2 = app.state::<Arc<Store>>();
     let db2 = Arc::clone(&db2);
     let sid2 = session_id.clone();
-    tokio::task::spawn_blocking(move || db2.insert_audit(&sid2, &audit_json))
+    let json_for_insert = audit_json.clone();
+    tokio::task::spawn_blocking(move || db2.insert_audit(&sid2, &json_for_insert))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("insert audit: {e}"))?;
 
-    Ok(audit)
+    let mut val: serde_json::Value =
+        serde_json::from_str(&audit_json).map_err(|e| format!("parse audit: {e}"))?;
+    if val.get("mode").is_none() {
+        val["mode"] = serde_json::Value::String("discovery".to_string());
+    }
+    Ok(val)
 }
 
 /// Snapshot of the backend min-version gate. The frontend polls this

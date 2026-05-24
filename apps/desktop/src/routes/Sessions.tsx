@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { deleteSession, listSessions } from "@/lib/ipc";
 import type { SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
+import ModeBadge from "@/components/ModeBadge";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 
@@ -386,9 +387,12 @@ export default function Sessions(): JSX.Element {
                       onClick={() => navigate(`/session/${s.id}`)}
                     >
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-sm text-text-primary">
-                          {s.title}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm text-text-primary">
+                            {s.title}
+                          </span>
+                          <ModeBadge mode={s.mode} size="sm" />
+                        </div>
                         <span className="text-xs text-text-faint">
                           {formatDate(s.startedAt)} ·{" "}
                           {formatDuration(s.durationSec)}

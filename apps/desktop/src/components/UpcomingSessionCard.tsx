@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { PlannedSessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
+import ModeBadge from "@/components/ModeBadge";
 
 interface UpcomingSessionCardProps {
   session: PlannedSessionSummary;
@@ -41,6 +42,7 @@ export default function UpcomingSessionCard({
             <span className="flex-shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-text-faint ring-1 ring-border-subtle">
               planned
             </span>
+            <ModeBadge mode={session.mode} size="sm" />
           </div>
 
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-text-faint">

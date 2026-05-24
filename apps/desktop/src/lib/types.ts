@@ -194,12 +194,13 @@ export interface CallSummary {
   nextSteps: string[];
 }
 
-export interface Audit {
+// ── Discovery audit ──
+
+export interface DiscoveryAudit {
   id: AuditId;
   sessionId: SessionId;
   createdAt: string;
-  /** Content summary — what was learned from the call. Absent on audits
-   *  generated before Pass 3; show "Generate summary" button when null. */
+  mode: "discovery";
   callSummary?: CallSummary | null;
   headline: string;
   summary: string;
@@ -209,6 +210,84 @@ export interface Audit {
   recommendedNextQuestions: string[];
   planCoverage?: PlanCoverageEntry[] | null;
 }
+
+// ── Sales audit ──
+
+export type MeddicStatus = "covered" | "partial" | "absent" | "not_yet_appropriate";
+
+export interface MeddicElement {
+  status: MeddicStatus;
+  evidence: string;
+  gap?: string;
+}
+
+export interface MeddicCoverage {
+  metrics: MeddicElement;
+  economicBuyer: MeddicElement;
+  decisionCriteria: MeddicElement;
+  decisionProcess: MeddicElement;
+  identifyPain: MeddicElement;
+  champion: MeddicElement;
+}
+
+export interface SalesQualityScorecard {
+  founderTalkRatio: number;
+  questionToStatementRatio: number;
+  preliminariesShare: number;
+  leadingQuestionRate: number;
+}
+
+export interface SpinFlow {
+  situationQuestionCount: number;
+  problemQuestionCount: number;
+  implicationQuestionCount: number;
+  needPayoffQuestionCount: number;
+  skippedImplicationInstances: number;
+  comment: string;
+}
+
+export interface CommitmentSecured {
+  time: string | null;
+  reputation: string | null;
+  money: string | null;
+  level: number;
+  levelLabel: string;
+}
+
+export interface NextStepCaptured {
+  captured: boolean;
+  what: string | null;
+  when: string | null;
+  who: string | null;
+}
+
+export interface FollowupEmailContext {
+  primaryMissedElement: string | null;
+  suggestedFollowupType: string;
+}
+
+export interface SalesAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "sales";
+  callSummary?: CallSummary | null;
+  headline: string;
+  summary: string;
+  callQualityScorecard: SalesQualityScorecard;
+  meddicCoverage: MeddicCoverage;
+  spinFlow: SpinFlow;
+  commitmentSecured: CommitmentSecured;
+  nextStepCaptured: NextStepCaptured;
+  highlights: AuditHighlight[];
+  recommendedNextQuestions: string[];
+  followupEmailContext: FollowupEmailContext;
+  planCoverage?: PlanCoverageEntry[] | null;
+}
+
+// ── Discriminated union ──
+
+export type Audit = DiscoveryAudit | SalesAudit;
 
 export interface SingleKeyStatus {
   set: boolean;

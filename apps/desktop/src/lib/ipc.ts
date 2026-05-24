@@ -199,10 +199,12 @@ export interface SuggestCallPlanResult {
 export async function suggestCallPlan(
   prospectContext: string,
   callContext: string,
+  mode?: SessionMode,
 ): Promise<SuggestCallPlanResult> {
   return invoke<SuggestCallPlanResult>("suggest_call_plan", {
     prospectContext: prospectContext || null,
     callContext: callContext || null,
+    mode: mode ?? null,
   });
 }
 
@@ -212,6 +214,11 @@ export type FollowupEmailKind =
   | "intro_request"
   | "follow_up_info"
   | "follow_up_call"
+  | "next_step_confirm"
+  | "surface_missed_element"
+  | "recap_reframe"
+  | "champion_enablement"
+  | "cool_clean_exit"
   | "custom";
 
 export interface FollowupEmailDraft {

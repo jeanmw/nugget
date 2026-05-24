@@ -12,7 +12,7 @@ import {
   suggestCallPlan,
   updatePlannedSession,
 } from "@/lib/ipc";
-import type { AttachmentRow } from "@/lib/types";
+import type { AttachmentRow, SessionMode } from "@/lib/types";
 import Button from "@/components/Button";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
@@ -43,6 +43,9 @@ export default function Plan(): JSX.Element {
   const { id: editId } = useParams<{ id?: string }>();
   const isEditMode = Boolean(editId);
 
+  const [mode, setMode] = useState<SessionMode>(
+    () => (localStorage.getItem("nugget.lastMode") as SessionMode) || "discovery",
+  );
   const [title, setTitle] = useState(defaultSessionTitle());
   const [questions, setQuestions] = useState<string[]>([""]);
   const [durationStr, setDurationStr] = useState("");
@@ -86,6 +89,7 @@ export default function Plan(): JSX.Element {
           return;
         }
         setTitle(session.title);
+        if (session.mode) setMode(session.mode);
         setQuestions(session.callPlan.length > 0 ? session.callPlan : [""]);
         if (session.plannedDurationSec && session.plannedDurationSec > 0) {
           setDurationStr(String(Math.round(session.plannedDurationSec / 60)));
@@ -131,7 +135,7 @@ export default function Plan(): JSX.Element {
     setSuggesting(true);
     setSuggestHint(null);
     try {
-      const result = await suggestCallPlan(prospectNotes, callNotes);
+      const result = await suggestCallPlan(prospectNotes, callNotes, mode);
       if (result.insufficientContext) {
         setSuggestHint(result.message ?? "Add more context and try again.");
       } else if (result.questions.length > 0) {
@@ -153,17 +157,20 @@ export default function Plan(): JSX.Element {
     plannedDurationSec: number | undefined;
     prospectContext: string | undefined;
     callContext: string | undefined;
+    mode: SessionMode;
   } {
     const cleanPlan = questions
       .map((q) => q.trim())
       .filter((q) => q.length > 0);
     const durationMin = parseDurationMinutes(durationStr);
+    localStorage.setItem("nugget.lastMode", mode);
     return {
       title: title.trim() || defaultSessionTitle(),
       callPlan: cleanPlan,
       plannedDurationSec: durationMin != null ? durationMin * 60 : undefined,
       prospectContext: prospectNotes.trim() || undefined,
       callContext: callNotes.trim() || undefined,
+      mode,
     };
   }
 
@@ -198,7 +205,7 @@ export default function Plan(): JSX.Element {
     } finally {
       setSaving(false);
     }
-  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls]);
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls, mode]);
 
   const handleSaveAndStart = useCallback(async (): Promise<void> => {
     setStarting(true);
@@ -226,7 +233,7 @@ export default function Plan(): JSX.Element {
       console.error("Failed to save and start:", e);
       setStarting(false);
     }
-  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls]);
+  }, [editId, isEditMode, navigate, title, questions, durationStr, prospectNotes, callNotes, pendingFiles, pendingUrls, mode]);
 
   async function handleRemoveSaved(id: number): Promise<void> {
     await removeAttachment(id);
@@ -285,8 +292,36 @@ export default function Plan(): JSX.Element {
         className="w-full max-w-lg"
       >
 
+        {/* Mode selector */}
+        <div className="mt-6">
+          <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+            Session type
+          </label>
+          <div className="mt-2 inline-flex rounded-lg border border-border-subtle bg-surface-1 p-0.5">
+            {(["discovery", "sales"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+                  mode === m
+                    ? "bg-accent/15 text-accent shadow-sm"
+                    : "text-text-muted hover:text-text-primary"
+                }`}
+              >
+                {m === "discovery" ? "Discovery" : "Sales"}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11px] text-text-faint">
+            {mode === "discovery"
+              ? "Customer research — learn what matters before you build."
+              : "Commercial conversation with a prospect you've already qualified for interest."}
+          </p>
+        </div>
+
         {/* Title */}
-        <div className="mt-8">
+        <div className="mt-6">
           <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
             Title
           </label>

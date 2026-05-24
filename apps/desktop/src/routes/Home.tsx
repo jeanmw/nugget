@@ -10,8 +10,9 @@ import {
   startLiveSession,
   startRecordingFromPlan,
 } from "@/lib/ipc";
-import type { PlannedSessionSummary, SessionSummary } from "@/lib/types";
+import type { PlannedSessionSummary, SessionMode, SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
+import ModeBadge from "@/components/ModeBadge";
 import UpcomingSessionCard from "@/components/UpcomingSessionCard";
 
 function formatDuration(sec: number): string {
@@ -41,6 +42,7 @@ export default function Home(): JSX.Element {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
 
   const loadSessions = useCallback(() => {
     listSessions()
@@ -72,11 +74,12 @@ export default function Home(): JSX.Element {
     return () => window.removeEventListener("focus", onFocus);
   }, [loadSessions]);
 
-  async function handleStartSession(): Promise<void> {
+  async function handleStartSession(mode?: SessionMode): Promise<void> {
     if (starting) return;
     setStarting(true);
+    setModeMenuOpen(false);
     try {
-      const sid = await startLiveSession();
+      const sid = await startLiveSession({ mode });
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
       setStarting(false);
@@ -149,14 +152,59 @@ export default function Home(): JSX.Element {
         )}
 
         <div className="mt-8 flex items-center gap-3">
-          <Button
-            size="lg"
-            variant="primary"
-            disabled={disabled}
-            onClick={() => void handleStartSession()}
-          >
-            {starting ? "Starting…" : "Start session"}
-          </Button>
+          <div className="relative">
+            <div className="inline-flex">
+              <Button
+                size="lg"
+                variant="primary"
+                disabled={disabled}
+                onClick={() => void handleStartSession()}
+                className="rounded-r-none"
+              >
+                {starting ? "Starting…" : "Start session"}
+              </Button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => setModeMenuOpen((v) => !v)}
+                className="flex items-center rounded-r-xl border-l border-accent/30 bg-accent px-2 text-surface-0 transition-colors hover:bg-accent/90 disabled:opacity-50"
+                aria-label="Choose session mode"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
+                  <path fillRule="evenodd" d="M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z" clipRule="evenodd" />
+                </svg>
+              </button>
+            </div>
+            {modeMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setModeMenuOpen(false)} />
+                <div className="absolute left-0 z-20 mt-1 w-52 rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-lg">
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-text-primary transition-colors hover:bg-surface-2"
+                    onClick={() => void handleStartSession("discovery")}
+                  >
+                    <span className="text-base">🔍</span>
+                    <div>
+                      <div className="font-medium">Discovery call</div>
+                      <div className="text-[11px] text-text-faint">Customer research</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-text-primary transition-colors hover:bg-surface-2"
+                    onClick={() => void handleStartSession("sales")}
+                  >
+                    <span className="text-base">💼</span>
+                    <div>
+                      <div className="font-medium">Sales call</div>
+                      <div className="text-[11px] text-text-faint">Commercial conversation</div>
+                    </div>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <Button
             size="lg"
             variant="outline-accent"
@@ -248,10 +296,13 @@ export default function Home(): JSX.Element {
                         <span className="truncate text-sm text-text-primary">
                           {s.title}
                         </span>
-                        <span className="text-xs text-text-faint">
-                          {relativeTime(s.startedAt)}
-                          {s.durationSec > 0 &&
-                            ` \u00B7 ${formatDuration(s.durationSec)}`}
+                        <span className="flex items-center gap-1.5 text-xs text-text-faint">
+                          <span>
+                            {relativeTime(s.startedAt)}
+                            {s.durationSec > 0 &&
+                              ` \u00B7 ${formatDuration(s.durationSec)}`}
+                          </span>
+                          <ModeBadge mode={s.mode} size="sm" />
                         </span>
                       </div>
                     </button>
