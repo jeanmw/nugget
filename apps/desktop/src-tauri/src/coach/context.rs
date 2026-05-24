@@ -21,7 +21,7 @@ const SUMMARY_MODEL: &str = "claude-haiku-4-5";
 /// 32 MB / 100 pages. Text at ~4 bytes/token: 200 KB ≈ 50K tokens.
 const MAX_SUMMARY_TEXT_BYTES: usize = 200 * 1024;
 
-const SUMMARY_SYSTEM_PROMPT: &str = "You're preparing context for a real-time AI coach that will assist a founder during a customer discovery call. Read the materials below and extract only what helps the coach watch for relevant signals during the conversation.
+const DISCOVERY_SUMMARY_SYSTEM_PROMPT: &str = "You're preparing context for a real-time AI coach that will assist a founder during a customer discovery call. Read the materials below and extract only what helps the coach watch for relevant signals during the conversation.
 
 Output exactly these sections, in plain prose, no markdown formatting:
 
@@ -32,6 +32,22 @@ CALL CONTEXT: What this call is about, what hypothesis is being tested, what the
 KEY TERMS: Specific terminology, products, people, or concepts likely to come up that the coach should recognize. Comma-separated list.
 
 WATCH FOR: 3–5 specific things the coach should listen for given this context (e.g., \"vague claims about budget authority\", \"mentions of their current vendor X\", \"framing of the problem as someone else's\"). One per line, prefixed with a dash.
+
+Keep it tight. Skip sections that have nothing to add given the input. If the input is sparse, the output should be sparse — do not invent context.";
+
+const SALES_SUMMARY_SYSTEM_PROMPT: &str = "You're preparing context for a real-time AI coach that will assist a founder during their first commercial sales conversation with a prospect. Read the materials below and extract only what helps the coach watch for relevant signals during the conversation.
+
+Output exactly these sections, in plain prose, no markdown formatting:
+
+PROSPECT: Who they are, role, company, what they likely care about. 2–3 sentences.
+
+CALL CONTEXT: What this call is about, what the founder wants to learn, what outcome they're aiming for. 2–3 sentences.
+
+KEY TERMS: Specific terminology, products, people, or concepts likely to come up that the coach should recognize. Comma-separated list.
+
+WATCH FOR: 3–5 specific things the coach should listen for given this context (e.g., \"vague claims about budget authority\", \"mentions of their current vendor X\", \"framing of the problem as someone else's\"). One per line, prefixed with a dash.
+
+KNOWN COMMERCIAL CONTEXT: Budget, procurement, decision process, timeline, or competitive landscape signals that are EXPLICITLY STATED in the source materials. Extract only what is directly written — never infer commercial context from the prospect's role, company size, industry, or title. If no commercial context is explicitly stated in the materials, write \"None stated in pre-call materials.\" Do not guess.
 
 Keep it tight. Skip sections that have nothing to add given the input. If the input is sparse, the output should be sparse — do not invent context.";
 
@@ -114,6 +130,7 @@ pub fn load_session_context(
 pub async fn generate_live_context_summary(
     bundle: &SessionContextBundle,
     install_id: &str,
+    mode: &str,
 ) -> Result<String> {
     let mut content_blocks: Vec<serde_json::Value> = Vec::new();
 
@@ -193,10 +210,16 @@ pub async fn generate_live_context_summary(
         "text": "Now generate the coaching context summary."
     }));
 
+    let system_prompt = if mode == "sales" {
+        SALES_SUMMARY_SYSTEM_PROMPT
+    } else {
+        DISCOVERY_SUMMARY_SYSTEM_PROMPT
+    };
+
     let body = serde_json::json!({
         "model": SUMMARY_MODEL,
         "max_tokens": 1200,
-        "system": SUMMARY_SYSTEM_PROMPT,
+        "system": system_prompt,
         "messages": [{ "role": "user", "content": content_blocks }]
     });
 
@@ -285,6 +308,7 @@ pub async fn maybe_summarize_and_save(
     db: Arc<Store>,
     install_id: String,
     app_data_dir: std::path::PathBuf,
+    mode: &str,
 ) -> Option<String> {
     tracing::info!(session_id = %session_id, "live context summarization: starting");
 
@@ -327,7 +351,7 @@ pub async fn maybe_summarize_and_save(
     }
 
     let t0 = std::time::Instant::now();
-    let summary_result = generate_live_context_summary(&bundle, &install_id).await;
+    let summary_result = generate_live_context_summary(&bundle, &install_id, mode).await;
     let elapsed_ms = t0.elapsed().as_millis();
 
     let summary = match summary_result {

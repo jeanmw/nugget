@@ -1,3 +1,5 @@
+pub mod sales;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -229,7 +231,7 @@ pub struct AuditContext {
     pub actual_duration_sec: Option<i64>,
 }
 
-fn build_user_prompt(
+pub fn build_user_prompt(
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
     ctx: &AuditContext,
