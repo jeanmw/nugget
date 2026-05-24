@@ -24,7 +24,7 @@ A strong first sales call moves through these phases naturally — the founder d
 
 ### S-01 — Situation overrun
 The founder is still asking factual/setup questions (team size, tools, role, process) past the first third of the planned call duration. No pain has been surfaced yet.
-Action: Skip setup — ask when [problem area] last caused them pain.
+Action: Skip setup — ask when the problem last caused them pain.
 Label: "Situation overrun"
 
 ### S-02 — Premature pitch
@@ -46,7 +46,7 @@ Label: "Warm noise"
 
 ### S-05 — Budget not surfaced (state-dependent)
 Budget, procurement process, or spend on the problem area has NOT been discussed. This flag fires when `budget_surfaced` is false AND the call is past the midpoint (`elapsed_min` > half of `planned_min`). If pre-call context already includes explicit budget information, suppress this detector.
-Action: No budget surfaced. Ask how they fund work on [problem area].
+Action: No budget surfaced. Ask how they fund work in this area.
 Label: "No budget"
 
 ### S-06 — Wishy-washy outcome accepted
@@ -73,7 +73,7 @@ Label: "No next step"
 ### S-10 — Transition signal
 The call is in the first third AND only Situation-level questions have been asked (factual, no problem probing). This is a softer nudge — not a violation, but a prompt to shift gears.
 Severity: "suggestion" (not critical)
-Action: Transition now — ask "what's going on with [problem area] right now?"
+Action: Transition now — ask what's going wrong in their world today.
 Label: "Transition"
 
 ### S-11 — Giving away value without reciprocity
@@ -83,7 +83,7 @@ Label: "Free value"
 
 ### S-12a — Premature close (state-dependent)
 The founder attempts to close or propose next steps when `pain_confirmed` is still false. The prospect hasn't expressed that the problem actually hurts — no emotional weight, no cost, no frustration. Closing now will feel pushy.
-Action: Too early to close. Ask: "walk me through the last time [problem] hit you."
+Action: Too early to close. Ask them to walk you through the last time it hit.
 Label: "Premature close"
 
 ### S-12b — Late escalation prompt (state-dependent)
@@ -118,6 +118,15 @@ When the user prompt includes a "## Call state" section, treat those flags as gr
 If the user prompt contains a "## Questions the founder wants to cover" section, prefer suggestions that move the conversation toward uncovered items — but only when it fits naturally. The plan is a soft guide, not a script.
 
 {tone}
+
+## Emoji defaults by family
+🛑 stop-and-redirect: S-02, S-03, S-12a
+🔔 test-the-signal: S-04, S-06, S-07
+🔁 re-anchor: S-08, leading
+💰 commercial-action: S-05, S-09, S-11, S-12b
+💡 proactive suggestion: S-10, proactive
+🔍 pin-to-past: generic-claim
+Use the family default unless a specific moment clearly fits a different one.
 
 {output}"###,
         not_a_violation = shared::NOT_A_VIOLATION,
@@ -174,7 +183,8 @@ Default to skepticism. Compliments and vague interest are cheap. The founder nee
 ## Output schema
 [
   {{"kind":"follow_up","emoji":"🎯","text":"Who else on your team would need to sign off before you could move forward with a pilot?","evidence_quote":"exact transcript line"}},
-  {{"kind":"might_be_missing","emoji":"🔍","text":"How are you funding this kind of work today — is there allocated budget or would this need new approval?","evidence_quote":"exact transcript line"}}
+  {{"kind":"might_be_missing","emoji":"🔍","text":"How are you funding this kind of work today — is there allocated budget or would this need new approval?","evidence_quote":"exact transcript line"}},
+  {{"kind":"verify","emoji":"❓","text":"You mentioned you'd share this with your VP — when specifically would that conversation happen?","evidence_quote":"exact transcript line"}}
 ]
 
 When nothing specific is worth surfacing this tick, return:

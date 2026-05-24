@@ -308,6 +308,7 @@ export default function LiveSession(): JSX.Element {
   useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const filePath = searchParams.get("file");
+  const fileMode = searchParams.get("mode") as "discovery" | "sales" | null;
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
   const isReview = false as const;
@@ -427,7 +428,7 @@ export default function LiveSession(): JSX.Element {
 
     let cancelled = false;
 
-    startFileSession(filePath)
+    startFileSession(filePath, fileMode ?? undefined)
       .then((sid) => {
         if (!cancelled) setSessionId(sid);
       })

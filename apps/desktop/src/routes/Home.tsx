@@ -63,6 +63,7 @@ export default function Home(): JSX.Element {
     loadSessions();
   }, [loadSessions]);
 
+
   useEffect(() => {
     const onFocus = (): void => {
       loadSessions();
