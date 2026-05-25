@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
@@ -26,7 +27,20 @@ export default function Settings(): JSX.Element {
     useState(true);
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
+  const [installId, setInstallId] = useState<string | null>(null);
+  const [installIdCopied, setInstallIdCopied] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+
+  async function handleCopyInstallId(): Promise<void> {
+    if (!installId) return;
+    try {
+      await writeText(installId);
+      setInstallIdCopied(true);
+      window.setTimeout(() => setInstallIdCopied(false), 1500);
+    } catch (e) {
+      console.error("failed to copy install id", e);
+    }
+  }
 
   useEffect(() => {
     getSettings()
@@ -64,6 +78,15 @@ export default function Settings(): JSX.Element {
         }
         if (founder && typeof founder.founder_name === "string") {
           setFounderName(founder.founder_name);
+        }
+        // install_id lives under settings.privacy; surface it here so
+        // beta testers (and admins onboarding them) can copy it without
+        // hunting through settings.json on disk.
+        const privacy = (raw as {
+          privacy?: { install_id?: string | null };
+        }).privacy;
+        if (privacy && typeof privacy.install_id === "string") {
+          setInstallId(privacy.install_id);
         }
       })
       .catch(console.error)
@@ -419,6 +442,34 @@ export default function Settings(): JSX.Element {
             </div>
           </Card>
         </section>
+
+        {installId && (
+          <section className="mt-10">
+            <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+              About
+            </h2>
+            <Card className="mt-3">
+              <div className="flex items-start justify-between gap-4 px-6 py-4">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm text-text-primary">Install ID</div>
+                  <div className="mt-1 break-all font-mono text-xs text-text-muted">
+                    {installId}
+                  </div>
+                  <div className="mt-2 text-xs text-text-faint">
+                    Share this with an admin to be added to the beta allowlist.
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant={installIdCopied ? "primary" : "ghost"}
+                  onClick={() => void handleCopyInstallId()}
+                >
+                  {installIdCopied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+            </Card>
+          </section>
+        )}
 
         <section className="mt-10">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
