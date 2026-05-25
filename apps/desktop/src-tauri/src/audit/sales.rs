@@ -75,7 +75,7 @@ Return ONLY valid JSON (no markdown fences):
     "nextSteps": ["Imperative phrase for agreed next step", "..."]
   },
   "headline": "One sentence summary of the biggest methodology takeaway from this call",
-  "summary": "2-3 paragraph narrative assessment in second person ('you'). Cite quotes. Name what was uncovered vs. missed. Be direct about commitment quality — real vs. soft. Pair each miss with the move that would have worked.",
+  "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief 5-minute exchange might need 3 bullets, a substantive 45-minute call might need 10+. Cover what was uncovered vs. missed, commitment quality (real vs. soft), MEDDIC gaps you observed, and any leading/hypothetical patterns — but don't pad with filler. Cite specific quotes where they sharpen the point. Pair each miss with the move that would have worked.",
   "callQualityScorecard": {
     "founderTalkRatio": 0.0-1.0,
     "questionToStatementRatio": 0.0-1.0 (fraction of founder utterances that were questions vs. statements/pitches),

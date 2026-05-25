@@ -4,6 +4,7 @@ import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import SalesReport from "@/components/SalesReport";
+import SummaryBullets from "@/components/SummaryBullets";
 import Button from "@/components/Button";
 import type { Audit as AuditType } from "@/lib/types";
 
@@ -218,9 +219,7 @@ export default function CoachingReport({
       <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
         {discoveryAudit.headline}
       </h1>
-      <p className="mt-8 max-w-2xl text-lg leading-relaxed text-text-muted">
-        {discoveryAudit.summary}
-      </p>
+      <SummaryBullets summary={discoveryAudit.summary} />
 
       <section className="mt-16">
         <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">

@@ -3,6 +3,7 @@ import QuoteBlock from "@/components/QuoteBlock";
 import MeddicGrid from "@/components/MeddicGrid";
 import SpinFlowCard from "@/components/SpinFlowCard";
 import CommitmentCard from "@/components/CommitmentCard";
+import SummaryBullets from "@/components/SummaryBullets";
 import type { SalesAudit } from "@/lib/types";
 
 interface SalesReportProps {
@@ -22,9 +23,7 @@ export default function SalesReport({ audit }: SalesReportProps): JSX.Element {
       <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
         {audit.headline}
       </h1>
-      <p className="mt-8 max-w-2xl text-lg leading-relaxed text-text-muted">
-        {audit.summary}
-      </p>
+      <SummaryBullets summary={audit.summary} />
 
       {/* Call quality scorecard */}
       <section className="mt-16">
