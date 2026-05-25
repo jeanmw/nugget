@@ -67,7 +67,7 @@ export default function SalesReport({ audit }: SalesReportProps): JSX.Element {
         <SpinFlowCard flow={audit.spinFlow} />
       </div>
 
-      {/* MEDDIC Coverage */}
+      {/* MEDDPICC Coverage */}
       <div className="mt-20">
         <MeddicGrid coverage={audit.meddicCoverage} />
       </div>
