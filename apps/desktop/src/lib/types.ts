@@ -221,13 +221,20 @@ export interface MeddicElement {
   gap?: string;
 }
 
+/** MEDDPICC qualification coverage. Field order matches the methodology
+ *  acronym (M-E-D-D-P-I-C-C) — the grid component iterates in this order.
+ *  `paperProcess` and `competition` are MEDDPICC additions; legacy
+ *  audits stored pre-migration may not include them, so make them
+ *  optional and fall back to a default cell at render time. */
 export interface MeddicCoverage {
   metrics: MeddicElement;
   economicBuyer: MeddicElement;
   decisionCriteria: MeddicElement;
   decisionProcess: MeddicElement;
+  paperProcess?: MeddicElement;
   identifyPain: MeddicElement;
   champion: MeddicElement;
+  competition?: MeddicElement;
 }
 
 export interface SalesQualityScorecard {

@@ -18,16 +18,18 @@ Default to skepticism. Before crediting any moment as evidence, apply this test:
 
 ## What to evaluate
 
-### Qualification coverage (6 elements)
+### Qualification coverage (8 elements, evaluated in this order)
 For each element, assess status as one of: "covered", "partial", "absent", "not_yet_appropriate".
 - **Metrics**: Has the prospect described measurable impact of the problem — time, money, deals, headcount, conversion rate? "Covered" requires a specific number or comparison.
 - **Economic Buyer**: Has the founder identified who controls budget or can sign off? "Covered" requires a named person or explicit role. "Partial" if the prospect gestured at a team or process without naming anyone.
 - **Decision Criteria**: What does the prospect need to see to say yes? "Covered" requires explicit criteria (speed, integration, price point, specific capabilities). "Partial" if vague ("it needs to be easy").
 - **Decision Process**: How do they evaluate and approve new tools? "Covered" requires steps, timeline, or named participants. "Partial" if only "we'd need to get buy-in" without specifics.
+- **Paper Process**: Once a decision is made, what is the procurement / legal / contracting workflow needed to get a deal signed? Who reviews contracts? How long does legal review take? Is there a vendor onboarding step (security review, MSA, DPA)? "Covered" requires concrete steps or named owners. "Partial" if only abstract acknowledgement ("we have a procurement process"). On a true first call this is often `not_yet_appropriate`, but if the prospect named procurement or legal explicitly and the founder didn't probe, mark "partial" or "absent".
 - **Identify Pain**: Has the prospect described a concrete problem with specifics — dates, frequency, affected people, cost, workflow disruption? "Covered" requires texture beyond naming the problem. "Partial" if acknowledged abstractly.
 - **Champion**: Is this prospect actively internal-selling or positioned to do so? "Covered" requires evidence they're advocating (offered to intro others, described how they'd pitch it internally, named specific next actions they'd take). "Partial" if enthusiastic but passive. "Absent" if no champion signal.
+- **Competition**: What is the prospect doing today to address this problem — a competing vendor, an internal build, a spreadsheet/manual workaround, or nothing at all? "Covered" requires the prospect to have named a current solution OR confirmed they have none. "Partial" if the topic surfaced but stayed vague ("we tried some tools"). "Absent" if the founder never probed the alternative landscape. The status quo IS competition — count "doing nothing" as a real answer when the prospect confirms it.
 
-**Critical: `not_yet_appropriate` handling.** On a true first call, the founder should NOT be expected to fully qualify every element. Economic Buyer, Decision Criteria, and Decision Process are often second-call territory. Use "not_yet_appropriate" when: (a) the call was genuinely a first conversation, AND (b) probing that element would have been premature given how the call unfolded. Do not punish the founder for normal first-call behavior. But if the opportunity clearly presented itself (e.g., the prospect mentioned their boss, and the founder didn't ask who that is), mark it "partial" or "absent" — the opening existed and was missed.
+**Critical: `not_yet_appropriate` handling.** On a true first call, the founder should NOT be expected to fully qualify every element. Economic Buyer, Decision Criteria, Decision Process, and Paper Process are often second-call territory. Use "not_yet_appropriate" when: (a) the call was genuinely a first conversation, AND (b) probing that element would have been premature given how the call unfolded. Do not punish the founder for normal first-call behavior. But if the opportunity clearly presented itself (e.g., the prospect mentioned their boss, and the founder didn't ask who that is), mark it "partial" or "absent" — the opening existed and was missed.
 
 ### Question flow analysis
 Count the founder's questions by type:
@@ -75,7 +77,7 @@ Return ONLY valid JSON (no markdown fences):
     "nextSteps": ["Imperative phrase for agreed next step", "..."]
   },
   "headline": "One sentence summary of the biggest methodology takeaway from this call",
-  "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief 5-minute exchange might need 3 bullets, a substantive 45-minute call might need 10+. Cover what was uncovered vs. missed, commitment quality (real vs. soft), MEDDIC gaps you observed, and any leading/hypothetical patterns — but don't pad with filler. Cite specific quotes where they sharpen the point. Pair each miss with the move that would have worked.",
+  "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief 5-minute exchange might need 3 bullets, a substantive 45-minute call might need 10+. Cover what was uncovered vs. missed, commitment quality (real vs. soft), qualification gaps across the 8 elements (Metrics / Economic Buyer / Decision Criteria / Decision Process / Paper Process / Identify Pain / Champion / Competition), and any leading/hypothetical patterns — but don't pad with filler. Cite specific quotes where they sharpen the point. Pair each miss with the move that would have worked.",
   "callQualityScorecard": {
     "founderTalkRatio": 0.0-1.0,
     "questionToStatementRatio": 0.0-1.0 (fraction of founder utterances that were questions vs. statements/pitches),
@@ -87,8 +89,10 @@ Return ONLY valid JSON (no markdown fences):
     "economicBuyer": {"status": "...", "evidence": "...", "gap": "..."},
     "decisionCriteria": {"status": "...", "evidence": "...", "gap": "..."},
     "decisionProcess": {"status": "...", "evidence": "...", "gap": "..."},
+    "paperProcess": {"status": "...", "evidence": "...", "gap": "..."},
     "identifyPain": {"status": "...", "evidence": "...", "gap": "..."},
-    "champion": {"status": "...", "evidence": "...", "gap": "..."}
+    "champion": {"status": "...", "evidence": "...", "gap": "..."},
+    "competition": {"status": "...", "evidence": "...", "gap": "..."}
   },
   "spinFlow": {
     "situationQuestionCount": 0,
@@ -116,7 +120,7 @@ Return ONLY valid JSON (no markdown fences):
   ],
   "recommendedNextQuestions": ["Question 1", "..."],
   "followupEmailContext": {
-    "primaryMissedElement": "metrics|economicBuyer|decisionCriteria|decisionProcess|identifyPain|champion|null",
+    "primaryMissedElement": "metrics|economicBuyer|decisionCriteria|decisionProcess|paperProcess|identifyPain|champion|competition|null",
     "suggestedFollowupType": "next_step_confirm|surface_missed_element|recap_reframe|champion_enablement|cool_clean_exit"
   },
   "planCoverage": null
@@ -143,6 +147,9 @@ pub struct SalesQualityScorecard {
     pub leading_question_rate: f32,
 }
 
+/// Single MEDDPICC element. Default impl returns `status: "not_yet_appropriate"`
+/// so the two new fields (`paper_process`, `competition`) cleanly absorb
+/// pre-MEDDPICC audits that lack those keys.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeddicElement {
     pub status: String,
@@ -151,6 +158,21 @@ pub struct MeddicElement {
     pub gap: Option<String>,
 }
 
+impl Default for MeddicElement {
+    fn default() -> Self {
+        Self {
+            status: "not_yet_appropriate".to_string(),
+            evidence: String::new(),
+            gap: None,
+        }
+    }
+}
+
+/// Eight-element MEDDPICC coverage. Field order in this struct matches
+/// the methodology's named acronym order (M-E-D-D-P-I-C-C) so any code
+/// iterating via `serde_json::to_value(...).as_object()` lands in the
+/// right order. The two MEDDPICC-only fields default to `not_yet_appropriate`
+/// so legacy audits stored before the migration still deserialize.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeddicCoverage {
     pub metrics: MeddicElement,
@@ -160,9 +182,13 @@ pub struct MeddicCoverage {
     pub decision_criteria: MeddicElement,
     #[serde(rename = "decisionProcess")]
     pub decision_process: MeddicElement,
+    #[serde(default, rename = "paperProcess")]
+    pub paper_process: MeddicElement,
     #[serde(rename = "identifyPain")]
     pub identify_pain: MeddicElement,
     pub champion: MeddicElement,
+    #[serde(default)]
+    pub competition: MeddicElement,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -422,13 +448,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sales_audit_prompt_has_meddic_elements() {
-        for element in ["metrics", "economicBuyer", "decisionCriteria",
-                       "decisionProcess", "identifyPain", "champion"] {
-            assert!(
-                SYSTEM_PROMPT.contains(element),
-                "sales audit prompt missing MEDDIC element: {element}"
-            );
+    fn sales_audit_prompt_has_meddpicc_elements() {
+        // All eight MEDDPICC elements must appear as JSON keys in the
+        // `meddicCoverage` schema block, in canonical MEDDPICC order
+        // (M-E-D-D-P-I-C-C). Prose can mention element names freely; we
+        // scan only the schema block so casing variants like "no champion
+        // signal" don't confuse the order check.
+        let block_start = SYSTEM_PROMPT
+            .find("\"meddicCoverage\":")
+            .expect("schema must contain meddicCoverage block");
+        let block = &SYSTEM_PROMPT[block_start..];
+        let elements = [
+            "\"metrics\"",
+            "\"economicBuyer\"",
+            "\"decisionCriteria\"",
+            "\"decisionProcess\"",
+            "\"paperProcess\"",
+            "\"identifyPain\"",
+            "\"champion\"",
+            "\"competition\"",
+        ];
+        let mut last_pos: Option<usize> = None;
+        for element in elements {
+            let pos = block.find(element).unwrap_or_else(|| {
+                panic!("sales audit schema missing MEDDPICC key: {element}")
+            });
+            if let Some(prev) = last_pos {
+                assert!(
+                    pos > prev,
+                    "MEDDPICC key {element} out of order in schema block"
+                );
+            }
+            last_pos = Some(pos);
         }
     }
 

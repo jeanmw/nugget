@@ -1,4 +1,8 @@
+import InfoTooltip from "@/components/InfoTooltip";
 import type { SpinFlow } from "@/lib/types";
+
+const SPIN_TOOLTIP =
+  "SPIN is a question-flow framework: Situation (setup facts), Problem (specific pains), Implication (downstream cost of the pain), Need-Payoff (value of solving it). Moving cleanly through this sequence lets the prospect surface and own the case for change.";
 
 interface SpinFlowCardProps {
   flow: SpinFlow;
@@ -20,8 +24,9 @@ export default function SpinFlowCard({ flow }: SpinFlowCardProps): JSX.Element {
 
   return (
     <section>
-      <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-        SPIN Question Flow
+      <div className="mb-6 flex items-center text-xs uppercase tracking-[0.16em] text-text-faint">
+        <span>SPIN Question Flow</span>
+        <InfoTooltip label="SPIN" text={SPIN_TOOLTIP} position="bottom" />
       </div>
       <div className="rounded-xl border border-border-subtle bg-surface-1 p-6">
         <div className="flex items-end gap-3">
