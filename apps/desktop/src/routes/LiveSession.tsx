@@ -9,6 +9,7 @@ import {
   startFileSession,
   stopFileSession,
   stopLiveSession,
+  switchSessionMode,
   toggleMicMute,
   updateSessionTitle,
 } from "@/lib/ipc";
@@ -22,6 +23,7 @@ import type {
   AgendaQuestion,
   GuidanceCardRow,
   SessionAskRow,
+  SessionMode,
 } from "@/lib/types";
 import AgendaPanel from "@/components/AgendaPanel";
 import AutoStopBanner from "@/components/AutoStopBanner";
@@ -308,6 +310,7 @@ export default function LiveSession(): JSX.Element {
   useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const filePath = searchParams.get("file");
+  const fileMode = searchParams.get("mode") as "discovery" | "sales" | null;
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
   const isReview = false as const;
@@ -366,6 +369,8 @@ export default function LiveSession(): JSX.Element {
   }, []);
 
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
+  const [sessionMode, setSessionMode] = useState<SessionMode>(fileMode ?? "discovery");
+  const [modeLocked, setModeLocked] = useState(false);
 
   // ── Auto-stop state ─────────────────────────────────────────────────
   /** True once the soft-stop countdown banner is showing. */
@@ -427,7 +432,7 @@ export default function LiveSession(): JSX.Element {
 
     let cancelled = false;
 
-    startFileSession(filePath)
+    startFileSession(filePath, fileMode ?? undefined)
       .then((sid) => {
         if (!cancelled) setSessionId(sid);
       })
@@ -499,6 +504,7 @@ export default function LiveSession(): JSX.Element {
 
     listen<NudgeEvent>("coach:nudge", (event) => {
       const nudge = event.payload;
+      setModeLocked(true);
       setReviewNudges((prev) => [
         ...prev,
         {
@@ -605,6 +611,7 @@ export default function LiveSession(): JSX.Element {
       .then((data) => {
         if (cancelled) return;
         if (data.title) setTitle(data.title);
+        if (data.mode) setSessionMode(data.mode);
         if (data.callPlan.length > 0) {
           setAgendaQuestions(
             data.callPlan.map((text, i) => ({
@@ -1085,6 +1092,25 @@ export default function LiveSession(): JSX.Element {
             <span className="font-mono">
               {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
             </span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              disabled={modeLocked}
+              onClick={() => {
+                if (modeLocked || !sessionId) return;
+                const next: SessionMode = sessionMode === "discovery" ? "sales" : "discovery";
+                setSessionMode(next);
+                switchSessionMode(sessionId, next).catch(() => setSessionMode(sessionMode));
+              }}
+              title={modeLocked ? "Mode is locked after coaching starts" : "Click to switch mode"}
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors ${
+                sessionMode === "sales"
+                  ? "bg-purple-500/15 text-purple-400"
+                  : "bg-accent/15 text-accent"
+              } ${modeLocked ? "cursor-default opacity-60" : "cursor-pointer hover:opacity-80"}`}
+            >
+              {sessionMode === "sales" ? "Sales" : "Discovery"}
+            </button>
           </span>
         }
         actions={

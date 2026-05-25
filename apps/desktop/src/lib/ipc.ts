@@ -9,6 +9,7 @@ import type {
   SessionAskRow,
   SessionDetail,
   SessionId,
+  SessionMode,
   SessionSummary,
 } from "./types";
 
@@ -39,6 +40,13 @@ export async function updateSessionTitle(
   title: string,
 ): Promise<void> {
   await invoke("update_session_title", { id, title });
+}
+
+export async function switchSessionMode(
+  sessionId: SessionId,
+  mode: SessionMode,
+): Promise<void> {
+  await invoke("switch_session_mode", { sessionId, mode });
 }
 
 export async function dismissGuidanceCard(cardId: number): Promise<void> {
@@ -144,8 +152,8 @@ export async function regenerateAudit(sessionId: string): Promise<Audit> {
   return invoke<Audit>("regenerate_audit", { sessionId });
 }
 
-export async function startFileSession(filePath: string): Promise<string> {
-  return invoke<string>("start_file_session", { filePath });
+export async function startFileSession(filePath: string, mode?: SessionMode): Promise<string> {
+  return invoke<string>("start_file_session", { filePath, mode: mode ?? null });
 }
 
 export async function stopFileSession(sessionId: string): Promise<void> {
@@ -156,6 +164,7 @@ export interface StartLiveSessionOptions {
   title?: string;
   callPlan?: string[];
   plannedDurationSec?: number;
+  mode?: SessionMode;
 }
 
 export async function startLiveSession(
@@ -165,6 +174,7 @@ export async function startLiveSession(
     title: options.title ?? null,
     callPlan: options.callPlan ?? null,
     plannedDurationSec: options.plannedDurationSec ?? null,
+    mode: options.mode ?? null,
   });
 }
 
@@ -189,10 +199,12 @@ export interface SuggestCallPlanResult {
 export async function suggestCallPlan(
   prospectContext: string,
   callContext: string,
+  mode?: SessionMode,
 ): Promise<SuggestCallPlanResult> {
   return invoke<SuggestCallPlanResult>("suggest_call_plan", {
     prospectContext: prospectContext || null,
     callContext: callContext || null,
+    mode: mode ?? null,
   });
 }
 
@@ -202,6 +214,11 @@ export type FollowupEmailKind =
   | "intro_request"
   | "follow_up_info"
   | "follow_up_call"
+  | "next_step_confirm"
+  | "surface_missed_element"
+  | "recap_reframe"
+  | "champion_enablement"
+  | "cool_clean_exit"
   | "custom";
 
 export interface FollowupEmailDraft {
@@ -249,6 +266,7 @@ export interface CreatePlannedSessionOptions {
   plannedDurationSec?: number;
   prospectContext?: string;
   callContext?: string;
+  mode?: SessionMode;
 }
 
 export async function createPlannedSession(
@@ -260,6 +278,7 @@ export async function createPlannedSession(
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
+    mode: options.mode ?? null,
   });
 }
 
@@ -270,6 +289,7 @@ export interface UpdatePlannedSessionOptions {
   plannedDurationSec?: number;
   prospectContext?: string;
   callContext?: string;
+  mode?: SessionMode;
 }
 
 export async function updatePlannedSession(
@@ -282,6 +302,7 @@ export async function updatePlannedSession(
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
+    mode: options.mode ?? null,
   });
 }
 

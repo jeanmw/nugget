@@ -117,6 +117,10 @@ CREATE TABLE IF NOT EXISTS session_asks (
 CREATE INDEX IF NOT EXISTS idx_session_asks_session ON session_asks(session_id);
 "#;
 
+fn default_mode() -> String {
+    "discovery".to_string()
+}
+
 // ── DTOs returned from Store queries ─────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +153,8 @@ pub struct SessionSummary {
     #[serde(rename = "durationSec")]
     pub duration_sec: i64,
     pub status: String,
+    #[serde(default = "default_mode")]
+    pub mode: String,
     #[serde(rename = "nudgeCount")]
     pub nudge_count: i64,
     /// Nudges with severity == "critical" — distinct from `nudge_count`
@@ -263,6 +269,8 @@ pub struct PlannedSessionSummary {
     /// it's "created at" until recording actually begins.
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    #[serde(default = "default_mode")]
+    pub mode: String,
     #[serde(rename = "callPlan")]
     pub call_plan: Vec<String>,
     #[serde(rename = "plannedDurationSec")]
@@ -364,6 +372,8 @@ impl Store {
         // beta.21. Default empty so old rows still render — UI falls
         // back to no prefix.
         add_column_if_missing(&conn, "nudges", "label", "TEXT NOT NULL DEFAULT ''")?;
+        add_column_if_missing(&conn, "sessions", "mode", "TEXT NOT NULL DEFAULT 'discovery'")?;
+        add_column_if_missing(&conn, "sessions", "session_state_json", "TEXT")?;
         Ok(())
     }
 
@@ -374,6 +384,7 @@ impl Store {
         title: &str,
         call_plan: Option<&[String]>,
         planned_duration_sec: Option<i64>,
+        mode: &str,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let plan_json = call_plan
@@ -383,9 +394,9 @@ impl Store {
             .context("serializing call plan")?;
         conn.execute(
             "INSERT INTO sessions
-                (id, started_at, title, call_plan_json, planned_duration_sec)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, started_at, title, plan_json, planned_duration_sec],
+                (id, started_at, title, call_plan_json, planned_duration_sec, mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, started_at, title, plan_json, planned_duration_sec, mode],
         )?;
         Ok(())
     }
@@ -420,6 +431,34 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok((nudge_count.max(0) as u32, dismissed_count.max(0) as u32))
+    }
+
+    pub fn get_session_mode(&self, id: &str) -> Result<String> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mode: String = conn.query_row(
+            "SELECT mode FROM sessions WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        Ok(mode)
+    }
+
+    pub fn set_session_mode(&self, id: &str, mode: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET mode = ?2 WHERE id = ?1",
+            rusqlite::params![id, mode],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_state_json(&self, id: &str, state_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET session_state_json = ?2 WHERE id = ?1",
+            rusqlite::params![id, state_json],
+        )?;
+        Ok(())
     }
 
     pub fn insert_utterance(
@@ -471,7 +510,7 @@ impl Store {
         // casing/whitespace) collapse to a single bucket.
         let mut stmt = conn.prepare(
             "SELECT
-                s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.nudge_count,
+                s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.mode, s.nudge_count,
                 (SELECT COUNT(*) FROM nudges n
                     WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
                 (SELECT LOWER(TRIM(rule)) FROM nudges n
@@ -486,7 +525,7 @@ impl Store {
              FROM sessions s ORDER BY s.started_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
-            let audit_json: Option<String> = row.get(9)?;
+            let audit_json: Option<String> = row.get(10)?;
             let composite_score = audit_json
                 .as_deref()
                 .and_then(composite_from_audit_json);
@@ -497,9 +536,10 @@ impl Store {
                 ended_at: row.get(3)?,
                 duration_sec: row.get(4)?,
                 status: row.get(5)?,
-                nudge_count: row.get(6)?,
-                critical_flag_count: row.get(7)?,
-                top_flag: row.get(8)?,
+                mode: row.get(6)?,
+                nudge_count: row.get(7)?,
+                critical_flag_count: row.get(8)?,
+                top_flag: row.get(9)?,
                 composite_score,
             })
         })?;
@@ -515,7 +555,7 @@ impl Store {
 
         let session = conn.query_row(
             "SELECT
-                s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.nudge_count,
+                s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.mode, s.nudge_count,
                 (SELECT COUNT(*) FROM nudges n
                     WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
                 (SELECT LOWER(TRIM(rule)) FROM nudges n
@@ -530,7 +570,7 @@ impl Store {
              FROM sessions s WHERE s.id = ?1",
             rusqlite::params![id],
             |row| {
-                let audit_json: Option<String> = row.get(9)?;
+                let audit_json: Option<String> = row.get(10)?;
                 let composite_score = audit_json
                     .as_deref()
                     .and_then(composite_from_audit_json);
@@ -541,9 +581,10 @@ impl Store {
                     ended_at: row.get(3)?,
                     duration_sec: row.get(4)?,
                     status: row.get(5)?,
-                    nudge_count: row.get(6)?,
-                    critical_flag_count: row.get(7)?,
-                    top_flag: row.get(8)?,
+                    mode: row.get(6)?,
+                    nudge_count: row.get(7)?,
+                    critical_flag_count: row.get(8)?,
+                    top_flag: row.get(9)?,
                     composite_score,
                 })
             },
@@ -842,6 +883,7 @@ impl Store {
         planned_duration_sec: Option<i64>,
         prospect_context: Option<&str>,
         call_context: Option<&str>,
+        mode: &str,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let plan_json = call_plan
@@ -851,9 +893,9 @@ impl Store {
             .context("serializing call plan")?;
         conn.execute(
             "INSERT INTO sessions
-                (id, started_at, title, status, call_plan_json, planned_duration_sec, prospect_context, call_context)
-             VALUES (?1, ?2, ?3, 'planned', ?4, ?5, ?6, ?7)",
-            rusqlite::params![id, created_at, title, plan_json, planned_duration_sec, prospect_context, call_context],
+                (id, started_at, title, status, call_plan_json, planned_duration_sec, prospect_context, call_context, mode)
+             VALUES (?1, ?2, ?3, 'planned', ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![id, created_at, title, plan_json, planned_duration_sec, prospect_context, call_context, mode],
         )?;
         Ok(())
     }
@@ -866,6 +908,7 @@ impl Store {
         planned_duration_sec: Option<i64>,
         prospect_context: Option<&str>,
         call_context: Option<&str>,
+        mode: &str,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let plan_json = call_plan
@@ -879,9 +922,10 @@ impl Store {
                 call_plan_json = ?3,
                 planned_duration_sec = ?4,
                 prospect_context = ?5,
-                call_context = ?6
+                call_context = ?6,
+                mode = ?7
              WHERE id = ?1 AND status = 'planned'",
-            rusqlite::params![id, title, plan_json, planned_duration_sec, prospect_context, call_context],
+            rusqlite::params![id, title, plan_json, planned_duration_sec, prospect_context, call_context, mode],
         )?;
         if rows == 0 {
             anyhow::bail!("planned session {id} not found or already started");
@@ -892,12 +936,12 @@ impl Store {
     pub fn list_planned_sessions(&self) -> Result<Vec<PlannedSessionSummary>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, title, started_at, call_plan_json, planned_duration_sec, prospect_context, call_context
+            "SELECT id, title, started_at, mode, call_plan_json, planned_duration_sec, prospect_context, call_context
              FROM sessions WHERE status = 'planned' ORDER BY started_at ASC",
         )?;
         let rows: Vec<PlannedSessionSummary> = stmt
             .query_map([], |row| {
-                let plan_json: Option<String> = row.get(3)?;
+                let plan_json: Option<String> = row.get(4)?;
                 let call_plan = plan_json
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
@@ -906,10 +950,11 @@ impl Store {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     created_at: row.get(2)?,
+                    mode: row.get(3)?,
                     call_plan,
-                    planned_duration_sec: row.get(4)?,
-                    prospect_context: row.get(5)?,
-                    call_context: row.get(6)?,
+                    planned_duration_sec: row.get(5)?,
+                    prospect_context: row.get(6)?,
+                    call_context: row.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

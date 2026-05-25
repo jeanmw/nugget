@@ -29,6 +29,8 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
+export type SessionMode = "discovery" | "sales";
+
 export interface SessionSummary {
   id: SessionId;
   title: string;
@@ -36,6 +38,7 @@ export interface SessionSummary {
   endedAt: string | null;
   durationSec: number;
   status: string;
+  mode: SessionMode;
   nudgeCount: number;
   /** Count of nudges with severity == "critical" (distinct from total
    *  nudge count, which also includes positive "suggestion" nudges). */
@@ -120,6 +123,7 @@ export interface PlannedSessionSummary {
   id: SessionId;
   title: string;
   createdAt: string;
+  mode: SessionMode;
   callPlan: string[];
   plannedDurationSec: number | null;
   prospectContext: string | null;
@@ -190,12 +194,13 @@ export interface CallSummary {
   nextSteps: string[];
 }
 
-export interface Audit {
+// ── Discovery audit ──
+
+export interface DiscoveryAudit {
   id: AuditId;
   sessionId: SessionId;
   createdAt: string;
-  /** Content summary — what was learned from the call. Absent on audits
-   *  generated before Pass 3; show "Generate summary" button when null. */
+  mode: "discovery";
   callSummary?: CallSummary | null;
   headline: string;
   summary: string;
@@ -205,6 +210,91 @@ export interface Audit {
   recommendedNextQuestions: string[];
   planCoverage?: PlanCoverageEntry[] | null;
 }
+
+// ── Sales audit ──
+
+export type MeddicStatus = "covered" | "partial" | "absent" | "not_yet_appropriate";
+
+export interface MeddicElement {
+  status: MeddicStatus;
+  evidence: string;
+  gap?: string;
+}
+
+/** MEDDPICC qualification coverage. Field order matches the methodology
+ *  acronym (M-E-D-D-P-I-C-C) — the grid component iterates in this order.
+ *  `paperProcess` and `competition` are MEDDPICC additions; legacy
+ *  audits stored pre-migration may not include them, so make them
+ *  optional and fall back to a default cell at render time. */
+export interface MeddicCoverage {
+  metrics: MeddicElement;
+  economicBuyer: MeddicElement;
+  decisionCriteria: MeddicElement;
+  decisionProcess: MeddicElement;
+  paperProcess?: MeddicElement;
+  identifyPain: MeddicElement;
+  champion: MeddicElement;
+  competition?: MeddicElement;
+}
+
+export interface SalesQualityScorecard {
+  founderTalkRatio: number;
+  questionToStatementRatio: number;
+  preliminariesShare: number;
+  leadingQuestionRate: number;
+}
+
+export interface SpinFlow {
+  situationQuestionCount: number;
+  problemQuestionCount: number;
+  implicationQuestionCount: number;
+  needPayoffQuestionCount: number;
+  skippedImplicationInstances: number;
+  comment: string;
+}
+
+export interface CommitmentSecured {
+  time: string | null;
+  reputation: string | null;
+  money: string | null;
+  level: number;
+  levelLabel: string;
+}
+
+export interface NextStepCaptured {
+  captured: boolean;
+  what: string | null;
+  when: string | null;
+  who: string | null;
+}
+
+export interface FollowupEmailContext {
+  primaryMissedElement: string | null;
+  suggestedFollowupType: string;
+}
+
+export interface SalesAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "sales";
+  callSummary?: CallSummary | null;
+  headline: string;
+  summary: string;
+  callQualityScorecard: SalesQualityScorecard;
+  meddicCoverage: MeddicCoverage;
+  spinFlow: SpinFlow;
+  commitmentSecured: CommitmentSecured;
+  nextStepCaptured: NextStepCaptured;
+  highlights: AuditHighlight[];
+  recommendedNextQuestions: string[];
+  followupEmailContext: FollowupEmailContext;
+  planCoverage?: PlanCoverageEntry[] | null;
+}
+
+// ── Discriminated union ──
+
+export type Audit = DiscoveryAudit | SalesAudit;
 
 export interface SingleKeyStatus {
   set: boolean;

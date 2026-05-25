@@ -1,3 +1,5 @@
+pub mod sales;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +74,7 @@ Return ONLY valid JSON (no markdown fences):
     "nextSteps": ["Imperative phrase for agreed next step", "..."]
   },
   "headline": "One sentence summary of the biggest methodology takeaway",
-  "summary": "2-3 paragraph narrative assessment in second person ('you'). Cite quotes. Call out real vs soft commitments explicitly. If the call leaned on hypotheticals or speculation, name it. Be direct and honest — the founder needs the truth, not flattery — but pair each miss with the specific move that would have worked.",
+  "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief 5-minute exchange might need 3 bullets, a substantive 45-minute call might need 10+. Cover every load-bearing moment — what worked, what was missed, real vs soft commitments, hypothetical acceptance — but don't pad with filler. Cite specific quotes where they sharpen the point. Pair each miss with the specific move that would have worked. The founder needs the truth, not flattery.",
   "scorecard": {
     "specificityScore": 0.0-1.0 (fraction of the conversation that was about specific past events vs generics/future),
     "pastEvidenceScore": 0.0-1.0 (how much CONCRETE past-behavior evidence was gathered — dates, amounts, named tools, workarounds in current use. Weight heavily; do not inflate for volume of discussion without concrete past episodes),
@@ -229,7 +231,7 @@ pub struct AuditContext {
     pub actual_duration_sec: Option<i64>,
 }
 
-fn build_user_prompt(
+pub fn build_user_prompt(
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
     ctx: &AuditContext,

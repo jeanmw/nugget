@@ -6,6 +6,7 @@ import {
   type FollowupEmailDraft,
   type FollowupEmailKind,
 } from "@/lib/ipc";
+import type { Audit, SessionMode } from "@/lib/types";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 
@@ -13,9 +14,11 @@ interface FollowupEmailSectionProps {
   sessionId: string;
   /** Next steps from the call summary. When non-empty, defaults to "address_next_steps". */
   nextSteps?: string[];
+  mode?: SessionMode;
+  audit?: Audit | null;
 }
 
-const KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
+const DISCOVERY_KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
   { value: "address_next_steps", label: "Address next steps" },
   { value: "simple_thanks", label: "Simple thanks" },
   { value: "intro_request", label: "Intro request" },
@@ -24,15 +27,38 @@ const KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
   { value: "custom", label: "Something else" },
 ];
 
+const SALES_KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
+  { value: "next_step_confirm", label: "Confirm next step" },
+  { value: "surface_missed_element", label: "Surface missed element" },
+  { value: "recap_reframe", label: "Recap & reframe" },
+  { value: "champion_enablement", label: "Champion enablement" },
+  { value: "cool_clean_exit", label: "Clean exit" },
+  { value: "custom", label: "Something else" },
+];
+
 /** Copy-paste-ready follow-up email, generated on demand from the call
  *  transcript + context. No persistence — user edits locally and
  *  copies into their email client. One LLM call per "Draft" click. */
+function salesDefaultKind(audit?: Audit | null, nextSteps?: string[]): FollowupEmailKind {
+  if (!audit || audit.mode !== "sales") return "next_step_confirm";
+  if (audit.nextStepCaptured.captured) return "next_step_confirm";
+  if (audit.followupEmailContext.suggestedFollowupType === "surface_a_missed_element")
+    return "surface_missed_element";
+  if ((nextSteps?.length ?? 0) > 0) return "next_step_confirm";
+  return "recap_reframe";
+}
+
 export default function FollowupEmailSection({
   sessionId,
   nextSteps,
+  mode,
+  audit,
 }: FollowupEmailSectionProps): JSX.Element {
-  // Default: "address_next_steps" when next steps exist, otherwise "follow_up_call".
-  const defaultKind = (nextSteps?.length ?? 0) > 0 ? "address_next_steps" : "follow_up_call";
+  const isSales = mode === "sales";
+  const kindOptions = isSales ? SALES_KIND_OPTIONS : DISCOVERY_KIND_OPTIONS;
+  const defaultKind = isSales
+    ? salesDefaultKind(audit, nextSteps)
+    : (nextSteps?.length ?? 0) > 0 ? "address_next_steps" : "follow_up_call";
   const [kind, setKind] = useState<FollowupEmailKind>(defaultKind);
   // Once the user explicitly clicks a type or drafts an email, lock the selection
   // so the audit-landing useEffect can't overwrite it.
@@ -138,7 +164,7 @@ export default function FollowupEmailSection({
               Follow-up type
             </label>
             <div className="mt-2 flex flex-wrap gap-2">
-              {KIND_OPTIONS.map((opt) => (
+              {kindOptions.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
