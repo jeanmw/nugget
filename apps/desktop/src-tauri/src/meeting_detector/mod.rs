@@ -34,7 +34,7 @@ const EMIT_ORDER: &[MeetingApp] =
     &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
 #[cfg(target_os = "macos")]
-mod window_scan_macos;
+pub(crate) mod window_scan_macos;
 #[cfg(target_os = "windows")]
 mod window_scan_windows;
 

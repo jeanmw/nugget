@@ -94,6 +94,25 @@ Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket.
 - **API keys (Deepgram cache only)** live in tauri-plugin-store (file-based, app data dir), accessed only from the Rust backend, never serialized to the webview. We switched from OS keychain for the AES-GCM master key because macOS keychain ACLs break across debug recompiles (see `docs/DECISIONS.md`). LLM provider keys live on the backend (`provider_keys` table) — the desktop never holds them.
 - **Per-user activation token** (`auth-token` keyring entry, service `com.nugget.app`). Issued by `/v1/activate` on first launch, sent on every proxy / deepgram-key call as `Authorization: Bearer <token>` (see `apps/desktop/src-tauri/src/store/auth_token.rs`). Stored in the OS keychain rather than tauri-plugin-store so copying the app data folder doesn't carry access — the binary is unusable to anyone the admin hasn't activated. Revoking server-side (`auth_token_revoked_at` in `install_allowlist`) kills access without rebuilding the desktop.
 
+## First-launch onboarding flow
+
+User-facing path on a fresh install (`apps/desktop/src/App.tsx`):
+
+1. **TOS + Privacy gate** (`TosAcceptanceGate`) — version-pinned via `CURRENT_TOS_VERSION` / `CURRENT_PP_VERSION` in `apps/desktop/src/lib/legal.ts`. Bumps to either constant re-prompt every user.
+2. **Activation gate** (`ActivationGate`) — email + invite code → `/v1/activate` → `(install_id, auth_token)` written to OS keychain via `apps/desktop/src-tauri/src/store/auth_token.rs`. Token is sent on every proxy / Deepgram-key call.
+3. **Onboarding** at `/onboarding` (`apps/desktop/src/routes/Onboarding.tsx`) — auto-route when the `nugget.onboardingSeen` localStorage flag is unset. Four slides:
+   - **Welcome** — intro video at `https://nug-assets.nugget.rocks/new-nugget-intro-video.mp4` (Cloudflare R2, custom domain `nug-assets.nugget.rocks`). Continue locks until the `onEnded` event fires; if the video fails to load (`onError`) the lock is dropped so the user isn't trapped; loading spinner overlays the video container until `onLoadedData` fires.
+   - **How it works** — Two-card overview: Discovery mode (default; best-practice methodology framing — we deliberately don't say "Mom Test" by name in the onboarding copy) and Sales mode (optional; one-line MEDDPICC gloss). Founders who pick Sales mode see the full 8-element MEDDPICC breakdown live in the product, not here.
+   - **Grant system permissions** — clicking the button calls `request_onboarding_permissions` (Tauri command in `commands.rs`). Triggers OS prompts for Microphone (via a one-shot `cpal::build_input_stream` that's immediately dropped — never captures a sample), Screen Recording on macOS (`CGRequestScreenCaptureAccess` via `meeting_detector::window_scan_macos::preflight_screen_recording_permission`), and Notifications (`tauri-plugin-notification`'s `request_permission`). Per-permission status pills update live. A "Skip for now" link lets users move past if a prompt misfires.
+   - **Consent script** — disclosure line to read at the top of every call. Finishing this step writes `nugget.onboardingSeen` so subsequent launches skip the flow.
+4. **Main app** at `/`.
+
+The pill window (`/pill`) is bypassed before any gate fire because it's a separate Tauri window that only opens *during* an active session.
+
+**Re-running for QA:** clear `nugget.onboardingSeen` in localStorage and reload to re-run the flow; `tccutil reset Microphone com.nugget.app && tccutil reset ScreenCapture com.nugget.app` to force the OS prompts to fire fresh on macOS.
+
+**When changing this flow:** keep the `ONBOARDING_FLAG_KEY` constant exported from `Onboarding.tsx` so the App-level gate check matches. If you reorder slides or add a new permission, also update `request_onboarding_permissions` in `commands.rs` and the `OnboardingPermissionStatus` shape in `lib/ipc.ts`.
+
 ## When adding a new model provider
 
 1. Add the upstream URL + auth-header shape to `services/backend/src/routes/proxy.ts` (`UPSTREAMS` map). Add the provider slug to `ALLOWED_PROVIDERS` in `services/backend/src/services/provider_key.service.ts` if it's a new one.

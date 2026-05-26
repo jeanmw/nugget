@@ -188,10 +188,122 @@ pnpm dev
 
 First launch is slow — Rust has to compile ~200 crates. Subsequent launches are seconds.
 
-### 7. First-run permissions
+### 7. First-run experience
 
-- **macOS:** the first time you start a session, grant **Screen Recording** and **Microphone** permissions in System Settings → Privacy & Security, then restart the app. Screen Recording is required because ScreenCaptureKit (the modern system-audio API) is gated behind it — we never capture video.
-- **Windows:** approve the one-time microphone prompt. System audio (WASAPI loopback) doesn't need a permission dialog.
+On a fresh install the user steps through four gates in order before the main app surfaces:
+
+1. **Terms of Service + Privacy** — version-pinned consent (`CURRENT_TOS_VERSION` / `CURRENT_PP_VERSION` in `apps/desktop/src/lib/legal.ts`). Blocks all routes until accepted.
+2. **Activation** — user enters email + invite/activation code; `/v1/activate` on the Hono backend returns `(install_id, auth_token)` which land in the OS keychain. Every subsequent LLM proxy / Deepgram-key call carries `Authorization: Bearer <token>`.
+3. **Onboarding** at `/onboarding` (auto-route when `nugget.onboardingSeen` localStorage flag is unset). Four slides:
+   1. **Welcome** — intro video served from `https://nug-assets.nugget.rocks/new-nugget-intro-video.mp4` (Cloudflare R2 + custom domain). Continue locks until the video ends; if the video fails to load (`onError`) the lock drops so the user isn't trapped. Falls back to a neutral placeholder if the asset is unreachable.
+   2. **How it works** — Two-card overview of Discovery mode (default; best-practice methodology) and Sales mode (optional; one-line MEDDPICC gloss — the full 8-element breakdown lives in the product, not here).
+   3. **Grant system permissions** — calls `request_onboarding_permissions` (Tauri command). Triggers the OS prompts for Microphone, Screen Recording (macOS only), and Notifications in one focused step. Per-permission status pills update live (`Requesting…` → `Granted` / `Check the prompt` / `Denied`). A `Skip for now` escape lets users move past if a prompt misfires; they can grant later in System Settings.
+   4. **Consent script** — the recording-disclosure line to read at the top of every call. Finishing this step sets the `nugget.onboardingSeen` flag so subsequent launches skip the flow (manual entry via `/onboarding` still works).
+4. **Main app** at `/`.
+
+There's nothing for the user to configure manually. LLM provider keys live on the backend (`provider_keys` table, encrypted with `ARTIFACT_ENCRYPTION_KEY`); the desktop never holds them.
+
+**Testing as a brand-new user (full reset, macOS):**
+
+Each gate is backed by different state — knowing which lives where matters for partial vs. full resets:
+
+| Gate | Backed by | Where (debug) | Where (release) |
+|---|---|---|---|
+| TOS / Privacy | `settings.json` → `legal.*` | `~/Library/Application Support/com.nugget.app/settings.json` | same |
+| Activation (invite code) | auth token | `~/Library/Application Support/com.nugget.app/dev-secrets/auth-token` | macOS Keychain (`service = com.nugget.app`, `account = auth-token`) |
+| Onboarding slides | `localStorage` | webview storage under `~/Library/WebKit/com.nugget.app/` | same |
+| OS permissions (mic, screen recording, notifications) | macOS TCC | system-wide, keyed by bundle ID | same |
+| DB encryption (transcripts, nudges, audit) | AES-GCM key | `dev-secrets/db-master-key` | macOS Keychain (`account = db-encryption-key`) |
+
+To simulate a fresh install end-to-end:
+
+```bash
+# 1. Quit Nugget completely (Cmd+Q). If you skip this, the webview
+#    rewrites localStorage on next quit and undoes step 2.
+
+# 2. Wipe ALL app-companion state — settings.json, dev-secrets, the
+#    SQLite DB, and webview localStorage. This is what makes the next
+#    launch indistinguishable from a brand-new user's first launch.
+rm -rf "$HOME/Library/Application Support/com.nugget.app"
+rm -rf "$HOME/Library/Caches/com.nugget.app"
+rm -rf "$HOME/Library/WebKit/com.nugget.app"
+
+# 3. Release / signed builds ONLY — also clear Keychain entries.
+#    (Debug builds keep auth token + AES master key under dev-secrets/
+#    which step 2 already wiped, so this is a no-op there.)
+security delete-generic-password -s com.nugget.app -a auth-token       2>/dev/null
+security delete-generic-password -s com.nugget.app -a db-encryption-key 2>/dev/null
+
+# 4. Reset macOS permission prompts so they re-fire.
+tccutil reset Microphone    com.nugget.app
+tccutil reset ScreenCapture com.nugget.app
+# Notifications: tccutil refuses on recent macOS. Open
+# System Settings → Notifications → Nugget → remove it manually if
+# you want that prompt to re-fire too.
+
+# 5. Relaunch (pnpm dev, or open the installed .app). You should land
+#    on the TOS modal → Activation gate → 4 onboarding slides, with
+#    OS prompts firing on the Permissions slide.
+```
+
+**Windows equivalent** (PowerShell, paste line-by-line):
+
+```powershell
+# 1. Quit Nugget completely.
+# 2. Wipe app-companion state.
+Remove-Item -Recurse -Force "$env:APPDATA\com.nugget.app"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app"
+# 3. Release builds: Credential Manager — repeat per stored target.
+cmdkey /delete:com.nugget.app
+# 4. Microphone: Settings → Privacy → Microphone, toggle Nugget off then on.
+#    There is no tccutil equivalent on Windows.
+# 5. Relaunch.
+```
+
+**Keep the local DB variant** (re-walk all four gates without losing call history):
+
+_macOS_ — replace step 2's `rm -rf` of `Application Support/com.nugget.app` with surgical removals that leave `nugget.db*` and `dev-secrets/db-master-key` (the AES-GCM key for encrypted columns) alone:
+
+```bash
+rm -f  "$HOME/Library/Application Support/com.nugget.app/settings.json"
+rm -f  "$HOME/Library/Application Support/com.nugget.app/dev-secrets/auth-token"
+rm -rf "$HOME/Library/Caches/com.nugget.app"
+rm -rf "$HOME/Library/WebKit/com.nugget.app"
+```
+
+For release builds, the Keychain step in (3) becomes auth-token only — *don't* delete `db-encryption-key` or the DB becomes unreadable:
+
+```bash
+security delete-generic-password -s com.nugget.app -a auth-token 2>/dev/null
+```
+
+Steps 1, 4, 5 unchanged.
+
+_Windows_ — replace step 2's `Remove-Item` of `%APPDATA%\com.nugget.app` with the same surgical pattern. Leaves `nugget.db*` and `dev-secrets\db-master-key` alone:
+
+```powershell
+Remove-Item -Force        "$env:APPDATA\com.nugget.app\settings.json"                  -ErrorAction SilentlyContinue
+Remove-Item -Force        "$env:APPDATA\com.nugget.app\dev-secrets\auth-token"         -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app"                         -ErrorAction SilentlyContinue
+```
+
+For release builds, find the auth-token entry in Credential Manager and delete *only that one* (leave any `db-encryption-key` entry alone):
+
+```powershell
+cmdkey /list | Select-String "nugget"   # find the target name
+cmdkey /delete:<target-name-from-list>
+```
+
+Steps 1 (quit), 4 (Mic toggle via Settings → Privacy → Microphone), and 5 (relaunch) unchanged.
+
+**Quick variants** when you don't need a full wipe:
+
+| Goal | Minimum reset |
+|---|---|
+| Replay onboarding slides | `localStorage.removeItem("nugget.onboardingSeen")` in DevTools, then reload |
+| Re-fire activation gate (keep DB) | Step 1 + delete `dev-secrets/auth-token` (debug) or the Keychain `auth-token` entry (release) |
+| Re-fire TOS gate | Step 1 + null `legal.tos_accepted_version` and `legal.pp_accepted_version` in `settings.json` |
+| Re-fire OS permission prompts | Step 1 + the `tccutil` lines |
 
 Full details on the permission dance, common gotchas, and what to do when things break are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
@@ -226,7 +338,7 @@ The core loop works end-to-end on both macOS and Windows:
 
 - [ ] **Global hotkey** — `Cmd+Shift+M` / `Ctrl+Shift+M` to start/stop sessions without switching to the app. Plugin is registered, just needs binding. ~30 min.
 - [ ] **Floating pill window** — the pill window is defined in `tauri.conf.json` but not shown during sessions. Should display the current nudge in a small always-on-top overlay with screen-capture-exclusion flags (`NSWindowSharingNone` / `WDA_EXCLUDEFROMCAPTURE`).
-- [ ] **Onboarding flow** — the `/onboarding` route exists but isn't wired as a first-run experience. Should walk users through permissions + API keys before the first session.
+- [x] **Onboarding flow** — `/onboarding` is wired as a first-run experience: auto-route after activation, four slides (welcome video, methodology overview, OS permission prompts triggered in one step via `request_onboarding_permissions`, consent script), gated by `nugget.onboardingSeen` localStorage flag.
 
 ### Medium priority (polish)
 

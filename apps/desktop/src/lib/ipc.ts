@@ -108,6 +108,29 @@ export async function getSettings(): Promise<Record<string, unknown>> {
   return invoke<Record<string, unknown>>("get_settings");
 }
 
+/** Status returned by `request_onboarding_permissions`. Strings, not
+ *  enums, so future platform additions (e.g. Linux) don't require a
+ *  type-side migration. See commands.rs for the value vocabulary. */
+export interface OnboardingPermissionStatus {
+  mic: PermissionResult;
+  screen_recording: PermissionResult;
+  notifications: PermissionResult;
+}
+export type PermissionResult =
+  | "granted"
+  | "prompted"
+  | "denied"
+  | "not_applicable";
+
+/** Trigger every OS permission prompt Nugget needs (mic + screen
+ *  recording + notifications) during the onboarding flow, so the user
+ *  grants everything in one focused step instead of being surprised by
+ *  a mic prompt on their first session. Returns the per-permission
+ *  status after the prompts fire. */
+export async function requestOnboardingPermissions(): Promise<OnboardingPermissionStatus> {
+  return invoke<OnboardingPermissionStatus>("request_onboarding_permissions");
+}
+
 export async function updateSettings(
   patch: Record<string, unknown>,
 ): Promise<void> {

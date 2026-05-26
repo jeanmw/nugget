@@ -795,6 +795,147 @@ pub async fn clear_activation() -> Result<(), String> {
     crate::store::auth_token::clear().map_err(|e| format!("keychain clear: {e}"))
 }
 
+/// Per-permission status returned to the frontend from
+/// `request_onboarding_permissions`. Strings keep the wire shape stable
+/// even as we add platforms / permission kinds.
+///
+/// Values:
+/// - `"granted"`  — permission is available right now (OS won't reprompt)
+/// - `"prompted"` — the OS prompt was shown; user's answer is async
+/// - `"denied"`   — permission is currently denied (user must change in OS settings)
+/// - `"not_applicable"` — this platform doesn't need a separate prompt
+///                        (e.g. screen recording on Windows)
+#[derive(Debug, Clone, Serialize)]
+pub struct OnboardingPermissionStatus {
+    pub mic: String,
+    pub screen_recording: String,
+    pub notifications: String,
+}
+
+/// Triggers OS permission prompts during the onboarding flow so the
+/// user grants everything in one focused step instead of being surprised
+/// by a mic prompt on their first session.
+///
+/// **macOS**:
+/// - Mic: opens a one-shot cpal input stream which triggers the system
+///   audio prompt as a side effect; the stream is dropped immediately
+///   (we never capture a sample). If permission was previously denied,
+///   building the stream errors — we surface that as `"denied"`.
+/// - Screen Recording: reuses
+///   `meeting_detector::window_scan_macos::preflight_screen_recording_permission`
+///   which calls `CGRequestScreenCaptureAccess`. The OS shows its prompt
+///   if undetermined; the granted-after-relaunch caveat still applies.
+/// - Notifications: reuses `meeting_detector::ensure_notification_permission`.
+///
+/// **Windows**: mic access is gated by a global Settings → Privacy
+/// switch, not a per-app prompt, so the best we can do is probe a cpal
+/// stream and report whether it opens. Screen recording has no
+/// equivalent prompt; we report `not_applicable`.
+///
+/// This command is idempotent — invoking it again after the user has
+/// already answered is harmless; the OS just doesn't reprompt.
+#[tauri::command]
+pub async fn request_onboarding_permissions(
+    app: tauri::AppHandle,
+) -> Result<OnboardingPermissionStatus, String> {
+    // ── Mic ─────────────────────────────────────────────────────────
+    // Run the cpal probe on a blocking task — cpal's CoreAudio backend
+    // does blocking work on the calling thread, and we don't want to
+    // wedge the tokio runtime even briefly.
+    let mic = tokio::task::spawn_blocking(probe_mic_permission)
+        .await
+        .map_err(|e| format!("mic probe join: {e}"))?;
+
+    // ── Screen Recording (macOS only) ──────────────────────────────
+    let screen_recording = {
+        #[cfg(target_os = "macos")]
+        {
+            // preflight_screen_recording_permission returns true iff
+            // permission is currently granted; it also calls
+            // CGRequestScreenCaptureAccess as a side effect when it
+            // isn't, surfacing the system prompt to the user.
+            if crate::meeting_detector::window_scan_macos::preflight_screen_recording_permission() {
+                "granted".to_string()
+            } else {
+                "prompted".to_string()
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "not_applicable".to_string()
+        }
+    };
+
+    // ── Notifications ───────────────────────────────────────────────
+    // The notification plugin's request_permission triggers macOS's
+    // prompt the first time. After that, the state is final and the
+    // call is a no-op.
+    let notifications = match app.notification().permission_state() {
+        Ok(tauri_plugin_notification::PermissionState::Granted) => "granted".to_string(),
+        Ok(tauri_plugin_notification::PermissionState::Denied) => "denied".to_string(),
+        Ok(_) => {
+            // Undetermined / prompt — request now.
+            match app.notification().request_permission() {
+                Ok(tauri_plugin_notification::PermissionState::Granted) => "granted".to_string(),
+                Ok(tauri_plugin_notification::PermissionState::Denied) => "denied".to_string(),
+                _ => "prompted".to_string(),
+            }
+        }
+        Err(_) => "prompted".to_string(),
+    };
+
+    Ok(OnboardingPermissionStatus {
+        mic,
+        screen_recording,
+        notifications,
+    })
+}
+
+/// Open + immediately drop a cpal default-input stream. The side effect
+/// on macOS is the system mic-permission prompt firing on first call;
+/// on Windows the side effect is verifying that the global Settings
+/// privacy switch lets us at the mic. Returns one of the status strings
+/// documented on `OnboardingPermissionStatus`.
+fn probe_mic_permission() -> String {
+    use cpal::traits::{DeviceTrait, HostTrait};
+
+    let host = cpal::default_host();
+    let device = match host.default_input_device() {
+        Some(d) => d,
+        None => return "denied".to_string(),
+    };
+
+    // Pick the device's preferred config and build a stream with a
+    // no-op data callback. Building the stream is what triggers the
+    // permission prompt on macOS; we never play() it, so no samples
+    // are read. The stream is dropped at end-of-scope.
+    let config = match device.default_input_config() {
+        Ok(c) => c.config(),
+        Err(_) => return "denied".to_string(),
+    };
+
+    let result = device.build_input_stream(
+        &config,
+        |_data: &[f32], _: &cpal::InputCallbackInfo| {
+            // never invoked — we never call .play()
+        },
+        |_err| { /* errors are swallowed for the onboarding probe */ },
+        None,
+    );
+
+    match result {
+        Ok(_stream) => {
+            // Stream built — permission is granted OR the OS just
+            // surfaced the prompt and assumes a tentative-grant
+            // pending the user's response. Either way, the prompt
+            // path has been taken — frontend treats this as a
+            // success state.
+            "granted".to_string()
+        }
+        Err(_) => "denied".to_string(),
+    }
+}
+
 // ── File session pipeline ─────────────────────────────────────────────
 
 #[tauri::command]
