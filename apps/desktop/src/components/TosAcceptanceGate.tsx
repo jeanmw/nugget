@@ -62,11 +62,11 @@ export default function TosAcceptanceGate({
         {/* Header */}
         <div className="flex-shrink-0 px-6 pt-5 pb-3">
           <h2 className="text-base font-semibold text-text-primary">
-            Terms of Service
+            Welcome to Nugget
           </h2>
           <p className="mt-1 text-[12px] leading-normal text-text-faint">
-            Please review and accept our Terms of Service and Privacy Policy to
-            continue.
+            Your fast-track for finding PMF. Please review and accept our
+            Terms of Service and Privacy Policy to continue.
           </p>
         </div>
 
