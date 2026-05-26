@@ -260,9 +260,9 @@ cmdkey /delete:com.nugget.app
 # 5. Relaunch.
 ```
 
-**Keep the local DB variant** (re-walk all four gates without losing call history):
+**Keep the local DB — debug builds** (re-walk all four gates without losing call history; auth token + AES key live under `dev-secrets/`):
 
-_macOS_ — replace step 2's `rm -rf` of `Application Support/com.nugget.app` with surgical removals that leave `nugget.db*` and `dev-secrets/db-master-key` (the AES-GCM key for encrypted columns) alone:
+_macOS_ — replace step 2's `rm -rf` of `Application Support/com.nugget.app` with surgical removals that leave `nugget.db*` and `dev-secrets/db-master-key` (the AES-GCM key for encrypted columns) alone. Skip step 3 entirely — debug builds don't use the Keychain.
 
 ```bash
 rm -f  "$HOME/Library/Application Support/com.nugget.app/settings.json"
@@ -271,15 +271,9 @@ rm -rf "$HOME/Library/Caches/com.nugget.app"
 rm -rf "$HOME/Library/WebKit/com.nugget.app"
 ```
 
-For release builds, the Keychain step in (3) becomes auth-token only — *don't* delete `db-encryption-key` or the DB becomes unreadable:
-
-```bash
-security delete-generic-password -s com.nugget.app -a auth-token 2>/dev/null
-```
-
 Steps 1, 4, 5 unchanged.
 
-_Windows_ — replace step 2's `Remove-Item` of `%APPDATA%\com.nugget.app` with the same surgical pattern. Leaves `nugget.db*` and `dev-secrets\db-master-key` alone:
+_Windows_ — replace step 2's `Remove-Item` of `%APPDATA%\com.nugget.app` with the same surgical pattern. Leaves `nugget.db*` and `dev-secrets\db-master-key` alone. Skip step 3 — debug builds don't use Credential Manager.
 
 ```powershell
 Remove-Item -Force        "$env:APPDATA\com.nugget.app\settings.json"                  -ErrorAction SilentlyContinue
@@ -287,14 +281,58 @@ Remove-Item -Force        "$env:APPDATA\com.nugget.app\dev-secrets\auth-token"  
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app"                         -ErrorAction SilentlyContinue
 ```
 
-For release builds, find the auth-token entry in Credential Manager and delete *only that one* (leave any `db-encryption-key` entry alone):
+Steps 1 (quit), 4 (Mic toggle via Settings → Privacy → Microphone), and 5 (relaunch) unchanged.
 
-```powershell
-cmdkey /list | Select-String "nugget"   # find the target name
-cmdkey /delete:<target-name-from-list>
+**Keep the local DB — installed / distributed (signed release) builds** (no `dev-secrets/` to touch; auth token + AES key live in the OS keychain). The DB stays decryptable because we leave the `db-encryption-key` entry alone.
+
+_macOS_:
+
+```bash
+# 1. Quit Nugget completely (Cmd+Q).
+
+# 2. Wipe TOS + install_id mirror.
+rm -f "$HOME/Library/Application Support/com.nugget.app/settings.json"
+
+# 3. Wipe webview localStorage (onboarding flag, TOS cache).
+rm -rf "$HOME/Library/Caches/com.nugget.app"
+rm -rf "$HOME/Library/WebKit/com.nugget.app"
+
+# 4. Clear ONLY the activation token from Keychain.
+#    Do NOT delete db-encryption-key — that's the AES key for the DB.
+security delete-generic-password -s com.nugget.app -a auth-token 2>/dev/null
+
+# 5. Reset OS permission prompts so they re-fire fresh.
+tccutil reset Microphone    com.nugget.app
+tccutil reset ScreenCapture com.nugget.app
+# Notifications: tccutil refuses on recent macOS. To re-fire that prompt,
+# remove Nugget from System Settings → Notifications manually.
+
+# 6. Relaunch the .app. TOS → Activation → 4 onboarding slides; call history intact.
 ```
 
-Steps 1 (quit), 4 (Mic toggle via Settings → Privacy → Microphone), and 5 (relaunch) unchanged.
+_Windows_:
+
+```powershell
+# 1. Quit Nugget completely.
+
+# 2. Wipe TOS + install_id mirror.
+Remove-Item -Force "$env:APPDATA\com.nugget.app\settings.json" -ErrorAction SilentlyContinue
+
+# 3. Wipe webview (WebView2) localStorage.
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app" -ErrorAction SilentlyContinue
+
+# 4. Clear ONLY the activation token from Credential Manager.
+#    Do NOT delete any db-encryption-key entry.
+cmdkey /list | Select-String "nugget"   # find target name
+cmdkey /delete:<target-name-from-list>
+
+# 5. Reset microphone permission via Settings → Privacy & Security → Microphone:
+#    find Nugget, toggle it off then back on. No tccutil equivalent on Windows.
+#    Notifications: Settings → System → Notifications → Nugget, remove the entry
+#    if you want that prompt to re-fire.
+
+# 6. Relaunch the app. TOS → Activation → 4 onboarding slides; call history intact.
+```
 
 **Quick variants** when you don't need a full wipe:
 
