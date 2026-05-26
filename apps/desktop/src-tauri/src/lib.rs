@@ -305,6 +305,7 @@ pub fn run() {
             commands::get_activation_status,
             commands::activate_with_code,
             commands::clear_activation,
+            commands::request_onboarding_permissions,
             commands::start_file_session,
             commands::stop_file_session,
             commands::start_live_session,

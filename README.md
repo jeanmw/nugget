@@ -188,10 +188,35 @@ pnpm dev
 
 First launch is slow — Rust has to compile ~200 crates. Subsequent launches are seconds.
 
-### 7. First-run permissions
+### 7. First-run experience
 
-- **macOS:** the first time you start a session, grant **Screen Recording** and **Microphone** permissions in System Settings → Privacy & Security, then restart the app. Screen Recording is required because ScreenCaptureKit (the modern system-audio API) is gated behind it — we never capture video.
-- **Windows:** approve the one-time microphone prompt. System audio (WASAPI loopback) doesn't need a permission dialog.
+On a fresh install the user steps through four gates in order before the main app surfaces:
+
+1. **Terms of Service + Privacy** — version-pinned consent (`CURRENT_TOS_VERSION` / `CURRENT_PP_VERSION` in `apps/desktop/src/lib/legal.ts`). Blocks all routes until accepted.
+2. **Activation** — user enters email + invite/activation code; `/v1/activate` on the Hono backend returns `(install_id, auth_token)` which land in the OS keychain. Every subsequent LLM proxy / Deepgram-key call carries `Authorization: Bearer <token>`.
+3. **Onboarding** at `/onboarding` (auto-route when `nugget.onboardingSeen` localStorage flag is unset). Four slides:
+   1. **Welcome** — intro video served from `https://nug-assets.nugget.rocks/nugget-intro-video.mp4` (Cloudflare R2 + custom domain). Continue locks until the video ends; small "Skip video" link is the escape hatch. Falls back to a neutral placeholder if the asset is unreachable.
+   2. **How it works** — Discovery mode (best-practice methodology) plus an inline MEDDPICC overview pointing at Sales mode.
+   3. **Grant system permissions** — calls `request_onboarding_permissions` (Tauri command). Triggers the OS prompts for Microphone, Screen Recording (macOS only), and Notifications in one focused step. Per-permission status pills update live (`Requesting…` → `Granted` / `Check the prompt` / `Denied`). A `Skip for now` escape lets users move past if a prompt misfires; they can grant later in System Settings.
+   4. **Consent script** — the recording-disclosure line to read at the top of every call. Finishing this step sets the `nugget.onboardingSeen` flag so subsequent launches skip the flow (manual entry via `/onboarding` still works).
+4. **Main app** at `/`.
+
+There's nothing for the user to configure manually. LLM provider keys live on the backend (`provider_keys` table, encrypted with `ARTIFACT_ENCRYPTION_KEY`); the desktop never holds them.
+
+**Re-running the flow for testing:**
+
+```js
+// In the dev window devtools console:
+localStorage.removeItem("nugget.onboardingSeen"); location.reload();
+```
+
+To also reset OS-level permission prompts so the dialogs fire fresh:
+
+```bash
+tccutil reset Microphone com.nugget.app
+tccutil reset ScreenCapture com.nugget.app
+# Then fully quit + pnpm dev again.
+```
 
 Full details on the permission dance, common gotchas, and what to do when things break are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
@@ -226,7 +251,7 @@ The core loop works end-to-end on both macOS and Windows:
 
 - [ ] **Global hotkey** — `Cmd+Shift+M` / `Ctrl+Shift+M` to start/stop sessions without switching to the app. Plugin is registered, just needs binding. ~30 min.
 - [ ] **Floating pill window** — the pill window is defined in `tauri.conf.json` but not shown during sessions. Should display the current nudge in a small always-on-top overlay with screen-capture-exclusion flags (`NSWindowSharingNone` / `WDA_EXCLUDEFROMCAPTURE`).
-- [ ] **Onboarding flow** — the `/onboarding` route exists but isn't wired as a first-run experience. Should walk users through permissions + API keys before the first session.
+- [x] **Onboarding flow** — `/onboarding` is wired as a first-run experience: auto-route after activation, four slides (welcome video, methodology overview, OS permission prompts triggered in one step via `request_onboarding_permissions`, consent script), gated by `nugget.onboardingSeen` localStorage flag.
 
 ### Medium priority (polish)
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Routes, Route, useLocation } from "react-router-dom";
+import { Navigate, Routes, Route, useLocation } from "react-router-dom";
 import Home from "./routes/Home";
-import Onboarding from "./routes/Onboarding";
+import Onboarding, { ONBOARDING_FLAG_KEY } from "./routes/Onboarding";
 import Plan from "./routes/Plan";
 import Sessions from "./routes/Sessions";
 import Settings from "./routes/Settings";
@@ -78,6 +78,21 @@ function SessionRouter(): JSX.Element {
   return isLive ? <LiveSession /> : <ReviewSession />;
 }
 
+/** True when the user has finished the onboarding flow at least once.
+ *  Falsy on a fresh install — App auto-routes to `/onboarding` in that
+ *  case (after activation has been completed). Reading localStorage at
+ *  render is fine here: this only runs after the activation gate has
+ *  cleared, so we're already deep in the app shell. */
+function hasSeenOnboarding(): boolean {
+  try {
+    return window.localStorage.getItem(ONBOARDING_FLAG_KEY) !== null;
+  } catch {
+    // localStorage unavailable — treat as "seen" so we don't trap the
+    // user in a loop they can't escape.
+    return true;
+  }
+}
+
 export default function App(): JSX.Element {
   const location = useLocation();
   const { accepted, markAccepted } = useTosAccepted();
@@ -107,6 +122,14 @@ export default function App(): JSX.Element {
     return <ActivationGate onActivated={markActivated} />;
   }
 
+  // First-launch onboarding: post-activation, if the user has never
+  // finished the onboarding flow, route them through it. They can also
+  // re-enter it manually at /onboarding; the flag suppresses auto-
+  // routing on subsequent launches.
+  if (!hasSeenOnboarding() && location.pathname !== "/onboarding") {
+    return <Navigate to="/onboarding" replace />;
+  }
+
   const inSession =
     location.pathname.startsWith("/session/") &&
     (location.search.includes("sid=") || location.search.includes("file="));
@@ -115,9 +138,11 @@ export default function App(): JSX.Element {
   return (
     <>
       <Routes>
+        {/* Onboarding renders without the AppShell — it's a focused
+            first-launch flow with no sidebar / nav chrome. */}
+        <Route path="/onboarding" element={<Onboarding />} />
         <Route element={<AppShell />}>
           <Route path="/" element={<Home />} />
-          <Route path="/onboarding" element={<Onboarding />} />
           <Route path="/plan" element={<Plan />} />
           <Route path="/plan/:id" element={<Plan />} />
           <Route path="/sessions" element={<Sessions />} />
