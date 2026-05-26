@@ -269,8 +269,8 @@ export default function Onboarding(): JSX.Element {
                   Discovery — default
                 </div>
                 <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                  Customer interviews. Past-tense specifics, no leading
-                  questions.
+                  Customer interviews. Follows discovery call best practice:
+                  past-tense specifics, no leading questions.
                 </p>
               </div>
 
@@ -279,9 +279,10 @@ export default function Onboarding(): JSX.Element {
                   Sales (optional)
                 </div>
                 <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                  First commercial calls. Tracks{" "}
+                  First commercial calls. Tracks founder sales best practice
+                  {" "}(
                   <span className="font-medium text-text-primary">MEDDPICC</span>
-                  {" "}— 8 qualification dimensions for B2B sales.
+                  ).
                 </p>
               </div>
             </div>
