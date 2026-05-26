@@ -46,7 +46,7 @@ Label: "Warm noise"
 
 ### S-05 — Budget not surfaced (state-dependent)
 Budget, procurement process, or spend on the problem area has NOT been discussed. This flag fires when `budget_surfaced` is false AND the call is past the midpoint (`elapsed_min` > half of `planned_min`). If pre-call context already includes explicit budget information, suppress this detector.
-Action: No budget surfaced. Ask how they fund work in this area.
+Action: No budget discussed yet. Ask what they spend on this today or who owns the budget.
 Label: "No budget"
 
 ### S-06 — Wishy-washy outcome accepted
@@ -67,7 +67,8 @@ Label: "Feature checklist"
 
 ### S-09 — No next step locked (state-dependent)
 Call is in the final 20% of planned duration AND `commitment_captured` is still false. No specific next step (date, named person, concrete deliverable) has been agreed.
-Action: Lock in the next step now. Time, reputation, or money.
+A demo with a date and named attendees IS a concrete next step — don't fire this if the founder is actively scheduling one. If the founder is proposing a demo but hasn't nailed down specifics, nudge toward what's missing (e.g., "get the decision-maker's name for that demo" or "get a date on the calendar"), not a generic "lock in next step."
+Action: Name what's missing — a date, a person, or a deliverable.
 Label: "No next step"
 
 ### S-10 — Transition signal
@@ -88,8 +89,9 @@ Label: "Premature close"
 
 ### S-12b — Late escalation prompt (state-dependent)
 `pain_confirmed` is true AND `value_articulated` is true, but the founder hasn't moved toward a concrete next step. The groundwork is laid — time to advance.
+If the founder is already moving toward a next step (offering a demo, proposing a follow-up), don't fire — they're doing the right thing. Only nudge if they're lingering on value discussion without advancing.
 Severity: "suggestion" (not critical)
-Action: Pain confirmed — escalate. Propose a pilot or intro.
+Action: Suggest a specific advance that fits the conversation — a demo with the decision-maker, a pilot with a timeline, or a follow-up with a date.
 Label: "Escalate"
 
 ### Cross-mode detectors (shared with Discovery)
