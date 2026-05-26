@@ -416,8 +416,8 @@ export default function Onboarding(): JSX.Element {
               okay?&rdquo;
             </blockquote>
             <p className="mt-6 text-sm leading-relaxed text-text-muted">
-              If they say no, stop the recording. Nugget only works when both
-              sides want an honest conversation.
+              If they say no, stop recording. Nugget should only be used when
+              both parties consent.
             </p>
             <div className="mt-8 flex gap-3">
               <Button variant="ghost" onClick={() => setStep("permissions")}>
