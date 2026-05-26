@@ -60,13 +60,12 @@ export default function TosAcceptanceGate({
         className="flex w-[580px] max-h-[520px] flex-col rounded-xl border border-border-subtle bg-surface-1 shadow-2xl shadow-black/40"
       >
         {/* Header */}
-        <div className="flex-shrink-0 px-6 pt-5 pb-3">
-          <h2 className="text-base font-semibold text-text-primary">
-            Welcome to Nugget
+        <div className="flex-shrink-0 px-6 pt-6 pb-4">
+          <h2 className="font-serif text-2xl leading-tight text-text-primary">
+            Welcome to Nugget!
           </h2>
-          <p className="mt-1 text-[12px] leading-normal text-text-faint">
-            Your fast-track for finding PMF. Please review and accept our
-            Terms of Service and Privacy Policy to continue.
+          <p className="mt-1.5 text-sm leading-snug text-text-muted">
+            Your fast-track for finding PMF.
           </p>
         </div>
 
