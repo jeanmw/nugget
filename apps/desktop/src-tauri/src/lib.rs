@@ -259,12 +259,17 @@ pub fn run() {
             });
 
 
-            // Request notification permission up front if EITHER the
-            // meeting detector or coach notifications can fire — the
-            // plugin's `show()` is a silent no-op without permission.
-            if settings.meeting_detection.enabled || settings.coach.coach_notifications {
-                meeting_detector::ensure_notification_permission(&handle);
-            }
+            // Notification permission is requested during the onboarding
+            // Permissions slide (see `request_onboarding_permissions` in
+            // commands.rs), not at app launch. Firing the OS prompt before
+            // the user has seen TOS / activation gives them an unlabeled
+            // permission dialog with zero in-app context, and on macOS the
+            // user often dismisses it without realizing what app is asking
+            // — leaving the app in a misleading "Granted" state without
+            // ever appearing in System Settings → Notifications (the OS
+            // only adds an app to that pane after a notification is
+            // actually delivered). Keep the ask gated behind onboarding so
+            // it's framed with the rest of the permission grants.
             if settings.meeting_detection.enabled {
                 let app_handle = handle.clone();
                 // Screen Recording (macOS) — required to read window

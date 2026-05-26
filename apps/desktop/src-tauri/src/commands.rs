@@ -867,22 +867,35 @@ pub async fn request_onboarding_permissions(
     };
 
     // ── Notifications ───────────────────────────────────────────────
-    // The notification plugin's request_permission triggers macOS's
-    // prompt the first time. After that, the state is final and the
-    // call is a no-op.
-    let notifications = match app.notification().permission_state() {
+    // ALWAYS call request_permission first rather than short-circuiting
+    // on a Granted permission_state read. macOS's UNUserNotificationCenter
+    // returns `.authorized` by default for app bundles that haven't yet
+    // called `requestAuthorization`, so a bare permission_state query can
+    // report "Granted" before the prompt has actually fired. Calling
+    // request_permission is idempotent for already-determined apps —
+    // safe to invoke every time.
+    let notifications = match app.notification().request_permission() {
         Ok(tauri_plugin_notification::PermissionState::Granted) => "granted".to_string(),
         Ok(tauri_plugin_notification::PermissionState::Denied) => "denied".to_string(),
-        Ok(_) => {
-            // Undetermined / prompt — request now.
-            match app.notification().request_permission() {
-                Ok(tauri_plugin_notification::PermissionState::Granted) => "granted".to_string(),
-                Ok(tauri_plugin_notification::PermissionState::Denied) => "denied".to_string(),
-                _ => "prompted".to_string(),
-            }
-        }
-        Err(_) => "prompted".to_string(),
+        _ => "prompted".to_string(),
     };
+
+    // macOS only adds an app to System Settings → Notifications after at
+    // least one notification has actually been delivered — requestAuthorization
+    // alone is not enough. Send a one-time "Nugget is ready" notification
+    // on grant so the app shows up in the user's notification preferences
+    // and the user can verify the channel works end-to-end.
+    if notifications == "granted" {
+        if let Err(e) = app
+            .notification()
+            .builder()
+            .title("Nugget is ready")
+            .body("Notifications enabled. You'll see meeting alerts and coach nudges here.")
+            .show()
+        {
+            tracing::warn!("registration notification failed: {e}");
+        }
+    }
 
     Ok(OnboardingPermissionStatus {
         mic,
