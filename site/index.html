@@ -17,6 +17,11 @@
       --gold-dark: #a07a1e;
       --gold-pale: #f5d87a;
       --gold-glow: rgba(232, 185, 49, 0.15);
+      --rust: #d4632a;
+      --rust-deep: #a84818;
+      --teal: #3eb6d4;
+      --teal-deep: #2a8aa8;
+      --sage: #6a8a4a;
       --surface-0: #0c0a07;
       --surface-1: #151209;
       --surface-2: #1e1a0f;
@@ -80,7 +85,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      background: rgba(12, 10, 7, 0.85);
+      background: rgba(12, 10, 7, 0.78);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border-subtle);
@@ -126,28 +131,190 @@
       transform: translateY(-1px);
     }
 
-    /* --- Hero --- */
+    /* --- Hero (full-bleed photo) --- */
     .hero {
+      position: relative;
       min-height: 100vh;
+      min-height: 100svh;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       text-align: center;
-      padding: 8rem 2rem 6rem;
-      position: relative;
+      padding: 9rem 2rem 4rem;
+      overflow: hidden;
+      isolation: isolate;
+      background-color: #2a1810;
     }
 
-    .hero::before {
+    /* photo layer with slow Ken-Burns drift; if the image is missing, the sunset gradient shows through */
+    .hero-photo {
+      position: absolute;
+      inset: -4%;
+      z-index: -2;
+      background-image:
+        url('assets/hero-desert.jpeg'),
+        linear-gradient(to bottom,
+          #1f1208 0%,
+          #4a2210 16%,
+          #7e3818 32%,
+          #b85820 48%,
+          #e89436 62%,
+          #d46a22 76%,
+          #6a3018 92%,
+          #1a0f06 100%
+        );
+      background-size: cover, cover;
+      background-position: center, center;
+      background-repeat: no-repeat;
+      animation: ken-burns 60s ease-in-out infinite alternate;
+    }
+
+    @keyframes ken-burns {
+      from { transform: scale(1) translate(0, 0); }
+      to   { transform: scale(1.07) translate(-1.5%, -1%); }
+    }
+
+    /* subtle haze + side vignette — gentle breathe */
+    .hero-glow {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 60% 28% at 50% 38%, rgba(0, 0, 0, 0.28) 0%, transparent 75%),
+        radial-gradient(ellipse 140% 100% at 50% 50%, transparent 55%, rgba(8, 4, 0, 0.5) 100%);
+      animation: glow-breathe 9s ease-in-out infinite;
+    }
+
+    @keyframes glow-breathe {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.82; }
+    }
+
+    /* dust motes drifting upward across the hero (very subtle) */
+    .hero-dust {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .hero-dust span {
+      position: absolute;
+      bottom: -10px;
+      width: 2px;
+      height: 2px;
+      background: rgba(245, 216, 122, 0.7);
+      border-radius: 50%;
+      box-shadow: 0 0 4px rgba(245, 216, 122, 0.5);
+      animation: dust-rise linear infinite;
+      animation-duration: var(--dur, 18s);
+      animation-delay: var(--delay, 0s);
+      left: var(--x, 50%);
+      opacity: 0;
+    }
+
+    @keyframes dust-rise {
+      0%   { transform: translate(0, 0) scale(0.8); opacity: 0; }
+      10%  { opacity: 0.7; }
+      90%  { opacity: 0.5; }
+      100% { transform: translate(var(--drift, 30px), -110vh) scale(1.2); opacity: 0; }
+    }
+
+    /* bottom fade into dark site */
+    .hero-fade-bottom {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 22vh;
+      pointer-events: none;
+      background: linear-gradient(to bottom, transparent 0%, rgba(12, 10, 7, 0.7) 60%, var(--surface-0) 100%);
+      z-index: 12;
+    }
+
+    /* hero content overlay */
+    .hero-content {
+      position: relative;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      isolation: isolate;
+    }
+
+    /* soft dark vignette behind text for legibility against the photo */
+    .hero-content::before {
       content: '';
       position: absolute;
-      top: 0;
-      left: 50%;
-      transform: translateX(-50%);
-      width: 600px;
-      height: 600px;
-      background: radial-gradient(ellipse, var(--gold-glow) 0%, transparent 70%);
+      z-index: -1;
+      inset: -4rem -14rem;
+      background: radial-gradient(
+        ellipse at center,
+        rgba(8, 4, 0, 0.7) 0%,
+        rgba(8, 4, 0, 0.5) 38%,
+        rgba(8, 4, 0, 0.25) 65%,
+        rgba(8, 4, 0, 0.08) 82%,
+        transparent 95%
+      );
+      backdrop-filter: blur(2.5px);
+      -webkit-backdrop-filter: blur(2.5px);
+      /* feather the blur edges so it doesn't form a visible rectangle */
+      -webkit-mask-image: radial-gradient(ellipse at center, #000 0%, #000 32%, rgba(0,0,0,0.6) 60%, transparent 90%);
+      mask-image: radial-gradient(ellipse at center, #000 0%, #000 32%, rgba(0,0,0,0.6) 60%, transparent 90%);
       pointer-events: none;
+    }
+
+    .hero h1 {
+      color: var(--text-primary);
+      text-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.95),
+        0 3px 18px rgba(0, 0, 0, 0.75),
+        0 0 50px rgba(0, 0, 0, 0.45);
+    }
+
+    .hero .hero-sub {
+      color: var(--text-primary);
+      font-weight: 500;
+      text-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.9),
+        0 2px 14px rgba(0, 0, 0, 0.7);
+    }
+
+    .hero .hero-badge {
+      background: rgba(20, 14, 8, 0.7);
+      border-color: rgba(245, 216, 122, 0.42);
+      color: var(--gold-pale);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+
+    @media (max-width: 768px) {
+      .hero-content::before { inset: -3rem -3rem; }
+    }
+
+    .hero .btn-secondary {
+      background: rgba(20, 14, 8, 0.6);
+      color: var(--text-primary);
+      border-color: rgba(245, 216, 122, 0.32);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+
+    .hero .btn-secondary:hover {
+      background: rgba(30, 22, 12, 0.78);
+      border-color: var(--gold-dark);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .hero-photo,
+      .hero-glow,
+      .hero-dust span {
+        animation: none !important;
+      }
+      .hero-dust { display: none; }
     }
 
     .hero-badge {
@@ -189,11 +356,11 @@
     h1 {
       font-family: var(--font-display);
       font-weight: 900;
-      font-size: clamp(2.8rem, 6vw, 4.5rem);
-      line-height: 1.08;
+      font-size: clamp(3rem, 7vw, 5.25rem);
+      line-height: 1.05;
       letter-spacing: -0.03em;
       margin-bottom: 1.5rem;
-      max-width: 720px;
+      max-width: 780px;
     }
 
     h1 .gold {
@@ -275,29 +442,41 @@
 
     .section-label {
       font-family: var(--font-display);
-      font-size: 0.75rem;
+      font-style: italic;
+      font-size: 1.35rem;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.2em;
-      color: var(--gold-mid);
-      margin-bottom: 1rem;
+      letter-spacing: -0.005em;
+      color: #f0824a;
+      margin-bottom: 1.5rem;
+      display: block;
     }
 
     h2 {
       font-family: var(--font-display);
       font-weight: 700;
-      font-size: clamp(1.8rem, 4vw, 2.5rem);
-      line-height: 1.15;
-      letter-spacing: -0.02em;
-      margin-bottom: 1rem;
+      font-size: clamp(2.4rem, 5.5vw, 4rem);
+      line-height: 1.02;
+      letter-spacing: -0.025em;
+      margin-bottom: 1.5rem;
+      max-width: 18ch;
+    }
+
+    h2 em {
+      color: var(--gold-bright);
+      font-style: italic;
     }
 
     .section-desc {
       color: var(--text-muted);
-      font-size: 1.05rem;
-      max-width: 560px;
+      font-size: 1.1rem;
+      max-width: 520px;
       line-height: 1.7;
       margin-bottom: 3rem;
+      margin-left: clamp(0px, 28%, 260px);
+    }
+
+    @media (max-width: 768px) {
+      .section-desc { margin-left: 0; }
     }
 
     /* --- How it works --- */
@@ -312,22 +491,40 @@
       border: 1px solid var(--border-subtle);
       border-radius: 12px;
       background: var(--surface-1);
-      transition: border-color 0.3s, transform 0.2s;
+      transition: border-color 0.3s, transform 0.25s ease, box-shadow 0.25s ease;
     }
 
     .step:hover {
-      border-color: var(--border-strong);
-      transform: translateY(-2px);
+      border-color: var(--teal);
+      transform: translateY(-3px) rotate(0.4deg);
+      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(62, 182, 212, 0.25);
     }
 
     .step-number {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 28%, #ffe79b 0%, var(--gold-bright) 45%, var(--gold-dark) 100%);
+      color: #2a1f10;
       font-family: var(--font-display);
-      font-size: 2.5rem;
       font-weight: 900;
-      color: var(--gold-dark);
-      opacity: 0.5;
+      font-size: 1.35rem;
       line-height: 1;
-      margin-bottom: 1rem;
+      margin-bottom: 1.25rem;
+      border: 2px solid var(--gold-pale);
+      box-shadow:
+        0 5px 14px rgba(232, 185, 49, 0.32),
+        inset 0 -3px 5px rgba(80, 40, 10, 0.28),
+        inset 0 2px 4px rgba(255, 230, 160, 0.55);
+      transform: rotate(-5deg);
+      transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .step:hover .step-number {
+      transform: rotate(2deg) scale(1.06);
     }
 
     .step h3 {
@@ -360,12 +557,42 @@
     }
 
     .feature:hover {
-      border-color: var(--border-strong);
+      border-color: var(--teal);
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.25);
+    }
+
+    .feature {
+      transition: border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
     }
 
     .feature-icon {
-      font-size: 1.5rem;
-      margin-bottom: 1rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 50px;
+      height: 50px;
+      margin-bottom: 1.25rem;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 28%, #ffe79b 0%, var(--gold-bright) 45%, var(--gold-dark) 100%);
+      color: #2a1f10;
+      border: 2px solid var(--gold-pale);
+      box-shadow:
+        0 4px 12px rgba(232, 185, 49, 0.3),
+        inset 0 -2px 4px rgba(80, 40, 10, 0.28),
+        inset 0 2px 4px rgba(255, 230, 160, 0.55);
+      transform: rotate(var(--tilt, -4deg));
+      transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .feature-icon svg {
+      width: 24px;
+      height: 24px;
+      display: block;
+    }
+
+    .feature:hover .feature-icon {
+      transform: rotate(2deg) scale(1.06);
     }
 
     .feature h3 {
@@ -390,9 +617,9 @@
 
     .carousel {
       position: relative;
-      max-width: 680px;
+      max-width: 720px;
       margin: 0 auto;
-      min-height: 200px;
+      min-height: 360px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -404,6 +631,7 @@
       transform: translateY(8px);
       transition: opacity 0.6s ease, transform 0.6s ease;
       width: 100%;
+      padding-top: 3rem;
     }
 
     .carousel-slide.active {
@@ -413,12 +641,28 @@
 
     .carousel-slide blockquote {
       font-family: var(--font-display);
-      font-size: clamp(1.15rem, 2.5vw, 1.55rem);
+      font-size: clamp(1.3rem, 2.8vw, 1.85rem);
       font-style: italic;
       font-weight: 400;
       color: var(--text-primary);
-      line-height: 1.55;
-      margin-bottom: 1.25rem;
+      line-height: 1.45;
+      margin-bottom: 1.5rem;
+      position: relative;
+    }
+
+    .carousel-slide blockquote::before {
+      content: '\201C';
+      position: absolute;
+      top: -4.5rem;
+      left: 50%;
+      transform: translateX(-50%);
+      font-family: var(--font-display);
+      font-style: italic;
+      font-size: 7rem;
+      color: var(--rust);
+      opacity: 0.55;
+      line-height: 1;
+      pointer-events: none;
     }
 
     .carousel-slide cite {
@@ -430,11 +674,14 @@
     }
 
     .carousel-slide cite strong {
-      color: var(--gold-bright);
+      color: var(--rust);
       font-family: var(--font-display);
-      font-size: 1.15rem;
+      font-style: italic;
+      font-weight: 400;
+      font-size: 1.2rem;
       display: block;
       margin-bottom: 0.15rem;
+      letter-spacing: 0.01em;
     }
 
     .carousel-nav {
@@ -549,41 +796,59 @@
     /* --- Footer --- */
     footer {
       border-top: 1px solid var(--border-subtle);
-      padding: 3rem 2rem;
+      padding: 4rem 2rem 2rem;
+      position: relative;
     }
 
     .footer-inner {
-      max-width: 960px;
+      max-width: 1000px;
       margin: 0 auto;
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 2rem;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 3rem 4rem;
+      align-items: start;
+    }
+
+    @media (max-width: 768px) {
+      .footer-inner { grid-template-columns: 1fr; gap: 2rem; }
     }
 
     .footer-brand {
       font-family: var(--font-display);
-      font-weight: 700;
-      font-size: 1.1rem;
+      font-weight: 900;
+      font-size: clamp(2.6rem, 6vw, 4.25rem);
+      line-height: 0.95;
+      letter-spacing: -0.035em;
       color: var(--gold-bright);
-      margin-bottom: 0.5rem;
+      margin-bottom: 0.65rem;
     }
 
     .footer-tagline {
-      color: var(--text-faint);
-      font-size: 0.8rem;
-      max-width: 280px;
-      line-height: 1.5;
+      color: var(--text-muted);
+      font-family: var(--font-display);
+      font-style: italic;
+      font-size: 1.05rem;
+      max-width: 340px;
+      line-height: 1.45;
+    }
+
+    .footer-contact {
+      text-align: right;
+    }
+
+    @media (max-width: 768px) {
+      .footer-contact { text-align: left; }
     }
 
     .footer-contact h4 {
       font-family: var(--font-display);
-      font-size: 0.75rem;
-      text-transform: uppercase;
-      letter-spacing: 0.15em;
-      color: var(--text-faint);
-      margin-bottom: 0.5rem;
+      font-style: italic;
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: 0;
+      color: var(--teal);
+      margin-bottom: 0.35rem;
+      text-transform: none;
     }
 
     .footer-contact a {
@@ -652,11 +917,12 @@
       .steps { grid-template-columns: 1fr; }
       .features-grid { grid-template-columns: 1fr; }
       .nav-links { gap: 1rem; }
-      .hero { padding: 7rem 1.5rem 4rem; }
+      .hero { padding: 7rem 1.5rem 3rem; }
       section { padding: 4rem 0; }
       .download-cards { flex-direction: column; align-items: center; }
       .download-card { width: 100%; max-width: 320px; }
       .carousel { min-height: 260px; }
+      .hero-fade-bottom { height: 18vh; }
     }
 
     @media (max-width: 480px) {
@@ -902,20 +1168,35 @@
 
   <!-- Hero -->
   <section class="hero">
-    <div class="hero-badge">
-      <span class="pickaxe-icon" aria-hidden="true"></span>
-      <span>Now available for Mac &amp; Windows</span>
+    <div class="hero-photo" aria-hidden="true"></div>
+    <div class="hero-glow" aria-hidden="true"></div>
+    <div class="hero-dust" aria-hidden="true">
+      <span style="--x: 8%;  --dur: 22s; --delay: 0s;   --drift: 30px;"></span>
+      <span style="--x: 18%; --dur: 28s; --delay: 4s;   --drift: -20px;"></span>
+      <span style="--x: 32%; --dur: 24s; --delay: 9s;   --drift: 40px;"></span>
+      <span style="--x: 46%; --dur: 30s; --delay: 2s;   --drift: -30px;"></span>
+      <span style="--x: 58%; --dur: 26s; --delay: 14s;  --drift: 25px;"></span>
+      <span style="--x: 72%; --dur: 32s; --delay: 6s;   --drift: -35px;"></span>
+      <span style="--x: 86%; --dur: 23s; --delay: 11s;  --drift: 20px;"></span>
+      <span style="--x: 94%; --dur: 29s; --delay: 17s;  --drift: -25px;"></span>
     </div>
-    <h1>Strike <span class="gold">Gold</span> in Every Discovery Call</h1>
-    <p class="hero-sub">
-      AI coaching for founder discovery calls. Record unobtrusively,
-      get live coaching as you talk, and mine real signal from every conversation.
-    </p>
-    <div class="hero-actions">
-      <button type="button" class="btn btn-primary" data-open-request-modal>
-        <span>Request Beta Access<span class="platform-note">macOS &amp; Windows</span></span>
-      </button>
-      <a href="#how-it-works" class="btn btn-secondary">See How It Works</a>
+    <div class="hero-fade-bottom" aria-hidden="true"></div>
+
+    <div class="hero-content">
+      <div class="hero-badge">
+        <span>Now available for Mac &amp; Windows</span>
+      </div>
+      <h1>Strike <span class="gold">Gold</span> in Every Discovery Call</h1>
+      <p class="hero-sub">
+        AI coaching for founder discovery calls. Record unobtrusively,
+        get live coaching as you talk, and mine real signal from every conversation.
+      </p>
+      <div class="hero-actions">
+        <button type="button" class="btn btn-primary" data-open-request-modal>
+          <span>Request Beta Access<span class="platform-note">macOS &amp; Windows</span></span>
+        </button>
+        <a href="#how-it-works" class="btn btn-secondary">See How It Works</a>
+      </div>
     </div>
   </section>
 
@@ -933,17 +1214,17 @@
       </p>
       <div class="steps">
         <div class="step">
-          <div class="step-number">I.</div>
+          <div class="step-number">I</div>
           <h3>Stake your claim</h3>
           <p>Plan your call. Jot down what you want to learn and who you're talking to. Nugget preps the coaching context before you dial in.</p>
         </div>
         <div class="step">
-          <div class="step-number">II.</div>
+          <div class="step-number">II</div>
           <h3>Pan the river</h3>
           <p>Nugget records both sides of the call without any bots joining the meeting. Live coaching nudges appear right in your transcript when you slip into pitching, leading questions, or hypotheticals.</p>
         </div>
         <div class="step">
-          <div class="step-number">III.</div>
+          <div class="step-number">III</div>
           <h3>Enjoy the bounty</h3>
           <p>After the call, a full coaching audit reviews your discovery technique and scores your conversation. See exactly where you struck signal and where you were just panning sand.</p>
         </div>
@@ -969,32 +1250,65 @@
       </p>
       <div class="features-grid">
         <div class="feature">
-          <div class="feature-icon">&#x1F9ED;</div>
+          <div class="feature-icon" aria-hidden="true" style="--tilt: -5deg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.5"/>
+              <polygon points="12 6 14 12 12 18 10 12" fill="currentColor" stroke="none"/>
+              <circle cx="12" cy="12" r="0.9" fill="currentColor"/>
+            </svg>
+          </div>
           <h3>Guided follow-ups</h3>
           <p>Real-time cards suggest follow-up questions, surface missed topics, and flag claims worth verifying so you never leave signal on the table.</p>
         </div>
         <div class="feature">
-          <div class="feature-icon">&#x26A1;</div>
+          <div class="feature-icon" aria-hidden="true" style="--tilt: 4deg">
+            <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+              <path d="M 13 2 L 4 14 L 11 14 L 10 22 L 20 9 L 13 9 Z"/>
+            </svg>
+          </div>
           <h3>Live nudges</h3>
           <p>Coaching nudges appear inline in your transcript the moment you slip into pitching, leading questions, hypothetical acceptance, or compliment traps.</p>
         </div>
         <div class="feature">
-          <div class="feature-icon">&#x1F399;</div>
+          <div class="feature-icon" aria-hidden="true" style="--tilt: -3deg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/>
+              <path d="M 5 11 a 7 7 0 0 0 14 0"/>
+              <line x1="12" y1="18" x2="12" y2="21"/>
+              <line x1="8.5" y1="21" x2="15.5" y2="21"/>
+            </svg>
+          </div>
           <h3>Unintrusive recording</h3>
           <p>No bot joins the call. Nugget captures system audio natively on macOS and Windows, staying completely out of the way while you talk.</p>
         </div>
         <div class="feature">
-          <div class="feature-icon">&#x1F4CB;</div>
+          <div class="feature-icon" aria-hidden="true" style="--tilt: 5deg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 13 10 19 20 6"/>
+            </svg>
+          </div>
           <h3>Coaching audit</h3>
           <p>After the call, a full methodology audit scores your discovery technique across specificity, past evidence, talk ratio, and more.</p>
         </div>
         <div class="feature">
-          <div class="feature-icon">&#x1F91D;</div>
+          <div class="feature-icon" aria-hidden="true" style="--tilt: -4deg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="9" r="3" fill="currentColor" stroke="none"/>
+              <circle cx="17" cy="9.5" r="2.4" fill="currentColor" stroke="none"/>
+              <path d="M 2 20 Q 2 13.5 8 13.5 Q 14 13.5 14 20"/>
+              <path d="M 13.5 20 Q 13.5 15 17 15 Q 20.5 15 20.5 20"/>
+            </svg>
+          </div>
           <h3>Share with your posse</h3>
           <p>Send call insights and audit results to your team. You control what gets shared and what stays on your machine.</p>
         </div>
         <div class="feature">
-          <div class="feature-icon">&#x1F512;</div>
+          <div class="feature-icon" aria-hidden="true" style="--tilt: 3deg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor" stroke="none"/>
+              <path d="M 8 11 V 7 a 4 4 0 0 1 8 0 V 11"/>
+            </svg>
+          </div>
           <h3>Built with privacy in mind</h3>
           <p>Nugget is designed to keep your data local. Call recordings and transcripts live on your machine, and you decide what leaves it.</p>
         </div>
