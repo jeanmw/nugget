@@ -32,22 +32,7 @@ export const ONBOARDING_FLAG_KEY = "nugget.onboardingSeen";
  *  window) — Tauri's webview caches DNS at process start, and a
  *  flush mid-session won't help. */
 const INTRO_VIDEO_URL =
-  "https://nug-assets.nugget.rocks/nugget-intro-video.mp4";
-
-/** Eight elements in MEDDPICC order with a one-liner each. Kept tight
- *  (≤6 words per gist) so the whole list reads as a glanceable column
- *  during onboarding rather than a wall of text. Audit + live coach do
- *  the real work of applying these. */
-const MEDDPICC_ELEMENTS: { letter: string; name: string; gist: string }[] = [
-  { letter: "M", name: "Metrics", gist: "quantified pain" },
-  { letter: "E", name: "Economic Buyer", gist: "named person with budget" },
-  { letter: "D", name: "Decision Criteria", gist: "what they look for" },
-  { letter: "D", name: "Decision Process", gist: "how they evaluate" },
-  { letter: "P", name: "Paper Process", gist: "procurement, legal, security" },
-  { letter: "I", name: "Identify Pain", gist: "the actual problem" },
-  { letter: "C", name: "Champion", gist: "your influential internal advocate" },
-  { letter: "C", name: "Competition", gist: "alternatives, incl. status quo" },
-];
+  "https://nug-assets.nugget.rocks/new-nugget-intro-video.mp4";
 
 /** One row in the permissions checklist. Status pill on the right
  *  reflects either the request-in-flight state (spinner) or the
@@ -277,9 +262,6 @@ export default function Onboarding(): JSX.Element {
             <h2 className="font-serif text-3xl text-text-primary">
               How it works
             </h2>
-            <p className="mt-4 text-sm leading-relaxed text-text-muted">
-              Two coaching modes — pick one per call.
-            </p>
 
             <div className="mt-6 space-y-3">
               <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
@@ -287,37 +269,20 @@ export default function Onboarding(): JSX.Element {
                   Discovery — default
                 </div>
                 <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                  For customer interviews. Nudges past-tense specifics over
-                  hypotheticals, flags leading questions, and pushes you to
-                  dig into pain instead of pitching.
+                  Customer interviews. Past-tense specifics, no leading
+                  questions.
                 </p>
               </div>
 
               <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
                 <div className="text-[10px] uppercase tracking-[0.16em] text-text-faint">
-                  Sales
+                  Sales (optional)
                 </div>
                 <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                  For first commercial calls. Tracks{" "}
-                  <span className="font-medium text-text-primary">MEDDPICC</span>{" "}
-                  — eight qualification dimensions used by both live nudges
-                  and the post-call analysis:
+                  First commercial calls. Tracks{" "}
+                  <span className="font-medium text-text-primary">MEDDPICC</span>
+                  {" "}— 8 qualification dimensions for B2B sales.
                 </p>
-                <ul className="mt-3 space-y-1 text-xs leading-relaxed text-text-muted">
-                  {MEDDPICC_ELEMENTS.map((el) => (
-                    <li key={el.name} className="flex gap-3">
-                      <span className="w-3 flex-shrink-0 font-mono font-semibold text-text-primary">
-                        {el.letter}
-                      </span>
-                      <span>
-                        <span className="font-medium text-text-primary">
-                          {el.name}
-                        </span>{" "}
-                        — {el.gist}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
               </div>
             </div>
 
