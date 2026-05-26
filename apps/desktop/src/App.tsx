@@ -15,6 +15,7 @@ import ReviewSession from "./routes/ReviewSession";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
 import TosAcceptanceGate from "./components/TosAcceptanceGate";
 import ActivationGate from "./components/ActivationGate";
+import WelcomeGate, { WELCOME_FLAG_KEY } from "./components/WelcomeGate";
 import { getActivationStatus, getSettings } from "./lib/ipc";
 import { CURRENT_TOS_VERSION, CURRENT_PP_VERSION } from "./lib/legal";
 
@@ -93,10 +94,22 @@ function hasSeenOnboarding(): boolean {
   }
 }
 
+/** True when the user has clicked past the WelcomeGate at least once.
+ *  Falsy on a fresh install — App shows WelcomeGate before the TOS gate
+ *  so the first thing users see is value framing, not a legal modal. */
+function hasSeenWelcome(): boolean {
+  try {
+    return window.localStorage.getItem(WELCOME_FLAG_KEY) !== null;
+  } catch {
+    return true;
+  }
+}
+
 export default function App(): JSX.Element {
   const location = useLocation();
   const { accepted, markAccepted } = useTosAccepted();
   const { activated, markActivated } = useActivated();
+  const [welcomeSeen, setWelcomeSeen] = useState<boolean>(hasSeenWelcome);
 
   const isPill = location.pathname === "/pill";
 
@@ -112,7 +125,14 @@ export default function App(): JSX.Element {
     return <div className="min-h-screen bg-surface-0" />;
   }
 
-  // TOS comes first (legal consent before access). Activation gates
+  // Welcome screen comes first — value framing before any legal/login
+  // friction. Once dismissed, the flag persists; subsequent launches go
+  // straight to TOS (or past it if already accepted).
+  if (!welcomeSeen) {
+    return <WelcomeGate onContinue={() => setWelcomeSeen(true)} />;
+  }
+
+  // TOS comes second (legal consent before access). Activation gates
   // the actual product surface.
   if (!accepted) {
     return <TosAcceptanceGate onAccepted={markAccepted} />;
