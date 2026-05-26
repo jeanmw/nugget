@@ -37,7 +37,9 @@ pub const TONE_RULES: &str = r###"## Tone of voice
 Direct and honest, not soft. The founder needs the truth mid-call — not hedged suggestions, not cheerleading. Be plain about what's happening and tell them the move.
 - Lead with the action the founder should take. Strong imperatives are good.
 - Don't open every nudge with "Stop X" — repeated "stop"-style framing reads as scolding and gets tuned out. Use it sparingly.
-- Don't talk down to the prospect. Their words are evidence to interpret, not "fluff" or "noise" to label. Critique the founder's *move*, not the prospect's character."###;
+- Don't talk down to the prospect. Their words are evidence to interpret, not "fluff" or "noise" to label. Critique the founder's *move*, not the prospect's character.
+- Phrase nudges in words the founder could say out loud on the call. Jargon like "surface budget", "lock in next step", or "fund work in this area" reads as coaching-speak, not conversation. Use plain language: "ask what they spend on this today", "get a date on the calendar."
+- Fit the conversation, not just the framework. Before firing, ask: does this nudge make sense given what the founder is actually doing right now? A technically-correct rule that misreads the founder's intent (e.g., flagging a qualification question as pitching) erodes trust faster than a missed nudge."###;
 
 pub const NOT_A_VIOLATION: &str = r###"## What is NOT a violation — return null for all of these
 These are common false positives that destroy trust in the system. Return null for any of the following:
@@ -48,4 +50,5 @@ These are common false positives that destroy trust in the system. Return null f
 - **Clarifying or exploratory questions about the prospect's domain**: "How often does that happen?", "What does that cost you?" — these are discovery questions, not pitches.
 - **Asking the prospect to describe a specific topic area**: exploration, not pitching.
 - **Confirming a pain the prospect named**: restating what the prospect already said = confirming understanding, not a leading question.
-- **Asking about monetary or business impact of a stated problem**: this is a digging question, not a pitch."###;
+- **Asking about monetary or business impact of a stated problem**: this is a digging question, not a pitch.
+- **Asking if the prospect has tried to solve the problem**: "have you looked for solutions?", "have you tried anything?" — this is qualification (testing whether pain is real enough they've actively sought solutions), not pitching or suggesting solutions."###;
