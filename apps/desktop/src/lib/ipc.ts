@@ -4,6 +4,8 @@ import type {
   ApiKeyProvider,
   AttachmentRow,
   Audit,
+  CompiledMode,
+  CustomMode,
   PlannedSessionSummary,
   Session,
   SessionAskRow,
@@ -12,6 +14,7 @@ import type {
   SessionMode,
   SessionSummary,
 } from "./types";
+import { sessionModeToWire } from "./types";
 
 export async function startSession(params: {
   title?: string;
@@ -46,7 +49,7 @@ export async function switchSessionMode(
   sessionId: SessionId,
   mode: SessionMode,
 ): Promise<void> {
-  await invoke("switch_session_mode", { sessionId, mode });
+  await invoke("switch_session_mode", { sessionId, mode: sessionModeToWire(mode) });
 }
 
 export async function dismissGuidanceCard(cardId: number): Promise<void> {
@@ -176,7 +179,10 @@ export async function regenerateAudit(sessionId: string): Promise<Audit> {
 }
 
 export async function startFileSession(filePath: string, mode?: SessionMode): Promise<string> {
-  return invoke<string>("start_file_session", { filePath, mode: mode ?? null });
+  return invoke<string>("start_file_session", {
+    filePath,
+    mode: mode ? sessionModeToWire(mode) : null,
+  });
 }
 
 export async function stopFileSession(sessionId: string): Promise<void> {
@@ -197,7 +203,7 @@ export async function startLiveSession(
     title: options.title ?? null,
     callPlan: options.callPlan ?? null,
     plannedDurationSec: options.plannedDurationSec ?? null,
-    mode: options.mode ?? null,
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
   });
 }
 
@@ -227,7 +233,7 @@ export async function suggestCallPlan(
   return invoke<SuggestCallPlanResult>("suggest_call_plan", {
     prospectContext: prospectContext || null,
     callContext: callContext || null,
-    mode: mode ?? null,
+    mode: mode ? sessionModeToWire(mode) : null,
   });
 }
 
@@ -301,7 +307,7 @@ export async function createPlannedSession(
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
-    mode: options.mode ?? null,
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
   });
 }
 
@@ -325,7 +331,7 @@ export async function updatePlannedSession(
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
-    mode: options.mode ?? null,
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
   });
 }
 
@@ -376,4 +382,44 @@ export async function updateSessionAgenda(
   questions: { text: string; covered: boolean }[],
 ): Promise<void> {
   await invoke("update_session_agenda", { sessionId, questions });
+}
+
+// ── Custom modes ────────────────────────────────────────────────────
+// Mirror of the Rust commands in apps/desktop/src-tauri/src/commands.rs.
+// The CompiledMode / CustomMode JSON shapes match the Rust serde
+// serialization (snake_case fields, kebab-case RuleFamily values,
+// snake_case SharedTrigger values).
+
+/** Compile a free-form mode description into a CompiledMode draft for
+ *  preview/editing. Does not persist. Errors if the description is empty
+ *  or exceeds the backend's 8 KB cap. */
+export async function compileCustomModePreview(
+  description: string,
+): Promise<CompiledMode> {
+  return invoke<CompiledMode>("compile_custom_mode_preview", { description });
+}
+
+/** List all custom modes saved for this install. */
+export async function listCustomModes(): Promise<CustomMode[]> {
+  return invoke<CustomMode[]>("list_custom_modes");
+}
+
+/** Persist a CompiledMode as a new CustomMode, recording the original
+ *  description in `source.free_form_description` for future recompiles.
+ *  Returns the saved CustomMode (with id, slug, source, version filled
+ *  in by the backend). */
+export async function saveCustomMode(
+  compiled: CompiledMode,
+  description: string,
+): Promise<CustomMode> {
+  return invoke<CustomMode>("save_custom_mode", { compiled, description });
+}
+
+export async function deleteCustomMode(id: string): Promise<void> {
+  await invoke("delete_custom_mode", { id });
+}
+
+/** Fetch one custom mode by id. Returns null if not found. */
+export async function getCustomMode(id: string): Promise<CustomMode | null> {
+  return invoke<CustomMode | null>("get_custom_mode", { id });
 }
