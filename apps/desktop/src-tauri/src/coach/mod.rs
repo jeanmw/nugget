@@ -1,6 +1,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub mod providers;
 pub mod prompts;
@@ -13,13 +13,74 @@ pub mod custom_mode_compiler;
 pub mod guidance;
 pub mod state;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionMode {
-    #[default]
+/// Built-in modes ship with hand-tuned prompts (discovery, sales,
+/// fundraising). Adding one means adding a prompts module under
+/// `coach::prompts` and a match arm in the runtime selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinMode {
     Discovery,
     Sales,
     Fundraising,
+}
+
+/// Open-set session mode. Built-ins are matched by enum; custom modes
+/// carry an id that resolves to a `CustomMode` loaded from local
+/// storage. Wire format is a flat string ("discovery" | "sales" |
+/// "fundraising" | "custom:<id>") — `from_wire`/`to_wire` are the
+/// canonical conversions and the (de)serializer goes through them so
+/// TypeScript and SQLite see the same shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionMode {
+    Builtin(BuiltinMode),
+    Custom(String),
+}
+
+impl Default for SessionMode {
+    fn default() -> Self {
+        SessionMode::Builtin(BuiltinMode::Discovery)
+    }
+}
+
+impl SessionMode {
+    pub fn from_wire(s: &str) -> Self {
+        match s {
+            "discovery" => SessionMode::Builtin(BuiltinMode::Discovery),
+            "sales" => SessionMode::Builtin(BuiltinMode::Sales),
+            "fundraising" => SessionMode::Builtin(BuiltinMode::Fundraising),
+            other => {
+                if let Some(id) = other.strip_prefix("custom:") {
+                    let id = id.trim();
+                    if !id.is_empty() {
+                        return SessionMode::Custom(id.to_string());
+                    }
+                }
+                tracing::warn!(mode = %s, "unknown SessionMode wire value, falling back to discovery");
+                SessionMode::Builtin(BuiltinMode::Discovery)
+            }
+        }
+    }
+
+    pub fn to_wire(&self) -> String {
+        match self {
+            SessionMode::Builtin(BuiltinMode::Discovery) => "discovery".to_string(),
+            SessionMode::Builtin(BuiltinMode::Sales) => "sales".to_string(),
+            SessionMode::Builtin(BuiltinMode::Fundraising) => "fundraising".to_string(),
+            SessionMode::Custom(id) => format!("custom:{id}"),
+        }
+    }
+}
+
+impl Serialize for SessionMode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(SessionMode::from_wire(&s))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,4 +141,81 @@ pub fn compose_system_prompt(
     }
 
     prompt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_wire_parses_builtins() {
+        assert_eq!(
+            SessionMode::from_wire("discovery"),
+            SessionMode::Builtin(BuiltinMode::Discovery)
+        );
+        assert_eq!(
+            SessionMode::from_wire("sales"),
+            SessionMode::Builtin(BuiltinMode::Sales)
+        );
+        assert_eq!(
+            SessionMode::from_wire("fundraising"),
+            SessionMode::Builtin(BuiltinMode::Fundraising)
+        );
+    }
+
+    #[test]
+    fn from_wire_parses_custom() {
+        assert_eq!(
+            SessionMode::from_wire("custom:01HK0000000000000000000000"),
+            SessionMode::Custom("01HK0000000000000000000000".into())
+        );
+    }
+
+    #[test]
+    fn from_wire_unknown_falls_back_to_discovery() {
+        assert_eq!(
+            SessionMode::from_wire("flubber"),
+            SessionMode::Builtin(BuiltinMode::Discovery)
+        );
+        assert_eq!(
+            SessionMode::from_wire(""),
+            SessionMode::Builtin(BuiltinMode::Discovery)
+        );
+        // Empty id after "custom:" is invalid — must not match.
+        assert_eq!(
+            SessionMode::from_wire("custom:"),
+            SessionMode::Builtin(BuiltinMode::Discovery)
+        );
+    }
+
+    #[test]
+    fn to_wire_round_trip() {
+        for wire in ["discovery", "sales", "fundraising", "custom:abc123"] {
+            let mode = SessionMode::from_wire(wire);
+            assert_eq!(mode.to_wire(), wire);
+        }
+    }
+
+    #[test]
+    fn default_is_discovery_builtin() {
+        assert_eq!(
+            SessionMode::default(),
+            SessionMode::Builtin(BuiltinMode::Discovery)
+        );
+    }
+
+    #[test]
+    fn serde_uses_wire_format() {
+        let mode = SessionMode::Custom("abc".into());
+        let json = serde_json::to_string(&mode).unwrap();
+        assert_eq!(json, "\"custom:abc\"");
+        let back: SessionMode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, mode);
+
+        let mode = SessionMode::Builtin(BuiltinMode::Sales);
+        let json = serde_json::to_string(&mode).unwrap();
+        assert_eq!(json, "\"sales\"");
+        let back: SessionMode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, mode);
+    }
 }
