@@ -1,3 +1,4 @@
+pub mod fundraising;
 pub mod sales;
 
 use anyhow::{Context, Result};
@@ -236,6 +237,15 @@ pub fn build_user_prompt(
     nudges: &[NudgeRow],
     ctx: &AuditContext,
 ) -> String {
+    build_user_prompt_with_label(utterances, nudges, ctx, "PROSPECT")
+}
+
+pub fn build_user_prompt_with_label(
+    utterances: &[UtteranceRow],
+    nudges: &[NudgeRow],
+    ctx: &AuditContext,
+    prospect_label: &str,
+) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
 
     if let Some(pc) = ctx
@@ -286,7 +296,7 @@ pub fn build_user_prompt(
     for u in utterances {
         let label = match u.speaker.as_str() {
             "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "prospect" => prospect_label,
             _ => "UNKNOWN",
         };
         lines.push(format!(

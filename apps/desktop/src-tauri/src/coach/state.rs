@@ -1,8 +1,8 @@
-//! Call-level state extraction loop for Sales Mode.
+//! Call-level state extraction loops for Sales and Fundraising modes.
 //!
 //! Runs every 90 seconds alongside the coach (12s) and guidance (15s) loops.
-//! Reads new utterances since the last tick, asks Haiku which monotonic
-//! boolean flags should flip, and merges them into the shared `CallState`.
+//! Reads new utterances since the last tick, asks Haiku which flags should
+//! flip, and merges them into the shared state.
 //!
 //! Discovery Mode sessions never spawn this loop.
 
@@ -129,14 +129,14 @@ pub struct CallStatePatch {
     pub value_articulated: Option<bool>,
 }
 
-/// Run the state extraction loop. Polls the transcript buffer every 90s,
-/// sends new utterances + current flags to Haiku, merges returned flag
+/// Run the Sales state extraction loop. Polls the transcript buffer every
+/// 90s, sends new utterances + current flags to Haiku, merges returned flag
 /// flips into the shared CallState, and persists to DB.
 pub async fn run_state_loop(
     install_id: String,
     model: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
-    state: Arc<RwLock<CallState>>,
+    state: Arc<RwLock<AnyCallState>>,
     db: Arc<Store>,
     session_id: String,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
@@ -167,12 +167,21 @@ pub async fn run_state_loop(
             }
 
             let current_state = state.read().await;
+            let state_json = match &*current_state {
+                AnyCallState::Sales(s) => {
+                    serde_json::to_string_pretty(s).unwrap_or_default()
+                }
+                _ => {
+                    tracing::error!("sales state loop received non-sales state");
+                    return;
+                }
+            };
+            drop(current_state);
+
             let prompt = format!(
                 "## Current flags\n{}\n\n## New utterances since last extraction\n{}",
-                serde_json::to_string_pretty(&*current_state).unwrap_or_default(),
-                snapshot.transcript_block,
+                state_json, snapshot.transcript_block,
             );
-            drop(current_state);
 
             (prompt, snapshot.utterance_count)
         };
@@ -180,8 +189,16 @@ pub async fn run_state_loop(
         match call_extraction(&client, &install_id, &model, &user_prompt).await {
             Ok(patch) => {
                 let mut current = state.write().await;
-                current.merge(&patch);
-                let state_json = serde_json::to_string(&*current).unwrap_or_default();
+                let state_json = match &mut *current {
+                    AnyCallState::Sales(s) => {
+                        s.merge(&patch);
+                        serde_json::to_string(s).unwrap_or_default()
+                    }
+                    _ => {
+                        tracing::error!("sales state loop received non-sales state");
+                        return;
+                    }
+                };
                 drop(current);
 
                 last_extracted_len = new_count;
@@ -274,6 +291,271 @@ async fn call_extraction(
         .context("failed to parse state extraction JSON")
 }
 
+// ── Fundraising Mode state ──
+
+/// PLACEHOLDER — replaced with full flag definitions in Pass C-3.
+pub const FUNDRAISING_STATE_EXTRACTION_PROMPT: &str = r#"PLACEHOLDER_FUNDRAISING_STATE_PROMPT
+
+You are a call-state tracker for a founder's pitch meeting with an investor. You maintain boolean flags about the current state of the conversation. You receive the flags' current values and a batch of new transcript utterances.
+
+## Flag definitions
+
+1. number_asked_pending (NON-MONOTONIC — can flip in either direction)
+   SET TO TRUE when: the investor asked for a specific quantitative value (revenue, MRR, ARR, growth rate, users, customers, burn, runway, team size, time-to-launch, churn, CAC, LTV) in the last 20 seconds AND the founder has not yet stated an exact number in response.
+   SET TO FALSE when: the founder delivers an exact number in response.
+
+2. next_step_proposed (MONOTONIC — once true, stays true)
+   SET TO TRUE when: the founder has proposed a concrete, time-bound next step.
+   STAY FALSE when: only vague follow-ups like "let's stay in touch."
+
+3. compliment_pending_conversion (NON-MONOTONIC — can flip in either direction)
+   SET TO TRUE when: the investor delivered process-deferring language ("let's stay in touch," "keep me posted," "let me think about it") in the last 30 seconds AND no next step has been proposed AND the meeting is past minute 20 or in the final 5 minutes.
+   SET TO FALSE when: a next step is proposed or the condition no longer holds.
+
+## Rules
+
+- number_asked_pending and compliment_pending_conversion CAN be set to false even if previously true — they reflect current conversational state, not history.
+- next_step_proposed is monotonic: once true, it stays true.
+- Base your judgment ONLY on what was explicitly said. Never infer.
+- When in doubt, leave the flag unchanged.
+
+## Output
+
+Return ONLY a JSON object with the flags that should change. Omit flags that stay the same. If no flags change, return {}.
+
+Return raw JSON, no markdown fences."#;
+
+/// Non-monotonic call-level state flags for Fundraising Mode.
+///
+/// Unlike Sales Mode's `CallState` (all monotonic), two of three flags here
+/// can flip back to false when the conversational condition resolves.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FundraisingCallState {
+    pub number_asked_pending: bool,
+    pub next_step_proposed: bool,
+    pub compliment_pending_conversion: bool,
+}
+
+impl FundraisingCallState {
+    /// Merge flags from an extraction response.
+    ///
+    /// `next_step_proposed` is monotonic (once true, stays true).
+    /// `number_asked_pending` and `compliment_pending_conversion` are
+    /// non-monotonic and accept both true→false and false→true flips.
+    pub fn merge(&mut self, patch: &FundraisingCallStatePatch) {
+        if let Some(v) = patch.number_asked_pending {
+            self.number_asked_pending = v;
+        }
+        if patch.next_step_proposed.unwrap_or(false) {
+            self.next_step_proposed = true;
+        }
+        if let Some(v) = patch.compliment_pending_conversion {
+            self.compliment_pending_conversion = v;
+        }
+    }
+
+    pub fn format_block(&self, elapsed_min: f64, planned_min: Option<f64>) -> String {
+        let mut block = String::from("## Call state (updated every 90s — treat as ground truth)\n");
+        block.push_str(&format!("- number_asked_pending: {}\n", self.number_asked_pending));
+        block.push_str(&format!("- next_step_proposed: {}\n", self.next_step_proposed));
+        block.push_str(&format!(
+            "- compliment_pending_conversion: {}\n",
+            self.compliment_pending_conversion
+        ));
+        block.push_str(&format!("- elapsed_min: {:.0}\n", elapsed_min));
+        if let Some(planned) = planned_min {
+            block.push_str(&format!("- planned_min: {:.0}", planned));
+        }
+        block
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FundraisingCallStatePatch {
+    pub number_asked_pending: Option<bool>,
+    pub next_step_proposed: Option<bool>,
+    pub compliment_pending_conversion: Option<bool>,
+}
+
+/// Wrapper enum so the coach loop and guidance pipeline can accept either
+/// Sales or Fundraising state without trait objects.
+#[derive(Debug, Clone)]
+pub enum AnyCallState {
+    Sales(CallState),
+    Fundraising(FundraisingCallState),
+}
+
+impl AnyCallState {
+    pub fn format_block(&self, elapsed_min: f64, planned_min: Option<f64>) -> String {
+        match self {
+            Self::Sales(s) => s.format_block(elapsed_min, planned_min),
+            Self::Fundraising(f) => f.format_block(elapsed_min, planned_min),
+        }
+    }
+}
+
+/// Run the Fundraising state extraction loop. Same cadence as Sales (90s),
+/// but uses `FundraisingCallStatePatch` and allows non-monotonic flips.
+pub async fn run_fundraising_state_loop(
+    install_id: String,
+    model: String,
+    buffer: Arc<Mutex<TranscriptBuffer>>,
+    state: Arc<RwLock<AnyCallState>>,
+    db: Arc<Store>,
+    session_id: String,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    initial_cursor: usize,
+) {
+    let client = reqwest::Client::new();
+    let mut last_extracted_len: usize = initial_cursor;
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(STATE_TICK) => {}
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    tracing::debug!("fundraising state loop cancelled");
+                    return;
+                }
+            }
+        }
+
+        let (user_prompt, new_count) = {
+            let buf = buffer.lock().await;
+            let snapshot = buf.snapshot_for_state(last_extracted_len);
+            if snapshot.utterance_count <= last_extracted_len {
+                continue;
+            }
+            if snapshot.transcript_block.is_empty() {
+                continue;
+            }
+
+            let current_state = state.read().await;
+            let state_json = match &*current_state {
+                AnyCallState::Fundraising(f) => {
+                    serde_json::to_string_pretty(f).unwrap_or_default()
+                }
+                _ => {
+                    tracing::error!("fundraising state loop received non-fundraising state");
+                    return;
+                }
+            };
+            drop(current_state);
+
+            let prompt = format!(
+                "## Current flags\n{}\n\n## New utterances since last extraction\n{}",
+                state_json, snapshot.transcript_block,
+            );
+
+            (prompt, snapshot.utterance_count)
+        };
+
+        match call_fundraising_extraction(&client, &install_id, &model, &user_prompt).await {
+            Ok(patch) => {
+                let mut current = state.write().await;
+                let state_json = match &mut *current {
+                    AnyCallState::Fundraising(f) => {
+                        f.merge(&patch);
+                        serde_json::to_string(f).unwrap_or_default()
+                    }
+                    _ => {
+                        tracing::error!("fundraising state loop received non-fundraising state");
+                        return;
+                    }
+                };
+                drop(current);
+
+                last_extracted_len = new_count;
+
+                let db_clone = Arc::clone(&db);
+                let sid = session_id.clone();
+                let json_for_db = state_json.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db_clone.set_session_state_json(&sid, &json_for_db) {
+                        tracing::warn!("failed to persist fundraising call state: {e}");
+                    }
+                })
+                .await;
+
+                tracing::debug!(
+                    session_id = %session_id,
+                    state = %state_json,
+                    "fundraising state extraction tick"
+                );
+            }
+            Err(e) => {
+                tracing::warn!("fundraising state extraction failed: {e}");
+            }
+        }
+    }
+}
+
+async fn call_fundraising_extraction(
+    client: &reqwest::Client,
+    install_id: &str,
+    model: &str,
+    user_prompt: &str,
+) -> Result<FundraisingCallStatePatch> {
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": [
+            {
+                "type": "text",
+                "text": FUNDRAISING_STATE_EXTRACTION_PROMPT,
+                "cache_control": { "type": "ephemeral" }
+            }
+        ],
+        "messages": [
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+
+    let resp = backend::proxy_post(client, "anthropic", install_id)?
+        .json(&body)
+        .send()
+        .await
+        .context("fundraising state extraction request failed")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("fundraising state extraction API error {status}: {text}");
+    }
+
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse fundraising state extraction response")?;
+
+    let content_text = resp_json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("{}");
+
+    let trimmed = content_text.trim();
+    let cleaned = if trimmed.starts_with("```") {
+        trimmed
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+    } else {
+        trimmed
+    };
+
+    if cleaned.is_empty() || cleaned == "null" {
+        return Ok(FundraisingCallStatePatch::default());
+    }
+
+    serde_json::from_str::<FundraisingCallStatePatch>(cleaned)
+        .context("failed to parse fundraising state extraction JSON")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +612,97 @@ mod tests {
     fn extraction_prompt_enforces_monotonicity() {
         assert!(STATE_EXTRACTION_PROMPT.contains("Only flip flags from false to true"));
         assert!(STATE_EXTRACTION_PROMPT.contains("Never flip true back to false"));
+    }
+
+    // ── Fundraising state tests ──
+
+    #[test]
+    fn fundraising_merge_non_monotonic() {
+        let mut state = FundraisingCallState::default();
+        assert!(!state.number_asked_pending);
+        assert!(!state.compliment_pending_conversion);
+
+        // Flip to true
+        state.merge(&FundraisingCallStatePatch {
+            number_asked_pending: Some(true),
+            compliment_pending_conversion: Some(true),
+            ..Default::default()
+        });
+        assert!(state.number_asked_pending);
+        assert!(state.compliment_pending_conversion);
+
+        // Flip back to false — allowed for non-monotonic flags
+        state.merge(&FundraisingCallStatePatch {
+            number_asked_pending: Some(false),
+            compliment_pending_conversion: Some(false),
+            ..Default::default()
+        });
+        assert!(!state.number_asked_pending, "non-monotonic: must flip back to false");
+        assert!(
+            !state.compliment_pending_conversion,
+            "non-monotonic: must flip back to false"
+        );
+    }
+
+    #[test]
+    fn fundraising_merge_monotonic() {
+        let mut state = FundraisingCallState::default();
+
+        state.merge(&FundraisingCallStatePatch {
+            next_step_proposed: Some(true),
+            ..Default::default()
+        });
+        assert!(state.next_step_proposed);
+
+        // Attempting to flip monotonic flag back is a no-op
+        state.merge(&FundraisingCallStatePatch {
+            next_step_proposed: Some(false),
+            ..Default::default()
+        });
+        assert!(state.next_step_proposed, "monotonic: must not flip back to false");
+    }
+
+    #[test]
+    fn fundraising_format_block_includes_all_flags() {
+        let state = FundraisingCallState {
+            number_asked_pending: true,
+            next_step_proposed: false,
+            compliment_pending_conversion: true,
+        };
+        let block = state.format_block(18.0, Some(30.0));
+        assert!(block.contains("number_asked_pending: true"));
+        assert!(block.contains("next_step_proposed: false"));
+        assert!(block.contains("compliment_pending_conversion: true"));
+        assert!(block.contains("elapsed_min: 18"));
+        assert!(block.contains("planned_min: 30"));
+    }
+
+    #[test]
+    fn fundraising_extraction_prompt_has_all_flags() {
+        for flag in [
+            "number_asked_pending",
+            "next_step_proposed",
+            "compliment_pending_conversion",
+        ] {
+            assert!(
+                FUNDRAISING_STATE_EXTRACTION_PROMPT.contains(flag),
+                "fundraising extraction prompt missing flag definition: {flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_call_state_format_block_dispatches() {
+        let sales = AnyCallState::Sales(CallState {
+            budget_surfaced: true,
+            ..Default::default()
+        });
+        assert!(sales.format_block(10.0, None).contains("budget_surfaced: true"));
+
+        let fundraising = AnyCallState::Fundraising(FundraisingCallState {
+            number_asked_pending: true,
+            ..Default::default()
+        });
+        assert!(fundraising.format_block(10.0, None).contains("number_asked_pending: true"));
     }
 }

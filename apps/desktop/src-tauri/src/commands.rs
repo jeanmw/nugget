@@ -278,7 +278,7 @@ fn spawn_guidance_pipeline(
     session_id: String,
     db: Arc<Store>,
     coach_notify: bool,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -463,45 +463,69 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let audit_started_at = std::time::Instant::now();
         let session_mode = session_data.session.mode.as_str();
 
-        let audit_json_result: Result<(String, crate::telemetry::events::ModelUsage), anyhow::Error> = if session_mode == "sales" {
-            match audit::sales::generate_sales_audit(
-                &audit_provider,
-                &install_id_str,
-                &client,
-                &audit_model,
-                &session_id,
-                &session_data.utterances,
-                &session_data.nudges,
-                &audit_ctx,
-            )
-            .await
-            {
-                Ok((sales_audit, usage)) => {
-                    serde_json::to_string(&sales_audit)
-                        .map(|json| (json, usage))
-                        .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}"))
+        let audit_json_result: Result<(String, crate::telemetry::events::ModelUsage), anyhow::Error> = match session_mode {
+            "sales" => {
+                match audit::sales::generate_sales_audit(
+                    &audit_provider,
+                    &install_id_str,
+                    &client,
+                    &audit_model,
+                    &session_id,
+                    &session_data.utterances,
+                    &session_data.nudges,
+                    &audit_ctx,
+                )
+                .await
+                {
+                    Ok((sales_audit, usage)) => {
+                        serde_json::to_string(&sales_audit)
+                            .map(|json| (json, usage))
+                            .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}"))
+                    }
+                    Err(e) => Err(e),
                 }
-                Err(e) => Err(e),
             }
-        } else {
-            match audit::generate_audit(
-                &audit_provider,
-                &install_id_str,
-                &client,
-                &audit_model,
-                &session_id,
-                &session_data.utterances,
-                &session_data.nudges,
-                &audit_ctx,
-            )
-            .await
-            {
-                Ok((discovery_audit, usage)) => {
-                    serde_json::to_string(&discovery_audit)
-                        .map(|json| (json, usage))
-                        .map_err(|e| anyhow::anyhow!("failed to serialize audit: {e}"))
+            "fundraising" => {
+                match audit::fundraising::generate_fundraising_audit(
+                    &audit_provider,
+                    &install_id_str,
+                    &client,
+                    &audit_model,
+                    &session_id,
+                    &session_data.utterances,
+                    &session_data.nudges,
+                    &audit_ctx,
+                )
+                .await
+                {
+                    Ok((fundraising_audit, usage)) => {
+                        serde_json::to_string(&fundraising_audit)
+                            .map(|json| (json, usage))
+                            .map_err(|e| anyhow::anyhow!("failed to serialize fundraising audit: {e}"))
+                    }
+                    Err(e) => Err(e),
                 }
-                Err(e) => Err(e),
+            }
+            _ => {
+                match audit::generate_audit(
+                    &audit_provider,
+                    &install_id_str,
+                    &client,
+                    &audit_model,
+                    &session_id,
+                    &session_data.utterances,
+                    &session_data.nudges,
+                    &audit_ctx,
+                )
+                .await
+                {
+                    Ok((discovery_audit, usage)) => {
+                        serde_json::to_string(&discovery_audit)
+                            .map(|json| (json, usage))
+                            .map_err(|e| anyhow::anyhow!("failed to serialize audit: {e}"))
+                    }
+                    Err(e) => Err(e),
+                }
             }
         };
         let audit_elapsed_ms = audit_started_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
@@ -997,18 +1021,21 @@ pub async fn start_file_session(
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let is_sales = session_mode == "sales";
+    let has_state_loop = session_mode == "sales" || session_mode == "fundraising";
 
-    let (coach_base, guidance_base) = if is_sales {
-        (
+    let (coach_base, guidance_base) = match session_mode {
+        "sales" => (
             crate::coach::prompts::sales::coach_system_prompt(),
             crate::coach::prompts::sales::guidance_system_prompt(),
-        )
-    } else {
-        (
+        ),
+        "fundraising" => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            crate::coach::prompts::fundraising::guidance_system_prompt(),
+        ),
+        _ => (
             coach_loop::SYSTEM_PROMPT.to_string(),
             guidance::SYSTEM_PROMPT.to_string(),
-        )
+        ),
     };
     let coach_system_prompt = crate::coach::compose_system_prompt(
         &coach_base,
@@ -1048,7 +1075,7 @@ pub async fn start_file_session(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -1070,12 +1097,24 @@ pub async fn start_file_session(
     }
 
     // Shared transcript buffer for the coach
-    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+    let mut buf = TranscriptBuffer::new();
+    if session_mode == "fundraising" {
+        buf.set_prospect_label("INVESTOR");
+    }
+    let buffer = Arc::new(Mutex::new(buf));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
-        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        match session_mode {
+            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Sales(Default::default()),
+            ))),
+            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            ))),
+            _ => None,
+        };
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -1107,20 +1146,36 @@ pub async fn start_file_session(
         call_state.clone(),
     );
 
-    // Spawn state extraction loop for Sales mode
+    // Spawn state extraction loop for Sales/Fundraising modes
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
-        tokio::spawn(crate::coach::state::run_state_loop(
-            install_id_str.clone(),
-            state_model,
-            buffer_for_state,
-            state,
-            Arc::clone(&db),
-            session_id.clone(),
-            cancel_rx_st,
-            0,
-        ));
+        match session_mode {
+            "fundraising" => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+            _ => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+        }
     }
 
     // Spawn audio sender — streams at real-time pace
@@ -1318,7 +1373,7 @@ async fn run_live_recording(
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let is_sales = mode == "sales";
+    let has_state_loop = mode == "sales" || mode == "fundraising";
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -1353,16 +1408,19 @@ async fn run_live_recording(
 
     let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
 
-    let (coach_base, guidance_base) = if is_sales {
-        (
+    let (coach_base, guidance_base) = match mode {
+        "sales" => (
             crate::coach::prompts::sales::coach_system_prompt(),
             crate::coach::prompts::sales::guidance_system_prompt(),
-        )
-    } else {
-        (
+        ),
+        "fundraising" => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            crate::coach::prompts::fundraising::guidance_system_prompt(),
+        ),
+        _ => (
             coach_loop::SYSTEM_PROMPT.to_string(),
             guidance::SYSTEM_PROMPT.to_string(),
-        )
+        ),
     };
 
     let coach_system_prompt = crate::coach::compose_system_prompt(
@@ -1418,7 +1476,7 @@ async fn run_live_recording(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -1443,6 +1501,9 @@ async fn run_live_recording(
     }
 
     let mut initial_buffer = TranscriptBuffer::new();
+    if mode == "fundraising" {
+        initial_buffer.set_prospect_label("INVESTOR");
+    }
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
         session_start: Some(std::time::Instant::now()),
@@ -1453,8 +1514,16 @@ async fn run_live_recording(
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
-        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        match mode {
+            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Sales(Default::default()),
+            ))),
+            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            ))),
+            _ => None,
+        };
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
@@ -1486,16 +1555,32 @@ async fn run_live_recording(
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
-        tokio::spawn(crate::coach::state::run_state_loop(
-            install_id_str.clone(),
-            state_model,
-            buffer_for_state,
-            state,
-            Arc::clone(&db),
-            session_id.clone(),
-            cancel_rx_st,
-            0,
-        ));
+        match mode {
+            "fundraising" => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+            _ => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+        }
     }
 
     // Spawn audio forwarder.
@@ -3003,36 +3088,55 @@ pub async fn regenerate_audit(
     let client = reqwest::Client::new();
     let session_mode = session_data.session.mode.as_str();
 
-    let audit_json = if session_mode == "sales" {
-        let (sales_audit, _usage) = audit::sales::generate_sales_audit(
-            &audit_provider,
-            &install_id_str,
-            &client,
-            &audit_model,
-            &session_id,
-            &session_data.utterances,
-            &session_data.nudges,
-            &audit_ctx,
-        )
-        .await
-        .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&sales_audit)
-            .map_err(|e| format!("serialize audit: {e}"))?
-    } else {
-        let (audit, _usage) = audit::generate_audit(
-            &audit_provider,
-            &install_id_str,
-            &client,
-            &audit_model,
-            &session_id,
-            &session_data.utterances,
-            &session_data.nudges,
-            &audit_ctx,
-        )
-        .await
-        .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&audit)
-            .map_err(|e| format!("serialize audit: {e}"))?
+    let audit_json = match session_mode {
+        "sales" => {
+            let (sales_audit, _usage) = audit::sales::generate_sales_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+            )
+            .await
+            .map_err(|e| format!("audit generation failed: {e}"))?;
+            serde_json::to_string(&sales_audit)
+                .map_err(|e| format!("serialize audit: {e}"))?
+        }
+        "fundraising" => {
+            let (fundraising_audit, _usage) = audit::fundraising::generate_fundraising_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+            )
+            .await
+            .map_err(|e| format!("audit generation failed: {e}"))?;
+            serde_json::to_string(&fundraising_audit)
+                .map_err(|e| format!("serialize audit: {e}"))?
+        }
+        _ => {
+            let (audit, _usage) = audit::generate_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+            )
+            .await
+            .map_err(|e| format!("audit generation failed: {e}"))?;
+            serde_json::to_string(&audit)
+                .map_err(|e| format!("serialize audit: {e}"))?
+        }
     };
 
     let db2 = app.state::<Arc<Store>>();
@@ -3210,10 +3314,8 @@ pub async fn suggest_call_plan(
     // not on the hot 12s loop but cheap enough to share that assignment.
     let model = backend::assignment_for(&snapshot, "live").model;
 
-    let is_sales = mode.as_deref() == Some("sales");
-
-    let system = if is_sales {
-        r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
+    let system = match mode.as_deref() {
+        Some("sales") => r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 5-8 questions organized by the SPIN question sequence. Do not name "SPIN" in the output — just follow the structure.
 
@@ -3241,9 +3343,35 @@ Return JSON only. Either:
 {"questions": ["...", "...", ...]} with 5-8 questions
 OR
 {"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're talking to or what this call is about, and try again."}
-Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
-    } else {
-        r#"You generate Mom-Test-aligned discovery questions for a customer interview.
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        Some("fundraising") => r#"You generate pre-meeting preparation questions for a founder about to pitch an investor (pre-seed or seed stage).
+You receive: investor context (who they are) and call context (what this meeting is about).
+YOUR JOB: produce 5-8 questions organized into four categories. Do not label categories in the output — flatten into a single list with inline category headers as comments.
+
+QUESTION STRUCTURE:
+- 3-5 questions the founder should be ready to answer (the investor will likely ask these based on the context). Ground them in what the investor cares about.
+- 2-3 questions the founder should ask the investor ("What does your typical follow-up process look like?", "What concerns would you want addressed before a next conversation?").
+- 2-3 anticipated objections specific to this company, framed as questions the investor might ask. If context is too thin for company-specific objections, use stage-appropriate generic objections and note they are generic.
+- 1 proposed concrete ask for the end of the meeting ("Would you be open to a follow-up next week with [specific deliverable]?").
+
+QUESTION QUALITY RULES:
+- Questions must be grounded in the provided context. If the investor is described as a partner at a health-tech fund, tailor questions to health-tech concerns.
+- No methodology jargon. No references to frameworks or named sales/pitch methodologies.
+- Anticipated objections should be specific enough to prepare for, not vague ("Why this market?" is too generic if the context gives enough to be specific).
+
+SUFFICIENCY RULE:
+Generate questions if EITHER of the following is true:
+(a) call_context contains at least one full sentence describing the company, raise, or meeting purpose. A name or single descriptor in investor context is acceptable when call_context is substantive.
+(b) investor context contains firm + role or firm + stage focus (e.g., "Partner at Sequoia, seed-stage", "Angel investor in B2B SaaS"). Empty call_context is acceptable when investor context provides this level of detail.
+Return insufficient_context ONLY if BOTH fields are nonsense, single characters, placeholder words, or genuinely empty.
+
+OUTPUT FORMAT:
+Return JSON only. Either:
+{"questions": ["...", "...", ...]} with 5-8 questions
+OR
+{"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're meeting with or what this pitch is about, and try again."}
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        _ => r#"You generate Mom-Test-aligned discovery questions for a customer interview.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 4-6 questions the founder can ask this prospect on this call.
 QUESTION QUALITY RULES:
@@ -3433,6 +3561,21 @@ fn followup_intent_for(kind: &str, custom_intent: Option<&str>) -> Result<String
         "recap_reframe" => "The conversation drifted into feature comparison or the prospect framed the problem in a way the founder wants to gently redirect. This email recaps the call warmly, then reframes the value around the prospect's stated pain (not features). Reference a specific pain or cost the prospect mentioned, and connect it to outcome language. No feature lists. No competitive comparisons. 5–7 sentences.",
         "champion_enablement" => "The prospect showed signs of being an internal champion — they're bought in and need ammunition to sell internally. This email gives them what they need: a concise summary of the problem and value proposition in THEIR language (not the founder's pitch), the key stats or quotes from the call that make the case, and a clear ask (\"feel free to forward this to [named person]\" or \"happy to put together a one-pager for your team\"). 5–7 sentences.",
         "cool_clean_exit" => "The call made clear this isn't a fit right now — wrong timing, wrong problem, wrong buyer. This email writes the graceful \"no\" so the founder can exit cleanly. Thank them for their time, acknowledge the situation honestly (\"it sounds like X isn't a priority right now\"), leave the door open without being pushy (\"if that changes, happy to pick it back up\"), and close. No guilt, no re-pitching. 3–5 sentences.",
+        // ── Fundraising email kinds ──
+        "concrete_next_step" => "The pitch ended with a concrete next step discussed or implied — a follow-up meeting, a partner introduction, sending a deck, or a specific deliverable. This email proposes or confirms that next step. Reference the exact action (who, what, when) from the call. If the investor asked for something specific, acknowledge it. Be direct and specific — 4–6 sentences. Do not add new asks beyond what was discussed.",
+        "send_requested_materials" => "The investor asked for specific materials during the meeting — a deck, financials, customer references, a technical doc. This email delivers them. Reference what was asked for and where in the conversation it came up. Keep framing natural. Leave `[deck / link / doc]` placeholders for the founder to fill in. 4–6 sentences.",
+        "push_for_decision" => "The meeting had positive signals but ended without a clear commitment. This email respectfully asks for an explicit next step or decision. Reference a specific moment of engagement or interest from the call to anchor the ask. One clear question — not a list. Do not be pushy or desperate. 4–6 sentences.",
+        "address_objections" => "The investor raised specific concerns or objections during the meeting. This email addresses them head-on with substance, not dismissal. Reference the exact concern the investor raised (by quoting or paraphrasing what they said), then provide the concrete response. Data and specifics over hand-waving. 5–7 sentences.",
+        "thank_and_step_away" => "The meeting was clearly a no — wrong stage, wrong thesis, wrong fit. This email exits cleanly and professionally. Thank them for their time, acknowledge the mismatch honestly without self-deprecation, and close. Do not re-pitch. Do not ask for referrals. Do not manufacture reasons to stay in touch. 3–4 sentences.",
+        "something_else" => {
+            let intent = custom_intent
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "something_else kind requires a non-empty intent".to_string())?;
+            return Ok(format!(
+                "The founder has a specific intent for this follow-up. Use their description as the governing goal and honor any constraints in it:\n\"{intent}\""
+            ));
+        }
         "custom" => {
             let intent = custom_intent
                 .map(str::trim)
