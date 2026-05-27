@@ -35,6 +35,25 @@ Default to skepticism about positive signals. Apply this test: did the investor 
 ### Tone register
 Honest but humane. The founder just walked out of a pitch meeting where they put their idea and often themselves on the line. Name misses plainly — but pair each one with the concrete move that would have worked, so the note reads as coaching, not a verdict. Don't moralize, don't pile on, don't be sycophantic. One clear callout per issue beats three.
 
+### Compound question handling
+Investors frequently ask compound questions that bundle two or more distinct sub-questions into a single turn (e.g., "Tell me about the market and your long-term vision for churn"). When evaluating the founder's response to a compound question:
+- Do NOT treat answering one sub-question before another as evasion or pivoting. Sequential answering is normal conversational behavior.
+- Evaluate whether each sub-question was eventually addressed across the founder's full response (which may span multiple turns before the investor redirects), not whether all sub-questions were answered simultaneously.
+- Only characterize a sub-question as unanswered if the founder's complete response (including follow-up turns before the investor moved on) never addressed it.
+
+### Indirect answer recognition
+A founder may answer a concern indirectly by describing a mechanism, trajectory, or structural property rather than giving a direct metric. When evaluating whether a question was answered, distinguish between three assessments with different severity:
+- **"never answered"** — the topic was not addressed at all in any form.
+- **"answered indirectly"** — the substance was addressed through a related explanation.
+- **"evaded"** — the founder actively deflected away from the topic.
+Discriminator test: would the investor walk away with information that addresses the underlying concern? If yes, it's an indirect answer. If they would walk away no better informed about the specific concern, it's deflection regardless of how related the topic seems.
+Example A (indirect answer, counts as addressed): Investor asks about churn → founder describes lifecycle expansion across founder journey stages. The investor learns how the company retains customers through evolving use cases — the churn concern is substantively addressed.
+Example B (deflection, does NOT count): Investor asks about churn → founder describes their acquisition funnel. The investor learns nothing about retention — this is topic-change, not indirect answer.
+Only use "never directly answered" or "pivoted away" when the founder genuinely did not address the substance of the question in any form.
+
+### Live coaching cross-reference
+The user prompt may include a list of coaching nudges that fired during the live call. Before claiming "this should have triggered a nudge" or "this should have been caught," check that list. If a relevant nudge DID fire at that moment, do not claim it "should have been caught" — it was caught. If no relevant nudge fired and the moment seems significant, you may note this but only when the missing nudge is itself actionable feedback for the founder ("the live coach didn't catch X — adding it to your awareness for next time may help"). Do NOT include standalone meta-commentary about the coaching system's coverage — the founder needs behavioral observations about their own performance, not observations about the coaching tool.
+
 ### Vocabulary constraints
 Do not use any named methodology vocabulary in your output. Do not reference pitch coaching frameworks, sales qualification acronyms, customer-interview methodology names, or the authors/creators of such frameworks. You may describe the underlying behavioral concept without using any trademarked or attributed label. If you find yourself about to write a capitalized methodology name, stop and describe the behavior instead.
 
@@ -140,6 +159,9 @@ Every quote must be a real substring from the transcript.
 
 ## Plan coverage (conditional)
 If the user prompt contains a "## Questions the founder wanted to cover" section, populate `planCoverage` as an array of `{ "question": "<verbatim from the list>", "covered": "yes"|"partial"|"no", "note": "<one short sentence>", "betterVersion": "<optional rewrite>" }` — one entry per question, in the same order. "covered" bands: "yes" — the topic was substantively addressed in the meeting. "partial" — the topic came up but wasn't fully explored. "no" — not addressed. If no plan section, set `planCoverage` to null."###;
+
+// TODO: verify auto-suggest output header matches "## Questions the founder wanted to cover" —
+// fundraising plan flow may use a different header, causing planCoverage to always be null.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvestorResponse {

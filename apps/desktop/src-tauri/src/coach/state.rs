@@ -293,7 +293,7 @@ async fn call_extraction(
 
 // ── Fundraising Mode state ──
 
-pub const FUNDRAISING_STATE_EXTRACTION_PROMPT: &str = r#"You are a call-state tracker for a founder's pitch meeting with an investor. You maintain three boolean flags about the current state of the conversation. You receive the flags' current values and a batch of new transcript utterances. FOUNDER lines are the founder. INVESTOR lines are the investor(s).
+pub const FUNDRAISING_STATE_EXTRACTION_PROMPT: &str = r#"You are a call-state tracker for a founder's pitch meeting with an investor. You maintain four boolean flags about the current state of the conversation. You receive the flags' current values and a batch of new transcript utterances. FOUNDER lines are the founder. INVESTOR lines are the investor(s).
 
 ## Flag definitions
 
@@ -311,9 +311,18 @@ pub const FUNDRAISING_STATE_EXTRACTION_PROMPT: &str = r#"You are a call-state tr
    SET TO TRUE when: the investor delivered process-deferring language ("let's stay in touch," "keep me posted," "let me think about it," "we'll discuss internally," "we'll circle back") in the last 30 seconds AND next_step_proposed is still false AND the meeting is past minute 20 or in the final 5 minutes of planned duration.
    SET TO FALSE when: a concrete next step is proposed (next_step_proposed becomes true), or the time window passes without the condition holding.
 
+4. meeting_closing (NON-MONOTONIC — can flip in either direction)
+   SET TO TRUE when: the investor uses wrap-up language indicating the meeting is ending AND any of:
+   - The meeting has been running for 80% or more of the planned duration (check elapsed_min vs planned_min)
+   - The investor's wrap-up language is paired with no follow-up question (the turn ends with the wrap-up, not a new question)
+   - The investor explicitly references the end of the meeting ("let's wrap up," "I have to run," "I'm running out of time")
+   Wrap-up language includes: "send over the deck," "I'll review with my team," "we'll get back to you with next steps," "let's stay in touch," "we'll be in touch," "thanks for your time."
+   SET TO FALSE when: the conversation returns to substantive discussion after wrap-up language (e.g., investor asks a new substantive question).
+   STAY FALSE when: the same phrases appear mid-meeting as in-context requests (e.g., "send over the deck" at minute 15 of a 45-minute meeting as a during-meeting request). Setting meeting_closing true prematurely will suppress nudges that should fire. When in doubt, leave false.
+
 ## Rules
 
-- number_asked_pending and compliment_pending_conversion CAN be set to false even if previously true — they reflect current conversational state, not history.
+- number_asked_pending, compliment_pending_conversion, and meeting_closing CAN be set to false even if previously true — they reflect current conversational state, not history.
 - next_step_proposed is monotonic: once true, it stays true. Never set it back to false.
 - Base your judgment ONLY on what was explicitly said in the transcript. Never infer investor intent or assume questions that weren't asked.
 - When in doubt, leave the flag unchanged.
@@ -326,21 +335,23 @@ Return raw JSON, no markdown fences."#;
 
 /// Non-monotonic call-level state flags for Fundraising Mode.
 ///
-/// Unlike Sales Mode's `CallState` (all monotonic), two of three flags here
+/// Unlike Sales Mode's `CallState` (all monotonic), three of four flags here
 /// can flip back to false when the conversational condition resolves.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FundraisingCallState {
     pub number_asked_pending: bool,
     pub next_step_proposed: bool,
     pub compliment_pending_conversion: bool,
+    pub meeting_closing: bool,
 }
 
 impl FundraisingCallState {
     /// Merge flags from an extraction response.
     ///
     /// `next_step_proposed` is monotonic (once true, stays true).
-    /// `number_asked_pending` and `compliment_pending_conversion` are
-    /// non-monotonic and accept both true→false and false→true flips.
+    /// `number_asked_pending`, `compliment_pending_conversion`, and
+    /// `meeting_closing` are non-monotonic and accept both true→false
+    /// and false→true flips.
     pub fn merge(&mut self, patch: &FundraisingCallStatePatch) {
         if let Some(v) = patch.number_asked_pending {
             self.number_asked_pending = v;
@@ -350,6 +361,9 @@ impl FundraisingCallState {
         }
         if let Some(v) = patch.compliment_pending_conversion {
             self.compliment_pending_conversion = v;
+        }
+        if let Some(v) = patch.meeting_closing {
+            self.meeting_closing = v;
         }
     }
 
@@ -361,6 +375,7 @@ impl FundraisingCallState {
             "- compliment_pending_conversion: {}\n",
             self.compliment_pending_conversion
         ));
+        block.push_str(&format!("- meeting_closing: {}\n", self.meeting_closing));
         block.push_str(&format!("- elapsed_min: {:.0}\n", elapsed_min));
         if let Some(planned) = planned_min {
             block.push_str(&format!("- planned_min: {:.0}", planned));
@@ -374,6 +389,7 @@ pub struct FundraisingCallStatePatch {
     pub number_asked_pending: Option<bool>,
     pub next_step_proposed: Option<bool>,
     pub compliment_pending_conversion: Option<bool>,
+    pub meeting_closing: Option<bool>,
 }
 
 /// Wrapper enum so the coach loop and guidance pipeline can accept either
@@ -620,20 +636,24 @@ mod tests {
         let mut state = FundraisingCallState::default();
         assert!(!state.number_asked_pending);
         assert!(!state.compliment_pending_conversion);
+        assert!(!state.meeting_closing);
 
         // Flip to true
         state.merge(&FundraisingCallStatePatch {
             number_asked_pending: Some(true),
             compliment_pending_conversion: Some(true),
+            meeting_closing: Some(true),
             ..Default::default()
         });
         assert!(state.number_asked_pending);
         assert!(state.compliment_pending_conversion);
+        assert!(state.meeting_closing);
 
         // Flip back to false — allowed for non-monotonic flags
         state.merge(&FundraisingCallStatePatch {
             number_asked_pending: Some(false),
             compliment_pending_conversion: Some(false),
+            meeting_closing: Some(false),
             ..Default::default()
         });
         assert!(!state.number_asked_pending, "non-monotonic: must flip back to false");
@@ -641,6 +661,7 @@ mod tests {
             !state.compliment_pending_conversion,
             "non-monotonic: must flip back to false"
         );
+        assert!(!state.meeting_closing, "non-monotonic: must flip back to false");
     }
 
     #[test]
@@ -667,11 +688,13 @@ mod tests {
             number_asked_pending: true,
             next_step_proposed: false,
             compliment_pending_conversion: true,
+            meeting_closing: true,
         };
         let block = state.format_block(18.0, Some(30.0));
         assert!(block.contains("number_asked_pending: true"));
         assert!(block.contains("next_step_proposed: false"));
         assert!(block.contains("compliment_pending_conversion: true"));
+        assert!(block.contains("meeting_closing: true"));
         assert!(block.contains("elapsed_min: 18"));
         assert!(block.contains("planned_min: 30"));
     }
@@ -682,6 +705,7 @@ mod tests {
             "number_asked_pending",
             "next_step_proposed",
             "compliment_pending_conversion",
+            "meeting_closing",
         ] {
             assert!(
                 FUNDRAISING_STATE_EXTRACTION_PROMPT.contains(flag),
