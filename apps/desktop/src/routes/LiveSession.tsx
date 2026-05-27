@@ -30,6 +30,8 @@ import AutoStopBanner from "@/components/AutoStopBanner";
 import Breadcrumb from "@/components/Breadcrumb";
 import Button from "@/components/Button";
 import GuidancePanel from "@/components/GuidancePanel";
+import ModeConfirmBanner from "@/components/ModeConfirmBanner";
+import ModePickerModal from "@/components/ModePickerModal";
 import PageHeader from "@/components/PageHeader";
 import { getSettings } from "@/lib/ipc";
 import {
@@ -322,7 +324,7 @@ export default function LiveSession(): JSX.Element {
   useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const filePath = searchParams.get("file");
-  const fileMode = searchParams.get("mode") as "discovery" | "sales" | null;
+  const fileMode = searchParams.get("mode") as SessionMode | null;
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
   const isReview = false as const;
@@ -383,6 +385,18 @@ export default function LiveSession(): JSX.Element {
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
   const [sessionMode, setSessionMode] = useState<SessionMode>(fileMode ?? "discovery");
   const [modeLocked, setModeLocked] = useState(false);
+
+  // ── Mode confirm banner state ───────────────────────────────────────
+  const [showModeBanner, setShowModeBanner] = useState(isLive);
+  const [bannerPickerOpen, setBannerPickerOpen] = useState(false);
+  const showModeBannerRef = useRef(isLive);
+  useEffect(() => { showModeBannerRef.current = showModeBanner; }, [showModeBanner]);
+
+  useEffect(() => {
+    if (!showModeBanner) return;
+    const t = window.setTimeout(() => setShowModeBanner(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [showModeBanner, sessionMode]);
 
   // ── Auto-stop state ─────────────────────────────────────────────────
   /** True once the soft-stop countdown banner is showing. */
@@ -516,7 +530,7 @@ export default function LiveSession(): JSX.Element {
 
     listen<NudgeEvent>("coach:nudge", (event) => {
       const nudge = event.payload;
-      setModeLocked(true);
+      if (!showModeBannerRef.current) setModeLocked(true);
       setReviewNudges((prev) => [
         ...prev,
         {
@@ -1107,19 +1121,15 @@ export default function LiveSession(): JSX.Element {
             <span aria-hidden="true">·</span>
             <button
               type="button"
-              disabled={modeLocked}
+              disabled={modeLocked && !showModeBanner}
               onClick={() => {
-                if (modeLocked || !sessionId) return;
-                const order: SessionMode[] = ["discovery", "sales", "fundraising"];
-                const idx = order.indexOf(sessionMode);
-                const next = order[(idx + 1) % order.length] ?? "discovery";
-                setSessionMode(next);
-                switchSessionMode(sessionId, next).catch(() => setSessionMode(sessionMode));
+                if ((modeLocked && !showModeBanner) || !sessionId) return;
+                setBannerPickerOpen(true);
               }}
-              title={modeLocked ? "Mode is locked after coaching starts" : "Click to switch mode"}
+              title={modeLocked && !showModeBanner ? "Mode is locked after coaching starts" : "Click to switch mode"}
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors ${
                 MODE_CHIP_STYLE[sessionMode]
-              } ${modeLocked ? "cursor-default opacity-60" : "cursor-pointer hover:opacity-80"}`}
+              } ${modeLocked && !showModeBanner ? "cursor-default opacity-60" : "cursor-pointer hover:opacity-80"}`}
             >
               {MODE_CHIP_LABEL[sessionMode]}
             </button>
@@ -1170,6 +1180,16 @@ export default function LiveSession(): JSX.Element {
           handleStop();
         }}
       />
+
+      <AnimatePresence>
+        {showModeBanner && isLive && (
+          <ModeConfirmBanner
+            mode={sessionMode}
+            onSwitchRequest={() => setBannerPickerOpen(true)}
+            onDismiss={() => setShowModeBanner(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Live agenda panel — only visible while recording is active */}
       {isLive && (
@@ -1243,6 +1263,23 @@ export default function LiveSession(): JSX.Element {
         onDismiss={handleDismissGuidance}
         onAsk={handleAsk}
         readOnly={false}
+      />
+
+      <ModePickerModal
+        open={bannerPickerOpen}
+        currentMode={sessionMode}
+        onSelect={(mode) => {
+          if (!sessionId) return;
+          setBannerPickerOpen(false);
+          if (mode !== sessionMode) {
+            setSessionMode(mode);
+            switchSessionMode(sessionId, mode).catch(() => setSessionMode(sessionMode));
+            setShowModeBanner(true);
+          } else {
+            setShowModeBanner(false);
+          }
+        }}
+        onCancel={() => setBannerPickerOpen(false)}
       />
     </div>
   );
