@@ -302,15 +302,11 @@ export default function Plan(): JSX.Element {
               <button
                 key={m}
                 type="button"
-                // TODO: Un-disable when Fundraising Mode Pass B lands
-                disabled={m === "fundraising"}
                 onClick={() => setMode(m)}
                 className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
                   mode === m
                     ? "bg-accent/15 text-accent shadow-sm"
-                    : m === "fundraising"
-                      ? "text-text-faint/40 cursor-not-allowed"
-                      : "text-text-muted hover:text-text-primary"
+                    : "text-text-muted hover:text-text-primary"
                 }`}
               >
                 {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}

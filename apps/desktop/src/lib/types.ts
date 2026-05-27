@@ -72,7 +72,13 @@ export interface NudgeRow {
   tAnchor: number;
 }
 
-export type GuidanceKind = "follow_up" | "might_be_missing" | "verify";
+export type GuidanceKind =
+  | "follow_up"
+  | "might_be_missing"
+  | "verify"
+  | "ask_back"
+  | "anticipate"
+  | "surface";
 
 export interface GuidanceCardRow {
   id: number;
@@ -292,9 +298,57 @@ export interface SalesAudit {
   planCoverage?: PlanCoverageEntry[] | null;
 }
 
+// ── Fundraising audit ──
+
+export interface InvestorResponse {
+  engagementTrajectory: string;
+  specificQuestionsAsked: string[];
+  concernsRaised: string[];
+  dispositionRead: string;
+  attributionCaveat?: string | null;
+}
+
+export interface BehavioralObservation {
+  timestamp: string;
+  observation: string;
+  quote: string;
+  recommendation?: string | null;
+}
+
+export interface UnvoicedConcern {
+  concern: string;
+  reasoning: string;
+}
+
+export interface FundraisingFollowupEmailContext {
+  suggestedFollowupType: string;
+  nextStepCaptured: boolean;
+  objectionsToAddress: string[];
+  specificMaterialsRequested: string[];
+  meetingOutcomeRead: string;
+}
+
+export interface FundraisingAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "fundraising";
+  callSummary?: CallSummary | null;
+  headline: string;
+  investorResponse: InvestorResponse;
+  behavioralObservations: BehavioralObservation[];
+  unvoicedConcerns: UnvoicedConcern[];
+  recommendedFollowupActions: string[];
+  whatToDoDifferently: string[];
+  highlights: AuditHighlight[];
+  recommendedNextQuestions: string[];
+  followupEmailContext: FundraisingFollowupEmailContext;
+  planCoverage?: PlanCoverageEntry[] | null;
+}
+
 // ── Discriminated union ──
 
-export type Audit = DiscoveryAudit | SalesAudit;
+export type Audit = DiscoveryAudit | SalesAudit | FundraisingAudit;
 
 export interface SingleKeyStatus {
   set: boolean;

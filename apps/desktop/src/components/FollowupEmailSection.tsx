@@ -36,6 +36,15 @@ const SALES_KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
   { value: "custom", label: "Something else" },
 ];
 
+const FUNDRAISING_KIND_OPTIONS: Array<{ value: FollowupEmailKind; label: string }> = [
+  { value: "concrete_next_step", label: "Propose next step" },
+  { value: "send_requested_materials", label: "Send requested materials" },
+  { value: "push_for_decision", label: "Push for decision" },
+  { value: "address_objections", label: "Address objections" },
+  { value: "thank_and_step_away", label: "Clean exit" },
+  { value: "something_else", label: "Something else" },
+];
+
 /** Copy-paste-ready follow-up email, generated on demand from the call
  *  transcript + context. No persistence — user edits locally and
  *  copies into their email client. One LLM call per "Draft" click. */
@@ -48,17 +57,38 @@ function salesDefaultKind(audit?: Audit | null, nextSteps?: string[]): FollowupE
   return "recap_reframe";
 }
 
+function fundraisingDefaultKind(audit?: Audit | null): FollowupEmailKind {
+  if (!audit || audit.mode !== "fundraising") return "concrete_next_step";
+  const ctx = audit.followupEmailContext;
+  if (!ctx.nextStepCaptured) return "concrete_next_step";
+  if (ctx.objectionsToAddress.length > 0) return "address_objections";
+  if (ctx.specificMaterialsRequested.length > 0) return "send_requested_materials";
+  if (ctx.meetingOutcomeRead === "lean_out") return "thank_and_step_away";
+  const suggested = ctx.suggestedFollowupType;
+  if (suggested === "concrete_next_step" || suggested === "send_requested_materials" ||
+      suggested === "push_for_decision" || suggested === "address_objections" ||
+      suggested === "thank_and_step_away") {
+    return suggested;
+  }
+  return "concrete_next_step";
+}
+
 export default function FollowupEmailSection({
   sessionId,
   nextSteps,
   mode,
   audit,
 }: FollowupEmailSectionProps): JSX.Element {
-  const isSales = mode === "sales";
-  const kindOptions = isSales ? SALES_KIND_OPTIONS : DISCOVERY_KIND_OPTIONS;
-  const defaultKind = isSales
+  const kindOptions = mode === "sales"
+    ? SALES_KIND_OPTIONS
+    : mode === "fundraising"
+      ? FUNDRAISING_KIND_OPTIONS
+      : DISCOVERY_KIND_OPTIONS;
+  const defaultKind = mode === "sales"
     ? salesDefaultKind(audit, nextSteps)
-    : (nextSteps?.length ?? 0) > 0 ? "address_next_steps" : "follow_up_call";
+    : mode === "fundraising"
+      ? fundraisingDefaultKind(audit)
+      : (nextSteps?.length ?? 0) > 0 ? "address_next_steps" : "follow_up_call";
   const [kind, setKind] = useState<FollowupEmailKind>(defaultKind);
   // Once the user explicitly clicks a type or drafts an email, lock the selection
   // so the audit-landing useEffect can't overwrite it.
@@ -68,10 +98,12 @@ export default function FollowupEmailSection({
   // but only if the user hasn't made an explicit choice yet.
   useEffect(() => {
     if (userTouchedKind) return;
-    if (nextSteps !== undefined) {
+    if (mode === "fundraising" && audit?.mode === "fundraising") {
+      setKind(fundraisingDefaultKind(audit));
+    } else if (mode !== "fundraising" && nextSteps !== undefined) {
       setKind((nextSteps.length > 0) ? "address_next_steps" : "follow_up_call");
     }
-  }, [nextSteps, userTouchedKind]);
+  }, [nextSteps, userTouchedKind, mode, audit]);
   const [customIntent, setCustomIntent] = useState("");
   const [draft, setDraft] = useState<FollowupEmailDraft | null>(null);
   const [loading, setLoading] = useState(false);
@@ -94,7 +126,7 @@ export default function FollowupEmailSection({
   const [copiedSubject, setCopiedSubject] = useState(false);
   const [copiedBody, setCopiedBody] = useState(false);
 
-  const kindNeedsIntent = kind === "custom";
+  const kindNeedsIntent = kind === "custom" || kind === "something_else";
   const customIntentReady =
     !kindNeedsIntent || customIntent.trim().length >= 8;
 
