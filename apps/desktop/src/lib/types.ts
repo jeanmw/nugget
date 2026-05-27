@@ -29,7 +29,7 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
-export type SessionMode = "discovery" | "sales";
+export type SessionMode = "discovery" | "sales" | "fundraising";
 
 export interface SessionSummary {
   id: SessionId;

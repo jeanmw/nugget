@@ -50,6 +50,18 @@ import {
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
+const MODE_CHIP_STYLE: Record<SessionMode, string> = {
+  discovery: "bg-teal-500/15 text-teal-400",
+  sales: "bg-purple-500/15 text-purple-400",
+  fundraising: "bg-amber-500/15 text-amber-400",
+};
+
+const MODE_CHIP_LABEL: Record<SessionMode, string> = {
+  discovery: "Discovery",
+  sales: "Sales",
+  fundraising: "Fundraising",
+};
+
 /** Bottom-pinned transcript drawer. Collapsed = a clickable strip
  *  showing the most recent spoken line. Expanded = a fixed-height
  *  scrollable transcript that overlays the bottom of the viewport
@@ -1098,18 +1110,18 @@ export default function LiveSession(): JSX.Element {
               disabled={modeLocked}
               onClick={() => {
                 if (modeLocked || !sessionId) return;
-                const next: SessionMode = sessionMode === "discovery" ? "sales" : "discovery";
+                const order: SessionMode[] = ["discovery", "sales", "fundraising"];
+                const idx = order.indexOf(sessionMode);
+                const next = order[(idx + 1) % order.length] ?? "discovery";
                 setSessionMode(next);
                 switchSessionMode(sessionId, next).catch(() => setSessionMode(sessionMode));
               }}
               title={modeLocked ? "Mode is locked after coaching starts" : "Click to switch mode"}
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors ${
-                sessionMode === "sales"
-                  ? "bg-purple-500/15 text-purple-400"
-                  : "bg-accent/15 text-accent"
+                MODE_CHIP_STYLE[sessionMode]
               } ${modeLocked ? "cursor-default opacity-60" : "cursor-pointer hover:opacity-80"}`}
             >
-              {sessionMode === "sales" ? "Sales" : "Discovery"}
+              {MODE_CHIP_LABEL[sessionMode]}
             </button>
           </span>
         }

@@ -8,6 +8,7 @@ interface ModeBadgeProps {
 const MODE_STYLE: Record<SessionMode, { bg: string; text: string; label: string }> = {
   discovery: { bg: "bg-teal-500/15", text: "text-teal-400", label: "Discovery" },
   sales: { bg: "bg-purple-500/15", text: "text-purple-400", label: "Sales" },
+  fundraising: { bg: "bg-amber-500/15", text: "text-amber-400", label: "Fundraising" },
 };
 
 export default function ModeBadge({ mode, size = "md" }: ModeBadgeProps): JSX.Element {

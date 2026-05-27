@@ -2487,7 +2487,7 @@ pub async fn switch_session_mode(
     session_id: String,
     mode: String,
 ) -> Result<(), String> {
-    if mode != "discovery" && mode != "sales" {
+    if mode != "discovery" && mode != "sales" && mode != "fundraising" {
         return Err(format!("invalid mode: {mode}"));
     }
     let db = app.state::<Arc<Store>>();

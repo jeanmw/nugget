@@ -298,25 +298,31 @@ export default function Plan(): JSX.Element {
             Session type
           </label>
           <div className="mt-2 inline-flex rounded-lg border border-border-subtle bg-surface-1 p-0.5">
-            {(["discovery", "sales"] as const).map((m) => (
+            {(["discovery", "sales", "fundraising"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
+                // TODO: Un-disable when Fundraising Mode Pass B lands
+                disabled={m === "fundraising"}
                 onClick={() => setMode(m)}
                 className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
                   mode === m
                     ? "bg-accent/15 text-accent shadow-sm"
-                    : "text-text-muted hover:text-text-primary"
+                    : m === "fundraising"
+                      ? "text-text-faint/40 cursor-not-allowed"
+                      : "text-text-muted hover:text-text-primary"
                 }`}
               >
-                {m === "discovery" ? "Discovery" : "Sales"}
+                {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}
               </button>
             ))}
           </div>
           <p className="mt-1.5 text-[11px] text-text-faint">
             {mode === "discovery"
               ? "Customer research — learn what matters before you build."
-              : "Commercial conversation with a prospect you've already qualified for interest."}
+              : mode === "sales"
+                ? "Commercial conversation with a prospect you've already qualified for interest."
+                : "Investor pitch — coming soon."}
           </p>
         </div>
 

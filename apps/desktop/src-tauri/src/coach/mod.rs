@@ -17,6 +17,7 @@ pub enum SessionMode {
     #[default]
     Discovery,
     Sales,
+    Fundraising,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
