@@ -3716,3 +3716,21 @@ fn build_followup_user_prompt(
     sections.push(format!("## Call transcript\n{transcript}"));
     sections.join("\n\n")
 }
+
+#[tauri::command]
+pub async fn compile_custom_mode_preview(
+    app: tauri::AppHandle,
+    description: String,
+) -> Result<crate::coach::custom_mode_compiler::CompiledMode, String> {
+    let trimmed = description.trim();
+    if trimmed.is_empty() {
+        return Err("description is empty".into());
+    }
+    if trimmed.len() > 8_000 {
+        return Err("description exceeds 8000 character limit".into());
+    }
+    let install_id_str = install_id(&app);
+    crate::coach::custom_mode_compiler::compile(&install_id_str, trimmed)
+        .await
+        .map_err(|e| format!("{e}"))
+}

@@ -338,6 +338,7 @@ pub fn run() {
             commands::remove_attachment,
             commands::list_attachments,
             commands::update_session_agenda,
+            commands::compile_custom_mode_preview,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
