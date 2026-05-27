@@ -8,11 +8,13 @@
     "node": ">=20.11.0"
   },
   "scripts": {
+    "setup:local": "node scripts/setup-local.mjs",
     "dev": "pnpm --filter @nugget/desktop dev",
+    "dev:local": "node scripts/dev-local.mjs",
+    "backend:dev": "pnpm --filter @nugget/backend dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",
-    "typecheck": "pnpm -r typecheck",
-    "backend:dev": "pnpm --filter @nugget/backend dev"
+    "typecheck": "pnpm -r typecheck"
   }
 }

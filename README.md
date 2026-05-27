@@ -170,23 +170,46 @@ You can boot the app without them — it'll show a "keys missing" state and let 
 
 ### 6. Run the app
 
-Open **two terminals** in the repo root.
+There are three ways to run Nugget. **Read this table first** and pick the row that matches you — picking the wrong mode is the single biggest source of confusion for first-time contributors.
 
-**Terminal 1 — backend** (only needed if you want to test the share flow):
+| Who you are | Use | Why |
+|---|---|---|
+| **End user** — just want to use the app | Download a signed release from https://releases.nugget.rocks | No build, no setup, signed + notarized. |
+| **Contributor who already holds the prod `NUGGET_PROXY_SECRET`** (i.e. infra owner) | **Mode A** — debug build pointed at prod | One terminal, no local backend. Shares prod's Anthropic / Deepgram keys + surface mappings. Iterate fast against real data. |
+| **Anyone else** — new contributor, non-technical friend, person using Claude Code, security-conscious dev | **Mode B** — full local stack | No prod secrets cross your machine. You bring your own Anthropic + Deepgram keys; local-only ADMIN_TOKEN is scoped to `localhost:8787` and harmless if it leaks. |
+
+> 🔒 **Why Mode B is the default recommendation.** Mode A requires sharing the prod signing secret with anyone running it. If that secret leaks (transcripts, screenshots, accidental commits, AI coding assistants), anyone can sign requests against prod and burn your Anthropic / Deepgram budget. Mode B contains all secrets to the contributor's own machine + accounts.
+
+#### Mode A — desktop only, pointed at prod
 
 ```bash
-pnpm backend:dev
+NUGGET_PROXY_SECRET="<the value from your secret store>" pnpm dev
 ```
 
-You should see `Nugget backend listening on http://localhost:8787`.
+`NUGGET_TELEMETRY_URL` is unset → telemetry + the model proxy default to `https://api.nugget.rocks`. You'll need a prod activation code (generate at `https://api.nugget.rocks/admin/invites-ui`).
 
-**Terminal 2 — desktop app:**
+⚠️ Without `NUGGET_PROXY_SECRET`, every proxy call to prod returns `401 invalid_signature` (misleadingly surfaces as "anthropic API error 401"). The secret is read at compile time — if you change its value later, `rm -rf apps/desktop/src-tauri/target` to force a fresh build.
+
+#### Mode B — full local stack (recommended for everyone else)
+
+One-time setup (auto-generates local secrets, writes `.env` files):
 
 ```bash
-pnpm dev
+pnpm setup:local
 ```
 
-First launch is slow — Rust has to compile ~200 crates. Subsequent launches are seconds.
+Then two terminals from the repo root:
+
+```bash
+pnpm backend:dev     # terminal 1
+pnpm dev:local       # terminal 2
+```
+
+`pnpm dev:local` auto-loads `apps/desktop/.env.local` (gitignored) so `NUGGET_TELEMETRY_URL=http://localhost:8787` is in scope at compile time.
+
+Before your first run, you also need to seed the local backend's admin DB once — the `pnpm setup:local` output prints the four URLs to visit (admin login → add Anthropic key → map surfaces → generate invite code). Full walkthrough in [`docs/DEVELOPMENT.md` → Running the app](docs/DEVELOPMENT.md#running-the-app).
+
+First launch is slow either way — Rust compiles ~200 crates. Subsequent launches are seconds.
 
 ### 7. First-run experience
 
