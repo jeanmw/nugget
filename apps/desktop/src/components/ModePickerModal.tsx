@@ -1,0 +1,170 @@
+import { useEffect, useRef } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import type { SessionMode } from "@/lib/types";
+
+interface ModePickerModalProps {
+  open: boolean;
+  onSelect: (mode: SessionMode) => void;
+  onCancel: () => void;
+  currentMode?: SessionMode | null;
+  meetingTitle?: string | null;
+  starting?: boolean;
+}
+
+interface ModeOption {
+  mode: SessionMode;
+  emoji: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  hoverBg: string;
+  disabled: boolean;
+}
+
+const MODE_OPTIONS: ModeOption[] = [
+  {
+    mode: "discovery",
+    emoji: "🔍",
+    title: "Discovery call",
+    subtitle: "Customer research",
+    accent: "border-l-teal-500",
+    hoverBg: "hover:bg-teal-500/10",
+    disabled: false,
+  },
+  {
+    mode: "sales",
+    emoji: "💼",
+    title: "Sales call",
+    subtitle: "Commercial conversation",
+    accent: "border-l-purple-500",
+    hoverBg: "hover:bg-purple-500/10",
+    disabled: false,
+  },
+  {
+    // TODO: Un-disable when Fundraising Mode Pass B lands
+    mode: "fundraising",
+    emoji: "💰",
+    title: "Fundraising pitch",
+    subtitle: "Investor pitch",
+    accent: "border-l-amber-500",
+    hoverBg: "hover:bg-amber-500/10",
+    disabled: true,
+  },
+];
+
+export default function ModePickerModal({
+  open,
+  onSelect,
+  onCancel,
+  currentMode,
+  meetingTitle,
+  starting,
+}: ModePickerModalProps): JSX.Element | null {
+  const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    const firstEnabled = MODE_OPTIONS.findIndex((o) => !o.disabled);
+    requestAnimationFrame(() => cardRefs.current[firstEnabled]?.focus());
+  }, [open]);
+
+  function handleKeyDown(e: React.KeyboardEvent, idx: number): void {
+    const enabledIndices = MODE_OPTIONS.reduce<number[]>((acc, o, i) => {
+      if (!o.disabled) acc.push(i);
+      return acc;
+    }, []);
+    const currentPos = enabledIndices.indexOf(idx);
+    if (currentPos < 0) return;
+
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const target = enabledIndices[(currentPos + 1) % enabledIndices.length]!;
+      cardRefs.current[target]?.focus();
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const target = enabledIndices[(currentPos - 1 + enabledIndices.length) % enabledIndices.length]!;
+      cardRefs.current[target]?.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      onCancel();
+    }
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={onCancel}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: 4 }}
+            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+            className="w-full max-w-sm rounded-2xl border border-border-subtle bg-surface-1 shadow-2xl shadow-black/40"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Choose session mode"
+          >
+            <div className="px-6 py-5">
+              <h2 className="font-serif text-xl text-text-primary">
+                Start a session
+              </h2>
+              {meetingTitle ? (
+                <p className="mt-1 truncate text-xs text-text-faint">
+                  &ldquo;{meetingTitle}&rdquo;
+                </p>
+              ) : (
+                <p className="mt-1 text-xs text-text-faint">
+                  Choose a coaching mode for this call.
+                </p>
+              )}
+
+              <div className="mt-5 flex flex-col gap-2" role="listbox">
+                {MODE_OPTIONS.map((opt, idx) => {
+                  const isCurrent = currentMode === opt.mode;
+                  return (
+                    <button
+                      key={opt.mode}
+                      ref={(el) => { cardRefs.current[idx] = el; }}
+                      type="button"
+                      role="option"
+                      aria-selected={isCurrent}
+                      disabled={opt.disabled || starting}
+                      onClick={() => onSelect(opt.mode)}
+                      onKeyDown={(e) => handleKeyDown(e, idx)}
+                      className={`flex w-full items-center gap-3 rounded-lg border border-l-2 px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
+                        opt.disabled
+                          ? "cursor-not-allowed border-border-subtle/50 opacity-40"
+                          : `border-border-subtle ${opt.accent} ${opt.hoverBg} cursor-pointer`
+                      } ${isCurrent ? "ring-2 ring-accent/40" : ""}`}
+                    >
+                      <span className="text-xl">{opt.emoji}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-text-primary">
+                          {opt.title}
+                        </div>
+                        <div className="text-[11px] text-text-faint">
+                          {opt.disabled ? "Coming soon" : opt.subtitle}
+                        </div>
+                      </div>
+                      {starting && isCurrent && (
+                        <div className="h-4 w-4 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

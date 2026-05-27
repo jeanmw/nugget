@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   deleteSession,
@@ -13,6 +13,7 @@ import {
 import type { PlannedSessionSummary, SessionMode, SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
+import ModePickerModal from "@/components/ModePickerModal";
 import UpcomingSessionCard from "@/components/UpcomingSessionCard";
 
 function formatDuration(sec: number): string {
@@ -36,13 +37,21 @@ function relativeTime(iso: string): string {
 
 export default function Home(): JSX.Element {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [missingKeys, setMissingKeys] = useState<string[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [planned, setPlanned] = useState<PlannedSessionSummary[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
-  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get("pick") === "1") {
+      setPickerOpen(true);
+      navigate("/", { replace: true });
+    }
+  }, [searchParams, navigate]);
 
   const loadSessions = useCallback(() => {
     listSessions()
@@ -74,10 +83,10 @@ export default function Home(): JSX.Element {
     return () => window.removeEventListener("focus", onFocus);
   }, [loadSessions]);
 
-  async function handleStartSession(mode?: SessionMode): Promise<void> {
+  async function handleStartSession(mode: SessionMode): Promise<void> {
     if (starting) return;
     setStarting(true);
-    setModeMenuOpen(false);
+    setPickerOpen(false);
     try {
       const sid = await startLiveSession({ mode });
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
@@ -152,59 +161,14 @@ export default function Home(): JSX.Element {
         )}
 
         <div className="mt-8 flex items-center gap-3">
-          <div className="relative">
-            <div className="inline-flex">
-              <Button
-                size="lg"
-                variant="primary"
-                disabled={disabled}
-                onClick={() => void handleStartSession()}
-                className="rounded-r-none"
-              >
-                {starting ? "Starting…" : "Start session"}
-              </Button>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => setModeMenuOpen((v) => !v)}
-                className="flex items-center rounded-r-xl border-l border-accent/30 bg-accent px-2 text-surface-0 transition-colors hover:bg-accent/90 disabled:opacity-50"
-                aria-label="Choose session mode"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5">
-                  <path fillRule="evenodd" d="M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z" clipRule="evenodd" />
-                </svg>
-              </button>
-            </div>
-            {modeMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-10" onClick={() => setModeMenuOpen(false)} />
-                <div className="absolute left-0 z-20 mt-1 w-52 rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-lg">
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-text-primary transition-colors hover:bg-surface-2"
-                    onClick={() => void handleStartSession("discovery")}
-                  >
-                    <span className="text-base">🔍</span>
-                    <div>
-                      <div className="font-medium">Discovery call</div>
-                      <div className="text-[11px] text-text-faint">Customer research</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-text-primary transition-colors hover:bg-surface-2"
-                    onClick={() => void handleStartSession("sales")}
-                  >
-                    <span className="text-base">💼</span>
-                    <div>
-                      <div className="font-medium">Sales call</div>
-                      <div className="text-[11px] text-text-faint">Commercial conversation</div>
-                    </div>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+          <Button
+            size="lg"
+            variant="primary"
+            disabled={disabled}
+            onClick={() => setPickerOpen(true)}
+          >
+            {starting ? "Starting…" : "Start session"}
+          </Button>
           <Button
             size="lg"
             variant="outline-accent"
@@ -356,6 +320,13 @@ export default function Home(): JSX.Element {
           </>
         ) : null}
       </div>
+
+      <ModePickerModal
+        open={pickerOpen}
+        onSelect={(mode) => void handleStartSession(mode)}
+        onCancel={() => setPickerOpen(false)}
+        starting={starting}
+      />
     </div>
   );
 }
