@@ -1,18 +1,130 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { lookup as defaultDnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import type { Logger } from '../logger.js';
 import type { InstallAuthVariables } from '../lib/install_auth.js';
-import type { CustomModeRow, CustomModeService } from '../services/custom_mode.service.js';
+import type {
+  CustomModeRow,
+  CustomModeService,
+  HydratedCustomMode,
+  SubscriptionStatus,
+} from '../services/custom_mode.service.js';
+import type { ProviderKeyService } from '../services/provider_key.service.js';
+import { COMPILER_SYSTEM_PROMPT } from '../lib/custom_mode_compiler_prompt.js';
+
+export type DnsLookupFn = (
+  hostname: string,
+) => Promise<Array<{ address: string; family: number }>>;
 
 export interface ModesRouteDeps {
   customModes: CustomModeService;
+  providerKeys: ProviderKeyService;
+  appBaseUrl: string;
   log: Logger;
+  /// Injectable for tests. Production code uses `node:dns/promises#lookup`.
+  dnsLookup?: DnsLookupFn;
+  /// Injectable for tests. Production code uses `globalThis.fetch`.
+  fetchImpl?: typeof fetch;
+}
+
+interface RateBucket {
+  tokens: number;
+  lastRefill: number;
+}
+
+/// Token-bucket limiter shaped per the proxy.ts pattern but parameterized
+/// so we can pick different per-route capacities (compile vs ingest vs
+/// preview). Keys are arbitrary strings — install_id for authenticated
+/// routes, IP for the preview route.
+function makeBucket(capacity: number, refillPerSec: number): (key: string) => boolean {
+  const buckets = new Map<string, RateBucket>();
+  return (key: string): boolean => {
+    const now = Date.now();
+    let b = buckets.get(key);
+    if (!b) {
+      b = { tokens: capacity, lastRefill: now };
+      buckets.set(key, b);
+    }
+    const elapsedSec = (now - b.lastRefill) / 1000;
+    b.tokens = Math.min(capacity, b.tokens + elapsedSec * refillPerSec);
+    b.lastRefill = now;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  };
+}
+
+/// Distinct-URL counter: tracks how many distinct URLs an install has
+/// hit in a rolling window. Returns true if accepting this URL keeps
+/// the install under `maxDistinct` within `windowMs`.
+function makeDistinctUrlLimiter(
+  maxDistinct: number,
+  windowMs: number,
+): (key: string, url: string) => boolean {
+  const seen = new Map<string, Map<string, number>>();
+  return (key, url) => {
+    const now = Date.now();
+    let urls = seen.get(key);
+    if (!urls) {
+      urls = new Map();
+      seen.set(key, urls);
+    }
+    for (const [u, ts] of urls) {
+      if (now - ts > windowMs) urls.delete(u);
+    }
+    if (urls.has(url)) {
+      urls.set(url, now);
+      return true;
+    }
+    if (urls.size >= maxDistinct) return false;
+    urls.set(url, now);
+    return true;
+  };
+}
+
+/// Daily-call limiter for subscribe. Tracks calls within a rolling
+/// 24h window per install_id.
+function makeDailyLimiter(maxPerDay: number): (key: string) => boolean {
+  const log = new Map<string, number[]>();
+  const windowMs = 24 * 60 * 60 * 1000;
+  return (key) => {
+    const now = Date.now();
+    let times = log.get(key);
+    if (!times) {
+      times = [];
+      log.set(key, times);
+    }
+    while (times.length > 0 && now - (times[0] as number) > windowMs) times.shift();
+    if (times.length >= maxPerDay) return false;
+    times.push(now);
+    return true;
+  };
 }
 
 const bodySchema = z.object({
   payload: z.record(z.unknown()),
   slug: z.string().min(1).optional(),
   label: z.string().min(1).optional(),
+});
+
+const compileSchema = z.object({
+  description: z.string().min(1).max(8000),
+  ingested_url_summaries: z
+    .array(
+      z.object({
+        url: z.string(),
+        title: z.string(),
+        summary: z.string(),
+        key_concepts: z.array(z.string()).optional(),
+      }),
+    )
+    .optional(),
+  persona: z.string().optional(),
+});
+
+const ingestSchema = z.object({
+  url: z.string(),
 });
 
 function stringField(obj: Record<string, unknown>, key: string): string | null {
@@ -26,27 +138,360 @@ function stringField(obj: Record<string, unknown>, key: string): string | null {
 /// one, generated when it didn't). We always stitch the row's `id`,
 /// `slug`, `label`, and `version` over the payload before returning so
 /// the client never sees a stale value on a slug-collision rename.
-function modeBody(row: CustomModeRow): Record<string, unknown> {
+/// `subscription_status` is set for active (and degraded) subscriber
+/// rows; absent for author / detached / orphan rows.
+function modeBody(
+  row: CustomModeRow & { subscription_status?: SubscriptionStatus },
+): Record<string, unknown> {
   const base = (row.payload ?? {}) as Record<string, unknown>;
-  return {
+  const out: Record<string, unknown> = {
     ...base,
     id: row.id,
     slug: row.slug,
     label: row.label,
     version: row.version,
   };
+  if (row.subscription_status !== undefined) {
+    out['subscription_status'] = row.subscription_status;
+  }
+  return out;
+}
+
+function hydratedModeBody(row: HydratedCustomMode): Record<string, unknown> {
+  return modeBody(row);
+}
+
+interface CompiledMode {
+  label: string;
+  emoji: string;
+  accent_color: string;
+  persona: string;
+  one_liner: string;
+  coach_rules: unknown[];
+  guidance_focus: unknown[];
+  shared_triggers: unknown[];
+}
+
+function validateCompiledMode(value: unknown): CompiledMode | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v['label'] !== 'string' ||
+    typeof v['emoji'] !== 'string' ||
+    typeof v['accent_color'] !== 'string' ||
+    typeof v['persona'] !== 'string' ||
+    typeof v['one_liner'] !== 'string' ||
+    !Array.isArray(v['coach_rules']) ||
+    !Array.isArray(v['guidance_focus']) ||
+    !Array.isArray(v['shared_triggers'])
+  ) {
+    return null;
+  }
+  return {
+    label: v['label'],
+    emoji: v['emoji'],
+    accent_color: v['accent_color'],
+    persona: v['persona'],
+    one_liner: v['one_liner'],
+    coach_rules: v['coach_rules'],
+    guidance_focus: v['guidance_focus'],
+    shared_triggers: v['shared_triggers'],
+  };
+}
+
+function stripCodeFences(text: string): string {
+  let t = text.trim();
+  if (t.startsWith('```json')) t = t.slice(7);
+  else if (t.startsWith('```')) t = t.slice(3);
+  if (t.endsWith('```')) t = t.slice(0, -3);
+  return t.trim();
+}
+
+/// SSRF: every IP a remote URL resolves to must NOT be in a private,
+/// loopback, link-local, CGNAT, or unspecified range. Same set on
+/// IPv4 and IPv6 (with mapped-IPv4 re-checked against IPv4 rules).
+function isPrivateIpv4(parts: number[]): boolean {
+  if (parts.length !== 4) return true;
+  const [a, b] = parts as [number, number, number, number];
+  if (a === 10) return true;
+  if (a === 127) return true;
+  if (a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function ipv4Parts(ip: string): number[] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const out: number[] = [];
+  for (const p of parts) {
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+function isBlockedAddress(address: string, family: number): boolean {
+  if (family === 4) {
+    const parts = ipv4Parts(address);
+    if (!parts) return true;
+    return isPrivateIpv4(parts);
+  }
+  if (family === 6) {
+    const lower = address.toLowerCase();
+    if (lower === '::1' || lower === '::') return true;
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // fe80::/10
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // fc00::/7
+    const mappedPrefix = '::ffff:';
+    if (lower.startsWith(mappedPrefix)) {
+      const v4 = lower.slice(mappedPrefix.length);
+      const parts = ipv4Parts(v4);
+      if (parts) return isPrivateIpv4(parts);
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function resolveAndCheck(
+  hostname: string,
+  dnsLookup: DnsLookupFn,
+): Promise<{ ok: true } | { ok: false }> {
+  // URL.hostname returns IPv6 literals wrapped in brackets; strip for isIP.
+  const bare = hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+  const lit = isIP(bare);
+  if (lit !== 0) {
+    if (isBlockedAddress(bare, lit)) return { ok: false };
+    return { ok: true };
+  }
+  let addresses: Array<{ address: string; family: number }>;
+  try {
+    addresses = await dnsLookup(hostname);
+  } catch {
+    return { ok: false };
+  }
+  if (addresses.length === 0) return { ok: false };
+  for (const a of addresses) {
+    if (isBlockedAddress(a.address, a.family)) return { ok: false };
+  }
+  return { ok: true };
+}
+
+const ALLOWED_INGEST_CONTENT_TYPES = [
+  'text/html',
+  'text/plain',
+  'text/markdown',
+  'text/x-markdown',
+  'application/pdf',
+] as const;
+
+interface FetchedDoc {
+  finalUrl: string;
+  contentType: string;
+  bytes: Buffer;
+}
+
+async function safeFetchUrl(
+  initialUrl: string,
+  dnsLookup: DnsLookupFn,
+  fetchImpl: typeof fetch,
+): Promise<
+  | { ok: true; doc: FetchedDoc }
+  | { ok: false; status: 400; error: 'private_address_blocked' | 'invalid_url' | 'disallowed_content_type' | 'too_many_redirects' | 'body_too_large' }
+  | { ok: false; status: 504; error: 'fetch_timeout' }
+  | { ok: false; status: 502; error: 'fetch_failed' }
+> {
+  let current = initialUrl;
+  for (let hop = 0; hop <= 3; hop++) {
+    let parsed: URL;
+    try {
+      parsed = new URL(current);
+    } catch {
+      return { ok: false, status: 400, error: 'invalid_url' };
+    }
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, status: 400, error: 'invalid_url' };
+    }
+    const ssrf = await resolveAndCheck(parsed.hostname, dnsLookup);
+    if (!ssrf.ok) return { ok: false, status: 400, error: 'private_address_blocked' };
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+
+    let res: Response;
+    try {
+      res = await fetchImpl(current, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'user-agent': 'Nugget-Ingest/1.0',
+          accept:
+            'text/html,application/xhtml+xml,text/plain,text/markdown,application/pdf;q=0.9,*/*;q=0.1',
+        },
+        signal: controller.signal,
+      });
+    } catch (e) {
+      clearTimeout(timeout);
+      const isAbort = e instanceof Error && e.name === 'AbortError';
+      if (isAbort) return { ok: false, status: 504, error: 'fetch_timeout' };
+      return { ok: false, status: 502, error: 'fetch_failed' };
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      clearTimeout(timeout);
+      const loc = res.headers.get('location');
+      if (!loc) return { ok: false, status: 502, error: 'fetch_failed' };
+      try {
+        current = new URL(loc, current).toString();
+      } catch {
+        return { ok: false, status: 400, error: 'invalid_url' };
+      }
+      continue;
+    }
+
+    if (!res.ok) {
+      clearTimeout(timeout);
+      return { ok: false, status: 502, error: 'fetch_failed' };
+    }
+
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    const ctOk = ALLOWED_INGEST_CONTENT_TYPES.some((allowed) =>
+      ct === allowed || ct.startsWith(`${allowed};`) || ct.startsWith(`${allowed} `),
+    );
+    if (!ctOk) {
+      clearTimeout(timeout);
+      try {
+        controller.abort();
+      } catch {
+        // ignore — body abort failures are non-fatal
+      }
+      return { ok: false, status: 400, error: 'disallowed_content_type' };
+    }
+
+    const MAX = 2 * 1024 * 1024;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const reader = res.body?.getReader();
+    if (!reader) {
+      clearTimeout(timeout);
+      return { ok: false, status: 502, error: 'fetch_failed' };
+    }
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > MAX) {
+            try {
+              await reader.cancel();
+            } catch {
+              // ignore
+            }
+            clearTimeout(timeout);
+            return { ok: false, status: 400, error: 'body_too_large' };
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+    } catch {
+      clearTimeout(timeout);
+      return { ok: false, status: 502, error: 'fetch_failed' };
+    }
+    clearTimeout(timeout);
+    return {
+      ok: true,
+      doc: { finalUrl: current, contentType: ct, bytes: Buffer.concat(chunks) },
+    };
+  }
+  return { ok: false, status: 400, error: 'too_many_redirects' };
+}
+
+function extractHtml(body: string): { title: string; text: string } {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(body);
+  const title = titleMatch && titleMatch[1] ? titleMatch[1].trim().slice(0, 280) : '';
+  const stripped = body
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<!--([\s\S]*?)-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { title, text: stripped };
+}
+
+interface IngestedUrlSummary {
+  url: string;
+  title: string;
+  summary: string;
+  key_concepts: string[];
+  fetched_at: number;
+}
+
+async function callAnthropic(
+  apiKey: string,
+  body: unknown,
+  fetchImpl: typeof fetch,
+): Promise<
+  { ok: true; data: { content?: Array<{ text?: string }> } }
+  | { ok: false; status: number }
+> {
+  let res: Response;
+  try {
+    res = await fetchImpl('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, status: 502 };
+  }
+  if (!res.ok) return { ok: false, status: res.status };
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch {
+    return { ok: false, status: 502 };
+  }
+  return { ok: true, data: parsed as { content?: Array<{ text?: string }> } };
 }
 
 export function createModesRoutes(
   deps: ModesRouteDeps,
 ): Hono<{ Variables: InstallAuthVariables }> {
-  const { customModes, log } = deps;
+  const { customModes, providerKeys, appBaseUrl, log } = deps;
+  const fetchImpl: typeof fetch = deps.fetchImpl ?? ((...args) => fetch(...args));
+  const dnsLookup: DnsLookupFn =
+    deps.dnsLookup ?? ((hostname) => defaultDnsLookup(hostname, { all: true, verbatim: true }));
   const app = new Hono<{ Variables: InstallAuthVariables }>();
+
+  const compileLimiter = makeBucket(5, 5 / 60);
+  const ingestCallLimiter = makeBucket(10, 10 / 60);
+  const ingestUrlLimiter = makeDistinctUrlLimiter(5, 60 * 1000);
+  const subscribeLimiter = makeDailyLimiter(20);
 
   app.get('/', (c) => {
     const installId = c.get('installId');
     const rows = customModes.list(installId);
-    return c.json({ modes: rows.map(modeBody) });
+    return c.json({ modes: rows.map(hydratedModeBody) });
   });
 
   app.get('/:id', (c) => {
@@ -54,7 +499,7 @@ export function createModesRoutes(
     const id = c.req.param('id');
     const row = customModes.get(installId, id);
     if (!row) return c.json({ error: 'not_found' }, 404);
-    return c.json(modeBody(row));
+    return c.json(hydratedModeBody(row));
   });
 
   app.post('/', async (c) => {
@@ -126,6 +571,302 @@ export function createModesRoutes(
     const removed = customModes.remove(installId, id);
     if (!removed) return c.json({ error: 'not_found' }, 404);
     return c.body(null, 204);
+  });
+
+  // ── Compile ────────────────────────────────────────────────────
+  app.post('/compile', async (c) => {
+    const installId = c.get('installId');
+    if (!compileLimiter(installId)) {
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json({ error: 'invalid_body' }, 400);
+    }
+    const parsed = compileSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: 'invalid_body' }, 400);
+
+    const apiKey = providerKeys.reveal('anthropic');
+    if (!apiKey) {
+      log.error({}, 'compile: anthropic key not configured');
+      return c.json({ error: 'provider_key_missing' }, 503);
+    }
+
+    const { description, ingested_url_summaries, persona } = parsed.data;
+    let userMessage = description.trim();
+    if (persona && persona.trim().length > 0) {
+      userMessage += `\n\nPersona: ${persona.trim()}`;
+    }
+    if (ingested_url_summaries && ingested_url_summaries.length > 0) {
+      for (const ref of ingested_url_summaries) {
+        const concepts =
+          ref.key_concepts && ref.key_concepts.length > 0
+            ? `\n[Key concepts: ${ref.key_concepts.join(', ')}]`
+            : '';
+        userMessage += `\n\n## Reference: ${ref.title}\n${ref.url}\n${ref.summary}${concepts}`;
+      }
+    }
+
+    const body = {
+      model: 'claude-sonnet-4-6',
+      max_tokens: 6144,
+      system: [
+        {
+          type: 'text',
+          text: COMPILER_SYSTEM_PROMPT,
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+      messages: [{ role: 'user', content: userMessage }],
+    };
+
+    const result = await callAnthropic(apiKey, body, fetchImpl);
+    if (!result.ok) {
+      log.warn({ installId, status: result.status }, 'compile: anthropic call failed');
+      return c.json({ error: 'upstream_failed' }, 502);
+    }
+
+    const text = result.data.content?.[0]?.text ?? '';
+    const stripped = stripCodeFences(text);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(stripped);
+    } catch {
+      log.warn({ installId, sample: stripped.slice(0, 200) }, 'compile: unparseable JSON');
+      return c.json({ error: 'compile_invalid_json' }, 502);
+    }
+    const compiled = validateCompiledMode(parsedJson);
+    if (!compiled) {
+      log.warn({ installId }, 'compile: schema validation failed');
+      return c.json({ error: 'compile_invalid_shape' }, 502);
+    }
+    return c.json({ compiled });
+  });
+
+  // ── URL ingestion ──────────────────────────────────────────────
+  app.post('/ingest-url', async (c) => {
+    const installId = c.get('installId');
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json({ error: 'invalid_body' }, 400);
+    }
+    const parsed = ingestSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: 'invalid_body' }, 400);
+
+    if (!ingestCallLimiter(installId)) {
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    if (!ingestUrlLimiter(installId, parsed.data.url)) {
+      return c.json({ error: 'rate_limited_distinct_urls' }, 429);
+    }
+
+    const fetched = await safeFetchUrl(parsed.data.url, dnsLookup, fetchImpl);
+    if (!fetched.ok) {
+      return c.json({ error: fetched.error }, fetched.status);
+    }
+
+    const fetchedAt = Date.now();
+    if (fetched.doc.contentType.startsWith('application/pdf')) {
+      const filenameMatch = /\/([^/?#]+\.pdf)(?:[?#]|$)/i.exec(fetched.doc.finalUrl);
+      const title = filenameMatch?.[1] ?? fetched.doc.finalUrl;
+      return c.json({
+        ingested: {
+          url: fetched.doc.finalUrl,
+          title,
+          summary:
+            'PDF parsing not yet implemented — paste the content into the description instead.',
+          key_concepts: [],
+          fetched_at: fetchedAt,
+        },
+      });
+    }
+
+    const bodyText = fetched.doc.bytes.toString('utf8');
+    const isHtml = fetched.doc.contentType.startsWith('text/html');
+    const { title: htmlTitle, text: htmlText } = isHtml
+      ? extractHtml(bodyText)
+      : { title: '', text: bodyText };
+
+    const cleanText = htmlText.slice(0, 32_000);
+
+    const apiKey = providerKeys.reveal('anthropic');
+    if (!apiKey) {
+      log.error({}, 'ingest-url: anthropic key not configured');
+      return c.json({ error: 'provider_key_missing' }, 503);
+    }
+
+    const sumBody = {
+      model: 'claude-haiku-4-5',
+      max_tokens: 1024,
+      system: [
+        {
+          type: 'text',
+          text: `Summarize the following web page for use as reference material for a coaching methodology. Output JSON only:
+{ "title": "<page title or inferred>", "summary": "<150-300 words of the page's core methodology / framework / argument>", "key_concepts": ["concept 1", "concept 2", ...up to 8] }
+Return raw JSON, no fences.`,
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+      messages: [
+        {
+          role: 'user',
+          content: `URL: ${fetched.doc.finalUrl}\nHTML <title>: ${htmlTitle || '(none)'}\n\nPage text:\n${cleanText}`,
+        },
+      ],
+    };
+
+    const sumRes = await callAnthropic(apiKey, sumBody, fetchImpl);
+    if (!sumRes.ok) {
+      log.warn({ installId, status: sumRes.status }, 'ingest-url: summarizer failed');
+      return c.json({ error: 'summarizer_failed' }, 502);
+    }
+    const sumText = stripCodeFences(sumRes.data.content?.[0]?.text ?? '');
+    let sumJson: unknown;
+    try {
+      sumJson = JSON.parse(sumText);
+    } catch {
+      return c.json({ error: 'summarizer_invalid_json' }, 502);
+    }
+    if (typeof sumJson !== 'object' || sumJson === null) {
+      return c.json({ error: 'summarizer_invalid_shape' }, 502);
+    }
+    const so = sumJson as Record<string, unknown>;
+    const title =
+      (typeof so['title'] === 'string' && so['title'].trim()) ||
+      htmlTitle ||
+      fetched.doc.finalUrl;
+    const summary = typeof so['summary'] === 'string' ? so['summary'] : '';
+    const keyConcepts = Array.isArray(so['key_concepts'])
+      ? (so['key_concepts'] as unknown[])
+          .filter((k): k is string => typeof k === 'string')
+          .slice(0, 8)
+      : [];
+
+    const ingested: IngestedUrlSummary = {
+      url: fetched.doc.finalUrl,
+      title,
+      summary,
+      key_concepts: keyConcepts,
+      fetched_at: fetchedAt,
+    };
+    return c.json({ ingested });
+  });
+
+  // ── Share / revoke ─────────────────────────────────────────────
+  app.post('/:id/share', (c) => {
+    const installId = c.get('installId');
+    const id = c.req.param('id');
+    const info = customModes.createShareToken(installId, id);
+    if (!info) return c.json({ error: 'not_found' }, 404);
+    return c.json({
+      share_token: info.share_token,
+      share_url: `${appBaseUrl.replace(/\/$/, '')}/m/${info.share_token}`,
+      share_created_at: info.share_created_at,
+    });
+  });
+
+  app.delete('/:id/share', (c) => {
+    const installId = c.get('installId');
+    const id = c.req.param('id');
+    const row = customModes.get(installId, id);
+    if (!row) return c.json({ error: 'not_found' }, 404);
+    customModes.revokeShareToken(installId, id);
+    return c.body(null, 204);
+  });
+
+  // ── Subscribe / detach ─────────────────────────────────────────
+  app.post('/subscribe/:share_token', (c) => {
+    const installId = c.get('installId');
+    if (!subscribeLimiter(installId)) {
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    const shareToken = c.req.param('share_token');
+    const result = customModes.subscribe(installId, shareToken);
+    if (!result.ok) {
+      if (result.reason === 'not_found') {
+        return c.json({ error: 'not_found' }, 410);
+      }
+      return c.json({ error: result.reason }, 400);
+    }
+    const hydrated = customModes.get(installId, result.row.id);
+    return c.json(hydrated ? hydratedModeBody(hydrated) : modeBody(result.row), 201);
+  });
+
+  app.post('/:id/detach', (c) => {
+    const installId = c.get('installId');
+    const id = c.req.param('id');
+    const detached = customModes.detach(installId, id);
+    if (!detached) return c.json({ error: 'not_found' }, 404);
+    return c.json(modeBody(detached));
+  });
+
+  return app;
+}
+
+export interface PreviewRouteDeps {
+  customModes: CustomModeService;
+}
+
+/// Public preview route. Returns a deliberately narrow shape — never
+/// the author's full `coach_rules` or `source.free_form_description`,
+/// which would let anyone with the token scrape the methodology.
+/// Subscribing is the gated path to the full payload.
+export function createModesPreviewRoute(
+  deps: PreviewRouteDeps,
+): Hono {
+  const { customModes } = deps;
+  const app = new Hono();
+  const ipLimiter = makeBucket(30, 30 / 60);
+
+  app.get('/v1/modes/preview/:share_token', (c) => {
+    const ip =
+      c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+      c.req.header('x-real-ip') ||
+      'unknown';
+    if (!ipLimiter(ip)) {
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    const token = c.req.param('share_token');
+    const row = customModes.findByShareToken(token);
+    if (!row) return c.json({ error: 'gone' }, 410);
+
+    const payload = (row.payload ?? {}) as Record<string, unknown>;
+    const rules = Array.isArray(payload['coach_rules']) ? payload['coach_rules'] : [];
+    const sharedTriggers = Array.isArray(payload['shared_triggers'])
+      ? payload['shared_triggers']
+      : [];
+    const sourceRaw = payload['source'];
+    const ingestedUrls =
+      sourceRaw && typeof sourceRaw === 'object' && sourceRaw !== null
+        ? (sourceRaw as Record<string, unknown>)['ingested_urls']
+        : undefined;
+    const ingestedSummaries = Array.isArray(ingestedUrls)
+      ? (ingestedUrls as unknown[]).map((u) => {
+          if (typeof u !== 'object' || u === null) return null;
+          const o = u as Record<string, unknown>;
+          return {
+            url: typeof o['url'] === 'string' ? o['url'] : '',
+            title: typeof o['title'] === 'string' ? o['title'] : '',
+            summary: typeof o['summary'] === 'string' ? o['summary'] : '',
+          };
+        }).filter((v): v is { url: string; title: string; summary: string } => v !== null)
+      : [];
+
+    return c.json({
+      label: row.label,
+      persona: typeof payload['persona'] === 'string' ? payload['persona'] : '',
+      one_liner: typeof payload['one_liner'] === 'string' ? payload['one_liner'] : '',
+      emoji: typeof payload['emoji'] === 'string' ? payload['emoji'] : '',
+      accent_color:
+        typeof payload['accent_color'] === 'string' ? payload['accent_color'] : '',
+      rule_count: rules.length,
+      ingested_url_summaries: ingestedSummaries,
+      shared_triggers: sharedTriggers,
+    });
   });
 
   return app;
