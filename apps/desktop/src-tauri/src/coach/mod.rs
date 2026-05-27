@@ -8,6 +8,7 @@ pub mod prompts;
 pub mod coach_loop;
 pub mod ask;
 pub mod context;
+pub mod custom_mode;
 pub mod guidance;
 pub mod state;
 

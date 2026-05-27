@@ -1,3 +1,4 @@
+pub mod custom;
 pub mod discovery;
 #[cfg(test)]
 mod fixtures;
