@@ -293,30 +293,29 @@ async fn call_extraction(
 
 // ── Fundraising Mode state ──
 
-/// PLACEHOLDER — replaced with full flag definitions in Pass C-3.
-pub const FUNDRAISING_STATE_EXTRACTION_PROMPT: &str = r#"PLACEHOLDER_FUNDRAISING_STATE_PROMPT
-
-You are a call-state tracker for a founder's pitch meeting with an investor. You maintain boolean flags about the current state of the conversation. You receive the flags' current values and a batch of new transcript utterances.
+pub const FUNDRAISING_STATE_EXTRACTION_PROMPT: &str = r#"You are a call-state tracker for a founder's pitch meeting with an investor. You maintain three boolean flags about the current state of the conversation. You receive the flags' current values and a batch of new transcript utterances. FOUNDER lines are the founder. INVESTOR lines are the investor(s).
 
 ## Flag definitions
 
 1. number_asked_pending (NON-MONOTONIC — can flip in either direction)
    SET TO TRUE when: the investor asked for a specific quantitative value (revenue, MRR, ARR, growth rate, users, customers, burn, runway, team size, time-to-launch, churn, CAC, LTV) in the last 20 seconds AND the founder has not yet stated an exact number in response.
-   SET TO FALSE when: the founder delivers an exact number in response.
+   SET TO FALSE when: the founder delivers an exact number in response to the pending question.
+   Example true: INVESTOR asks "What's your MRR?" — founder hasn't answered yet.
+   Example false: INVESTOR asks "What's your MRR?" — FOUNDER says "$12K."
 
-2. next_step_proposed (MONOTONIC — once true, stays true)
-   SET TO TRUE when: the founder has proposed a concrete, time-bound next step.
-   STAY FALSE when: only vague follow-ups like "let's stay in touch."
+2. next_step_proposed (MONOTONIC — once true, stays true forever)
+   SET TO TRUE when: the founder has proposed a concrete, time-bound next step with specificity about what happens next and when (e.g., "Can we schedule a follow-up next Tuesday to walk through the data room?").
+   STAY FALSE when: only vague follow-ups like "let's stay in touch," "I'll send you some stuff," or "maybe we can chat again sometime." The investor proposing a next step also counts — any concrete next step from either side sets this to true.
 
 3. compliment_pending_conversion (NON-MONOTONIC — can flip in either direction)
-   SET TO TRUE when: the investor delivered process-deferring language ("let's stay in touch," "keep me posted," "let me think about it") in the last 30 seconds AND no next step has been proposed AND the meeting is past minute 20 or in the final 5 minutes.
-   SET TO FALSE when: a next step is proposed or the condition no longer holds.
+   SET TO TRUE when: the investor delivered process-deferring language ("let's stay in touch," "keep me posted," "let me think about it," "we'll discuss internally," "we'll circle back") in the last 30 seconds AND next_step_proposed is still false AND the meeting is past minute 20 or in the final 5 minutes of planned duration.
+   SET TO FALSE when: a concrete next step is proposed (next_step_proposed becomes true), or the time window passes without the condition holding.
 
 ## Rules
 
 - number_asked_pending and compliment_pending_conversion CAN be set to false even if previously true — they reflect current conversational state, not history.
-- next_step_proposed is monotonic: once true, it stays true.
-- Base your judgment ONLY on what was explicitly said. Never infer.
+- next_step_proposed is monotonic: once true, it stays true. Never set it back to false.
+- Base your judgment ONLY on what was explicitly said in the transcript. Never infer investor intent or assume questions that weren't asked.
 - When in doubt, leave the flag unchanged.
 
 ## Output

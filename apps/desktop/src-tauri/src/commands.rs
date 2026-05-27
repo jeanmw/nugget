@@ -3662,6 +3662,26 @@ pub async fn draft_followup_email(
             .to_string(),
     };
 
+    let session_mode = session_data.session.mode.as_str();
+
+    let (meeting_framing, recipient_label, reference_guidance) = match session_mode {
+        "sales" => (
+            "a first commercial sales conversation with a prospect",
+            "the prospect",
+            "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
+        ),
+        "fundraising" => (
+            "a pitch meeting with an investor",
+            "the investor",
+            "Reference something specific from the meeting: a question the investor asked, a concern they raised, a moment of engagement. Every fundraising follow-up email MUST include at least one specific reference to something the investor said or asked during the meeting — not a paraphrase, but a concrete callback that demonstrates you were listening. Exception: for 'clean exit' and 'send materials' emails, the materials or the graceful close is the substance — a meeting reference is still good but not mandatory.",
+        ),
+        _ => (
+            "a customer-discovery call",
+            "the prospect",
+            "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
+        ),
+    };
+
     let system = format!(
         r###"OUTPUT FORMAT — STRICT:
 Return ONLY a JSON object with exactly two keys: "subject" and "body".
@@ -3674,11 +3694,11 @@ You receive the transcript and audit summary for THIS specific call. You do NOT 
 - Background about the founder
 - Notes from other calls
 - Prep materials or research documents
-You write only about what happened on THIS call. If the transcript is brief or the prospect said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
+You write only about what happened on THIS call. If the transcript is brief or {recipient_label} said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
 
-Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
+Draft a follow-up email from a founder who just finished {meeting_framing}. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
 
-Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.
+{reference_guidance}
 
 HARD RULES — ABSOLUTE:
 - Maximum ~6 short body sentences. Count them. If your draft has 7+, strongly consider a rewrite.
@@ -3688,7 +3708,7 @@ HARD RULES — ABSOLUTE:
 {sign_off}
 
 CRITICAL — METHODOLOGY ISOLATION:
-You are drafting a follow-up email FROM the founder TO the prospect. The prospect was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
+You are drafting a follow-up email FROM the founder TO {recipient_label}. {recipient_label} was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
 - Self-criticism about the founder's questioning style ("I realize I should have asked...", "my initial pitch wasn't the right angle")
 - References to questions the founder didn't ask but wishes they had
 - Meta-commentary about the structure of the call ("looking back at our conversation", "in retrospect")
@@ -3697,15 +3717,15 @@ You are drafting a follow-up email FROM the founder TO the prospect. The prospec
 The email should sound like what a normal professional would write the day after a meeting. Direct, warm, brief. No performance of self-awareness. If you find yourself writing coaching reflections, STOP and rewrite without them.
 
 POSITIVE FRAMING — WHAT TO WRITE ABOUT:
-Write only about things the prospect would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
-If the prospect agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
-If the prospect committed to a follow-up call: confirm the time or propose specific times.
-If the prospect provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
-The prospect's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
+Write only about things {recipient_label} would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
+If {recipient_label} agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
+If {recipient_label} committed to a follow-up: confirm the time or propose specific times.
+If {recipient_label} provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
+The recipient's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
 
 If your draft includes ANY of the following, rewrite it to remove them:
-- Statements that interpret or characterize the prospect's situation ("It sounds like...", "That tells me...", "I get why...")
-- Questions to the prospect about their experience, their decisions, their company, or their work
+- Statements that interpret or characterize {recipient_label}'s situation ("It sounds like...", "That tells me...", "I get why...")
+- Questions to {recipient_label} about their experience, their decisions, their company, or their work
 - Suggestions about what they might want to think about or share next
 - Reflective language about the call itself ("Looking back...", "I was struck by...", "What stuck with me...")
 - Any sentence whose purpose is to sound thoughtful or insightful
@@ -3725,8 +3745,8 @@ SELF-CHECK before returning:
 2. Count subject words. ≤6?
 3. Scan for banned phrases. Any present? Rewrite.
 4. Scan for methodology/coaching content. Any present? Rewrite.
-5. Does any sentence characterize, interpret, or reflect on what the prospect said? If yes, remove it.
-6. Does any sentence ask the prospect a question? If yes, was that question agreed to on the call? If not, remove it.
+5. Does any sentence characterize, interpret, or reflect on what {recipient_label} said? If yes, remove it.
+6. Does any sentence ask {recipient_label} a question? If yes, was that question agreed to on the call? If not, remove it.
 7. Could this email be shorter? If yes, shorten it.
 8. Would a normal professional, on autopilot the day after a meeting, write this email? If it sounds like a craft project, rewrite plainly.
 9. Did you use a name in the sign-off? If yes, was that name explicitly provided to you in this prompt? If you used a name that was NOT in the prompt, you hallucinated it. Remove it.
