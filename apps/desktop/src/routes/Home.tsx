@@ -266,6 +266,9 @@ export default function Home(): JSX.Element {
                             {s.durationSec > 0 &&
                               ` \u00B7 ${formatDuration(s.durationSec)}`}
                           </span>
+                          {/* s.mode is a wire-format string from the backend
+                              (SessionSummary). ModeBadge accepts either
+                              the discriminated union or the raw string. */}
                           <ModeBadge mode={s.mode} size="sm" />
                         </span>
                       </div>

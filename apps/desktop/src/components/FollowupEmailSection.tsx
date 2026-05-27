@@ -6,7 +6,7 @@ import {
   type FollowupEmailDraft,
   type FollowupEmailKind,
 } from "@/lib/ipc";
-import type { Audit, SessionMode } from "@/lib/types";
+import type { Audit, SessionModeWire } from "@/lib/types";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 
@@ -14,7 +14,10 @@ interface FollowupEmailSectionProps {
   sessionId: string;
   /** Next steps from the call summary. When non-empty, defaults to "address_next_steps". */
   nextSteps?: string[];
-  mode?: SessionMode;
+  /** Wire-format mode string from SessionDetail. The component only
+   *  needs to branch on the "sales" string for its kind-options; deeper
+   *  custom-mode awareness isn't needed here. */
+  mode?: SessionModeWire;
   audit?: Audit | null;
 }
 
