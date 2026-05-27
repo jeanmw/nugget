@@ -73,6 +73,41 @@ fn install_id(app: &tauri::AppHandle) -> String {
         .unwrap_or_default()
 }
 
+/// Synchronous helper for the runtime mode selector — loads the
+/// saved CustomMode by id from `<app_data_dir>/custom_modes.json`.
+/// Blocking, but only runs once at session start, so the cost is fine.
+fn load_custom_mode_sync(
+    app: &tauri::AppHandle,
+    id: &str,
+) -> Option<crate::coach::custom_mode::CustomMode> {
+    let data_dir = app.path().app_data_dir().ok()?;
+    match store::custom_modes::load_by_id(&data_dir, id) {
+        Ok(mode) => mode,
+        Err(e) => {
+            tracing::warn!(mode_id = %id, error = %e, "failed to load custom mode");
+            None
+        }
+    }
+}
+
+/// Validate that a `mode` string from the frontend resolves to a known
+/// builtin or to a locally-stored CustomMode. Returns the canonical wire
+/// form on success. Used by `start_live_session` and `switch_session_mode`
+/// so the desktop never spins up a session against a missing mode.
+fn validate_mode(app: &tauri::AppHandle, mode: &str) -> Result<String, String> {
+    let parsed = crate::coach::SessionMode::from_wire(mode);
+    match &parsed {
+        crate::coach::SessionMode::Builtin(_) => Ok(parsed.to_wire()),
+        crate::coach::SessionMode::Custom(id) => {
+            if load_custom_mode_sync(app, id).is_some() {
+                Ok(parsed.to_wire())
+            } else {
+                Err(format!("custom mode '{id}' not found"))
+            }
+        }
+    }
+}
+
 /// Pull the cached surface→model assignments out of Tauri state.
 /// Refreshed (with a 60s in-memory TTL) by the cache itself; commands
 /// just await it to get a current snapshot.
@@ -999,16 +1034,31 @@ pub async fn start_file_session(
     let founder_context = settings.founder.what_youre_working_on.clone();
     let is_sales = session_mode == "sales";
 
-    let (coach_base, guidance_base) = if is_sales {
-        (
-            crate::coach::prompts::sales::coach_system_prompt(),
-            crate::coach::prompts::sales::guidance_system_prompt(),
-        )
-    } else {
-        (
+    let parsed_mode = crate::coach::SessionMode::from_wire(session_mode);
+    let (coach_base, guidance_base) = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
             coach_loop::SYSTEM_PROMPT.to_string(),
             guidance::SYSTEM_PROMPT.to_string(),
-        )
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            crate::coach::prompts::sales::guidance_system_prompt(),
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => {
+            tracing::warn!("fundraising mode requested but no prompts shipped; falling back to discovery");
+            (
+                coach_loop::SYSTEM_PROMPT.to_string(),
+                guidance::SYSTEM_PROMPT.to_string(),
+            )
+        }
+        crate::coach::SessionMode::Custom(id) => {
+            let cm = load_custom_mode_sync(&app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            (
+                crate::coach::prompts::custom::coach_system_prompt(&cm),
+                crate::coach::prompts::custom::guidance_system_prompt(&cm),
+            )
+        }
     };
     let coach_system_prompt = crate::coach::compose_system_prompt(
         &coach_base,
@@ -1353,16 +1403,31 @@ async fn run_live_recording(
 
     let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
 
-    let (coach_base, guidance_base) = if is_sales {
-        (
-            crate::coach::prompts::sales::coach_system_prompt(),
-            crate::coach::prompts::sales::guidance_system_prompt(),
-        )
-    } else {
-        (
+    let parsed_mode = crate::coach::SessionMode::from_wire(mode);
+    let (coach_base, guidance_base) = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
             coach_loop::SYSTEM_PROMPT.to_string(),
             guidance::SYSTEM_PROMPT.to_string(),
-        )
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            crate::coach::prompts::sales::guidance_system_prompt(),
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => {
+            tracing::warn!("fundraising mode requested but no prompts shipped; falling back to discovery");
+            (
+                coach_loop::SYSTEM_PROMPT.to_string(),
+                guidance::SYSTEM_PROMPT.to_string(),
+            )
+        }
+        crate::coach::SessionMode::Custom(id) => {
+            let cm = load_custom_mode_sync(app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            (
+                crate::coach::prompts::custom::coach_system_prompt(&cm),
+                crate::coach::prompts::custom::guidance_system_prompt(&cm),
+            )
+        }
     };
 
     let coach_system_prompt = crate::coach::compose_system_prompt(
@@ -1827,7 +1892,8 @@ pub async fn start_live_session(
         .unwrap_or_else(|| default_session_title(chrono::Local::now()));
     let plan = sanitize_call_plan(call_plan);
     let plan_for_db = plan.clone();
-    let session_mode = mode.as_deref().unwrap_or("discovery").to_string();
+    let raw_mode = mode.as_deref().unwrap_or("discovery");
+    let session_mode = validate_mode(&app, raw_mode)?;
     let mode_for_db = session_mode.clone();
     tokio::task::spawn_blocking(move || {
         db_ref.create_session(
@@ -2487,12 +2553,10 @@ pub async fn switch_session_mode(
     session_id: String,
     mode: String,
 ) -> Result<(), String> {
-    if mode != "discovery" && mode != "sales" && mode != "fundraising" {
-        return Err(format!("invalid mode: {mode}"));
-    }
+    let canonical = validate_mode(&app, &mode)?;
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &mode))
+    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &canonical))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))
@@ -3733,4 +3797,196 @@ pub async fn compile_custom_mode_preview(
     crate::coach::custom_mode_compiler::compile(&install_id_str, trimmed)
         .await
         .map_err(|e| format!("{e}"))
+}
+
+/// Kebab-case a free-form label into a slug. Strips non-alphanumerics
+/// (whitespace + punctuation become single dashes), lowercases, trims
+/// runs of dashes. Used to derive a stable per-install slug when saving
+/// a brand-new custom mode.
+fn slugify(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut prev_dash = true;
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            for c in ch.to_lowercase() {
+                out.push(c);
+            }
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("custom-mode");
+    }
+    out
+}
+
+/// Ensure `desired` is unique within `existing`. Appends `-2`, `-3`, …
+/// until a free slot is found. Bounded scan (slugs per install will be
+/// in single digits for the foreseeable future).
+fn unique_slug(desired: &str, existing: &[crate::coach::custom_mode::CustomMode]) -> String {
+    let taken: std::collections::HashSet<&str> =
+        existing.iter().map(|m| m.slug.as_str()).collect();
+    if !taken.contains(desired) {
+        return desired.to_string();
+    }
+    for n in 2.. {
+        let candidate = format!("{desired}-{n}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+    }
+    unreachable!("slug counter exhausted");
+}
+
+#[tauri::command]
+pub async fn list_custom_modes(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::coach::custom_mode::CustomMode>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    tokio::task::spawn_blocking(move || store::custom_modes::load_all(&data_dir))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("load custom modes: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<Option<crate::coach::custom_mode::CustomMode>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    tokio::task::spawn_blocking(move || store::custom_modes::load_by_id(&data_dir, &id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("load custom mode: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_custom_mode(
+    app: tauri::AppHandle,
+    compiled: crate::coach::custom_mode_compiler::CompiledMode,
+    description: String,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    use crate::coach::custom_mode::{CustomMode, ModeSource};
+    use crate::coach::custom_mode_compiler::COMPILER_MODEL;
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+
+    let id = format!("cm_{}", uuid::Uuid::new_v4().simple());
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let new_mode = tokio::task::spawn_blocking(move || -> anyhow::Result<CustomMode> {
+        let existing = store::custom_modes::load_all(&data_dir)?;
+        let slug = unique_slug(&slugify(&compiled.label), &existing);
+        let mode = CustomMode {
+            id,
+            slug,
+            label: compiled.label,
+            emoji: compiled.emoji,
+            accent_color: compiled.accent_color,
+            persona: compiled.persona,
+            one_liner: compiled.one_liner,
+            coach_rules: compiled.coach_rules,
+            guidance_focus: compiled.guidance_focus,
+            shared_triggers: compiled.shared_triggers,
+            source: ModeSource {
+                free_form_description: description,
+                ingested_urls: Vec::new(),
+                compiled_at: now_ms,
+                compiler_model: COMPILER_MODEL.to_string(),
+            },
+            version: 1,
+        };
+        let mut next = existing;
+        next.push(mode.clone());
+        store::custom_modes::save_all(&data_dir, &next)?;
+        Ok(mode)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("save custom mode: {e}"))?;
+
+    Ok(new_mode)
+}
+
+#[tauri::command]
+pub async fn delete_custom_mode(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let existing = store::custom_modes::load_all(&data_dir)?;
+        let next: Vec<_> = existing.into_iter().filter(|m| m.id != id).collect();
+        store::custom_modes::save_all(&data_dir, &next)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("delete custom mode: {e}"))
+}
+
+#[cfg(test)]
+mod custom_mode_tests {
+    use super::*;
+    use crate::coach::custom_mode::{CustomMode, ModeSource};
+
+    fn fake_mode(slug: &str) -> CustomMode {
+        CustomMode {
+            id: format!("id-{slug}"),
+            slug: slug.into(),
+            label: slug.into(),
+            emoji: "x".into(),
+            accent_color: "#000".into(),
+            persona: "p".into(),
+            one_liner: "o".into(),
+            coach_rules: vec![],
+            guidance_focus: vec![],
+            shared_triggers: vec![],
+            source: ModeSource {
+                free_form_description: "d".into(),
+                ingested_urls: vec![],
+                compiled_at: 0,
+                compiler_model: "m".into(),
+            },
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn slugify_strips_punctuation_and_spaces() {
+        assert_eq!(slugify("VC Pitch Coach!"), "vc-pitch-coach");
+        assert_eq!(slugify("   Mom Test  "), "mom-test");
+        assert_eq!(slugify("Foo/Bar"), "foo-bar");
+    }
+
+    #[test]
+    fn slugify_empty_falls_back() {
+        assert_eq!(slugify(""), "custom-mode");
+        assert_eq!(slugify("!!!"), "custom-mode");
+    }
+
+    #[test]
+    fn unique_slug_appends_counter() {
+        let existing = vec![fake_mode("vc-pitch-coach")];
+        assert_eq!(unique_slug("vc-pitch-coach", &existing), "vc-pitch-coach-2");
+        assert_eq!(unique_slug("new-mode", &existing), "new-mode");
+
+        let existing = vec![fake_mode("vc-pitch-coach"), fake_mode("vc-pitch-coach-2")];
+        assert_eq!(unique_slug("vc-pitch-coach", &existing), "vc-pitch-coach-3");
+    }
 }

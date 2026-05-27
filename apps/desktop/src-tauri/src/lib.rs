@@ -339,6 +339,10 @@ pub fn run() {
             commands::list_attachments,
             commands::update_session_agenda,
             commands::compile_custom_mode_preview,
+            commands::list_custom_modes,
+            commands::get_custom_mode,
+            commands::save_custom_mode,
+            commands::delete_custom_mode,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
