@@ -29,7 +29,138 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
-export type SessionMode = "discovery" | "sales" | "fundraising";
+export type BuiltinMode = "discovery" | "sales" | "fundraising";
+
+/**
+ * Discriminated union for type-safe mode handling at TS call sites.
+ *
+ * On the wire (IPC + SQLite-backed backend rows), modes are flat strings:
+ *   - "discovery" | "sales" | "fundraising" for built-ins
+ *   - "custom:<ulid>" for user-defined modes
+ *
+ * Use {@link sessionModeToWire} / {@link sessionModeFromWire} to bridge
+ * the two representations. Backend-derived interfaces (SessionSummary,
+ * SessionDetail, PlannedSessionSummary) carry the wire string directly
+ * — see {@link SessionModeWire}.
+ */
+export type SessionMode =
+  | { kind: "builtin"; id: BuiltinMode }
+  | { kind: "custom"; id: string };
+
+/** Raw wire format as it comes back from the Rust backend / SQLite. */
+export type SessionModeWire = string;
+
+export const DISCOVERY_MODE: SessionMode = { kind: "builtin", id: "discovery" };
+export const SALES_MODE: SessionMode = { kind: "builtin", id: "sales" };
+export const FUNDRAISING_MODE: SessionMode = { kind: "builtin", id: "fundraising" };
+
+export function sessionModeToWire(m: SessionMode): string {
+  return m.kind === "builtin" ? m.id : `custom:${m.id}`;
+}
+
+export function sessionModeFromWire(s: SessionModeWire): SessionMode {
+  if (s.startsWith("custom:")) {
+    return { kind: "custom", id: s.slice("custom:".length) };
+  }
+  if (s === "discovery" || s === "sales" || s === "fundraising") {
+    return { kind: "builtin", id: s };
+  }
+  console.warn(
+    `unknown session mode wire format: ${s}, defaulting to discovery`,
+  );
+  return DISCOVERY_MODE;
+}
+
+export function sessionModeEquals(a: SessionMode, b: SessionMode): boolean {
+  return a.kind === b.kind && a.id === b.id;
+}
+
+export function isBuiltinMode(
+  m: SessionMode,
+  id: BuiltinMode,
+): boolean {
+  return m.kind === "builtin" && m.id === id;
+}
+
+// ── Custom mode shapes — TS mirror of the Rust structs in
+//    apps/desktop/src-tauri/src/coach/custom_mode.rs. Field names are
+//    snake_case to match the serde wire format (Rust uses default
+//    snake_case for struct fields). RuleFamily uses kebab-case and
+//    SharedTrigger uses snake_case literals — both matched here.
+
+export interface RuleExample {
+  utterance: string;
+  why_flagged: string;
+}
+
+export type RuleFamily =
+  | "stop-and-redirect"
+  | "test-the-signal"
+  | "pin-to-past"
+  | "proactive"
+  | "commercial-action"
+  | "re-anchor";
+
+export type SharedTrigger =
+  | "compliment_warm_noise"
+  | "wishy_washy"
+  | "pitching_when_probing"
+  | "leading_by_framing"
+  | "generic_activity_claims";
+
+export interface MethodologyRule {
+  id: string;
+  name: string;
+  family: RuleFamily;
+  trigger: string;
+  examples: RuleExample[];
+  nudge_action: string;
+  emoji_default: string;
+}
+
+export interface IngestedUrl {
+  url: string;
+  title: string;
+  summary: string;
+  key_concepts: string[];
+  fetched_at: number;
+}
+
+export interface ModeSource {
+  free_form_description: string;
+  ingested_urls: IngestedUrl[];
+  compiled_at: number;
+  compiler_model: string;
+}
+
+export interface CustomMode {
+  id: string;
+  slug: string;
+  label: string;
+  emoji: string;
+  accent_color: string;
+  persona: string;
+  one_liner: string;
+  coach_rules: MethodologyRule[];
+  guidance_focus: string[];
+  shared_triggers: SharedTrigger[];
+  source: ModeSource;
+  version: number;
+}
+
+/** What the compiler LLM is responsible for — id/slug/source/version are
+ *  filled in by the caller before persisting. Mirrors the Rust
+ *  CompiledMode struct in custom_mode_compiler.rs. */
+export interface CompiledMode {
+  label: string;
+  emoji: string;
+  accent_color: string;
+  persona: string;
+  one_liner: string;
+  coach_rules: MethodologyRule[];
+  guidance_focus: string[];
+  shared_triggers: SharedTrigger[];
+}
 
 export interface SessionSummary {
   id: SessionId;
@@ -38,7 +169,10 @@ export interface SessionSummary {
   endedAt: string | null;
   durationSec: number;
   status: string;
-  mode: SessionMode;
+  /** Wire-format string from the backend — see {@link SessionModeWire}.
+   *  Use {@link sessionModeFromWire} to parse into the discriminated
+   *  union when needed for UI logic. */
+  mode: SessionModeWire;
   nudgeCount: number;
   /** Count of nudges with severity == "critical" (distinct from total
    *  nudge count, which also includes positive "suggestion" nudges). */
@@ -123,7 +257,8 @@ export interface PlannedSessionSummary {
   id: SessionId;
   title: string;
   createdAt: string;
-  mode: SessionMode;
+  /** Wire-format string from the backend — see {@link SessionModeWire}. */
+  mode: SessionModeWire;
   callPlan: string[];
   plannedDurationSec: number | null;
   prospectContext: string | null;
