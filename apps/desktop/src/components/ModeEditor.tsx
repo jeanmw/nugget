@@ -389,9 +389,21 @@ export default function ModeEditor({
                 : "Describe the kind of call you take. Nugget compiles a starter rulebook you can edit before saving."}
             </p>
           </div>
-          <Button size="sm" variant="ghost" onClick={onClose} disabled={saving}>
-            Cancel
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            {hasWorking && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => void handleSave()}
+                disabled={saving || compiling}
+              >
+                {saving ? "Saving…" : isEdit ? "Save changes" : "Save mode"}
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+          </div>
         </div>
 
         <ol className="mt-4 flex items-center gap-2 text-[11px]">
