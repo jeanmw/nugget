@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
+import ModeEditor from "@/components/ModeEditor";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import { deleteCustomMode, listCustomModes } from "@/lib/ipc";
@@ -157,7 +158,6 @@ export default function Modes(): JSX.Element {
     setEditor({ kind: "closed" });
   }
 
-  // Placeholder until ModeEditor lands in commit 2.
   const editorOpen = editor.kind !== "closed";
 
   return (
@@ -233,22 +233,15 @@ export default function Modes(): JSX.Element {
             )}
           </section>
 
-          {editorOpen && (
-            <Card className="px-6 py-6">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h2 className="text-sm font-medium text-text-primary">
-                    {editor.kind === "create" ? "New mode" : "Edit mode"}
-                  </h2>
-                  <p className="mt-1 text-xs text-text-faint">
-                    Editor lands in the next commit.
-                  </p>
-                </div>
-                <Button size="sm" variant="ghost" onClick={closeEditor}>
-                  Close
-                </Button>
-              </div>
-            </Card>
+          {editor.kind !== "closed" && (
+            <ModeEditor
+              mode={editor.kind === "edit" ? editor.mode : null}
+              onClose={closeEditor}
+              onSaved={() => {
+                closeEditor();
+                void refreshModes();
+              }}
+            />
           )}
         </div>
       </div>
