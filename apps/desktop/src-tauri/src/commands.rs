@@ -3795,6 +3795,41 @@ fn build_followup_user_prompt(
 // `load_custom_mode_sync` above). Backend is source of truth on
 // every successful call; cache is the offline fallback.
 
+/// Response shape for `share_custom_mode`. Mirrors the backend's
+/// `/v1/modes/:id/share` JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomModeShareInfo {
+    pub share_token: String,
+    pub share_url: String,
+    #[serde(default)]
+    pub share_created_at: Option<i64>,
+}
+
+/// Preview-shaped subset of a shared mode. Mirrors the backend's
+/// `/v1/modes/preview/:share_token` response — deliberately narrower
+/// than `CustomMode` (no full `coach_rules`, no `source` body) so the
+/// recipient can't scrape the methodology before subscribing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedModePreview {
+    pub label: String,
+    pub persona: String,
+    pub one_liner: String,
+    pub emoji: String,
+    pub accent_color: String,
+    pub rule_count: u32,
+    #[serde(default)]
+    pub ingested_url_summaries: Vec<SharedModePreviewUrl>,
+    #[serde(default)]
+    pub shared_triggers: Vec<crate::coach::custom_mode::SharedTrigger>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedModePreviewUrl {
+    pub url: String,
+    pub title: String,
+    pub summary: String,
+}
+
 /// Refresh the local cache from a Vec<CustomMode>. Atomic via tmp+rename
 /// inside `store::custom_modes::save_all`. Errors are logged but never
 /// surfaced — a cache write failure shouldn't fail the IPC call when the
@@ -4101,6 +4136,42 @@ pub async fn save_custom_mode(
 }
 
 #[tauri::command]
+pub async fn update_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+    payload: crate::coach::custom_mode::CustomMode,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "slug": payload.slug,
+        "label": payload.label,
+    });
+
+    let path = format!("/v1/modes/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::PUT, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("update request failed: {e}"))?;
+
+    let saved: crate::coach::custom_mode::CustomMode =
+        backend_json(resp, "update custom mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[tauri::command]
 pub async fn delete_custom_mode(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let data_dir = app
         .path()
@@ -4129,6 +4200,161 @@ pub async fn delete_custom_mode(app: tauri::AppHandle, id: String) -> Result<(),
     Ok(())
 }
 
+#[tauri::command]
+pub async fn ingest_url(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<crate::coach::custom_mode::IngestedUrl, String> {
+    let install_id_str = install_id(&app);
+    // Matches backend's 8s per-fetch timeout, plus a bit for the
+    // summariser call on the same request.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({ "url": url });
+
+    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes/ingest-url", &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("ingest request failed: {e}"))?;
+
+    #[derive(serde::Deserialize)]
+    struct R {
+        ingested: crate::coach::custom_mode::IngestedUrl,
+    }
+    let parsed: R = backend_json(resp, "ingest url").await?;
+    Ok(parsed.ingested)
+}
+
+#[tauri::command]
+pub async fn share_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<CustomModeShareInfo, String> {
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}/share");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("share request failed: {e}"))?;
+
+    backend_json(resp, "share custom mode").await
+}
+
+#[tauri::command]
+pub async fn revoke_custom_mode_share(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<(), String> {
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}/share");
+    let resp = backend::authed_request(&client, reqwest::Method::DELETE, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("revoke share request failed: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("revoke share: {status} {body}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn preview_shared_mode(share_token: String) -> Result<SharedModePreview, String> {
+    // Public route — sending the auth headers would also work (backend
+    // ignores them) but a bare GET keeps the intent of "anyone with the
+    // link can hit this" clear at the call site.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/preview/{share_token}");
+    let url = backend::unauthed_url(&path).map_err(|e| format!("resolve url: {e}"))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("preview request failed: {e}"))?;
+
+    backend_json(resp, "preview shared mode").await
+}
+
+#[tauri::command]
+pub async fn subscribe_to_shared_mode(
+    app: tauri::AppHandle,
+    share_token: String,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/subscribe/{share_token}");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("subscribe request failed: {e}"))?;
+
+    let saved: crate::coach::custom_mode::CustomMode =
+        backend_json(resp, "subscribe to shared mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn detach_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}/detach");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("detach request failed: {e}"))?;
+
+    let saved: crate::coach::custom_mode::CustomMode =
+        backend_json(resp, "detach custom mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
 #[cfg(test)]
 mod custom_mode_tests {
     use super::*;
@@ -4144,5 +4370,45 @@ mod custom_mode_tests {
     fn slugify_empty_falls_back() {
         assert_eq!(slugify(""), "custom-mode");
         assert_eq!(slugify("!!!"), "custom-mode");
+    }
+
+    #[test]
+    fn share_info_round_trips() {
+        let s = CustomModeShareInfo {
+            share_token: "tok_abc".into(),
+            share_url: "https://nugget.rocks/m/tok_abc".into(),
+            share_created_at: Some(1_700_000_000_000),
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let back: CustomModeShareInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(s.share_token, back.share_token);
+        assert_eq!(s.share_url, back.share_url);
+        assert_eq!(s.share_created_at, back.share_created_at);
+    }
+
+    #[test]
+    fn shared_preview_round_trips() {
+        let p = SharedModePreview {
+            label: "VC".into(),
+            persona: "Seed VC".into(),
+            one_liner: "Catch hype".into(),
+            emoji: "💸".into(),
+            accent_color: "#7c3aed".into(),
+            rule_count: 6,
+            ingested_url_summaries: vec![SharedModePreviewUrl {
+                url: "https://example.com".into(),
+                title: "x".into(),
+                summary: "s".into(),
+            }],
+            shared_triggers: vec![
+                crate::coach::custom_mode::SharedTrigger::ComplimentWarmNoise,
+            ],
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        let back: SharedModePreview = serde_json::from_str(&json).unwrap();
+        assert_eq!(p.label, back.label);
+        assert_eq!(p.rule_count, back.rule_count);
+        assert_eq!(p.ingested_url_summaries.len(), back.ingested_url_summaries.len());
+        assert_eq!(p.shared_triggers, back.shared_triggers);
     }
 }

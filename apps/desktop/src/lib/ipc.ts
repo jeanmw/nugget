@@ -6,6 +6,7 @@ import type {
   Audit,
   CompiledMode,
   CustomMode,
+  CustomModeShareInfo,
   IngestedUrl,
   PlannedSessionSummary,
   Session,
@@ -14,6 +15,7 @@ import type {
   SessionId,
   SessionMode,
   SessionSummary,
+  SharedModePreview,
 } from "./types";
 import { sessionModeToWire } from "./types";
 
@@ -424,6 +426,16 @@ export async function saveCustomMode(
   return invoke<CustomMode>("save_custom_mode", { compiled, description });
 }
 
+/** Persist edits to an existing CustomMode. The backend bumps the
+ *  version row-side; the returned CustomMode reflects the new version
+ *  and any backend-side rewrites (slug dedup, etc.). */
+export async function updateCustomMode(
+  id: string,
+  payload: CustomMode,
+): Promise<CustomMode> {
+  return invoke<CustomMode>("update_custom_mode", { id, payload });
+}
+
 export async function deleteCustomMode(id: string): Promise<void> {
   await invoke("delete_custom_mode", { id });
 }
@@ -432,4 +444,48 @@ export async function deleteCustomMode(id: string): Promise<void> {
  *  with cache fallback, same as listCustomModes. */
 export async function getCustomMode(id: string): Promise<CustomMode | null> {
   return invoke<CustomMode | null>("get_custom_mode", { id });
+}
+
+/** Fetch + summarise a web URL on the backend. Used by the mode editor
+ *  to ingest reference material (blog posts, methodology docs). The
+ *  returned IngestedUrl can be passed into `compileCustomModePreview`
+ *  via `options.urlSummaries`. */
+export async function ingestUrl(url: string): Promise<IngestedUrl> {
+  return invoke<IngestedUrl>("ingest_url", { url });
+}
+
+/** Mint (or return existing) share token for a custom mode. Idempotent
+ *  — calling repeatedly returns the same token until revoked. */
+export async function shareCustomMode(id: string): Promise<CustomModeShareInfo> {
+  return invoke<CustomModeShareInfo>("share_custom_mode", { id });
+}
+
+/** Revoke an existing share. After this, the public preview endpoint
+ *  and any new subscribe attempts return 410. Existing subscribers are
+ *  unaffected — their copy lives on independently. */
+export async function revokeCustomModeShare(id: string): Promise<void> {
+  await invoke("revoke_custom_mode_share", { id });
+}
+
+/** Look up a shared mode by token. PUBLIC route — no auth headers sent.
+ *  Returns a deliberately narrow shape (no full coach_rules) so the
+ *  recipient sees enough to decide whether to subscribe but can't
+ *  scrape the methodology. */
+export async function previewSharedMode(
+  shareToken: string,
+): Promise<SharedModePreview> {
+  return invoke<SharedModePreview>("preview_shared_mode", { shareToken });
+}
+
+/** Subscribe this install to a shared mode. Returns the new
+ *  subscriber-side CustomMode (a local row that mirrors the author's
+ *  payload). Daily-limited by the backend. */
+export async function subscribeToSharedMode(shareToken: string): Promise<CustomMode> {
+  return invoke<CustomMode>("subscribe_to_shared_mode", { shareToken });
+}
+
+/** Detach a subscriber row into an independent, editable copy.
+ *  After detach the row no longer tracks the author's updates. */
+export async function detachCustomMode(id: string): Promise<CustomMode> {
+  return invoke<CustomMode>("detach_custom_mode", { id });
 }

@@ -342,7 +342,14 @@ pub fn run() {
             commands::list_custom_modes,
             commands::get_custom_mode,
             commands::save_custom_mode,
+            commands::update_custom_mode,
             commands::delete_custom_mode,
+            commands::ingest_url,
+            commands::share_custom_mode,
+            commands::revoke_custom_mode_share,
+            commands::preview_shared_mode,
+            commands::subscribe_to_shared_mode,
+            commands::detach_custom_mode,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

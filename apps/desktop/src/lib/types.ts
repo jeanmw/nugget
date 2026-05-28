@@ -133,6 +133,13 @@ export interface ModeSource {
   compiler_model: string;
 }
 
+/** Status of a subscriber-side row, set by the backend when the install
+ *  is subscribed to (not the author of) the mode. Absent for author /
+ *  detached rows. `degraded` means the share was revoked or the author's
+ *  copy was deleted — the local copy still works for sessions but the
+ *  UI should surface a banner. */
+export type ModeSubscriptionStatus = "active" | "degraded" | "detached" | "orphan";
+
 export interface CustomMode {
   id: string;
   slug: string;
@@ -146,6 +153,8 @@ export interface CustomMode {
   shared_triggers: SharedTrigger[];
   source: ModeSource;
   version: number;
+  /** Set only on subscriber rows. Authors and detached rows omit. */
+  subscription_status?: ModeSubscriptionStatus;
 }
 
 /** What the compiler LLM is responsible for — id/slug/source/version are
@@ -160,6 +169,34 @@ export interface CompiledMode {
   coach_rules: MethodologyRule[];
   guidance_focus: string[];
   shared_triggers: SharedTrigger[];
+}
+
+/** Returned by `shareCustomMode`. `share_url` is the canonical link the
+ *  author can share; the backend builds it from `app_base_url + token`. */
+export interface CustomModeShareInfo {
+  share_token: string;
+  share_url: string;
+  share_created_at?: number | null;
+}
+
+/** Public preview shape returned by `previewSharedMode`. Narrower than
+ *  CustomMode: no full coach_rules body, no source.free_form_description.
+ *  Subscribing is the gated path to the full payload. */
+export interface SharedModePreview {
+  label: string;
+  persona: string;
+  one_liner: string;
+  emoji: string;
+  accent_color: string;
+  rule_count: number;
+  ingested_url_summaries: SharedModePreviewUrl[];
+  shared_triggers: SharedTrigger[];
+}
+
+export interface SharedModePreviewUrl {
+  url: string;
+  title: string;
+  summary: string;
 }
 
 export interface SessionSummary {
