@@ -2,7 +2,7 @@
 
 User-authored coaching modes. A founder, VC, PM, recruiter, or anyone else who takes a specific kind of call can describe (in plain English, plus optional reference URLs) the moves they want to be held accountable for, and Nugget compiles that description into a structured rulebook the live coach + guidance + audit pipelines execute against. Sits alongside the built-in `discovery`, `sales`, and `fundraising` modes.
 
-Status: shipped as **(experimental)** in Phase 1. Subscribe-share works; full editor works; URL ingestion works. Phase 2 items (curated templates, two-way collab, custom audit scorecards, replay-against-past-call) are tracked in [ROADMAP.md](./ROADMAP.md).
+Status: shipped as **(experimental)** in Phase 1. Subscribe-share works; full editor works; URL ingestion works; a dedicated custom-mode post-call audit ships (see [Audit](#audit)); replay-against-a-past-call ships as an experimental panel (see [Replay](#replay)). Phase 2 items (curated templates, two-way collab, per-mode configurable scorecard dimensions) are tracked in [ROADMAP.md](./ROADMAP.md).
 
 ---
 
@@ -14,7 +14,7 @@ Status: shipped as **(experimental)** in Phase 1. Subscribe-share works; full ed
 2. **+ Create new mode** → editor opens
 3. **Describe** the mode: free-form textarea (cap 4000 chars). The kind of call you take, the moves you want flagged, the patterns that mean "real signal" vs. "warm noise" in your context.
 4. Optionally **paste reference URLs** (cap 5). Each one is fetched + summarized server-side via Anthropic Haiku and surfaces as a confirmable card. The compiler weaves the summaries into its input.
-5. **Compile** → backend calls Claude Sonnet with the `COMPILER_SYSTEM_PROMPT` (server-side, see [Iteration](#iteration)). Returns a `CompiledMode` JSON with 5–12 rules.
+5. **Compile** → backend calls Claude Opus 4.8 (`claude-opus-4-8`) with the `COMPILER_SYSTEM_PROMPT` (server-side, see [Iteration](#iteration)). Returns a `CompiledMode` JSON with 5–12 rules.
 6. **Edit** rule cards: name, family (from a closed enum of 6), trigger (natural-language describing the transcript pattern), nudge action (≤8-word imperative), examples (utterance + why-flagged), emoji. Reorder via arrow buttons. Header fields (label, persona, one-liner, emoji via the [EmojiPicker](../apps/desktop/src/components/EmojiPicker.tsx), accent color) are inline-editable. **Re-compile** preserves edits to rules whose `id` is unchanged; new rules from re-compile are appended; user-deleted rules stay deleted.
 7. **Save** → backend persists as a `CustomMode`, mode appears in the picker on Home and in the Modes list.
 
@@ -121,7 +121,7 @@ The backend treats the payload as opaque — body validation is the desktop's jo
 - **Rule card:** [`components/RuleCardEditor.tsx`](../apps/desktop/src/components/RuleCardEditor.tsx). All fields editable; arrow reorder; add/remove examples.
 - **URL ingestion list:** [`components/UrlIngestionList.tsx`](../apps/desktop/src/components/UrlIngestionList.tsx). Accumulating list, cap 5.
 - **Sharing dialogs:** [`components/ShareModeDialog.tsx`](../apps/desktop/src/components/ShareModeDialog.tsx), [`components/SubscribeFromLinkDialog.tsx`](../apps/desktop/src/components/SubscribeFromLinkDialog.tsx).
-- **Emoji picker:** [`components/EmojiPicker.tsx`](../apps/desktop/src/components/EmojiPicker.tsx). ~60 curated emojis in 7 themed groups + free-text fallback.
+- **Emoji picker:** [`components/EmojiPicker.tsx`](../apps/desktop/src/components/EmojiPicker.tsx). Curated emojis in 12 themed groups + free-text fallback.
 - **Nav:** Top-bar entry in [`components/AppShell.tsx`](../apps/desktop/src/components/AppShell.tsx) (`Calls / Reports / Modes / Settings / Help`).
 
 ---
@@ -138,6 +138,31 @@ Custom modes inherit this rule and enforce it **structurally**, not via prompt c
 - Shared trigger references are resolved by code; rules that name `compliment_warm_noise` get the hand-tuned canonical text spliced in, not whatever the compiler hallucinated.
 
 The agreeability-bias risk is real because the compiler is itself an LLM compiling LLM-driven prompts. The runtime wrapper is the load-bearing defense, not the compiler.
+
+---
+
+## Audit
+
+Custom modes get a dedicated post-call audit ([`apps/desktop/src-tauri/src/audit/custom.rs`](../apps/desktop/src-tauri/src/audit/custom.rs)) rather than reusing the discovery scorecard. The dispatch in `commands.rs` (both `spawn_audit_generation` and `regenerate_audit`) is four-way: sales → fundraising → custom (`if let Some(cm)`) → discovery default.
+
+**The mode's own `coach_rules` are the rubric.** `build_system_prompt(&mode)` turns each compiled rule into a row the auditor must assess — there is no fixed scorecard. The output (`CustomAudit`) carries:
+
+- `vitals: CustomVitals` — a small generic block (`founder_talk_ratio`, `question_count`), the only fixed numbers since they're mode-agnostic.
+- `rule_assessments: Vec<RuleAssessment>` — one per compiled rule: `{ rule_id, rule_name, arose, handling, note, quote }`. The auditor decides whether each rule's pattern arose and how well the user handled it, citing a transcript quote.
+- `call_summary` (`headline` / `keyTakeaways` / `nextSteps`) — the same content-vs-methodology split as the discovery audit, scaled to call length (no fixed bullet caps).
+- `headline`, `summary`, `highlights`, `recommended_next_steps`.
+
+The audit's `FRAMING` constant re-asserts the non-negotiable skeptical stance + evidence requirement + counter-interpretation verbatim, and it treats the live nudges that fired during the call as ground-truth signal when grading rule handling. The audit runs on whichever model the `audit` surface is assigned (routed through the proxy, same as the other modes' audits) — it is not pinned to a specific model in code.
+
+Rendered by [`components/CustomReport.tsx`](../apps/desktop/src/components/CustomReport.tsx), selected in `CoachingReport.tsx` on `audit.mode === "custom"`.
+
+## Replay
+
+`ReplayPanel` ([`components/ReplayPanel.tsx`](../apps/desktop/src/components/ReplayPanel.tsx), mounted in [`routes/ReviewSession.tsx`](../apps/desktop/src/routes/ReviewSession.tsx)) re-runs the live coach over a finished call's persisted transcript and shows what *would* have fired. Experimental affordance — useful for iterating on a mode without taking a fresh call.
+
+- **Command:** `replay_session_nudges(session_id, mode)` ([`commands.rs`](../apps/desktop/src-tauri/src/commands.rs)) → `Vec<NudgeRow>`. Resolves the coach system prompt for the requested mode via [`coach::replay::resolve_coach_system_prompt`](../apps/desktop/src-tauri/src/coach/replay.rs) (works for any builtin or custom mode), runs on the `live` surface model.
+- **Fidelity:** `coach::replay::drive_replay` steps a synthetic call-clock in `COACH_TICK` increments, pushing finalized utterances at the tick boundary at/after each `t_end`, then applies the identical 90s rolling window, Context/New split, per-rule `DEBOUNCE_SECS`, and evidence anchoring the live loop uses — so the replayed nudges match what the live coach would have produced. Sequential by design (not latency-sensitive; avoids proxy rate limits).
+- **Scope:** nudges only. Replay does not re-run the post-call audit.
 
 ---
 
@@ -171,9 +196,9 @@ These are deferred to Phase 2 unless dogfooding signal pushes one forward:
 - **No clickable share-link handler.** `nugget://m/<token>` URL scheme + custom Tauri handler would make share links one-click for the recipient.
 - **`ShareModeDialog` opens un-minted every time.** No `share_token` on the list payload, so the dialog has to re-mint (idempotent, but adds a click). Fix: add `share_token` + `share_url` + `share_created_at` to the list response.
 - **No curated template gallery.** Phase 2 ships 3–5 hand-tuned templates (VC pitch coach, PM user interview, recruiter screen, support escalation, journalist source interview) via the same subscribe path — they're modes owned by an internal install, surfaced in the create-mode flow as "Start from a template."
-- **Audit scorecard is discovery-shaped for everyone.** The post-call audit's fixed scorecard (`specificity_score`, `past_evidence_score`, `founder_talk_ratio`, `leading_question_rate`, `hypothetical_acceptance_rate`) was designed for customer discovery. Custom modes use it as-is; not ideal for VC pitch coaching or PM user interviews. Phase 2 introduces custom scorecard dimensions per mode.
+- **Audit dimensions aren't user-configurable yet.** Custom modes get their own post-call audit (`audit/custom.rs`, see [Audit](#audit)) — a generic `CustomVitals` block plus per-rule pass/miss assessments derived from the mode's own `coach_rules`, not the discovery scorecard. What's still deferred is letting the author *define* their own scorecard dimensions; today the vitals (`founder_talk_ratio`, `question_count`) are fixed and the rest is keyed off the compiled rules. Phase 2 introduces author-configurable scorecard dimensions per mode.
 - **`coach::ask` (the user-driven Q&A surface) is mode-agnostic.** Its system prompt hardcodes "discovery-call analyst." Phase 2 reads the active mode's persona + rules into the Ask prompt.
-- **No replay against past sessions in the UI.** The capability is plausible (transcript is already persisted; coach loop is mostly pure of transcript + prompt) but power-user feature; deferred. Useful for us during dogfooding even without UI.
+- **Replay UI is experimental + nudges-only.** Replay-against-a-past-session ships (`ReplayPanel` in `ReviewSession`, see [Replay](#replay)) but is gated as experimental and re-runs only the live coach over the historical transcript — it doesn't re-run the post-call audit. Surfacing the would-have-fired audit alongside the replayed nudges is deferred.
 - **No two-way collaborative editing.** One-way subscribe-on-import is intentional for v1 (see [DECISIONS.md](./DECISIONS.md) and the design plan). Two-way needs a permissions model + conflict UI + real-time sync.
 - **Diff-on-update banner.** When an author pushes an update to subscribers, they currently see only an opaque "the mode changed." Phase 2 adds a visible diff ("2 new rules, 1 removed — review") to mitigate the live-sync poisoned-mode risk at scale.
 - **No "pause updates" without detaching.** Subscribers either get all updates or detach into a fork. Middle ground (subscribe but pin to a version) is Phase 2.

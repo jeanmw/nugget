@@ -22,6 +22,7 @@ The fastest feedback loop. You boot `pnpm dev`, navigate to a route, and iterate
 
 - **`/audit/:id`** — the Methodology Audit view loads the real audit for a session id via `get_audit`. Generate one by running a file session end-to-end, then navigate to `/audit/<session_id>`.
 - **`/settings`** — API key state, model-picker UI, theme and nudge-style toggles.
+- **`/modes`** — custom-mode list + editor (`ModeEditor`, rule cards, emoji/accent pickers, share/subscribe dialogs). Heavy on layout + Framer Motion, so it's a good Level-1 design surface. Note the compile / URL-ingest / save actions hit the backend (`/v1/modes/*`) and need a running backend + install auth — those parts are Level 2, not Level 1.
 - **`/onboarding`** — the multi-step first-run flow.
 - **`/`** (Home) — empty-state with "Press ⌘⇧M to start."
 - **Pill window** — the floating pill runs in its own Tauri window. For quick preview work, point your browser at `http://localhost:1420/pill` with the Vite dev server running (no Tauri needed) to see the pill in isolation.
@@ -88,7 +89,7 @@ Planned GitHub Actions workflow (see [`DISTRIBUTION.md`](DISTRIBUTION.md) for th
 - `pnpm lint`
 - `pnpm typecheck`
 - `pnpm test` (Vitest for the backend + desktop frontend)
-- `cargo test -p discovery` (Rust unit tests)
+- `cargo test -p nugget` (Rust unit tests)
 - Release builds: macOS + Windows binaries via `tauri build`, notarized/signed
 
 **What we explicitly don't automate:**
