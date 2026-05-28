@@ -309,6 +309,7 @@ pub fn run() {
             commands::share_session,
             commands::get_audit,
             commands::regenerate_audit,
+            commands::replay_session_nudges,
             commands::get_update_status,
             commands::get_settings,
             commands::update_settings,

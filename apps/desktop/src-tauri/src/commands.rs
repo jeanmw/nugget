@@ -81,7 +81,7 @@ fn install_id(app: &tauri::AppHandle) -> String {
 /// (b) a session-start RTT against a slow backend would block the
 /// user from recording. If the cache is stale or missing the mode,
 /// caller logs a warning and falls back to the discovery defaults.
-fn load_custom_mode_sync(
+pub(crate) fn load_custom_mode_sync(
     app: &tauri::AppHandle,
     id: &str,
 ) -> Option<crate::coach::custom_mode::CustomMode> {
@@ -3119,6 +3119,102 @@ pub async fn regenerate_audit(
         val["mode"] = serde_json::Value::String("discovery".to_string());
     }
     Ok(val)
+}
+
+/// EXPERIMENTAL — retroactively run a coaching mode against a finished
+/// session's stored transcript and return the nudges it *would have*
+/// fired live. Used to validate a custom mode against a past call without
+/// re-recording. Does not persist anything and does not touch the live
+/// flow; the returned rows carry `id: 0` because they're transient.
+///
+/// Faithfulness to the live coach: see `coach::replay::drive_replay`. We
+/// reuse `TranscriptBuffer`'s rolling-window + Context/New split and the
+/// live debounce, driven on a synthetic clock derived from utterance
+/// `t_end` timestamps. Each tick makes one Anthropic proxy call exactly
+/// like the live loop, sequentially (a 30-min call is ~20–40 ticks).
+#[tauri::command]
+pub async fn replay_session_nudges(
+    app: tauri::AppHandle,
+    session_id: String,
+    mode: String,
+) -> Result<Vec<store::NudgeRow>, String> {
+    let install_id_str = install_id(&app);
+    let settings = load_settings_sync(&app);
+    let founder_context = settings.founder.what_youre_working_on.clone();
+
+    let snapshot = surface_models(&app).await;
+    let coach_model = backend::assignment_for(&snapshot, "live").model;
+
+    let system_prompt =
+        crate::coach::replay::resolve_coach_system_prompt(&app, &mode, founder_context.as_deref())?;
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let sid = session_id.clone();
+    let session_data = tokio::task::spawn_blocking(move || db.get_session_with_data(&sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("load session: {e}"))?;
+
+    if session_data.utterances.is_empty() {
+        return Err("no transcript to replay".to_string());
+    }
+
+    let utterances: Vec<crate::transcribe::Utterance> = session_data
+        .utterances
+        .iter()
+        .map(|r| crate::transcribe::Utterance {
+            speaker: match r.speaker.as_str() {
+                "founder" => SpeakerId::Founder,
+                "prospect" => SpeakerId::Prospect,
+                _ => SpeakerId::Unknown,
+            },
+            text: r.text.clone(),
+            t_start: r.t_start,
+            t_end: r.t_end,
+            is_final: r.is_final,
+        })
+        .collect();
+
+    let client = reqwest::Client::new();
+    let nudges = crate::coach::replay::drive_replay(utterances, |tick| {
+        let client = client.clone();
+        let install_id_str = install_id_str.clone();
+        let coach_model = coach_model.clone();
+        let system_prompt = system_prompt.clone();
+        async move {
+            match coach_loop::call_anthropic(
+                &client,
+                &install_id_str,
+                &coach_model,
+                &system_prompt,
+                &tick.user_prompt,
+            )
+            .await
+            {
+                Ok(n) => n,
+                Err(e) => {
+                    tracing::warn!("replay tick anthropic call failed: {e}");
+                    None
+                }
+            }
+        }
+    })
+    .await;
+
+    Ok(nudges
+        .into_iter()
+        .map(|n| store::NudgeRow {
+            id: 0,
+            emoji: n.emoji,
+            label: n.label,
+            text: n.text,
+            severity: n.severity,
+            rule: n.rule,
+            evidence_quote: n.evidence_quote,
+            t_anchor: n.t_anchor,
+        })
+        .collect())
 }
 
 /// Snapshot of the backend min-version gate. The frontend polls this

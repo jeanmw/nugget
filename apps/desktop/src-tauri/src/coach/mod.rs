@@ -10,6 +10,7 @@ pub mod ask;
 pub mod context;
 pub mod custom_mode;
 pub mod guidance;
+pub mod replay;
 pub mod state;
 
 /// Built-in modes ship with hand-tuned prompts (discovery, sales,
