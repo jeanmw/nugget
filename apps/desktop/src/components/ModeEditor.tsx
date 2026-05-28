@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
+import EmojiPicker from "@/components/EmojiPicker";
 import RuleCardEditor from "@/components/RuleCardEditor";
 import UrlIngestionList from "@/components/UrlIngestionList";
 import {
@@ -347,15 +348,10 @@ export default function ModeEditor({
             <section className="rounded-lg border border-border-subtle bg-surface-0 px-4 py-4">
               <div className="flex items-start gap-3">
                 <div className="flex shrink-0 flex-col items-center gap-1">
-                  <input
-                    type="text"
+                  <EmojiPicker
                     value={working.emoji}
-                    onChange={(e) =>
-                      patchWorking({ emoji: e.target.value })
-                    }
-                    maxLength={4}
-                    className="h-10 w-10 rounded-md border border-border-subtle bg-surface-1 text-center text-xl focus:border-accent focus:outline-none"
-                    style={{ backgroundColor: `${working.accent_color}22` }}
+                    onChange={(emoji) => patchWorking({ emoji })}
+                    tintColor={working.accent_color}
                   />
                   <input
                     type="text"
