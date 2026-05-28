@@ -1,3 +1,5 @@
+pub mod custom;
+pub mod fundraising;
 pub mod sales;
 
 use anyhow::{Context, Result};
@@ -56,9 +58,9 @@ Direct and honest, not soft. The audit is the founder's mirror — its value com
 
 These three fields capture *what was learned* about the prospect's world. They are about content only — not the founder's performance.
 
-- **callSummary.headline** — one sentence, max ~40 words. The single most important thing learned about the prospect's situation or needs. Do not mention methodology.
-- **callSummary.keyTakeaways** — array of 3–5 short bullets, max ~25 words each. One substantive fact or signal per bullet about the prospect's world (their pain, workflow, constraints, priorities, concrete evidence they gave). No methodology observations.
-- **callSummary.nextSteps** — array of 0–5 action items as short imperative phrases. ONLY include items explicitly discussed and agreed on during the call (e.g., "Send pricing breakdown by Friday", "Intro to their VP of Engineering"). Empty array if no next steps were explicitly discussed — do NOT invent items.
+- **callSummary.headline** — one sentence. The single most important thing learned about the prospect's situation or needs. Do not mention methodology.
+- **callSummary.keyTakeaways** — array of substantive bullets, one fact or signal per bullet about the prospect's world (their pain, workflow, constraints, priorities, concrete evidence they gave). No methodology observations. **The number of bullets scales with the call: a brief 5-minute exchange might warrant 3 bullets, a dense 45-minute call 12 or more. Capture every substantive thing learned — don't truncate a rich call to a fixed count, and don't pad a short one. Each bullet stays to a single clear line, but there is no cap on how many.**
+- **callSummary.nextSteps** — array of action items as short imperative phrases. ONLY include items explicitly discussed and agreed on during the call (e.g., "Send pricing breakdown by Friday", "Intro to their VP of Engineering"). Include as many as were genuinely agreed — no cap. Empty array if no next steps were explicitly discussed — do NOT invent items.
 
 Hard separation rules:
 - `callSummary.*` fields = content (what the prospect said, did, or needs). Never use "you asked", "you accepted", "you talked" in these fields.
@@ -70,7 +72,7 @@ Return ONLY valid JSON (no markdown fences):
 {
   "callSummary": {
     "headline": "One sentence about the most important thing learned about the prospect.",
-    "keyTakeaways": ["Bullet about prospect's world (max ~25 words)", "..."],
+    "keyTakeaways": ["Bullet about prospect's world", "...as many as the call warrants"],
     "nextSteps": ["Imperative phrase for agreed next step", "..."]
   },
   "headline": "One sentence summary of the biggest methodology takeaway",
@@ -236,6 +238,15 @@ pub fn build_user_prompt(
     nudges: &[NudgeRow],
     ctx: &AuditContext,
 ) -> String {
+    build_user_prompt_with_label(utterances, nudges, ctx, "PROSPECT")
+}
+
+pub fn build_user_prompt_with_label(
+    utterances: &[UtteranceRow],
+    nudges: &[NudgeRow],
+    ctx: &AuditContext,
+    prospect_label: &str,
+) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
 
     if let Some(pc) = ctx
@@ -286,7 +297,7 @@ pub fn build_user_prompt(
     for u in utterances {
         let label = match u.speaker.as_str() {
             "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "prospect" => prospect_label,
             _ => "UNKNOWN",
         };
         lines.push(format!(

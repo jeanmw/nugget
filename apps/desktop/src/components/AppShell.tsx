@@ -6,6 +6,7 @@ import UpdateBanner from "@/components/UpdateBanner";
 const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/sessions", label: "Calls" },
   { to: "/reports", label: "Reports" },
+  { to: "/modes", label: "Modes" },
   { to: "/settings", label: "Settings" },
   { to: "/legal", label: "Help" },
 ];

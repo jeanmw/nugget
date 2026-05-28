@@ -12,7 +12,12 @@ import {
   suggestCallPlan,
   updatePlannedSession,
 } from "@/lib/ipc";
-import type { AttachmentRow, SessionMode } from "@/lib/types";
+import type { AttachmentRow, BuiltinMode, SessionMode } from "@/lib/types";
+import {
+  DISCOVERY_MODE,
+  sessionModeFromWire,
+  sessionModeToWire,
+} from "@/lib/types";
 import Button from "@/components/Button";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
@@ -43,9 +48,10 @@ export default function Plan(): JSX.Element {
   const { id: editId } = useParams<{ id?: string }>();
   const isEditMode = Boolean(editId);
 
-  const [mode, setMode] = useState<SessionMode>(
-    () => (localStorage.getItem("nugget.lastMode") as SessionMode) || "discovery",
-  );
+  const [mode, setMode] = useState<SessionMode>(() => {
+    const stored = localStorage.getItem("nugget.lastMode");
+    return stored ? sessionModeFromWire(stored) : DISCOVERY_MODE;
+  });
   const [title, setTitle] = useState(defaultSessionTitle());
   const [questions, setQuestions] = useState<string[]>([""]);
   const [durationStr, setDurationStr] = useState("");
@@ -89,7 +95,7 @@ export default function Plan(): JSX.Element {
           return;
         }
         setTitle(session.title);
-        if (session.mode) setMode(session.mode);
+        if (session.mode) setMode(sessionModeFromWire(session.mode));
         setQuestions(session.callPlan.length > 0 ? session.callPlan : [""]);
         if (session.plannedDurationSec && session.plannedDurationSec > 0) {
           setDurationStr(String(Math.round(session.plannedDurationSec / 60)));
@@ -163,7 +169,7 @@ export default function Plan(): JSX.Element {
       .map((q) => q.trim())
       .filter((q) => q.length > 0);
     const durationMin = parseDurationMinutes(durationStr);
-    localStorage.setItem("nugget.lastMode", mode);
+    localStorage.setItem("nugget.lastMode", sessionModeToWire(mode));
     return {
       title: title.trim() || defaultSessionTitle(),
       callPlan: cleanPlan,
@@ -292,37 +298,39 @@ export default function Plan(): JSX.Element {
         className="w-full max-w-lg"
       >
 
-        {/* Mode selector */}
+        {/* Mode selector — built-ins only for now; custom modes are
+            authored separately in Settings and selected via the picker. */}
         <div className="mt-6">
           <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
             Session type
           </label>
           <div className="mt-2 inline-flex rounded-lg border border-border-subtle bg-surface-1 p-0.5">
-            {(["discovery", "sales", "fundraising"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                // TODO: Un-disable when Fundraising Mode Pass B lands
-                disabled={m === "fundraising"}
-                onClick={() => setMode(m)}
-                className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
-                  mode === m
-                    ? "bg-accent/15 text-accent shadow-sm"
-                    : m === "fundraising"
-                      ? "text-text-faint/40 cursor-not-allowed"
+            {(["discovery", "sales", "fundraising"] as const satisfies readonly BuiltinMode[]).map((m) => {
+              const isActive = mode.kind === "builtin" && mode.id === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setMode({ kind: "builtin", id: m })}
+                  className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+                    isActive
+                      ? "bg-accent/15 text-accent shadow-sm"
                       : "text-text-muted hover:text-text-primary"
-                }`}
-              >
-                {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}
-              </button>
-            ))}
+                  }`}
+                >
+                  {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}
+                </button>
+              );
+            })}
           </div>
           <p className="mt-1.5 text-[11px] text-text-faint">
-            {mode === "discovery"
+            {mode.kind === "builtin" && mode.id === "discovery"
               ? "Customer research — learn what matters before you build."
-              : mode === "sales"
+              : mode.kind === "builtin" && mode.id === "sales"
                 ? "Commercial conversation with a prospect you've already qualified for interest."
-                : "Investor pitch — coming soon."}
+                : mode.kind === "builtin" && mode.id === "fundraising"
+                  ? "Investor pitch — sharpen your narrative and field hard questions."
+                  : "Custom mode."}
           </p>
         </div>
 

@@ -1,6 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import type { SessionMode } from "@/lib/types";
+import { listCustomModes } from "@/lib/ipc";
+import type { CustomMode, SessionMode } from "@/lib/types";
+import {
+  DISCOVERY_MODE,
+  FUNDRAISING_MODE,
+  SALES_MODE,
+  sessionModeEquals,
+} from "@/lib/types";
 
 interface ModePickerModalProps {
   open: boolean;
@@ -16,14 +24,19 @@ interface ModeOption {
   emoji: string;
   title: string;
   subtitle: string;
+  /** Tailwind border-l class for built-ins; for custom modes we use an
+   *  inline style with the accent color (see render below). */
   accent: string;
+  /** Tailwind hover-bg class; for custom modes we use a generic hover. */
   hoverBg: string;
   disabled: boolean;
+  /** Inline border-color for custom modes (accent_color). */
+  inlineAccent?: string;
 }
 
-const MODE_OPTIONS: ModeOption[] = [
+const BUILTIN_OPTIONS: ModeOption[] = [
   {
-    mode: "discovery",
+    mode: DISCOVERY_MODE,
     emoji: "🔍",
     title: "Discovery call",
     subtitle: "Customer research",
@@ -32,7 +45,7 @@ const MODE_OPTIONS: ModeOption[] = [
     disabled: false,
   },
   {
-    mode: "sales",
+    mode: SALES_MODE,
     emoji: "💼",
     title: "Sales call",
     subtitle: "Commercial conversation",
@@ -41,16 +54,28 @@ const MODE_OPTIONS: ModeOption[] = [
     disabled: false,
   },
   {
-    // TODO: Un-disable when Fundraising Mode Pass B lands
-    mode: "fundraising",
+    mode: FUNDRAISING_MODE,
     emoji: "💰",
     title: "Fundraising pitch",
     subtitle: "Investor pitch",
     accent: "border-l-amber-500",
     hoverBg: "hover:bg-amber-500/10",
-    disabled: true,
+    disabled: false,
   },
 ];
+
+function customModeToOption(m: CustomMode): ModeOption {
+  return {
+    mode: { kind: "custom", id: m.id },
+    emoji: m.emoji,
+    title: m.label,
+    subtitle: m.one_liner,
+    accent: "border-l-2", // we'll override the color via inlineAccent
+    hoverBg: "hover:bg-surface-2",
+    disabled: false,
+    inlineAccent: m.accent_color,
+  };
+}
 
 export default function ModePickerModal({
   open,
@@ -60,16 +85,34 @@ export default function ModePickerModal({
   meetingTitle,
   starting,
 }: ModePickerModalProps): JSX.Element | null {
+  const navigate = useNavigate();
+  const [customModes, setCustomModes] = useState<CustomMode[]>([]);
   const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Refresh custom modes whenever the picker opens. Phase 0 has no
+  // global store; this is the cheapest "stay current" path and the
+  // picker doesn't open often enough for the extra IPC to matter.
+  useEffect(() => {
+    if (!open) return;
+    listCustomModes()
+      .then(setCustomModes)
+      .catch(() => setCustomModes([]));
+  }, [open]);
+
+  const allOptions: ModeOption[] = [
+    ...BUILTIN_OPTIONS,
+    ...customModes.map(customModeToOption),
+  ];
 
   useEffect(() => {
     if (!open) return;
-    const firstEnabled = MODE_OPTIONS.findIndex((o) => !o.disabled);
+    const firstEnabled = allOptions.findIndex((o) => !o.disabled);
     requestAnimationFrame(() => cardRefs.current[firstEnabled]?.focus());
-  }, [open]);
+    // Re-run when the picker opens or when custom modes load in.
+  }, [open, customModes.length]);
 
   function handleKeyDown(e: React.KeyboardEvent, idx: number): void {
-    const enabledIndices = MODE_OPTIONS.reduce<number[]>((acc, o, i) => {
+    const enabledIndices = allOptions.reduce<number[]>((acc, o, i) => {
       if (!o.disabled) acc.push(i);
       return acc;
     }, []);
@@ -88,6 +131,11 @@ export default function ModePickerModal({
       e.preventDefault();
       onCancel();
     }
+  }
+
+  function handleCreateNew(): void {
+    onCancel();
+    navigate("/modes");
   }
 
   return (
@@ -127,11 +175,18 @@ export default function ModePickerModal({
               )}
 
               <div className="mt-5 flex flex-col gap-2" role="listbox">
-                {MODE_OPTIONS.map((opt, idx) => {
-                  const isCurrent = currentMode === opt.mode;
+                {allOptions.map((opt, idx) => {
+                  const isCurrent = currentMode
+                    ? sessionModeEquals(currentMode, opt.mode)
+                    : false;
+                  // For custom modes, drive the left-border color via
+                  // inline style — Tailwind can't enumerate runtime hex.
+                  const inlineBorder = opt.inlineAccent
+                    ? { borderLeftColor: opt.inlineAccent }
+                    : undefined;
                   return (
                     <button
-                      key={opt.mode}
+                      key={`${opt.mode.kind}:${opt.mode.id}`}
                       ref={(el) => { cardRefs.current[idx] = el; }}
                       type="button"
                       role="option"
@@ -139,6 +194,7 @@ export default function ModePickerModal({
                       disabled={opt.disabled || starting}
                       onClick={() => onSelect(opt.mode)}
                       onKeyDown={(e) => handleKeyDown(e, idx)}
+                      style={inlineBorder}
                       className={`flex w-full items-center gap-3 rounded-lg border border-l-2 px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
                         opt.disabled
                           ? "cursor-not-allowed border-border-subtle/50 opacity-40"
@@ -150,7 +206,7 @@ export default function ModePickerModal({
                         <div className="text-sm font-medium text-text-primary">
                           {opt.title}
                         </div>
-                        <div className="text-[11px] text-text-faint">
+                        <div className="truncate text-[11px] text-text-faint">
                           {opt.disabled ? "Coming soon" : opt.subtitle}
                         </div>
                       </div>
@@ -160,6 +216,15 @@ export default function ModePickerModal({
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={handleCreateNew}
+                  className="mt-1 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border-subtle px-4 py-2.5 text-xs text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
+                >
+                  <span aria-hidden="true">+</span>
+                  <span>Create new mode</span>
+                </button>
               </div>
             </div>
           </motion.div>

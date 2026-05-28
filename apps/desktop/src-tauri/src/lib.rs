@@ -309,6 +309,7 @@ pub fn run() {
             commands::share_session,
             commands::get_audit,
             commands::regenerate_audit,
+            commands::replay_session_nudges,
             commands::get_update_status,
             commands::get_settings,
             commands::update_settings,
@@ -338,6 +339,18 @@ pub fn run() {
             commands::remove_attachment,
             commands::list_attachments,
             commands::update_session_agenda,
+            commands::compile_custom_mode_preview,
+            commands::list_custom_modes,
+            commands::get_custom_mode,
+            commands::save_custom_mode,
+            commands::update_custom_mode,
+            commands::delete_custom_mode,
+            commands::ingest_url,
+            commands::share_custom_mode,
+            commands::revoke_custom_mode_share,
+            commands::preview_shared_mode,
+            commands::subscribe_to_shared_mode,
+            commands::detach_custom_mode,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

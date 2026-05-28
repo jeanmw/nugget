@@ -29,7 +29,175 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
-export type SessionMode = "discovery" | "sales" | "fundraising";
+export type BuiltinMode = "discovery" | "sales" | "fundraising";
+
+/**
+ * Discriminated union for type-safe mode handling at TS call sites.
+ *
+ * On the wire (IPC + SQLite-backed backend rows), modes are flat strings:
+ *   - "discovery" | "sales" | "fundraising" for built-ins
+ *   - "custom:<ulid>" for user-defined modes
+ *
+ * Use {@link sessionModeToWire} / {@link sessionModeFromWire} to bridge
+ * the two representations. Backend-derived interfaces (SessionSummary,
+ * SessionDetail, PlannedSessionSummary) carry the wire string directly
+ * — see {@link SessionModeWire}.
+ */
+export type SessionMode =
+  | { kind: "builtin"; id: BuiltinMode }
+  | { kind: "custom"; id: string };
+
+/** Raw wire format as it comes back from the Rust backend / SQLite. */
+export type SessionModeWire = string;
+
+export const DISCOVERY_MODE: SessionMode = { kind: "builtin", id: "discovery" };
+export const SALES_MODE: SessionMode = { kind: "builtin", id: "sales" };
+export const FUNDRAISING_MODE: SessionMode = { kind: "builtin", id: "fundraising" };
+
+export function sessionModeToWire(m: SessionMode): string {
+  return m.kind === "builtin" ? m.id : `custom:${m.id}`;
+}
+
+export function sessionModeFromWire(s: SessionModeWire): SessionMode {
+  if (s.startsWith("custom:")) {
+    return { kind: "custom", id: s.slice("custom:".length) };
+  }
+  if (s === "discovery" || s === "sales" || s === "fundraising") {
+    return { kind: "builtin", id: s };
+  }
+  console.warn(
+    `unknown session mode wire format: ${s}, defaulting to discovery`,
+  );
+  return DISCOVERY_MODE;
+}
+
+export function sessionModeEquals(a: SessionMode, b: SessionMode): boolean {
+  return a.kind === b.kind && a.id === b.id;
+}
+
+export function isBuiltinMode(
+  m: SessionMode,
+  id: BuiltinMode,
+): boolean {
+  return m.kind === "builtin" && m.id === id;
+}
+
+// ── Custom mode shapes — TS mirror of the Rust structs in
+//    apps/desktop/src-tauri/src/coach/custom_mode.rs. Field names are
+//    snake_case to match the serde wire format (Rust uses default
+//    snake_case for struct fields). RuleFamily uses kebab-case and
+//    SharedTrigger uses snake_case literals — both matched here.
+
+export interface RuleExample {
+  utterance: string;
+  why_flagged: string;
+}
+
+export type RuleFamily =
+  | "stop-and-redirect"
+  | "test-the-signal"
+  | "pin-to-past"
+  | "proactive"
+  | "commercial-action"
+  | "re-anchor";
+
+export type SharedTrigger =
+  | "compliment_warm_noise"
+  | "wishy_washy"
+  | "pitching_when_probing"
+  | "leading_by_framing"
+  | "generic_activity_claims";
+
+export interface MethodologyRule {
+  id: string;
+  name: string;
+  family: RuleFamily;
+  trigger: string;
+  examples: RuleExample[];
+  nudge_action: string;
+  emoji_default: string;
+}
+
+export interface IngestedUrl {
+  url: string;
+  title: string;
+  summary: string;
+  key_concepts: string[];
+  fetched_at: number;
+}
+
+export interface ModeSource {
+  free_form_description: string;
+  ingested_urls: IngestedUrl[];
+  compiled_at: number;
+  compiler_model: string;
+}
+
+/** Status of a subscriber-side row, set by the backend when the install
+ *  is subscribed to (not the author of) the mode. Absent for author /
+ *  detached rows. `degraded` means the share was revoked or the author's
+ *  copy was deleted — the local copy still works for sessions but the
+ *  UI should surface a banner. */
+export type ModeSubscriptionStatus = "active" | "degraded" | "detached" | "orphan";
+
+export interface CustomMode {
+  id: string;
+  slug: string;
+  label: string;
+  emoji: string;
+  accent_color: string;
+  persona: string;
+  one_liner: string;
+  coach_rules: MethodologyRule[];
+  guidance_focus: string[];
+  shared_triggers: SharedTrigger[];
+  source: ModeSource;
+  version: number;
+  /** Set only on subscriber rows. Authors and detached rows omit. */
+  subscription_status?: ModeSubscriptionStatus;
+}
+
+/** What the compiler LLM is responsible for — id/slug/source/version are
+ *  filled in by the caller before persisting. Mirrors the Rust
+ *  CompiledMode struct in coach::custom_mode. */
+export interface CompiledMode {
+  label: string;
+  emoji: string;
+  accent_color: string;
+  persona: string;
+  one_liner: string;
+  coach_rules: MethodologyRule[];
+  guidance_focus: string[];
+  shared_triggers: SharedTrigger[];
+}
+
+/** Returned by `shareCustomMode`. `share_url` is the canonical link the
+ *  author can share; the backend builds it from `app_base_url + token`. */
+export interface CustomModeShareInfo {
+  share_token: string;
+  share_url: string;
+  share_created_at?: number | null;
+}
+
+/** Public preview shape returned by `previewSharedMode`. Narrower than
+ *  CustomMode: no full coach_rules body, no source.free_form_description.
+ *  Subscribing is the gated path to the full payload. */
+export interface SharedModePreview {
+  label: string;
+  persona: string;
+  one_liner: string;
+  emoji: string;
+  accent_color: string;
+  rule_count: number;
+  ingested_url_summaries: SharedModePreviewUrl[];
+  shared_triggers: SharedTrigger[];
+}
+
+export interface SharedModePreviewUrl {
+  url: string;
+  title: string;
+  summary: string;
+}
 
 export interface SessionSummary {
   id: SessionId;
@@ -38,7 +206,10 @@ export interface SessionSummary {
   endedAt: string | null;
   durationSec: number;
   status: string;
-  mode: SessionMode;
+  /** Wire-format string from the backend — see {@link SessionModeWire}.
+   *  Use {@link sessionModeFromWire} to parse into the discriminated
+   *  union when needed for UI logic. */
+  mode: SessionModeWire;
   nudgeCount: number;
   /** Count of nudges with severity == "critical" (distinct from total
    *  nudge count, which also includes positive "suggestion" nudges). */
@@ -72,7 +243,13 @@ export interface NudgeRow {
   tAnchor: number;
 }
 
-export type GuidanceKind = "follow_up" | "might_be_missing" | "verify";
+export type GuidanceKind =
+  | "follow_up"
+  | "might_be_missing"
+  | "verify"
+  | "ask_back"
+  | "anticipate"
+  | "surface";
 
 export interface GuidanceCardRow {
   id: number;
@@ -123,7 +300,8 @@ export interface PlannedSessionSummary {
   id: SessionId;
   title: string;
   createdAt: string;
-  mode: SessionMode;
+  /** Wire-format string from the backend — see {@link SessionModeWire}. */
+  mode: SessionModeWire;
   callPlan: string[];
   plannedDurationSec: number | null;
   prospectContext: string | null;
@@ -292,9 +470,98 @@ export interface SalesAudit {
   planCoverage?: PlanCoverageEntry[] | null;
 }
 
+// ── Fundraising audit ──
+
+export interface InvestorResponse {
+  engagementTrajectory: string;
+  specificQuestionsAsked: string[];
+  concernsRaised: string[];
+  dispositionRead: string;
+  attributionCaveat?: string | null;
+}
+
+export interface BehavioralObservation {
+  timestamp: string;
+  observation: string;
+  quote: string;
+  recommendation?: string | null;
+}
+
+export interface UnvoicedConcern {
+  concern: string;
+  reasoning: string;
+}
+
+export interface FundraisingFollowupEmailContext {
+  suggestedFollowupType: string;
+  nextStepCaptured: boolean;
+  objectionsToAddress: string[];
+  specificMaterialsRequested: string[];
+  meetingOutcomeRead: string;
+}
+
+export interface FundraisingAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "fundraising";
+  callSummary?: CallSummary | null;
+  headline: string;
+  investorResponse: InvestorResponse;
+  behavioralObservations: BehavioralObservation[];
+  unvoicedConcerns: UnvoicedConcern[];
+  recommendedFollowupActions: string[];
+  whatToDoDifferently: string[];
+  highlights: AuditHighlight[];
+  recommendedNextQuestions: string[];
+  followupEmailContext: FundraisingFollowupEmailContext;
+  planCoverage?: PlanCoverageEntry[] | null;
+}
+
+// ── Custom-mode audit ──
+
+/** Universal vitals that mean the same thing in every mode — no Mom Test
+ *  scorecard. `founderTalkRatio` is the share of talk time taken by the
+ *  call-runner (the "founder"/user side); `questionCount` is how many
+ *  questions they asked. */
+export interface CustomVitals {
+  founderTalkRatio: number;
+  questionCount: number;
+}
+
+export type RuleHandling = "well" | "mixed" | "poorly" | "not_applicable";
+
+/** One row of the custom audit's per-rule readout. The rule's `arose`
+ *  flag gates `handling`: when `arose` is false, `handling` is
+ *  "not_applicable" and `quote` is empty. */
+export interface RuleAssessment {
+  ruleId: string;
+  ruleName: string;
+  arose: boolean;
+  handling: RuleHandling;
+  note: string;
+  quote: string;
+}
+
+export interface CustomAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "custom";
+  /** The custom mode's display label, surfaced in the report header. */
+  modeLabel: string;
+  callSummary?: CallSummary | null;
+  headline: string;
+  summary: string;
+  vitals: CustomVitals;
+  ruleAssessments: RuleAssessment[];
+  highlights: AuditHighlight[];
+  recommendedNextSteps: string[];
+}
+
 // ── Discriminated union ──
 
-export type Audit = DiscoveryAudit | SalesAudit;
+export type Audit = DiscoveryAudit | SalesAudit | FundraisingAudit | CustomAudit;
 
 export interface SingleKeyStatus {
   set: boolean;

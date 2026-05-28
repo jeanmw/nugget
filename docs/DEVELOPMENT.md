@@ -325,7 +325,7 @@ SmartScreen may warn you the first time you run an unsigned dev build. Click "Mo
 ```bash
 pnpm test              # all workspaces
 pnpm --filter @nugget/backend test
-cargo test -p discovery
+cargo test -p nugget
 ```
 
 Frontend tests use Vitest. Rust tests use the built-in `cargo test`. The backend uses in-memory SQLite (`:memory:`) so tests don't touch the dev database.

@@ -23,6 +23,7 @@ import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
 import ModeBadge from "@/components/ModeBadge";
 import GuidancePanel from "@/components/GuidancePanel";
+import ReplayPanel from "@/components/ReplayPanel";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import Sidebar from "@/components/Sidebar";
@@ -476,11 +477,14 @@ export default function ReviewSession(): JSX.Element {
   if (reviewData !== null) {
     const finalCount = mergedLines.filter((l) => l.is_final).length;
 
-    // The first item from the audit's "Ask next time" list, or the first
-    // missed follow-up — whichever exists — is the always-visible
-    // Recommended Next Action surfaced in the sidebar's pinned slot.
+    // The first item from the audit's "Ask next time" list (or, for
+    // custom modes, "Do next time"), falling back to the first missed
+    // follow-up — whichever exists — is the always-visible Recommended
+    // Next Action surfaced in the sidebar's pinned slot.
     const recommendedAction =
-      audit?.recommendedNextQuestions?.[0] ??
+      (audit?.mode === "custom"
+        ? audit.recommendedNextSteps?.[0]
+        : audit?.recommendedNextQuestions?.[0]) ??
       (audit?.mode === "discovery" ? audit.missedFollowups?.[0]?.prompt : null) ??
       null;
 
@@ -596,6 +600,9 @@ export default function ReviewSession(): JSX.Element {
                 </CollapsibleSection>
               </div>
             )}
+            <div className="mt-10">
+              <ReplayPanel sessionId={activeSessionId} />
+            </div>
           </div>
         </div>
       ),

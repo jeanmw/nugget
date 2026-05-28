@@ -15,6 +15,8 @@ import { createInstallService } from './services/install.service.js';
 import { createMinVersionService } from './services/min_version.service.js';
 import { createActivationService } from './services/activation.service.js';
 import { createBackendErrorService } from './services/backend_error.service.js';
+import { createCustomModeService } from './services/custom_mode.service.js';
+import { requireInstallAuth, type InstallAuthVariables } from './lib/install_auth.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
@@ -24,6 +26,7 @@ import { createAdminRoutes } from './routes/admin.js';
 import { createProxyRoutes } from './routes/proxy.js';
 import { createActivateRoutes } from './routes/activate.js';
 import { createBetaRequestRoutes } from './routes/beta_request.js';
+import { createModesRoutes, createModesPreviewRoute } from './routes/modes.js';
 import { loadMasterKey } from './lib/crypto.js';
 
 export interface AppDeps {
@@ -32,10 +35,17 @@ export interface AppDeps {
   config: Config;
   log: Logger;
   version: string;
+  /// Test-only seams. Production code never sets these.
+  modesOverrides?: {
+    fetchImpl?: typeof fetch;
+    dnsLookup?: (
+      hostname: string,
+    ) => Promise<Array<{ address: string; family: number }>>;
+  };
 }
 
 export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
-  const { db, mailer, config, log, version } = deps;
+  const { db, mailer, config, log, version, modesOverrides } = deps;
 
   const authService = createAuthService({
     db,
@@ -56,6 +66,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const minVersionService = createMinVersionService(db);
   const activationService = createActivationService(db);
   const backendErrorService = createBackendErrorService(db);
+  const customModeService = createCustomModeService(db);
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
@@ -141,6 +152,33 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   );
   app.route('/v1', createActivateRoutes({ activation: activationService, log }));
   app.route('/v1', createBetaRequestRoutes({ mailer, log }));
+
+  // Share-token preview is intentionally UNAUTHENTICATED — the URL is
+  // the capability. Mount before the install-auth group so the bearer
+  // middleware doesn't reject anonymous callers.
+  app.route('/', createModesPreviewRoute({ customModes: customModeService }));
+
+  // /v1/modes uses install-bearer auth (X-Install-Id + activation
+  // Authorization: Bearer <token>) — same gate as /v1/proxy. Mounted
+  // separately from the JWT-based `authed` group below, which serves
+  // the web auth surfaces (/workspaces, /artifacts).
+  const installAuthed = new Hono<{ Variables: InstallAuthVariables }>();
+  installAuthed.use(
+    '*',
+    requireInstallAuth({ activation: activationService, installs: installService }),
+  );
+  installAuthed.route(
+    '/v1/modes',
+    createModesRoutes({
+      customModes: customModeService,
+      providerKeys: providerKeyService,
+      appBaseUrl: config.APP_BASE_URL,
+      log,
+      ...(modesOverrides?.fetchImpl ? { fetchImpl: modesOverrides.fetchImpl } : {}),
+      ...(modesOverrides?.dnsLookup ? { dnsLookup: modesOverrides.dnsLookup } : {}),
+    }),
+  );
+  app.route('/', installAuthed);
 
   const authed = new Hono<{ Variables: AuthVariables }>();
   authed.use(

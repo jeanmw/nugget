@@ -1,0 +1,340 @@
+use std::future::Future;
+
+use crate::coach::coach_loop::{
+    self, anchor_for_quote, Nudge, TranscriptBuffer, COACH_TICK, DEBOUNCE_SECS,
+};
+use crate::transcribe::Utterance;
+
+/// One coach tick the driver wants the caller to evaluate. Mirrors the
+/// per-tick payload the live loop hands to `call_anthropic`: the rolling
+/// Context/New split prompt plus the New-section utterances (for evidence
+/// anchoring) and the fallback anchor.
+pub(crate) struct ReplayTick {
+    pub(crate) user_prompt: String,
+    pub(crate) new_utterances: Vec<Utterance>,
+    pub(crate) fallback_anchor: f64,
+    /// Synthetic call-clock time (seconds from call start) at which this
+    /// tick fired. Stands in for the live loop's wall-clock `Instant`.
+    /// Read by the windowing tests to assert tick cadence; the production
+    /// closure doesn't need it (the driver applies debounce internally).
+    #[allow(dead_code)]
+    pub(crate) tick_t: f64,
+}
+
+/// A nudge the live debounce would have suppressed because the same rule
+/// fired within `DEBOUNCE_SECS`.
+struct RecentNudge {
+    rule: String,
+    tick_t: f64,
+}
+
+/// Drive the live windowing over a finished call's utterances on a
+/// synthetic clock, invoking `run_tick` for each tick that would have
+/// produced a coach call live.
+///
+/// Fidelity to the live loop: the live coach wakes every `COACH_TICK`
+/// (12s wall-clock) and acts only when finalized utterances arrived since
+/// the last tick (`has_new_content`). Deepgram finalizes an utterance at
+/// roughly its `t_end`, so the live loop first sees an utterance on the
+/// first tick boundary at/after its `t_end`. We reproduce that exactly by
+/// stepping a synthetic clock in `COACH_TICK` increments from 0 to the
+/// last `t_end`, and at each step pushing every not-yet-pushed finalized
+/// utterance whose `t_end <= synthetic_now`. The buffer's own
+/// `build_coach_prompt` then applies the identical 90s rolling window and
+/// Context/New split. `mark_coached` advances the cursor the same way.
+///
+/// `run_tick` returns the model's optional `Nudge`; the driver applies the
+/// same per-rule debounce (`DEBOUNCE_SECS`) and evidence anchoring the live
+/// loop does, against the synthetic clock rather than wall time. Sequential
+/// by design — replay isn't latency-sensitive and sequential avoids proxy
+/// rate limits.
+pub(crate) async fn drive_replay<F, Fut>(
+    utterances: Vec<Utterance>,
+    mut run_tick: F,
+) -> Vec<Nudge>
+where
+    F: FnMut(ReplayTick) -> Fut,
+    Fut: Future<Output = Option<Nudge>>,
+{
+    let mut finals: Vec<Utterance> = utterances.into_iter().filter(|u| u.is_final).collect();
+    finals.sort_by(|a, b| a.t_end.partial_cmp(&b.t_end).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut out: Vec<Nudge> = Vec::new();
+    if finals.is_empty() {
+        return out;
+    }
+
+    let last_t = finals.last().map(|u| u.t_end).unwrap_or(0.0);
+    let tick_step = COACH_TICK.as_secs_f64();
+
+    let mut buffer = TranscriptBuffer::new();
+    let mut next_idx = 0usize;
+    let mut recent: Vec<RecentNudge> = Vec::new();
+
+    let mut tick_t = tick_step;
+    while tick_t <= last_t + tick_step {
+        while next_idx < finals.len() && finals[next_idx].t_end <= tick_t {
+            buffer.push(finals[next_idx].clone());
+            next_idx += 1;
+        }
+
+        if !buffer.has_new_content() {
+            tick_t += tick_step;
+            continue;
+        }
+
+        recent.retain(|n| tick_t - n.tick_t < DEBOUNCE_SECS);
+
+        let split = buffer.build_coach_prompt();
+        buffer.mark_coached();
+
+        if split.user_prompt.is_empty() {
+            tick_t += tick_step;
+            continue;
+        }
+
+        let tick = ReplayTick {
+            user_prompt: split.user_prompt,
+            new_utterances: split.new_utterances,
+            fallback_anchor: split.anchor_t_end,
+            tick_t,
+        };
+        let new_utterances = tick.new_utterances.clone();
+        let fallback_anchor = tick.fallback_anchor;
+
+        if let Some(mut nudge) = run_tick(tick).await {
+            nudge.t_anchor =
+                anchor_for_quote(&nudge.evidence_quote, &new_utterances).unwrap_or(fallback_anchor);
+
+            let dominated = recent.iter().any(|n| n.rule == nudge.rule);
+            if !dominated {
+                recent.push(RecentNudge {
+                    rule: nudge.rule.clone(),
+                    tick_t,
+                });
+                out.push(nudge);
+            }
+        }
+
+        tick_t += tick_step;
+    }
+
+    out
+}
+
+/// Resolve a session-mode wire string to the composed coach system prompt,
+/// reusing the same selection + composition path the live loop uses.
+/// `founder_context` is the founder profile from settings. No
+/// `live_context_summary` is reconstructed for replay (pass-through None) —
+/// the per-session prospect summary is a live-only artifact and rebuilding
+/// it isn't worth the extra LLM call for an experimental validation cut.
+pub(crate) fn resolve_coach_system_prompt(
+    app: &tauri::AppHandle,
+    mode: &str,
+    founder_context: Option<&str>,
+) -> Result<String, String> {
+    use crate::coach::{BuiltinMode, SessionMode};
+
+    let parsed = SessionMode::from_wire(mode);
+    let base = match &parsed {
+        SessionMode::Builtin(BuiltinMode::Discovery) => coach_loop::SYSTEM_PROMPT.to_string(),
+        SessionMode::Builtin(BuiltinMode::Sales) => {
+            crate::coach::prompts::sales::coach_system_prompt()
+        }
+        SessionMode::Builtin(BuiltinMode::Fundraising) => {
+            tracing::warn!("replay: fundraising has no prompts; falling back to discovery");
+            coach_loop::SYSTEM_PROMPT.to_string()
+        }
+        SessionMode::Custom(id) => {
+            let cm = crate::commands::load_custom_mode_sync(app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            crate::coach::prompts::custom::coach_system_prompt(&cm)
+        }
+    };
+
+    Ok(crate::coach::compose_system_prompt(&base, founder_context, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcribe::SpeakerId;
+
+    fn u(t_start: f64, t_end: f64, speaker: SpeakerId, text: &str) -> Utterance {
+        Utterance {
+            speaker,
+            text: text.into(),
+            t_start,
+            t_end,
+            is_final: true,
+        }
+    }
+
+    fn dummy_nudge(rule: &str, quote: &str) -> Nudge {
+        Nudge {
+            emoji: "🎯".into(),
+            label: "Test".into(),
+            text: "do the thing".into(),
+            severity: "critical".into(),
+            rule: rule.into(),
+            evidence_quote: quote.into(),
+            t_anchor: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_transcript_yields_no_ticks() {
+        let mut ticks = 0usize;
+        let nudges = drive_replay(vec![], |_t| {
+            ticks += 1;
+            async { None }
+        })
+        .await;
+        assert_eq!(ticks, 0);
+        assert!(nudges.is_empty());
+    }
+
+    #[tokio::test]
+    async fn skips_ticks_with_no_new_content() {
+        // Two utterances close together (within the first 12s tick), then a
+        // long silence. The live loop only calls the coach when new content
+        // arrived, so the silent ticks must be skipped.
+        let utts = vec![
+            u(0.0, 3.0, SpeakerId::Prospect, "we use a spreadsheet today"),
+            u(3.0, 6.0, SpeakerId::Founder, "tell me about last time"),
+        ];
+        let mut tick_times: Vec<f64> = Vec::new();
+        let _ = drive_replay(utts, |t| {
+            tick_times.push(t.tick_t);
+            async { None }
+        })
+        .await;
+        // Exactly one tick fires (the first boundary that has both
+        // utterances). No further ticks because nothing new arrives.
+        assert_eq!(tick_times.len(), 1, "ticks: {tick_times:?}");
+        assert_eq!(tick_times[0], COACH_TICK.as_secs_f64());
+    }
+
+    #[tokio::test]
+    async fn tick_cadence_follows_utterance_arrival() {
+        // Utterances spread across the call: one in tick 1's window, one
+        // arriving ~30s later, one ~90s later. Each should produce its own
+        // tick on the first 12s boundary at/after its t_end.
+        let utts = vec![
+            u(0.0, 4.0, SpeakerId::Prospect, "alpha line here"),
+            u(30.0, 34.0, SpeakerId::Founder, "beta line here"),
+            u(90.0, 94.0, SpeakerId::Prospect, "gamma line here"),
+        ];
+        let mut tick_times: Vec<f64> = Vec::new();
+        let _ = drive_replay(utts, |t| {
+            tick_times.push(t.tick_t);
+            async { None }
+        })
+        .await;
+        // First boundary >= 4.0 is 12.0; >= 34.0 is 36.0; >= 94.0 is 96.0.
+        assert_eq!(tick_times, vec![12.0, 36.0, 96.0]);
+    }
+
+    #[tokio::test]
+    async fn new_section_only_contains_unseen_utterances() {
+        let utts = vec![
+            u(0.0, 4.0, SpeakerId::Prospect, "alpha line here"),
+            u(30.0, 34.0, SpeakerId::Founder, "beta line here"),
+        ];
+        let mut seen_new: Vec<Vec<String>> = Vec::new();
+        let _ = drive_replay(utts, |t| {
+            seen_new.push(t.new_utterances.iter().map(|u| u.text.clone()).collect());
+            async { None }
+        })
+        .await;
+        assert_eq!(seen_new.len(), 2);
+        assert_eq!(seen_new[0], vec!["alpha line here".to_string()]);
+        // Second tick: alpha is now Context (already coached), only beta is New.
+        assert_eq!(seen_new[1], vec!["beta line here".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn debounce_suppresses_same_rule_within_window() {
+        // Two ticks ~30s apart both return the same rule — the second must
+        // be suppressed (within DEBOUNCE_SECS), matching the live loop.
+        let utts = vec![
+            u(0.0, 4.0, SpeakerId::Founder, "we built a platform"),
+            u(30.0, 34.0, SpeakerId::Founder, "we built a platform again"),
+        ];
+        let nudges = drive_replay(utts, |t| {
+            let quote = t
+                .new_utterances
+                .first()
+                .map(|u| u.text.clone())
+                .unwrap_or_default();
+            async move { Some(dummy_nudge("pitching", &quote)) }
+        })
+        .await;
+        assert_eq!(nudges.len(), 1, "same-rule nudge within debounce should collapse to one");
+        assert_eq!(nudges[0].rule, "pitching");
+    }
+
+    #[tokio::test]
+    async fn distinct_rules_both_fire() {
+        let utts = vec![
+            u(0.0, 4.0, SpeakerId::Founder, "we built a platform"),
+            u(30.0, 34.0, SpeakerId::Founder, "dont you think thats great"),
+        ];
+        let nudges = drive_replay(utts, |t| {
+            let txt = t
+                .new_utterances
+                .first()
+                .map(|u| u.text.clone())
+                .unwrap_or_default();
+            async move {
+                let rule = if txt.contains("platform") { "pitching" } else { "leading" };
+                Some(dummy_nudge(rule, &txt))
+            }
+        })
+        .await;
+        assert_eq!(nudges.len(), 2);
+        assert_eq!(nudges[0].rule, "pitching");
+        assert_eq!(nudges[1].rule, "leading");
+    }
+
+    #[tokio::test]
+    async fn anchors_nudge_to_evidence_quote() {
+        let utts = vec![u(0.0, 4.0, SpeakerId::Founder, "we built a platform")];
+        let nudges = drive_replay(utts, |_t| async {
+            Some(dummy_nudge("pitching", "we built a platform"))
+        })
+        .await;
+        assert_eq!(nudges.len(), 1);
+        assert_eq!(nudges[0].t_anchor, 4.0);
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_anchor_when_quote_unmatched() {
+        let utts = vec![u(0.0, 4.0, SpeakerId::Founder, "we built a platform")];
+        let nudges = drive_replay(utts, |_t| async {
+            Some(dummy_nudge("pitching", "a quote that does not appear"))
+        })
+        .await;
+        assert_eq!(nudges.len(), 1);
+        assert_eq!(nudges[0].t_anchor, 4.0);
+    }
+
+    #[tokio::test]
+    async fn same_rule_refires_after_debounce_window() {
+        // Two hits of the same rule >90s apart should both fire.
+        let utts = vec![
+            u(0.0, 4.0, SpeakerId::Founder, "we built a platform"),
+            u(120.0, 124.0, SpeakerId::Founder, "we built a platform once more"),
+        ];
+        let nudges = drive_replay(utts, |t| {
+            let quote = t
+                .new_utterances
+                .first()
+                .map(|u| u.text.clone())
+                .unwrap_or_default();
+            async move { Some(dummy_nudge("pitching", &quote)) }
+        })
+        .await;
+        assert_eq!(nudges.len(), 2, "rule outside debounce window should re-fire");
+    }
+}

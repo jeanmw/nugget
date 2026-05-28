@@ -10,6 +10,9 @@ const KIND_LABEL: Record<GuidanceKind, string> = {
   follow_up: "Follow up on",
   might_be_missing: "You might be missing",
   verify: "Verify",
+  ask_back: "Ask them",
+  anticipate: "Heads up",
+  surface: "Cover this",
 };
 
 /** Tiny markdown renderer for the ask-answer surface.
@@ -167,7 +170,7 @@ export default function GuidancePanel({
         <button
           type="button"
           onClick={onToggle}
-          className={`fixed right-0 top-24 z-20 hidden items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 sm:flex ${
+          className={`fixed right-0 top-24 z-50 hidden items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 sm:flex ${
             isOpen ? "translate-x-full opacity-0 pointer-events-none" : ""
           }`}
           aria-label="Open Ask Nugget"
@@ -189,7 +192,7 @@ export default function GuidancePanel({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", stiffness: 280, damping: 32 }}
-            className="fixed right-0 top-0 z-20 flex h-screen w-[360px] max-w-[90vw] flex-col border-l border-border-subtle bg-surface-0 shadow-2xl shadow-black/30"
+            className="fixed right-0 top-0 z-50 flex h-screen w-[360px] max-w-[90vw] flex-col border-l border-border-subtle bg-surface-0 shadow-2xl shadow-black/30"
           >
             <header className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
               <div className="flex items-center gap-2">
@@ -201,21 +204,25 @@ export default function GuidancePanel({
               <button
                 type="button"
                 onClick={onToggle}
-                className="rounded p-1 text-text-faint transition-colors hover:bg-surface-1 hover:text-text-primary"
-                aria-label="Close guidance panel"
+                className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
+                aria-label="Collapse Ask Nugget panel"
+                title="Collapse"
               >
+                <span>Collapse</span>
                 <svg
-                  width="16"
-                  height="16"
+                  width="14"
+                  height="14"
                   viewBox="0 0 16 16"
                   fill="none"
+                  aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
                 >
                   <path
-                    d="M4 4l8 8M12 4l-8 8"
+                    d="M6 4l4 4-4 4"
                     stroke="currentColor"
-                    strokeWidth="1.5"
+                    strokeWidth="1.6"
                     strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
                 </svg>
               </button>

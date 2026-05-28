@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, Mutex};
 use crate::backend;
 use crate::transcribe::{SpeakerId, Utterance};
 
-const COACH_TICK: Duration = Duration::from_secs(12);
+pub(crate) const COACH_TICK: Duration = Duration::from_secs(12);
 const ROLLING_WINDOW_SECS: f64 = 90.0;
 /// Fallback when no model is provided by the caller. In practice the
 /// orchestrator passes a user-configured model from settings.json, so
@@ -68,6 +68,7 @@ pub struct TranscriptBuffer {
     utterances: Vec<Utterance>,
     last_coached_len: usize,
     context: SessionContext,
+    prospect_label: &'static str,
 }
 
 impl TranscriptBuffer {
@@ -76,7 +77,12 @@ impl TranscriptBuffer {
             utterances: Vec::new(),
             last_coached_len: 0,
             context: SessionContext::default(),
+            prospect_label: "PROSPECT",
         }
+    }
+
+    pub fn set_prospect_label(&mut self, label: &'static str) {
+        self.prospect_label = label;
     }
 
     pub fn set_context(&mut self, context: SessionContext) {
@@ -186,7 +192,7 @@ impl TranscriptBuffer {
         for u in &window {
             let label = match u.speaker {
                 SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
             lines.push(format!(
@@ -220,7 +226,7 @@ impl TranscriptBuffer {
         lines.join("\n")
     }
 
-    fn compute_stats(&self) -> SpeakerStats {
+    pub(crate) fn compute_stats(&self) -> SpeakerStats {
         let window = self.rolling_window();
         let mut founder_duration = 0.0_f64;
         let mut prospect_duration = 0.0_f64;
@@ -245,7 +251,7 @@ impl TranscriptBuffer {
         }
     }
 
-    fn mark_coached(&mut self) {
+    pub(crate) fn mark_coached(&mut self) {
         self.last_coached_len = self.utterances.len();
     }
 
@@ -256,7 +262,7 @@ impl TranscriptBuffer {
     /// region the model is allowed to flag). Returns clones of the new-
     /// section utterances so the caller can match the model's returned
     /// evidence_quote back to a specific transcript timestamp.
-    fn build_coach_prompt(&self) -> CoachPromptSplit {
+    pub(crate) fn build_coach_prompt(&self) -> CoachPromptSplit {
         let latest_t = self.utterances.last().map(|u| u.t_end).unwrap_or(0.0);
         let cutoff = (latest_t - ROLLING_WINDOW_SECS).max(0.0);
         let new_after = self.last_coached_len;
@@ -274,7 +280,7 @@ impl TranscriptBuffer {
             }
             let label = match u.speaker {
                 SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
             let line = format!(
@@ -376,7 +382,7 @@ impl TranscriptBuffer {
             }
             let label = match u.speaker {
                 SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
             lines.push(format!(
@@ -413,10 +419,10 @@ pub struct GuidanceSnapshot {
     pub planned_min: Option<f64>,
 }
 
-struct CoachPromptSplit {
-    user_prompt: String,
-    new_utterances: Vec<Utterance>,
-    anchor_t_end: f64,
+pub(crate) struct CoachPromptSplit {
+    pub(crate) user_prompt: String,
+    pub(crate) new_utterances: Vec<Utterance>,
+    pub(crate) anchor_t_end: f64,
 }
 
 /// Run the coaching loop. Checks the transcript buffer every ~12 seconds and
@@ -424,7 +430,7 @@ struct CoachPromptSplit {
 /// Bumped from 45s to 90s so the same rule doesn't fire repeatedly across
 /// a single thread of conversation — repetition was a top dogfooding
 /// complaint. Distinct rules still fire freely.
-const DEBOUNCE_SECS: f64 = 90.0;
+pub(crate) const DEBOUNCE_SECS: f64 = 90.0;
 
 struct RecentNudge {
     rule: String,
@@ -440,7 +446,7 @@ pub async fn run_coach_loop(
     nudge_tx: mpsc::UnboundedSender<Nudge>,
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
@@ -544,7 +550,7 @@ pub async fn run_coach_loop(
 /// case-insensitively. Returns that utterance's t_end so the UI can land the
 /// nudge on the right line. A shortened match is tolerated (first ~40 chars)
 /// because models occasionally trim trailing punctuation from the quote.
-fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
+pub(crate) fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
     let q = quote.trim().to_lowercase();
     if q.is_empty() {
         return None;
@@ -557,7 +563,7 @@ fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
         .map(|u| u.t_end)
 }
 
-async fn call_anthropic(
+pub(crate) async fn call_anthropic(
     client: &reqwest::Client,
     install_id: &str,
     model: &str,
@@ -603,7 +609,16 @@ async fn call_anthropic(
         .and_then(|t| t.as_str())
         .unwrap_or("null");
 
-    // Strip markdown code fences if present (Haiku sometimes wraps JSON in ```json ... ```)
+    Ok(parse_nudge_text(content_text))
+}
+
+/// Parse the model's text response into an optional Nudge. Tolerant of
+/// markdown fences and of trailing prose after the JSON value — the model
+/// (especially on custom-mode prompts) sometimes emits
+/// `null\n\n<explanation>` or `{…}\n\n<explanation>`. We read only the
+/// first JSON value and ignore the rest rather than failing the parse,
+/// which would silently drop a real nudge or the intended silence.
+pub(crate) fn parse_nudge_text(content_text: &str) -> Option<Nudge> {
     let trimmed = content_text.trim();
     let cleaned = if trimmed.starts_with("```") {
         trimmed
@@ -615,15 +630,24 @@ async fn call_anthropic(
         trimmed
     };
 
-    if cleaned == "null" || cleaned.is_empty() {
-        return Ok(None);
+    if cleaned.is_empty() {
+        return None;
     }
 
-    match serde_json::from_str::<Nudge>(cleaned) {
-        Ok(nudge) => Ok(Some(nudge)),
-        Err(e) => {
+    let mut stream =
+        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    match stream.next() {
+        None | Some(Ok(serde_json::Value::Null)) => None,
+        Some(Ok(value)) => match serde_json::from_value::<Nudge>(value) {
+            Ok(nudge) => Some(nudge),
+            Err(e) => {
+                tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
+                None
+            }
+        },
+        Some(Err(e)) => {
             tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
-            Ok(None)
+            None
         }
     }
 }
@@ -640,6 +664,42 @@ mod tests {
             t_end,
             is_final: true,
         }
+    }
+
+    #[test]
+    fn parse_nudge_null_is_none() {
+        assert!(parse_nudge_text("null").is_none());
+        assert!(parse_nudge_text("  null  ").is_none());
+        assert!(parse_nudge_text("").is_none());
+    }
+
+    #[test]
+    fn parse_nudge_null_with_trailing_prose_is_none() {
+        // The exact failure case from the field: model returned `null`
+        // then explained itself. Must be treated as silence, not a parse
+        // error that drops the tick.
+        let raw = "null\n\nThe FOUNDER is asking a clarifying, exploratory question. This is standard discovery. Return silence.";
+        assert!(parse_nudge_text(raw).is_none());
+    }
+
+    #[test]
+    fn parse_nudge_object_with_trailing_prose_parses() {
+        let raw = "{\"emoji\":\"🎯\",\"label\":\"Pitching\",\"text\":\"Ask about their world\",\"severity\":\"critical\",\"rule\":\"pitching\",\"evidence_quote\":\"we built a platform\"}\n\nI flagged this because the founder pitched.";
+        let nudge = parse_nudge_text(raw).expect("should parse the leading object");
+        assert_eq!(nudge.rule, "pitching");
+        assert_eq!(nudge.severity, "critical");
+    }
+
+    #[test]
+    fn parse_nudge_handles_code_fences() {
+        let raw = "```json\n{\"emoji\":\"🎯\",\"label\":\"Leading\",\"text\":\"Ask neutrally\",\"severity\":\"critical\",\"rule\":\"leading\",\"evidence_quote\":\"don't you think\"}\n```";
+        let nudge = parse_nudge_text(raw).expect("should parse fenced object");
+        assert_eq!(nudge.rule, "leading");
+    }
+
+    #[test]
+    fn parse_nudge_garbage_is_none() {
+        assert!(parse_nudge_text("I don't think anything is wrong here.").is_none());
     }
 
     #[test]

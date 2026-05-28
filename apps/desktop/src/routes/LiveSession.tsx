@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   askSession,
   dismissGuidanceCard,
+  getCustomMode,
   getSession,
   startFileSession,
   stopFileSession,
@@ -21,9 +22,15 @@ import {
 } from "@tauri-apps/plugin-notification";
 import type {
   AgendaQuestion,
+  BuiltinMode,
   GuidanceCardRow,
   SessionAskRow,
   SessionMode,
+} from "@/lib/types";
+import {
+  DISCOVERY_MODE,
+  sessionModeEquals,
+  sessionModeFromWire,
 } from "@/lib/types";
 import AgendaPanel from "@/components/AgendaPanel";
 import AutoStopBanner from "@/components/AutoStopBanner";
@@ -52,13 +59,13 @@ import {
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
-const MODE_CHIP_STYLE: Record<SessionMode, string> = {
+const BUILTIN_CHIP_STYLE: Record<BuiltinMode, string> = {
   discovery: "bg-teal-500/15 text-teal-400",
   sales: "bg-purple-500/15 text-purple-400",
   fundraising: "bg-amber-500/15 text-amber-400",
 };
 
-const MODE_CHIP_LABEL: Record<SessionMode, string> = {
+const BUILTIN_CHIP_LABEL: Record<BuiltinMode, string> = {
   discovery: "Discovery",
   sales: "Sales",
   fundraising: "Fundraising",
@@ -324,7 +331,10 @@ export default function LiveSession(): JSX.Element {
   useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const filePath = searchParams.get("file");
-  const fileMode = searchParams.get("mode") as SessionMode | null;
+  const fileModeParam = searchParams.get("mode");
+  const fileMode: SessionMode | null = fileModeParam
+    ? sessionModeFromWire(fileModeParam)
+    : null;
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
   const isReview = false as const;
@@ -383,8 +393,32 @@ export default function LiveSession(): JSX.Element {
   }, []);
 
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
-  const [sessionMode, setSessionMode] = useState<SessionMode>(fileMode ?? "discovery");
+  const [sessionMode, setSessionMode] = useState<SessionMode>(fileMode ?? DISCOVERY_MODE);
   const [modeLocked, setModeLocked] = useState(false);
+  // Label + emoji for the active custom mode so the live chip shows the
+  // real name (e.g. "VC Pitch Coach") rather than a generic "Custom".
+  // Built-ins use the static BUILTIN_CHIP_LABEL map instead.
+  const [customModeChip, setCustomModeChip] = useState<{ label: string; emoji: string } | null>(null);
+
+  useEffect(() => {
+    if (sessionMode.kind !== "custom") {
+      setCustomModeChip(null);
+      return;
+    }
+    let cancelled = false;
+    getCustomMode(sessionMode.id)
+      .then((m) => {
+        if (!cancelled) {
+          setCustomModeChip(m ? { label: m.label, emoji: m.emoji } : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCustomModeChip(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionMode]);
 
   // ── Mode confirm banner state ───────────────────────────────────────
   const [showModeBanner, setShowModeBanner] = useState(isLive);
@@ -637,7 +671,7 @@ export default function LiveSession(): JSX.Element {
       .then((data) => {
         if (cancelled) return;
         if (data.title) setTitle(data.title);
-        if (data.mode) setSessionMode(data.mode);
+        if (data.mode) setSessionMode(sessionModeFromWire(data.mode));
         if (data.callPlan.length > 0) {
           setAgendaQuestions(
             data.callPlan.map((text, i) => ({
@@ -1128,10 +1162,16 @@ export default function LiveSession(): JSX.Element {
               }}
               title={modeLocked && !showModeBanner ? "Mode is locked after coaching starts" : "Click to switch mode"}
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors ${
-                MODE_CHIP_STYLE[sessionMode]
+                sessionMode.kind === "builtin"
+                  ? BUILTIN_CHIP_STYLE[sessionMode.id]
+                  : "bg-surface-2 text-text-muted"
               } ${modeLocked && !showModeBanner ? "cursor-default opacity-60" : "cursor-pointer hover:opacity-80"}`}
             >
-              {MODE_CHIP_LABEL[sessionMode]}
+              {sessionMode.kind === "builtin"
+                ? BUILTIN_CHIP_LABEL[sessionMode.id]
+                : customModeChip
+                  ? customModeChip.label
+                  : "Custom"}
             </button>
           </span>
         }
@@ -1271,9 +1311,10 @@ export default function LiveSession(): JSX.Element {
         onSelect={(mode) => {
           if (!sessionId) return;
           setBannerPickerOpen(false);
-          if (mode !== sessionMode) {
+          if (!sessionModeEquals(mode, sessionMode)) {
+            const previous = sessionMode;
             setSessionMode(mode);
-            switchSessionMode(sessionId, mode).catch(() => setSessionMode(sessionMode));
+            switchSessionMode(sessionId, mode).catch(() => setSessionMode(previous));
             setShowModeBanner(true);
           } else {
             setShowModeBanner(false);

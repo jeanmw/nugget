@@ -195,6 +195,20 @@ On the eval set, Gemini 2.5 Flash hit 94% precision vs Haiku's 91% at half the p
 Prompt caching behavior verified. Config default updated in `apps/desktop/src-tauri/src/coach/defaults.rs`.
 -->
 
+### 2026-05-28 — session modes go open: built-in Fundraising + user-authored custom modes
+
+Discovery was the only call type the coach understood; Sales (MEDDPICC) was added behind a closed enum. This change makes the mode set **open** and ships two things at once: a built-in **Fundraising** mode and a **custom mode** system where users author their own coaching rulebook. Full feature detail lives in [CUSTOM_MODES.md](./CUSTOM_MODES.md); the decisions worth recording here:
+
+**Open enum (`Builtin(BuiltinMode) | Custom(String)`), not a flat string.** The Rust `SessionMode` is a discriminated enum (mirrored as a TS discriminated union `{ kind: "builtin"; id } | { kind: "custom"; id }`). Closed match arms at the call sites force every new surface (prompt selection, audit dispatch, state-loop gating) to handle the custom case explicitly rather than silently defaulting. Each built-in mode owns parallel prompt + audit modules — `coach/prompts/{sales,fundraising}.rs` + `audit/{sales,fundraising}.rs` — so a new built-in is additive, not a rewrite of a shared prompt.
+
+**The custom-mode compiler lives server-side; the safety floor lives in Rust.** A user describes their mode in plain English (+ optional reference URLs, fetched & summarized via Haiku under SSRF guards); the backend compiles that into a structured rulebook via Claude Opus 4.8 (`services/backend/src/lib/custom_mode_compiler_prompt.ts`). Server-side so we can tune the compiler without a desktop release. But the non-negotiable skeptical-stance + evidence + counter-interpretation framing (the CLAUDE.md agreeability-bias defense) is **wrapped around the user's rules at runtime by Rust code** (`coach/prompts/custom.rs`), not by the compiler — a compiled mode structurally cannot disable it. The compiler is belt; the runtime wrapper is suspenders.
+
+**Mode-aware audit instead of forcing the discovery scorecard.** Custom modes get `audit/custom.rs`, whose rubric *is* the mode's own compiled rules (per-rule arose/handling assessments) plus a small mode-agnostic vitals block — not `specificity_score`/`leading_question_rate`/etc., which only make sense for discovery. Author-configurable scorecard dimensions are still deferred.
+
+**One-way subscribe-share, not two-way collaboration.** Sharing is opt-in, per-mode, link-based (128-bit token). A recipient subscribes and gets a read-only live mirror — author edits propagate to subscribers automatically; subscriber edits are blocked until they **Detach** into an editable fork. We deliberately did *not* build two-way collab: it needs a permission model + conflict UI + real-time sync, and the answers depend on usage patterns we don't have yet. ~3 days for one-way vs. ~3 weeks for collab we'd probably get wrong without telemetry. This is consistent with the "local-only export + share, cloud share deferred" posture for raw artifacts (see that change-log entry below) — modes are user-authored *config*, not call content, so sharing them doesn't move transcripts off-device.
+
+Shipped as **(experimental)**. Replay-against-a-past-call (`coach/replay.rs` + `ReplayPanel`) also landed as an experimental iteration aid — re-runs the live coach over a stored transcript on a synthetic clock so a mode can be tuned without taking a fresh call.
+
 ### 2026-05-07 — soft-stop with 60s countdown for auto-stop on call end (not hard auto-stop)
 
 Shipped automatic session-stop when the detected meeting window goes away. Two design choices we'll second-guess:

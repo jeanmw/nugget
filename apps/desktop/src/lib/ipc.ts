@@ -4,6 +4,11 @@ import type {
   ApiKeyProvider,
   AttachmentRow,
   Audit,
+  CompiledMode,
+  CustomMode,
+  CustomModeShareInfo,
+  IngestedUrl,
+  NudgeRow,
   PlannedSessionSummary,
   Session,
   SessionAskRow,
@@ -11,7 +16,9 @@ import type {
   SessionId,
   SessionMode,
   SessionSummary,
+  SharedModePreview,
 } from "./types";
+import { sessionModeToWire } from "./types";
 
 export async function startSession(params: {
   title?: string;
@@ -46,7 +53,7 @@ export async function switchSessionMode(
   sessionId: SessionId,
   mode: SessionMode,
 ): Promise<void> {
-  await invoke("switch_session_mode", { sessionId, mode });
+  await invoke("switch_session_mode", { sessionId, mode: sessionModeToWire(mode) });
 }
 
 export async function dismissGuidanceCard(cardId: number): Promise<void> {
@@ -175,8 +182,28 @@ export async function regenerateAudit(sessionId: string): Promise<Audit> {
   return invoke<Audit>("regenerate_audit", { sessionId });
 }
 
+/**
+ * EXPERIMENTAL — re-run a coaching mode against a finished session's stored
+ * transcript and return the nudges it would have fired live. Makes N
+ * sequential LLM calls (one per coach tick), so it can take 10–60s. The
+ * returned rows are transient (id 0) and are not persisted. Used by the
+ * review page's ReplayPanel to validate a custom mode against a past call.
+ */
+export async function replaySessionNudges(
+  sessionId: string,
+  mode: SessionMode,
+): Promise<NudgeRow[]> {
+  return invoke<NudgeRow[]>("replay_session_nudges", {
+    sessionId,
+    mode: sessionModeToWire(mode),
+  });
+}
+
 export async function startFileSession(filePath: string, mode?: SessionMode): Promise<string> {
-  return invoke<string>("start_file_session", { filePath, mode: mode ?? null });
+  return invoke<string>("start_file_session", {
+    filePath,
+    mode: mode ? sessionModeToWire(mode) : null,
+  });
 }
 
 export async function stopFileSession(sessionId: string): Promise<void> {
@@ -197,7 +224,7 @@ export async function startLiveSession(
     title: options.title ?? null,
     callPlan: options.callPlan ?? null,
     plannedDurationSec: options.plannedDurationSec ?? null,
-    mode: options.mode ?? null,
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
   });
 }
 
@@ -227,7 +254,7 @@ export async function suggestCallPlan(
   return invoke<SuggestCallPlanResult>("suggest_call_plan", {
     prospectContext: prospectContext || null,
     callContext: callContext || null,
-    mode: mode ?? null,
+    mode: mode ? sessionModeToWire(mode) : null,
   });
 }
 
@@ -242,6 +269,12 @@ export type FollowupEmailKind =
   | "recap_reframe"
   | "champion_enablement"
   | "cool_clean_exit"
+  | "concrete_next_step"
+  | "send_requested_materials"
+  | "push_for_decision"
+  | "address_objections"
+  | "thank_and_step_away"
+  | "something_else"
   | "custom";
 
 export interface FollowupEmailDraft {
@@ -301,7 +334,7 @@ export async function createPlannedSession(
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
-    mode: options.mode ?? null,
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
   });
 }
 
@@ -325,7 +358,7 @@ export async function updatePlannedSession(
     plannedDurationSec: options.plannedDurationSec ?? null,
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
-    mode: options.mode ?? null,
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
   });
 }
 
@@ -376,4 +409,107 @@ export async function updateSessionAgenda(
   questions: { text: string; covered: boolean }[],
 ): Promise<void> {
   await invoke("update_session_agenda", { sessionId, questions });
+}
+
+// ── Custom modes ────────────────────────────────────────────────────
+// Mirror of the Rust commands in apps/desktop/src-tauri/src/commands.rs.
+// The CompiledMode / CustomMode JSON shapes match the Rust serde
+// serialization (snake_case fields, kebab-case RuleFamily values,
+// snake_case SharedTrigger values).
+
+/** Compile a free-form mode description into a CompiledMode draft for
+ *  preview/editing. Does not persist. Errors if the description is empty
+ *  or exceeds the backend's 8 KB cap. Optional URL summaries and persona
+ *  flow through to the compiler as additional context. */
+export async function compileCustomModePreview(
+  description: string,
+  options?: { urlSummaries?: IngestedUrl[]; persona?: string },
+): Promise<CompiledMode> {
+  return invoke<CompiledMode>("compile_custom_mode_preview", {
+    description,
+    urlSummaries: options?.urlSummaries ?? [],
+    persona: options?.persona ?? null,
+  });
+}
+
+/** List all custom modes for this install. Backend is source of truth;
+ *  the desktop falls back to its local cache on network failure so the
+ *  picker stays usable offline. */
+export async function listCustomModes(): Promise<CustomMode[]> {
+  return invoke<CustomMode[]>("list_custom_modes");
+}
+
+/** Persist a CompiledMode as a new CustomMode, recording the original
+ *  description in `source.free_form_description` for future recompiles.
+ *  Returns the saved CustomMode (with id, slug, source, version filled
+ *  in by the backend — the backend may rewrite the slug on collision). */
+export async function saveCustomMode(
+  compiled: CompiledMode,
+  description: string,
+): Promise<CustomMode> {
+  return invoke<CustomMode>("save_custom_mode", { compiled, description });
+}
+
+/** Persist edits to an existing CustomMode. The backend bumps the
+ *  version row-side; the returned CustomMode reflects the new version
+ *  and any backend-side rewrites (slug dedup, etc.). */
+export async function updateCustomMode(
+  id: string,
+  payload: CustomMode,
+): Promise<CustomMode> {
+  return invoke<CustomMode>("update_custom_mode", { id, payload });
+}
+
+export async function deleteCustomMode(id: string): Promise<void> {
+  await invoke("delete_custom_mode", { id });
+}
+
+/** Fetch one custom mode by id. Returns null if not found. Backend-first
+ *  with cache fallback, same as listCustomModes. */
+export async function getCustomMode(id: string): Promise<CustomMode | null> {
+  return invoke<CustomMode | null>("get_custom_mode", { id });
+}
+
+/** Fetch + summarise a web URL on the backend. Used by the mode editor
+ *  to ingest reference material (blog posts, methodology docs). The
+ *  returned IngestedUrl can be passed into `compileCustomModePreview`
+ *  via `options.urlSummaries`. */
+export async function ingestUrl(url: string): Promise<IngestedUrl> {
+  return invoke<IngestedUrl>("ingest_url", { url });
+}
+
+/** Mint (or return existing) share token for a custom mode. Idempotent
+ *  — calling repeatedly returns the same token until revoked. */
+export async function shareCustomMode(id: string): Promise<CustomModeShareInfo> {
+  return invoke<CustomModeShareInfo>("share_custom_mode", { id });
+}
+
+/** Revoke an existing share. After this, the public preview endpoint
+ *  and any new subscribe attempts return 410. Existing subscribers are
+ *  unaffected — their copy lives on independently. */
+export async function revokeCustomModeShare(id: string): Promise<void> {
+  await invoke("revoke_custom_mode_share", { id });
+}
+
+/** Look up a shared mode by token. PUBLIC route — no auth headers sent.
+ *  Returns a deliberately narrow shape (no full coach_rules) so the
+ *  recipient sees enough to decide whether to subscribe but can't
+ *  scrape the methodology. */
+export async function previewSharedMode(
+  shareToken: string,
+): Promise<SharedModePreview> {
+  return invoke<SharedModePreview>("preview_shared_mode", { shareToken });
+}
+
+/** Subscribe this install to a shared mode. Returns the new
+ *  subscriber-side CustomMode (a local row that mirrors the author's
+ *  payload). Daily-limited by the backend. */
+export async function subscribeToSharedMode(shareToken: string): Promise<CustomMode> {
+  return invoke<CustomMode>("subscribe_to_shared_mode", { shareToken });
+}
+
+/** Detach a subscriber row into an independent, editable copy.
+ *  After detach the row no longer tracks the author's updates. */
+export async function detachCustomMode(id: string): Promise<CustomMode> {
+  return invoke<CustomMode>("detach_custom_mode", { id });
 }

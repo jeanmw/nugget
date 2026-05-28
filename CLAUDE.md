@@ -4,6 +4,8 @@
 
 Desktop app (Tauri + Rust + React) that coaches founders through customer discovery calls using *The Mom Test* methodology. Mac + Windows. Stealth recording, floating-pill live nudges, post-call Methodology Audit, Granola-style sharing with teammates.
 
+Discovery is the default mode. There are also built-in **Sales** (MEDDPICC) and **Fundraising** (investor pitch) modes, plus **user-authored custom modes** — anyone who takes a specific kind of call can describe the moves they want flagged and the app compiles that into a rulebook the live coach + guidance + audit run against. Each mode has its own prompts and post-call audit; the UI (nudges, guidance cards, audit report) is mode-agnostic. See [`docs/CUSTOM_MODES.md`](docs/CUSTOM_MODES.md).
+
 Pre-PMF, pre-commercial. Currently in the dogfooding phase.
 
 ## Repo layout
@@ -25,10 +27,13 @@ discovery/
 ├── site/                      # Static marketing site (single index.html + assets/). Cloudflare Pages, live at https://nugget.rocks. "Request beta access" modal posts to /v1/beta-request on the Hono backend. See docs/DISTRIBUTION.md → "Marketing site".
 └── docs/
     ├── BACKEND.md             # Backend env vars, Fly stand-up, admin endpoints, key rotation
+    ├── CUSTOM_MODES.md        # User-authored coaching modes — data model, compiler, sharing, audit, replay
     ├── DECISIONS.md           # Full decision log — read this before big changes
     ├── DEVELOPMENT.md         # macOS + Windows local setup, permissions, gotchas
     ├── DISTRIBUTION.md        # Signing, notarization, auto-update, release pipeline
-    └── ROADMAP.md             # Parked ideas / future work
+    ├── ROADMAP.md             # Parked ideas / future work
+    ├── SALES_MODE_IMPLEMENTATION_PLAN.md  # Sales (MEDDPICC) mode design notes
+    └── TESTING.md             # Manual + automated test playbook
 ```
 
 ## Commands
@@ -40,7 +45,7 @@ pnpm test                # unit tests (frontend + Rust)
 pnpm typecheck           # TS typecheck across workspaces
 pnpm lint                # lint across workspaces
 pnpm backend:dev         # run backend locally on :8787 (telemetry + admin)
-cargo test -p discovery  # Rust-only tests
+cargo test -p nugget     # Rust-only tests
 ```
 
 ## Conventions
@@ -48,7 +53,7 @@ cargo test -p discovery  # Rust-only tests
 - **Rust:** `anyhow` for app-level errors, `thiserror` for library errors, `tokio` for async, `tracing` for logs. Never `println!` in library code.
 - **TypeScript:** strict mode on. No `any`. Framer Motion for animation. Tailwind for styles. Prefer explicit return types on exported functions.
 - **Secrets:** never in the React layer. The only desktop-held key is the Deepgram one (transcription WebSocket), in tauri-plugin-store, accessed only from Rust. **All LLM provider keys live on the Hono backend** in the `provider_keys` table, encrypted with `ARTIFACT_ENCRYPTION_KEY` and accessed via `ProviderKeyService.reveal()` — never returned over HTTP. Every LLM call from the desktop routes through `/v1/proxy/<provider>` with `X-Install-Id`; the proxy injects the upstream key. All model/transcription calls originate in the Rust backend, not the webview.
-- **Prompts:** live inline as `SYSTEM_PROMPT` constants in the Rust module that owns the surface — `coach/loop.rs` (live violations), `coach/guidance.rs` (guidance cards), `coach/ask.rs` (user-driven Q&A), `audit/mod.rs` (post-call audit). Note meaningful changes in the commit message (what rule shifted, why). There's no eval harness today; see `docs/DECISIONS.md` on why the earlier `packages/prompts/` package was removed.
+- **Prompts:** live inline as `SYSTEM_PROMPT` constants in the Rust module that owns the surface — `coach/loop.rs` (live violations), `coach/guidance.rs` (guidance cards), `coach/ask.rs` (user-driven Q&A), `audit/mod.rs` (post-call audit). These are the **discovery** (default-mode) prompts. The other built-in modes own parallel prompt + audit modules: `coach/prompts/sales.rs` + `audit/sales.rs`, `coach/prompts/fundraising.rs` + `audit/fundraising.rs`, each exposing `coach_system_prompt()` / `guidance_system_prompt()`. **Custom modes** build their prompt at runtime from the user's compiled rulebook — the coach/guidance prompt is assembled in `coach/prompts/custom.rs` and the audit in `audit/custom.rs`, but the compiler prompt that turns a description into that rulebook lives server-side in `services/backend/src/lib/custom_mode_compiler_prompt.ts` (so it can iterate without a desktop release). Note meaningful changes in the commit message (what rule shifted, why). There's no eval harness today; see `docs/DECISIONS.md` on why the earlier `packages/prompts/` package was removed.
 - **Commit messages:** conventional commits (`feat:`, `fix:`, `chore:`, `docs:`). One logical change per commit.
 - **Files:** no new `*.md` files outside `docs/` unless the user explicitly asks. No comments that describe WHAT the code does — only non-obvious WHY.
 
@@ -124,8 +129,8 @@ The pill window (`/pill`) is bypassed before any gate fire because it's a separa
 
 ## When changing a Mom Test prompt
 
-1. Edit the relevant `SYSTEM_PROMPT` inline in the Rust module that owns the surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`)
-2. Run the app and dogfood against a real call or an `audio/file_source.rs` replay — there's no eval harness right now
+1. Edit the relevant `SYSTEM_PROMPT` inline in the Rust module that owns the surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`). These are the **discovery** prompts — for the Sales/Fundraising modes edit `coach/prompts/{sales,fundraising}.rs` + `audit/{sales,fundraising}.rs`; for the **custom-mode** runtime wrapper edit `coach/prompts/custom.rs` / `audit/custom.rs`, and for the natural-language → rulebook compiler edit `services/backend/src/lib/custom_mode_compiler_prompt.ts` (server-side — see `docs/CUSTOM_MODES.md`)
+2. Run the app and dogfood against a real call or an `audio/file_source.rs` replay — there's no eval harness right now. For custom modes you can also re-run the live coach over a past transcript via the experimental `ReplayPanel` in a session review
 3. Commit with a message that names which rule shifted and why. If behavior around a Mom Test flag changes meaningfully, mirror the reasoning in `docs/DECISIONS.md`
 
 ## When changing the backend

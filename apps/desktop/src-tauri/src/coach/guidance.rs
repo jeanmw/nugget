@@ -44,6 +44,10 @@ pub struct GuidanceCard {
     /// End-timestamp (seconds) of the most recent utterance the card is
     /// reasoning about. Lets the UI anchor the card to the transcript even
     /// when API latency puts the card's arrival well after the moment.
+    /// The model never emits this — the runtime fills it from the snapshot
+    /// anchor after parsing — so it must default, or every card fails to
+    /// deserialize on the missing field.
+    #[serde(default)]
     pub t_anchor: f64,
 }
 
@@ -63,7 +67,7 @@ pub async fn run_guidance_loop(
     buffer: Arc<Mutex<TranscriptBuffer>>,
     card_tx: mpsc::UnboundedSender<GuidanceCard>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();
@@ -201,17 +205,29 @@ async fn call_anthropic(
         trimmed
     };
 
-    if cleaned.is_empty() || cleaned == "null" {
+    if cleaned.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Preferred schema is a JSON array of 0–2 cards; tolerate a single
-    // object response as well since older prompt versions returned that
-    // shape and we don't want a transient regression to lose a card.
-    if let Ok(cards) = serde_json::from_str::<Vec<GuidanceCard>>(cleaned) {
+    // Read just the first JSON value and ignore any trailing prose the
+    // model appended (more common on custom-mode prompts). Preferred
+    // schema is a JSON array of 0–2 cards; tolerate a single object too,
+    // since older prompt versions returned that shape and we don't want a
+    // transient regression to lose a card.
+    let mut stream =
+        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    let value = match stream.next() {
+        None | Some(Ok(serde_json::Value::Null)) => return Ok(Vec::new()),
+        Some(Ok(v)) => v,
+        Some(Err(_)) => {
+            tracing::warn!(raw = trimmed, "failed to parse guidance JSON");
+            return Ok(Vec::new());
+        }
+    };
+    if let Ok(cards) = serde_json::from_value::<Vec<GuidanceCard>>(value.clone()) {
         return Ok(cards);
     }
-    if let Ok(card) = serde_json::from_str::<GuidanceCard>(cleaned) {
+    if let Ok(card) = serde_json::from_value::<GuidanceCard>(value) {
         return Ok(vec![card]);
     }
     tracing::warn!(raw = trimmed, "failed to parse guidance JSON");

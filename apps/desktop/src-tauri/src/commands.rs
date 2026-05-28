@@ -73,6 +73,46 @@ fn install_id(app: &tauri::AppHandle) -> String {
         .unwrap_or_default()
 }
 
+/// Synchronous helper for the runtime mode selector — reads the
+/// saved CustomMode by id from the local cache file. Cache is kept
+/// fresh by `list_custom_modes` / `save_custom_mode` write-throughs;
+/// we deliberately don't hit the backend here because (a) the mode
+/// picker has already paid the network cost moments before, and
+/// (b) a session-start RTT against a slow backend would block the
+/// user from recording. If the cache is stale or missing the mode,
+/// caller logs a warning and falls back to the discovery defaults.
+pub(crate) fn load_custom_mode_sync(
+    app: &tauri::AppHandle,
+    id: &str,
+) -> Option<crate::coach::custom_mode::CustomMode> {
+    let data_dir = app.path().app_data_dir().ok()?;
+    match store::custom_modes::load_by_id(&data_dir, id) {
+        Ok(mode) => mode,
+        Err(e) => {
+            tracing::warn!(mode_id = %id, error = %e, "failed to load custom mode");
+            None
+        }
+    }
+}
+
+/// Validate that a `mode` string from the frontend resolves to a known
+/// builtin or to a locally-stored CustomMode. Returns the canonical wire
+/// form on success. Used by `start_live_session` and `switch_session_mode`
+/// so the desktop never spins up a session against a missing mode.
+fn validate_mode(app: &tauri::AppHandle, mode: &str) -> Result<String, String> {
+    let parsed = crate::coach::SessionMode::from_wire(mode);
+    match &parsed {
+        crate::coach::SessionMode::Builtin(_) => Ok(parsed.to_wire()),
+        crate::coach::SessionMode::Custom(id) => {
+            if load_custom_mode_sync(app, id).is_some() {
+                Ok(parsed.to_wire())
+            } else {
+                Err(format!("custom mode '{id}' not found"))
+            }
+        }
+    }
+}
+
 /// Pull the cached surface→model assignments out of Tauri state.
 /// Refreshed (with a 60s in-memory TTL) by the cache itself; commands
 /// just await it to get a current snapshot.
@@ -278,7 +318,7 @@ fn spawn_guidance_pipeline(
     session_id: String,
     db: Arc<Store>,
     coach_notify: bool,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -462,6 +502,27 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let client = reqwest::Client::new();
         let audit_started_at = std::time::Instant::now();
         let session_mode = session_data.session.mode.as_str();
+        let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
+
+        // Custom modes audit against their own coach_rules rubric; fall
+        // back to the discovery audit (with a warn) if the mode can't be
+        // loaded so we never lose the call's report.
+        let custom_mode_for_audit = match &parsed_audit_mode {
+            crate::coach::SessionMode::Custom(id) => {
+                match load_custom_mode_sync(&app_handle, id) {
+                    Some(cm) => Some(cm),
+                    None => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            mode_id = %id,
+                            "custom mode not found for audit; falling back to discovery audit"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
 
         let audit_json_result: Result<(String, crate::telemetry::events::ModelUsage), anyhow::Error> = if session_mode == "sales" {
             match audit::sales::generate_sales_audit(
@@ -480,6 +541,47 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                     serde_json::to_string(&sales_audit)
                         .map(|json| (json, usage))
                         .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}"))
+                }
+                Err(e) => Err(e),
+            }
+        } else if session_mode == "fundraising" {
+            match audit::fundraising::generate_fundraising_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+            )
+            .await
+            {
+                Ok((fundraising_audit, usage)) => {
+                    serde_json::to_string(&fundraising_audit)
+                        .map(|json| (json, usage))
+                        .map_err(|e| anyhow::anyhow!("failed to serialize fundraising audit: {e}"))
+                }
+                Err(e) => Err(e),
+            }
+        } else if let Some(cm) = &custom_mode_for_audit {
+            match audit::custom::generate_custom_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+                cm,
+            )
+            .await
+            {
+                Ok((custom_audit, usage)) => {
+                    serde_json::to_string(&custom_audit)
+                        .map(|json| (json, usage))
+                        .map_err(|e| anyhow::anyhow!("failed to serialize custom audit: {e}"))
                 }
                 Err(e) => Err(e),
             }
@@ -997,18 +1099,30 @@ pub async fn start_file_session(
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let is_sales = session_mode == "sales";
+    let has_state_loop = session_mode == "sales" || session_mode == "fundraising";
 
-    let (coach_base, guidance_base) = if is_sales {
-        (
-            crate::coach::prompts::sales::coach_system_prompt(),
-            crate::coach::prompts::sales::guidance_system_prompt(),
-        )
-    } else {
-        (
+    let parsed_mode = crate::coach::SessionMode::from_wire(session_mode);
+    let (coach_base, guidance_base) = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
             coach_loop::SYSTEM_PROMPT.to_string(),
             guidance::SYSTEM_PROMPT.to_string(),
-        )
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            crate::coach::prompts::sales::guidance_system_prompt(),
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            crate::coach::prompts::fundraising::guidance_system_prompt(),
+        ),
+        crate::coach::SessionMode::Custom(id) => {
+            let cm = load_custom_mode_sync(&app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            (
+                crate::coach::prompts::custom::coach_system_prompt(&cm),
+                crate::coach::prompts::custom::guidance_system_prompt(&cm),
+            )
+        }
     };
     let coach_system_prompt = crate::coach::compose_system_prompt(
         &coach_base,
@@ -1048,7 +1162,7 @@ pub async fn start_file_session(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -1070,12 +1184,24 @@ pub async fn start_file_session(
     }
 
     // Shared transcript buffer for the coach
-    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+    let mut buf = TranscriptBuffer::new();
+    if session_mode == "fundraising" {
+        buf.set_prospect_label("INVESTOR");
+    }
+    let buffer = Arc::new(Mutex::new(buf));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
-        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        match session_mode {
+            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Sales(Default::default()),
+            ))),
+            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            ))),
+            _ => None,
+        };
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -1107,20 +1233,36 @@ pub async fn start_file_session(
         call_state.clone(),
     );
 
-    // Spawn state extraction loop for Sales mode
+    // Spawn state extraction loop for Sales/Fundraising modes
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
-        tokio::spawn(crate::coach::state::run_state_loop(
-            install_id_str.clone(),
-            state_model,
-            buffer_for_state,
-            state,
-            Arc::clone(&db),
-            session_id.clone(),
-            cancel_rx_st,
-            0,
-        ));
+        match session_mode {
+            "fundraising" => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+            _ => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+        }
     }
 
     // Spawn audio sender — streams at real-time pace
@@ -1318,7 +1460,7 @@ async fn run_live_recording(
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let is_sales = mode == "sales";
+    let has_state_loop = mode == "sales" || mode == "fundraising";
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -1353,16 +1495,28 @@ async fn run_live_recording(
 
     let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
 
-    let (coach_base, guidance_base) = if is_sales {
-        (
-            crate::coach::prompts::sales::coach_system_prompt(),
-            crate::coach::prompts::sales::guidance_system_prompt(),
-        )
-    } else {
-        (
+    let parsed_mode = crate::coach::SessionMode::from_wire(mode);
+    let (coach_base, guidance_base) = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
             coach_loop::SYSTEM_PROMPT.to_string(),
             guidance::SYSTEM_PROMPT.to_string(),
-        )
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            crate::coach::prompts::sales::guidance_system_prompt(),
+        ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            crate::coach::prompts::fundraising::guidance_system_prompt(),
+        ),
+        crate::coach::SessionMode::Custom(id) => {
+            let cm = load_custom_mode_sync(app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            (
+                crate::coach::prompts::custom::coach_system_prompt(&cm),
+                crate::coach::prompts::custom::guidance_system_prompt(&cm),
+            )
+        }
     };
 
     let coach_system_prompt = crate::coach::compose_system_prompt(
@@ -1418,7 +1572,7 @@ async fn run_live_recording(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -1443,6 +1597,9 @@ async fn run_live_recording(
     }
 
     let mut initial_buffer = TranscriptBuffer::new();
+    if mode == "fundraising" {
+        initial_buffer.set_prospect_label("INVESTOR");
+    }
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
         session_start: Some(std::time::Instant::now()),
@@ -1453,8 +1610,16 @@ async fn run_live_recording(
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
-        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        match mode {
+            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Sales(Default::default()),
+            ))),
+            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            ))),
+            _ => None,
+        };
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
@@ -1486,16 +1651,32 @@ async fn run_live_recording(
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
-        tokio::spawn(crate::coach::state::run_state_loop(
-            install_id_str.clone(),
-            state_model,
-            buffer_for_state,
-            state,
-            Arc::clone(&db),
-            session_id.clone(),
-            cancel_rx_st,
-            0,
-        ));
+        match mode {
+            "fundraising" => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+            _ => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+        }
     }
 
     // Spawn audio forwarder.
@@ -1827,7 +2008,8 @@ pub async fn start_live_session(
         .unwrap_or_else(|| default_session_title(chrono::Local::now()));
     let plan = sanitize_call_plan(call_plan);
     let plan_for_db = plan.clone();
-    let session_mode = mode.as_deref().unwrap_or("discovery").to_string();
+    let raw_mode = mode.as_deref().unwrap_or("discovery");
+    let session_mode = validate_mode(&app, raw_mode)?;
     let mode_for_db = session_mode.clone();
     tokio::task::spawn_blocking(move || {
         db_ref.create_session(
@@ -2487,12 +2669,10 @@ pub async fn switch_session_mode(
     session_id: String,
     mode: String,
 ) -> Result<(), String> {
-    if mode != "discovery" && mode != "sales" && mode != "fundraising" {
-        return Err(format!("invalid mode: {mode}"));
-    }
+    let canonical = validate_mode(&app, &mode)?;
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &mode))
+    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &canonical))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))
@@ -3002,6 +3182,25 @@ pub async fn regenerate_audit(
 
     let client = reqwest::Client::new();
     let session_mode = session_data.session.mode.as_str();
+    let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
+
+    // Four-way, mirroring the post-session pipeline: custom modes audit
+    // against their own rubric; a missing mode warns and falls through to
+    // the discovery audit so regeneration never hard-fails.
+    let custom_mode_for_audit = match &parsed_audit_mode {
+        crate::coach::SessionMode::Custom(id) => match load_custom_mode_sync(&app, id) {
+            Some(cm) => Some(cm),
+            None => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    mode_id = %id,
+                    "custom mode not found for audit regeneration; falling back to discovery audit"
+                );
+                None
+            }
+        },
+        _ => None,
+    };
 
     let audit_json = if session_mode == "sales" {
         let (sales_audit, _usage) = audit::sales::generate_sales_audit(
@@ -3017,6 +3216,37 @@ pub async fn regenerate_audit(
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
         serde_json::to_string(&sales_audit)
+            .map_err(|e| format!("serialize audit: {e}"))?
+    } else if session_mode == "fundraising" {
+        let (fundraising_audit, _usage) = audit::fundraising::generate_fundraising_audit(
+            &audit_provider,
+            &install_id_str,
+            &client,
+            &audit_model,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+            &audit_ctx,
+        )
+        .await
+        .map_err(|e| format!("audit generation failed: {e}"))?;
+        serde_json::to_string(&fundraising_audit)
+            .map_err(|e| format!("serialize audit: {e}"))?
+    } else if let Some(cm) = &custom_mode_for_audit {
+        let (custom_audit, _usage) = audit::custom::generate_custom_audit(
+            &audit_provider,
+            &install_id_str,
+            &client,
+            &audit_model,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+            &audit_ctx,
+            cm,
+        )
+        .await
+        .map_err(|e| format!("audit generation failed: {e}"))?;
+        serde_json::to_string(&custom_audit)
             .map_err(|e| format!("serialize audit: {e}"))?
     } else {
         let (audit, _usage) = audit::generate_audit(
@@ -3050,6 +3280,102 @@ pub async fn regenerate_audit(
         val["mode"] = serde_json::Value::String("discovery".to_string());
     }
     Ok(val)
+}
+
+/// EXPERIMENTAL — retroactively run a coaching mode against a finished
+/// session's stored transcript and return the nudges it *would have*
+/// fired live. Used to validate a custom mode against a past call without
+/// re-recording. Does not persist anything and does not touch the live
+/// flow; the returned rows carry `id: 0` because they're transient.
+///
+/// Faithfulness to the live coach: see `coach::replay::drive_replay`. We
+/// reuse `TranscriptBuffer`'s rolling-window + Context/New split and the
+/// live debounce, driven on a synthetic clock derived from utterance
+/// `t_end` timestamps. Each tick makes one Anthropic proxy call exactly
+/// like the live loop, sequentially (a 30-min call is ~20–40 ticks).
+#[tauri::command]
+pub async fn replay_session_nudges(
+    app: tauri::AppHandle,
+    session_id: String,
+    mode: String,
+) -> Result<Vec<store::NudgeRow>, String> {
+    let install_id_str = install_id(&app);
+    let settings = load_settings_sync(&app);
+    let founder_context = settings.founder.what_youre_working_on.clone();
+
+    let snapshot = surface_models(&app).await;
+    let coach_model = backend::assignment_for(&snapshot, "live").model;
+
+    let system_prompt =
+        crate::coach::replay::resolve_coach_system_prompt(&app, &mode, founder_context.as_deref())?;
+
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let sid = session_id.clone();
+    let session_data = tokio::task::spawn_blocking(move || db.get_session_with_data(&sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("load session: {e}"))?;
+
+    if session_data.utterances.is_empty() {
+        return Err("no transcript to replay".to_string());
+    }
+
+    let utterances: Vec<crate::transcribe::Utterance> = session_data
+        .utterances
+        .iter()
+        .map(|r| crate::transcribe::Utterance {
+            speaker: match r.speaker.as_str() {
+                "founder" => SpeakerId::Founder,
+                "prospect" => SpeakerId::Prospect,
+                _ => SpeakerId::Unknown,
+            },
+            text: r.text.clone(),
+            t_start: r.t_start,
+            t_end: r.t_end,
+            is_final: r.is_final,
+        })
+        .collect();
+
+    let client = reqwest::Client::new();
+    let nudges = crate::coach::replay::drive_replay(utterances, |tick| {
+        let client = client.clone();
+        let install_id_str = install_id_str.clone();
+        let coach_model = coach_model.clone();
+        let system_prompt = system_prompt.clone();
+        async move {
+            match coach_loop::call_anthropic(
+                &client,
+                &install_id_str,
+                &coach_model,
+                &system_prompt,
+                &tick.user_prompt,
+            )
+            .await
+            {
+                Ok(n) => n,
+                Err(e) => {
+                    tracing::warn!("replay tick anthropic call failed: {e}");
+                    None
+                }
+            }
+        }
+    })
+    .await;
+
+    Ok(nudges
+        .into_iter()
+        .map(|n| store::NudgeRow {
+            id: 0,
+            emoji: n.emoji,
+            label: n.label,
+            text: n.text,
+            severity: n.severity,
+            rule: n.rule,
+            evidence_quote: n.evidence_quote,
+            t_anchor: n.t_anchor,
+        })
+        .collect())
 }
 
 /// Snapshot of the backend min-version gate. The frontend polls this
@@ -3210,10 +3536,8 @@ pub async fn suggest_call_plan(
     // not on the hot 12s loop but cheap enough to share that assignment.
     let model = backend::assignment_for(&snapshot, "live").model;
 
-    let is_sales = mode.as_deref() == Some("sales");
-
-    let system = if is_sales {
-        r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
+    let system = match mode.as_deref() {
+        Some("sales") => r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 5-8 questions organized by the SPIN question sequence. Do not name "SPIN" in the output — just follow the structure.
 
@@ -3241,9 +3565,35 @@ Return JSON only. Either:
 {"questions": ["...", "...", ...]} with 5-8 questions
 OR
 {"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're talking to or what this call is about, and try again."}
-Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
-    } else {
-        r#"You generate Mom-Test-aligned discovery questions for a customer interview.
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        Some("fundraising") => r#"You generate pre-meeting preparation questions for a founder about to pitch an investor (pre-seed or seed stage).
+You receive: investor context (who they are) and call context (what this meeting is about).
+YOUR JOB: produce 5-8 questions organized into four categories. Do not label categories in the output — flatten into a single list with inline category headers as comments.
+
+QUESTION STRUCTURE:
+- 3-5 questions the founder should be ready to answer (the investor will likely ask these based on the context). Ground them in what the investor cares about.
+- 2-3 questions the founder should ask the investor ("What does your typical follow-up process look like?", "What concerns would you want addressed before a next conversation?").
+- 2-3 anticipated objections specific to this company, framed as questions the investor might ask. If context is too thin for company-specific objections, use stage-appropriate generic objections and note they are generic.
+- 1 proposed concrete ask for the end of the meeting ("Would you be open to a follow-up next week with [specific deliverable]?").
+
+QUESTION QUALITY RULES:
+- Questions must be grounded in the provided context. If the investor is described as a partner at a health-tech fund, tailor questions to health-tech concerns.
+- No methodology jargon. No references to frameworks or named sales/pitch methodologies.
+- Anticipated objections should be specific enough to prepare for, not vague ("Why this market?" is too generic if the context gives enough to be specific).
+
+SUFFICIENCY RULE:
+Generate questions if EITHER of the following is true:
+(a) call_context contains at least one full sentence describing the company, raise, or meeting purpose. A name or single descriptor in investor context is acceptable when call_context is substantive.
+(b) investor context contains firm + role or firm + stage focus (e.g., "Partner at Sequoia, seed-stage", "Angel investor in B2B SaaS"). Empty call_context is acceptable when investor context provides this level of detail.
+Return insufficient_context ONLY if BOTH fields are nonsense, single characters, placeholder words, or genuinely empty.
+
+OUTPUT FORMAT:
+Return JSON only. Either:
+{"questions": ["...", "...", ...]} with 5-8 questions
+OR
+{"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're meeting with or what this pitch is about, and try again."}
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        _ => r#"You generate Mom-Test-aligned discovery questions for a customer interview.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 4-6 questions the founder can ask this prospect on this call.
 QUESTION QUALITY RULES:
@@ -3433,6 +3783,21 @@ fn followup_intent_for(kind: &str, custom_intent: Option<&str>) -> Result<String
         "recap_reframe" => "The conversation drifted into feature comparison or the prospect framed the problem in a way the founder wants to gently redirect. This email recaps the call warmly, then reframes the value around the prospect's stated pain (not features). Reference a specific pain or cost the prospect mentioned, and connect it to outcome language. No feature lists. No competitive comparisons. 5–7 sentences.",
         "champion_enablement" => "The prospect showed signs of being an internal champion — they're bought in and need ammunition to sell internally. This email gives them what they need: a concise summary of the problem and value proposition in THEIR language (not the founder's pitch), the key stats or quotes from the call that make the case, and a clear ask (\"feel free to forward this to [named person]\" or \"happy to put together a one-pager for your team\"). 5–7 sentences.",
         "cool_clean_exit" => "The call made clear this isn't a fit right now — wrong timing, wrong problem, wrong buyer. This email writes the graceful \"no\" so the founder can exit cleanly. Thank them for their time, acknowledge the situation honestly (\"it sounds like X isn't a priority right now\"), leave the door open without being pushy (\"if that changes, happy to pick it back up\"), and close. No guilt, no re-pitching. 3–5 sentences.",
+        // ── Fundraising email kinds ──
+        "concrete_next_step" => "The pitch ended with a concrete next step discussed or implied — a follow-up meeting, a partner introduction, sending a deck, or a specific deliverable. This email proposes or confirms that next step. Reference the exact action (who, what, when) from the call. If the investor asked for something specific, acknowledge it. Be direct and specific — 4–6 sentences. Do not add new asks beyond what was discussed.",
+        "send_requested_materials" => "The investor asked for specific materials during the meeting — a deck, financials, customer references, a technical doc. This email delivers them. Reference what was asked for and where in the conversation it came up. Keep framing natural. Leave `[deck / link / doc]` placeholders for the founder to fill in. 4–6 sentences.",
+        "push_for_decision" => "The meeting had positive signals but ended without a clear commitment. This email respectfully asks for an explicit next step or decision. Reference a specific moment of engagement or interest from the call to anchor the ask. One clear question — not a list. Do not be pushy or desperate. 4–6 sentences.",
+        "address_objections" => "The investor raised specific concerns or objections during the meeting. This email addresses them head-on with substance, not dismissal. Reference the exact concern the investor raised (by quoting or paraphrasing what they said), then provide the concrete response. Data and specifics over hand-waving. 5–7 sentences.",
+        "thank_and_step_away" => "The meeting was clearly a no — wrong stage, wrong thesis, wrong fit. This email exits cleanly and professionally. Thank them for their time, acknowledge the mismatch honestly without self-deprecation, and close. Do not re-pitch. Do not ask for referrals. Do not manufacture reasons to stay in touch. 3–4 sentences.",
+        "something_else" => {
+            let intent = custom_intent
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "something_else kind requires a non-empty intent".to_string())?;
+            return Ok(format!(
+                "The founder has a specific intent for this follow-up. Use their description as the governing goal and honor any constraints in it:\n\"{intent}\""
+            ));
+        }
         "custom" => {
             let intent = custom_intent
                 .map(str::trim)
@@ -3519,6 +3884,26 @@ pub async fn draft_followup_email(
             .to_string(),
     };
 
+    let session_mode = session_data.session.mode.as_str();
+
+    let (meeting_framing, recipient_label, reference_guidance) = match session_mode {
+        "sales" => (
+            "a first commercial sales conversation with a prospect",
+            "the prospect",
+            "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
+        ),
+        "fundraising" => (
+            "a pitch meeting with an investor",
+            "the investor",
+            "Reference something specific from the meeting: a question the investor asked, a concern they raised, a moment of engagement. Every fundraising follow-up email MUST include at least one specific reference to something the investor said or asked during the meeting — not a paraphrase, but a concrete callback that demonstrates you were listening. Exception: for 'clean exit' and 'send materials' emails, the materials or the graceful close is the substance — a meeting reference is still good but not mandatory.",
+        ),
+        _ => (
+            "a customer-discovery call",
+            "the prospect",
+            "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
+        ),
+    };
+
     let system = format!(
         r###"OUTPUT FORMAT — STRICT:
 Return ONLY a JSON object with exactly two keys: "subject" and "body".
@@ -3531,11 +3916,11 @@ You receive the transcript and audit summary for THIS specific call. You do NOT 
 - Background about the founder
 - Notes from other calls
 - Prep materials or research documents
-You write only about what happened on THIS call. If the transcript is brief or the prospect said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
+You write only about what happened on THIS call. If the transcript is brief or {recipient_label} said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
 
-Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
+Draft a follow-up email from a founder who just finished {meeting_framing}. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
 
-Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.
+{reference_guidance}
 
 HARD RULES — ABSOLUTE:
 - Maximum ~6 short body sentences. Count them. If your draft has 7+, strongly consider a rewrite.
@@ -3545,7 +3930,7 @@ HARD RULES — ABSOLUTE:
 {sign_off}
 
 CRITICAL — METHODOLOGY ISOLATION:
-You are drafting a follow-up email FROM the founder TO the prospect. The prospect was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
+You are drafting a follow-up email FROM the founder TO {recipient_label}. {recipient_label} was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
 - Self-criticism about the founder's questioning style ("I realize I should have asked...", "my initial pitch wasn't the right angle")
 - References to questions the founder didn't ask but wishes they had
 - Meta-commentary about the structure of the call ("looking back at our conversation", "in retrospect")
@@ -3554,15 +3939,15 @@ You are drafting a follow-up email FROM the founder TO the prospect. The prospec
 The email should sound like what a normal professional would write the day after a meeting. Direct, warm, brief. No performance of self-awareness. If you find yourself writing coaching reflections, STOP and rewrite without them.
 
 POSITIVE FRAMING — WHAT TO WRITE ABOUT:
-Write only about things the prospect would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
-If the prospect agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
-If the prospect committed to a follow-up call: confirm the time or propose specific times.
-If the prospect provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
-The prospect's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
+Write only about things {recipient_label} would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
+If {recipient_label} agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
+If {recipient_label} committed to a follow-up: confirm the time or propose specific times.
+If {recipient_label} provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
+The recipient's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
 
 If your draft includes ANY of the following, rewrite it to remove them:
-- Statements that interpret or characterize the prospect's situation ("It sounds like...", "That tells me...", "I get why...")
-- Questions to the prospect about their experience, their decisions, their company, or their work
+- Statements that interpret or characterize {recipient_label}'s situation ("It sounds like...", "That tells me...", "I get why...")
+- Questions to {recipient_label} about their experience, their decisions, their company, or their work
 - Suggestions about what they might want to think about or share next
 - Reflective language about the call itself ("Looking back...", "I was struck by...", "What stuck with me...")
 - Any sentence whose purpose is to sound thoughtful or insightful
@@ -3582,8 +3967,8 @@ SELF-CHECK before returning:
 2. Count subject words. ≤6?
 3. Scan for banned phrases. Any present? Rewrite.
 4. Scan for methodology/coaching content. Any present? Rewrite.
-5. Does any sentence characterize, interpret, or reflect on what the prospect said? If yes, remove it.
-6. Does any sentence ask the prospect a question? If yes, was that question agreed to on the call? If not, remove it.
+5. Does any sentence characterize, interpret, or reflect on what {recipient_label} said? If yes, remove it.
+6. Does any sentence ask {recipient_label} a question? If yes, was that question agreed to on the call? If not, remove it.
 7. Could this email be shorter? If yes, shorten it.
 8. Would a normal professional, on autopilot the day after a meeting, write this email? If it sounds like a craft project, rewrite plainly.
 9. Did you use a name in the sign-off? If yes, was that name explicitly provided to you in this prompt? If you used a name that was NOT in the prompt, you hallucinated it. Remove it.
@@ -3715,4 +4100,631 @@ fn build_followup_user_prompt(
     }
     sections.push(format!("## Call transcript\n{transcript}"));
     sections.join("\n\n")
+}
+
+// ── Custom modes ─────────────────────────────────────────────────────
+//
+// All CRUD on custom modes goes through the Hono backend at
+// /v1/modes/*. The local `custom_modes.json` is kept as a
+// write-through cache so the session-start mode picker still
+// resolves a CustomMode by id when the network is flaky (see
+// `load_custom_mode_sync` above). Backend is source of truth on
+// every successful call; cache is the offline fallback.
+
+/// Response shape for `share_custom_mode`. Mirrors the backend's
+/// `/v1/modes/:id/share` JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomModeShareInfo {
+    pub share_token: String,
+    pub share_url: String,
+    #[serde(default)]
+    pub share_created_at: Option<i64>,
+}
+
+/// Preview-shaped subset of a shared mode. Mirrors the backend's
+/// `/v1/modes/preview/:share_token` response — deliberately narrower
+/// than `CustomMode` (no full `coach_rules`, no `source` body) so the
+/// recipient can't scrape the methodology before subscribing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedModePreview {
+    pub label: String,
+    pub persona: String,
+    pub one_liner: String,
+    pub emoji: String,
+    pub accent_color: String,
+    pub rule_count: u32,
+    #[serde(default)]
+    pub ingested_url_summaries: Vec<SharedModePreviewUrl>,
+    #[serde(default)]
+    pub shared_triggers: Vec<crate::coach::custom_mode::SharedTrigger>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedModePreviewUrl {
+    pub url: String,
+    pub title: String,
+    pub summary: String,
+}
+
+/// Refresh the local cache from a Vec<CustomMode>. Atomic via tmp+rename
+/// inside `store::custom_modes::save_all`. Errors are logged but never
+/// surfaced — a cache write failure shouldn't fail the IPC call when the
+/// backend already accepted the change.
+async fn write_cache(
+    data_dir: std::path::PathBuf,
+    modes: Vec<crate::coach::custom_mode::CustomMode>,
+) {
+    let result = tokio::task::spawn_blocking(move || {
+        store::custom_modes::save_all(&data_dir, &modes)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache write failed"),
+        Err(e) => tracing::warn!(error = %e, "custom_modes cache write task panicked"),
+    }
+}
+
+/// Upsert a single CustomMode into the local cache (replace-by-id,
+/// append if new). Used after every successful create/update/subscribe/detach
+/// so the next session-start `load_custom_mode_sync` finds the fresh row.
+async fn upsert_cache(
+    data_dir: std::path::PathBuf,
+    mode: crate::coach::custom_mode::CustomMode,
+) {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut existing = store::custom_modes::load_all(&data_dir)?;
+        if let Some(slot) = existing.iter_mut().find(|m| m.id == mode.id) {
+            *slot = mode.clone();
+        } else {
+            existing.push(mode);
+        }
+        store::custom_modes::save_all(&data_dir, &existing)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache upsert failed"),
+        Err(e) => tracing::warn!(error = %e, "custom_modes cache upsert task panicked"),
+    }
+}
+
+async fn remove_from_cache(data_dir: std::path::PathBuf, id: String) {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let existing = store::custom_modes::load_all(&data_dir)?;
+        let next: Vec<_> = existing.into_iter().filter(|m| m.id != id).collect();
+        store::custom_modes::save_all(&data_dir, &next)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache remove failed"),
+        Err(e) => tracing::warn!(error = %e, "custom_modes cache remove task panicked"),
+    }
+}
+
+/// Pull a JSON body out of a reqwest response, returning a friendly
+/// error string when the status isn't 2xx. Centralises the auth-401
+/// keychain clear so every modes IPC behaves identically on a revoked
+/// token.
+async fn backend_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    context: &str,
+) -> Result<T, String> {
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("{context}: {status} {body}"));
+    }
+    resp.json::<T>()
+        .await
+        .map_err(|e| format!("{context}: parse response: {e}"))
+}
+
+#[tauri::command]
+pub async fn compile_custom_mode_preview(
+    app: tauri::AppHandle,
+    description: String,
+    url_summaries: Option<Vec<crate::coach::custom_mode::IngestedUrl>>,
+    persona: Option<String>,
+) -> Result<crate::coach::custom_mode::CompiledMode, String> {
+    let trimmed = description.trim();
+    if trimmed.is_empty() {
+        return Err("description is empty".into());
+    }
+    if trimmed.len() > 8_000 {
+        return Err("description exceeds 8000 character limit".into());
+    }
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "description": trimmed,
+        "ingested_url_summaries": url_summaries.unwrap_or_default(),
+        "persona": persona,
+    });
+
+    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes/compile", &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("compile request failed: {e}"))?;
+
+    #[derive(serde::Deserialize)]
+    struct R {
+        compiled: crate::coach::custom_mode::CompiledMode,
+    }
+    let parsed: R = backend_json(resp, "compile custom mode").await?;
+    Ok(parsed.compiled)
+}
+
+/// Kebab-case a free-form label into a slug. Strips non-alphanumerics
+/// (whitespace + punctuation become single dashes), lowercases, trims
+/// runs of dashes. Used to derive a stable per-install slug when saving
+/// a brand-new custom mode. The backend may rewrite the slug on
+/// collision; the response is the source of truth.
+fn slugify(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut prev_dash = true;
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            for c in ch.to_lowercase() {
+                out.push(c);
+            }
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("custom-mode");
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn list_custom_modes(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::coach::custom_mode::CustomMode>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    // Two failure modes both fall through to the local cache so the
+    // mode picker stays responsive offline:
+    //   1. authed_request errors (backend URL disabled at build time)
+    //   2. .send() errors (network down, DNS fail, TLS bad, …)
+    // Backend 5xx / 4xx is also treated as a soft failure in
+    // backend_json — same fallback.
+    let response = match backend::authed_request(&client, reqwest::Method::GET, "/v1/modes", &install_id_str) {
+        Ok(req) => match req.send().await {
+            Ok(resp) => Some(resp),
+            Err(e) => {
+                tracing::warn!(error = %e, "list_custom_modes network error; serving cache");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "list_custom_modes build failed; serving cache");
+            None
+        }
+    };
+
+    if let Some(resp) = response {
+        #[derive(serde::Deserialize)]
+        struct R {
+            modes: Vec<crate::coach::custom_mode::CustomMode>,
+        }
+        match backend_json::<R>(resp, "list custom modes").await {
+            Ok(parsed) => {
+                write_cache(data_dir, parsed.modes.clone()).await;
+                return Ok(parsed.modes);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "list_custom_modes backend call failed; serving cache");
+            }
+        }
+    }
+
+    store::custom_modes::load_all(&data_dir).map_err(|e| format!("load custom modes cache: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<Option<crate::coach::custom_mode::CustomMode>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}");
+    let req = backend::authed_request(&client, reqwest::Method::GET, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?;
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            match backend_json::<crate::coach::custom_mode::CustomMode>(resp, "get custom mode").await {
+                Ok(mode) => {
+                    upsert_cache(data_dir, mode.clone()).await;
+                    Ok(Some(mode))
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "get_custom_mode backend call failed; serving cache");
+                    store::custom_modes::load_by_id(&data_dir, &id)
+                        .map_err(|e| format!("load custom mode cache: {e}"))
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "get_custom_mode network error; serving cache");
+            store::custom_modes::load_by_id(&data_dir, &id)
+                .map_err(|e| format!("load custom mode cache: {e}"))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn save_custom_mode(
+    app: tauri::AppHandle,
+    compiled: crate::coach::custom_mode::CompiledMode,
+    description: String,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    use crate::coach::custom_mode::{CustomMode, ModeSource, COMPILER_MODEL};
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+
+    let id = format!("cm_{}", uuid::Uuid::new_v4().simple());
+    let slug = slugify(&compiled.label);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let label = compiled.label.clone();
+    let payload = CustomMode {
+        id: id.clone(),
+        slug: slug.clone(),
+        label: compiled.label,
+        emoji: compiled.emoji,
+        accent_color: compiled.accent_color,
+        persona: compiled.persona,
+        one_liner: compiled.one_liner,
+        coach_rules: compiled.coach_rules,
+        guidance_focus: compiled.guidance_focus,
+        shared_triggers: compiled.shared_triggers,
+        source: ModeSource {
+            free_form_description: description,
+            ingested_urls: Vec::new(),
+            compiled_at: now_ms,
+            compiler_model: COMPILER_MODEL.to_string(),
+        },
+        version: 1,
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "slug": slug,
+        "label": label,
+    });
+
+    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes", &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("save request failed: {e}"))?;
+
+    let saved: CustomMode = backend_json(resp, "save custom mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn update_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+    payload: crate::coach::custom_mode::CustomMode,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "slug": payload.slug,
+        "label": payload.label,
+    });
+
+    let path = format!("/v1/modes/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::PUT, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("update request failed: {e}"))?;
+
+    let saved: crate::coach::custom_mode::CustomMode =
+        backend_json(resp, "update custom mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_custom_mode(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::DELETE, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("delete request failed: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("delete custom mode: {status} {body}"));
+    }
+    remove_from_cache(data_dir, id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ingest_url(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<crate::coach::custom_mode::IngestedUrl, String> {
+    let install_id_str = install_id(&app);
+    // Matches backend's 8s per-fetch timeout, plus a bit for the
+    // summariser call on the same request.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({ "url": url });
+
+    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes/ingest-url", &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("ingest request failed: {e}"))?;
+
+    #[derive(serde::Deserialize)]
+    struct R {
+        ingested: crate::coach::custom_mode::IngestedUrl,
+    }
+    let parsed: R = backend_json(resp, "ingest url").await?;
+    Ok(parsed.ingested)
+}
+
+#[tauri::command]
+pub async fn share_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<CustomModeShareInfo, String> {
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}/share");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("share request failed: {e}"))?;
+
+    backend_json(resp, "share custom mode").await
+}
+
+#[tauri::command]
+pub async fn revoke_custom_mode_share(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<(), String> {
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}/share");
+    let resp = backend::authed_request(&client, reqwest::Method::DELETE, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("revoke share request failed: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("revoke share: {status} {body}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn preview_shared_mode(share_token: String) -> Result<SharedModePreview, String> {
+    // Public route — sending the auth headers would also work (backend
+    // ignores them) but a bare GET keeps the intent of "anyone with the
+    // link can hit this" clear at the call site.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/preview/{share_token}");
+    let url = backend::unauthed_url(&path).map_err(|e| format!("resolve url: {e}"))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("preview request failed: {e}"))?;
+
+    backend_json(resp, "preview shared mode").await
+}
+
+#[tauri::command]
+pub async fn subscribe_to_shared_mode(
+    app: tauri::AppHandle,
+    share_token: String,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/subscribe/{share_token}");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("subscribe request failed: {e}"))?;
+
+    let saved: crate::coach::custom_mode::CustomMode =
+        backend_json(resp, "subscribe to shared mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn detach_custom_mode(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::coach::custom_mode::CustomMode, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}/detach");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("detach request failed: {e}"))?;
+
+    let saved: crate::coach::custom_mode::CustomMode =
+        backend_json(resp, "detach custom mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[cfg(test)]
+mod custom_mode_tests {
+    use super::*;
+
+    #[test]
+    fn slugify_strips_punctuation_and_spaces() {
+        assert_eq!(slugify("VC Pitch Coach!"), "vc-pitch-coach");
+        assert_eq!(slugify("   Mom Test  "), "mom-test");
+        assert_eq!(slugify("Foo/Bar"), "foo-bar");
+    }
+
+    #[test]
+    fn slugify_empty_falls_back() {
+        assert_eq!(slugify(""), "custom-mode");
+        assert_eq!(slugify("!!!"), "custom-mode");
+    }
+
+    #[test]
+    fn share_info_round_trips() {
+        let s = CustomModeShareInfo {
+            share_token: "tok_abc".into(),
+            share_url: "https://nugget.rocks/m/tok_abc".into(),
+            share_created_at: Some(1_700_000_000_000),
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let back: CustomModeShareInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(s.share_token, back.share_token);
+        assert_eq!(s.share_url, back.share_url);
+        assert_eq!(s.share_created_at, back.share_created_at);
+    }
+
+    #[test]
+    fn shared_preview_round_trips() {
+        let p = SharedModePreview {
+            label: "VC".into(),
+            persona: "Seed VC".into(),
+            one_liner: "Catch hype".into(),
+            emoji: "💸".into(),
+            accent_color: "#7c3aed".into(),
+            rule_count: 6,
+            ingested_url_summaries: vec![SharedModePreviewUrl {
+                url: "https://example.com".into(),
+                title: "x".into(),
+                summary: "s".into(),
+            }],
+            shared_triggers: vec![
+                crate::coach::custom_mode::SharedTrigger::ComplimentWarmNoise,
+            ],
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        let back: SharedModePreview = serde_json::from_str(&json).unwrap();
+        assert_eq!(p.label, back.label);
+        assert_eq!(p.rule_count, back.rule_count);
+        assert_eq!(p.ingested_url_summaries.len(), back.ingested_url_summaries.len());
+        assert_eq!(p.shared_triggers, back.shared_triggers);
+    }
 }

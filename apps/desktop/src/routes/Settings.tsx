@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
@@ -8,6 +8,7 @@ import Breadcrumb from "@/components/Breadcrumb";
 import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
+  const navigate = useNavigate();
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
   });
@@ -389,6 +390,31 @@ export default function Settings(): JSX.Element {
                 {founderContext.length}/800
               </div>
             </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Custom modes <span className="ml-1 lowercase tracking-normal text-text-faint">(experimental)</span>
+          </h2>
+          <Card className="mt-3">
+            <button
+              type="button"
+              onClick={() => navigate("/modes")}
+              className="flex w-full items-center justify-between rounded-xl px-6 py-4 text-left transition-colors hover:bg-surface-2"
+            >
+              <div>
+                <div className="text-sm text-text-primary">
+                  Manage custom modes
+                </div>
+                <div className="text-xs text-text-faint">
+                  Create, edit, and share modes tailored to the calls you take.
+                </div>
+              </div>
+              <span aria-hidden="true" className="text-text-faint">
+                &rarr;
+              </span>
+            </button>
           </Card>
         </section>
 

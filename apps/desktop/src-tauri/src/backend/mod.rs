@@ -73,8 +73,36 @@ pub fn proxy_post(
     install_id: &str,
 ) -> Result<reqwest::RequestBuilder> {
     let url = proxy_url(provider)?;
-    let mut req = client
-        .post(&url)
+    authed_request_internal(client.post(&url), install_id)
+}
+
+/// Build an authenticated request to an arbitrary backend path under
+/// the install-bearer auth umbrella. `path` is appended to the
+/// resolved base URL (e.g. `/v1/modes/compile`). Same envelope as
+/// `proxy_post` — reuses the bearer token + X-Install-Id headers and
+/// the HMAC envelope when `NUGGET_PROXY_SECRET` is compiled in.
+///
+/// Use for backend calls outside `/v1/proxy/*` (e.g. the modes CRUD,
+/// share, subscribe, detach surfaces) so the envelope is built once
+/// regardless of which route is hit.
+pub fn authed_request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    install_id: &str,
+) -> Result<reqwest::RequestBuilder> {
+    let base = base_url().context("backend URL disabled at build time")?;
+    let url = format!("{}{}", base, path);
+    authed_request_internal(client.request(method, &url), install_id)
+}
+
+/// Header-building shared by `proxy_post` and `authed_request` so the
+/// HMAC + bearer + version logic lives in exactly one place.
+fn authed_request_internal(
+    builder: reqwest::RequestBuilder,
+    install_id: &str,
+) -> Result<reqwest::RequestBuilder> {
+    let mut req = builder
         .header("x-install-id", install_id)
         .header("x-nugget-version", APP_VERSION)
         .header("content-type", "application/json");
@@ -113,6 +141,14 @@ pub fn proxy_post(
     }
 
     Ok(req)
+}
+
+/// Build an unauthenticated GET request to an arbitrary backend path.
+/// Used for the share-preview route which the backend leaves public so
+/// recipients can inspect a shared mode before activating.
+pub fn unauthed_url(path: &str) -> Result<String> {
+    let base = base_url().context("backend URL disabled at build time")?;
+    Ok(format!("{}{}", base, path))
 }
 
 /// Inspect an HTTP response status from a proxy or deepgram-key call

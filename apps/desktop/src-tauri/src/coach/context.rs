@@ -51,6 +51,22 @@ KNOWN COMMERCIAL CONTEXT: Budget, procurement, decision process, timeline, or co
 
 Keep it tight. Skip sections that have nothing to add given the input. If the input is sparse, the output should be sparse — do not invent context.";
 
+const FUNDRAISING_SUMMARY_SYSTEM_PROMPT: &str = "You're preparing context for a real-time AI coach that will assist a founder during a pre-seed or seed pitch meeting with an investor. Read the materials below and extract only what helps the coach watch for relevant signals during the conversation.
+
+Output exactly these sections, in plain prose, no markdown formatting:
+
+PROSPECT: Who the investor is — name, firm, role, investment stage focus, sectors of interest. 2–3 sentences.
+
+CALL CONTEXT: What this meeting is about, what the founder is raising, what outcome they're aiming for (e.g., follow-up meeting, partner introduction, term sheet). 2–3 sentences.
+
+KEY TERMS: Specific terminology, products, people, metrics, or concepts likely to come up that the coach should recognize. Comma-separated list.
+
+WATCH FOR: 3–5 specific things the coach should listen for given this context (e.g., \"investor probing unit economics without prior context\", \"questions about competitive moat\", \"signals of portfolio conflict\"). One per line, prefixed with a dash.
+
+KNOWN INVESTOR CONTEXT: Investment thesis, portfolio companies, recent public writing or talks, check size range, or decision process signals that are EXPLICITLY STATED in the source materials. Extract only what is directly written. Do not infer investor preferences from firm name or fund stage. Do not assume typical check size. If source materials include public writing, extract specific quotes. If no investor context is explicitly stated in the materials, write \"None stated in pre-call materials.\" Do not guess.
+
+Keep it tight. Skip sections that have nothing to add given the input. If the input is sparse, the output should be sparse — do not invent context.";
+
 pub struct AttachedDocument {
     pub name: String,
     pub mime_type: String,
@@ -210,10 +226,10 @@ pub async fn generate_live_context_summary(
         "text": "Now generate the coaching context summary."
     }));
 
-    let system_prompt = if mode == "sales" {
-        SALES_SUMMARY_SYSTEM_PROMPT
-    } else {
-        DISCOVERY_SUMMARY_SYSTEM_PROMPT
+    let system_prompt = match mode {
+        "sales" => SALES_SUMMARY_SYSTEM_PROMPT,
+        "fundraising" => FUNDRAISING_SUMMARY_SYSTEM_PROMPT,
+        _ => DISCOVERY_SUMMARY_SYSTEM_PROMPT,
     };
 
     let body = serde_json::json!({
