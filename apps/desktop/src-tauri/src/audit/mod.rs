@@ -1,3 +1,4 @@
+pub mod custom;
 pub mod sales;
 
 use anyhow::{Context, Result};

@@ -1,0 +1,515 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write;
+
+use crate::audit::{AuditHighlight, CallSummary};
+use crate::backend;
+use crate::coach::custom_mode::CustomMode;
+use crate::coach::providers::deepseek;
+use crate::store::{NudgeRow, UtteranceRow};
+
+const AUDIT_MAX_TOKENS: u32 = 4_500;
+
+/// Static framing shared by every custom-mode audit, spliced after the
+/// mode-derived role line and rubric. Carries the non-negotiable
+/// skeptical stance, evidence requirement, and the callSummary content
+/// separation rules verbatim from the discovery audit (the latter is
+/// already flexible-length and mode-agnostic). The per-rule schema and
+/// output format are appended dynamically in `build_system_prompt`.
+const FRAMING: &str = r###"## Skeptical stance (fight agreeability bias)
+Default to skepticism. Compliments, polite interest, and future-tense claims are weak signal until anchored. Before crediting any moment as a win, consider the counter-interpretation — could this line be politeness, speculation, or wishful thinking? If yes, don't count it as evidence. Cite a specific transcript quote for every assessment; if you can't find a concrete quote, the pattern did not arise. Be honest about misses — that is exactly the feedback the user is paying you for. Don't pile on; one clear callout beats three. No flattery.
+
+## Past behavior is the only real evidence
+Pin every claimed signal to something concrete the counterpart said or did — a specific past event, a named entity, a number, a committed action. Hypotheticals and generic claims are NOT evidence unless anchored to a recent concrete episode.
+
+## The user's live nudges are ground truth
+The user prompt includes the coaching nudges that fired live during this call, each tagged with the rule that triggered it. Treat these as a strong signal when assessing rule handling: a rule whose nudges fired repeatedly and went unaddressed in the subsequent transcript was handled POORLY; a rule whose live nudge the user visibly acted on was handled WELL. Absence of a fired nudge is NOT proof the pattern never arose — judge `arose` from the transcript itself, using the nudges to sharpen, not replace, your read.
+
+## Tone of voice
+Direct and honest, not soft. The audit is the user's mirror — its value comes from telling them what they actually did, second person ('you'). Name misses plainly; pair each one with the concrete move that would have worked. Critique the user's *move*, not the counterpart's character.
+
+## Content summary (callSummary) — separate from methodology
+These three fields capture *what was learned* about the counterpart's world. They are about content only — not the user's performance.
+
+- **callSummary.headline** — one sentence. The single most important thing learned about the counterpart's situation or needs. Do not mention methodology.
+- **callSummary.keyTakeaways** — array of substantive bullets, one fact or signal per bullet about the counterpart's world. No methodology observations. The number of bullets scales with the call: a brief 5-minute exchange might warrant 3 bullets, a dense 45-minute call 12 or more. Capture every substantive thing learned — don't truncate a rich call to a fixed count, and don't pad a short one. Each bullet stays to a single clear line, but there is no cap on how many.
+- **callSummary.nextSteps** — array of action items as short imperative phrases. ONLY include items explicitly discussed and agreed on during the call. Include as many as were genuinely agreed — no cap. Empty array if none were explicitly discussed — do NOT invent items.
+
+Hard separation rules:
+- `callSummary.*` fields = content (what the counterpart said, did, or needs). Never use "you asked", "you accepted", "you talked" in these fields.
+- All other fields (`headline`, `summary`, `ruleAssessments`, `highlights`, `recommendedNextSteps`) = methodology (how the user performed). Keep those in the methodology fields only."###;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomVitals {
+    #[serde(rename = "founderTalkRatio")]
+    pub founder_talk_ratio: f32,
+    #[serde(rename = "questionCount")]
+    pub question_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleAssessment {
+    #[serde(rename = "ruleId")]
+    pub rule_id: String,
+    #[serde(rename = "ruleName")]
+    pub rule_name: String,
+    pub arose: bool,
+    pub handling: String,
+    pub note: String,
+    #[serde(default)]
+    pub quote: String,
+}
+
+/// Raw shape returned by the LLM (camelCase keys matching the prompt schema).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CustomAuditLlmResponse {
+    #[serde(default, rename = "callSummary")]
+    call_summary: Option<CallSummary>,
+    headline: String,
+    summary: String,
+    vitals: CustomVitals,
+    #[serde(rename = "ruleAssessments")]
+    rule_assessments: Vec<RuleAssessment>,
+    #[serde(default)]
+    highlights: Vec<AuditHighlight>,
+    #[serde(default, rename = "recommendedNextSteps")]
+    recommended_next_steps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomAudit {
+    pub id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    pub mode: String,
+    #[serde(rename = "modeLabel")]
+    pub mode_label: String,
+    #[serde(default, rename = "callSummary", skip_serializing_if = "Option::is_none")]
+    pub call_summary: Option<CallSummary>,
+    pub headline: String,
+    pub summary: String,
+    pub vitals: CustomVitals,
+    #[serde(rename = "ruleAssessments")]
+    pub rule_assessments: Vec<RuleAssessment>,
+    pub highlights: Vec<AuditHighlight>,
+    #[serde(rename = "recommendedNextSteps")]
+    pub recommended_next_steps: Vec<String>,
+}
+
+/// Build the auditor system prompt from the custom mode itself. The
+/// mode's `coach_rules` ARE the rubric: each rule becomes a row the
+/// auditor must assess. There is no fixed scorecard — that's the whole
+/// point of a mode-aware audit.
+pub fn build_system_prompt(mode: &CustomMode) -> String {
+    let mut out = String::new();
+
+    let _ = writeln!(
+        out,
+        "You are a post-call auditor for: {persona}. {one_liner}.",
+        persona = mode.persona.trim(),
+        one_liner = mode.one_liner.trim().trim_end_matches('.'),
+    );
+    out.push('\n');
+    out.push_str("You analyze the FULL transcript of one such call and produce a structured assessment against the specific rules the user defined for this kind of conversation. You are a trusted advisor: direct, honest, sharp — but not mean. Anchor every claim in a real transcript quote.\n\n");
+
+    out.push_str(FRAMING);
+    out.push_str("\n\n");
+
+    out.push_str("## The rubric — assess the call against each of these rules\n");
+    out.push_str("These are the rules the user defined for this mode. For EACH rule, decide whether the pattern it watches for actually came up on the call, and if so, how the user handled it.\n\n");
+
+    for rule in &mode.coach_rules {
+        let _ = writeln!(out, "### {id} — {name}", id = rule.id, name = rule.name);
+        let _ = writeln!(out, "Watches for: {}", rule.trigger.trim());
+        let _ = writeln!(out, "Intended move when it fires: {}", rule.nudge_action.trim());
+        out.push('\n');
+    }
+
+    out.push_str(r###"## Per-rule assessment rules
+For each rule above, emit one entry in `ruleAssessments`:
+- `ruleId` / `ruleName` — copy verbatim from the rubric above.
+- `arose` — `true` only if the pattern the rule watches for actually appeared in the transcript. Judge this from the transcript; the fired live nudges (in the user prompt) are corroborating signal, not the sole basis.
+- `handling` — exactly one of: "well", "mixed", "poorly", or "not_applicable". Use "not_applicable" when and only when `arose` is `false`.
+- `note` — one or two sentences, second person. If the pattern arose, say how the user handled it and, on a miss, the better move. If it never arose, briefly say so (e.g. "This never came up on the call.").
+- `quote` — the key transcript quote that anchors the assessment, copied word-for-word. Empty string "" when `arose` is `false`.
+
+Emit one entry per rule, in the same order as the rubric. Do not invent rules or skip any.
+
+## Vitals
+- `founderTalkRatio` — 0.0–1.0, the share of talk time taken by the user (the person running the call), computed from the speaker stats in the user prompt.
+- `questionCount` — the number of questions the user asked across the whole call.
+
+## Output format
+Return ONLY valid JSON (no markdown fences):
+{
+  "callSummary": {
+    "headline": "One sentence about the most important thing learned about the counterpart.",
+    "keyTakeaways": ["Bullet about the counterpart's world", "...as many as the call warrants"],
+    "nextSteps": ["Imperative phrase for an agreed next step", "..."]
+  },
+  "headline": "One sentence: the single biggest methodology takeaway from this call.",
+  "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief exchange might need 3, a substantive call 10+. Cover every load-bearing moment tied to the rules above — what worked, what was missed — but don't pad. Cite specific quotes where they sharpen the point. Pair each miss with the move that would have worked.",
+  "vitals": { "founderTalkRatio": 0.0-1.0, "questionCount": 0 },
+  "ruleAssessments": [
+    { "ruleId": "...", "ruleName": "...", "arose": true, "handling": "well|mixed|poorly", "note": "...", "quote": "exact transcript quote" }
+  ],
+  "highlights": [
+    { "kind": "win"|"miss", "headline": "Short label", "quote": "Exact quote from transcript", "commentary": "Why this matters" }
+  ],
+  "recommendedNextSteps": ["Concrete next step or question for the follow-up", "..."]
+}
+
+Include 2-4 highlights (mix of wins and misses; at least one miss if the call had one). 3-5 recommendedNextSteps that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript."###);
+
+    out
+}
+
+/// Run the custom-mode audit pipeline. Mirrors `generate_sales_audit`'s
+/// signature with an extra `mode: &CustomMode` — the prompt and the
+/// rule rubric are both derived from it. Routes through the backend
+/// proxy exactly like the discovery/sales audits.
+pub async fn generate_custom_audit(
+    provider: &str,
+    install_id: &str,
+    client: &reqwest::Client,
+    model: &str,
+    session_id: &str,
+    utterances: &[UtteranceRow],
+    nudges: &[NudgeRow],
+    ctx: &crate::audit::AuditContext,
+    mode: &CustomMode,
+) -> Result<(CustomAudit, crate::telemetry::events::ModelUsage)> {
+    tracing::info!(
+        session_id = %session_id,
+        mode_id = %mode.id,
+        utterance_count = utterances.len(),
+        "custom_audit.starting"
+    );
+
+    let system_prompt = build_system_prompt(mode);
+    let user_prompt = crate::audit::build_user_prompt(utterances, nudges, ctx);
+
+    let (raw_text, usage) = match provider {
+        "anthropic" => {
+            call_anthropic_audit(client, install_id, model, &system_prompt, &user_prompt).await?
+        }
+        "deepseek" => {
+            deepseek::complete_audit_text(
+                install_id,
+                client,
+                model,
+                &system_prompt,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
+        }
+        other => {
+            tracing::warn!(
+                provider = other,
+                "custom audit provider not wired yet, falling back to anthropic"
+            );
+            call_anthropic_audit(client, install_id, model, &system_prompt, &user_prompt).await?
+        }
+    };
+
+    let trimmed = raw_text.trim();
+    let cleaned = if trimmed.starts_with("```") {
+        trimmed
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+    } else {
+        trimmed
+    };
+
+    let llm_resp: CustomAuditLlmResponse = serde_json::from_str(cleaned).map_err(|e| {
+        tracing::error!(
+            session_id = %session_id,
+            error = %e,
+            raw = &raw_text[..raw_text.len().min(500)],
+            "custom_audit.parse_error"
+        );
+        anyhow::anyhow!("failed to parse custom audit JSON from LLM: {e}")
+    })?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let audit_id = format!("aud_{}", uuid::Uuid::new_v4());
+
+    Ok((
+        CustomAudit {
+            id: audit_id,
+            session_id: session_id.to_string(),
+            created_at: now,
+            mode: "custom".to_string(),
+            mode_label: mode.label.clone(),
+            call_summary: llm_resp.call_summary,
+            headline: llm_resp.headline,
+            summary: llm_resp.summary,
+            vitals: llm_resp.vitals,
+            rule_assessments: llm_resp.rule_assessments,
+            highlights: llm_resp.highlights,
+            recommended_next_steps: llm_resp.recommended_next_steps,
+        },
+        usage,
+    ))
+}
+
+async fn call_anthropic_audit(
+    client: &reqwest::Client,
+    install_id: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": AUDIT_MAX_TOKENS,
+        "system": [
+            {
+                "type": "text",
+                "text": system,
+                "cache_control": { "type": "ephemeral" }
+            }
+        ],
+        "messages": [
+            { "role": "user", "content": user }
+        ]
+    });
+
+    let resp = backend::proxy_post(client, "anthropic", install_id)?
+        .json(&body)
+        .send()
+        .await
+        .context("anthropic request failed")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("anthropic API error {status}: {text}");
+    }
+
+    let resp_json: serde_json::Value =
+        resp.json().await.context("failed to parse anthropic response")?;
+
+    let content_text = resp_json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("{}")
+        .to_string();
+
+    let usage = resp_json.get("usage");
+    let usage = crate::telemetry::events::ModelUsage {
+        prompt_tokens: usage
+            .and_then(|u| u.get("input_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+        completion_tokens: usage
+            .and_then(|u| u.get("output_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+        cached_tokens: usage
+            .and_then(|u| u.get("cache_read_input_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
+    };
+
+    Ok((content_text, usage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coach::custom_mode::{
+        MethodologyRule, ModeSource, RuleExample, RuleFamily, SharedTrigger,
+    };
+
+    fn vc_mode() -> CustomMode {
+        CustomMode {
+            id: "01HK000000000000000000000".into(),
+            slug: "vc-pitch-coach".into(),
+            label: "VC Pitch Coach".into(),
+            emoji: "💸".into(),
+            accent_color: "#7c3aed".into(),
+            persona: "Seed-stage VC taking founder pitches".into(),
+            one_liner: "Catch hype, fuzzy TAM math, founder-market-fit handwaving".into(),
+            coach_rules: vec![
+                MethodologyRule {
+                    id: "VC-01".into(),
+                    name: "TAM handwaving".into(),
+                    family: RuleFamily::PinToPast,
+                    trigger: "FOUNDER cites a TAM figure without source.".into(),
+                    examples: vec![RuleExample {
+                        utterance: "the market is $40B".into(),
+                        why_flagged: "No source, no method.".into(),
+                    }],
+                    nudge_action: "Ask where the number comes from.".into(),
+                    emoji_default: "🔍".into(),
+                },
+                MethodologyRule {
+                    id: "VC-02".into(),
+                    name: "Traction without comparable".into(),
+                    family: RuleFamily::TestTheSignal,
+                    trigger: "FOUNDER cites growth without a starting base.".into(),
+                    examples: vec![],
+                    nudge_action: "Ask the starting base.".into(),
+                    emoji_default: "🔔".into(),
+                },
+            ],
+            guidance_focus: vec!["traction".into(), "team".into()],
+            shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
+            source: ModeSource {
+                free_form_description: "I'm a seed VC...".into(),
+                ingested_urls: vec![],
+                compiled_at: 1_700_000_000_000,
+                compiler_model: "claude-sonnet-4-6".into(),
+            },
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn prompt_enumerates_all_rule_ids_and_names() {
+        let prompt = build_system_prompt(&vc_mode());
+        for id in ["VC-01", "VC-02"] {
+            assert!(prompt.contains(id), "prompt missing rule id {id}");
+        }
+        for name in ["TAM handwaving", "Traction without comparable"] {
+            assert!(prompt.contains(name), "prompt missing rule name {name}");
+        }
+    }
+
+    #[test]
+    fn prompt_carries_mode_role_from_persona() {
+        let prompt = build_system_prompt(&vc_mode());
+        assert!(
+            prompt.contains("Seed-stage VC taking founder pitches"),
+            "prompt must set auditor role from the mode persona"
+        );
+    }
+
+    #[test]
+    fn prompt_has_skeptical_framing_and_evidence_requirement() {
+        let prompt = build_system_prompt(&vc_mode());
+        assert!(prompt.contains("Skeptical stance"), "missing skeptical stance");
+        assert!(
+            prompt.contains("cite a specific transcript quote") || prompt.contains("Cite a specific transcript quote"),
+            "missing evidence (quote) requirement"
+        );
+        assert!(
+            prompt.contains("nudges") && prompt.contains("ground truth"),
+            "prompt must instruct that fired nudges are ground-truth signal"
+        );
+    }
+
+    #[test]
+    fn prompt_has_handling_bands_and_arose_gate() {
+        let prompt = build_system_prompt(&vc_mode());
+        for band in ["\"well\"", "\"mixed\"", "\"poorly\"", "\"not_applicable\""] {
+            assert!(prompt.contains(band), "prompt missing handling band {band}");
+        }
+        assert!(prompt.contains("arose"), "prompt missing arose gate");
+    }
+
+    #[test]
+    fn prompt_has_no_mom_test_scorecard() {
+        let prompt = build_system_prompt(&vc_mode());
+        for field in [
+            "specificityScore",
+            "pastEvidenceScore",
+            "leadingQuestionRate",
+            "hypotheticalAcceptanceRate",
+        ] {
+            assert!(
+                !prompt.contains(field),
+                "custom audit prompt must NOT contain Mom Test scorecard field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_has_output_schema_fields() {
+        let prompt = build_system_prompt(&vc_mode());
+        for field in [
+            "ruleAssessments",
+            "founderTalkRatio",
+            "questionCount",
+            "recommendedNextSteps",
+            "callSummary",
+        ] {
+            assert!(prompt.contains(field), "output schema missing field {field}");
+        }
+    }
+
+    #[test]
+    fn custom_audit_round_trips_json() {
+        let audit = CustomAudit {
+            id: "aud_1".into(),
+            session_id: "sess_1".into(),
+            created_at: "2026-05-28T00:00:00Z".into(),
+            mode: "custom".into(),
+            mode_label: "VC Pitch Coach".into(),
+            call_summary: Some(CallSummary {
+                headline: "Founder pitched a dev-tools seed round.".into(),
+                key_takeaways: vec!["10 paying teams, no churn data yet.".into()],
+                next_steps: vec!["Send cohort retention.".into()],
+            }),
+            headline: "You let two TAM claims pass unchallenged.".into(),
+            summary: "- You accepted the $40B TAM without asking for the source.".into(),
+            vitals: CustomVitals {
+                founder_talk_ratio: 0.35,
+                question_count: 14,
+            },
+            rule_assessments: vec![
+                RuleAssessment {
+                    rule_id: "VC-01".into(),
+                    rule_name: "TAM handwaving".into(),
+                    arose: true,
+                    handling: "poorly".into(),
+                    note: "You moved on after the founder said $40B.".into(),
+                    quote: "the market is roughly $40 billion".into(),
+                },
+                RuleAssessment {
+                    rule_id: "VC-02".into(),
+                    rule_name: "Traction without comparable".into(),
+                    arose: false,
+                    handling: "not_applicable".into(),
+                    note: "This never came up on the call.".into(),
+                    quote: String::new(),
+                },
+            ],
+            highlights: vec![AuditHighlight {
+                kind: "miss".into(),
+                headline: "Unchallenged TAM".into(),
+                quote: "the market is roughly $40 billion".into(),
+                commentary: "Pin the number to a method.".into(),
+            }],
+            recommended_next_steps: vec!["Ask how they derived the $40B figure.".into()],
+        };
+
+        let json = serde_json::to_string(&audit).unwrap();
+        let back: CustomAudit = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(back.mode, "custom");
+        assert_eq!(back.mode_label, "VC Pitch Coach");
+        assert_eq!(back.rule_assessments.len(), 2);
+        assert_eq!(back.rule_assessments[1].handling, "not_applicable");
+        assert!(back.rule_assessments[1].quote.is_empty());
+        assert_eq!(back.vitals.question_count, 14);
+
+        // camelCase wire keys, matching the other audit variants.
+        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(val.get("modeLabel").is_some());
+        assert!(val.get("ruleAssessments").is_some());
+        assert!(val.get("recommendedNextSteps").is_some());
+        assert!(val["vitals"].get("founderTalkRatio").is_some());
+        assert!(val["ruleAssessments"][0].get("ruleId").is_some());
+    }
+}
