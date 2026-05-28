@@ -6,7 +6,7 @@ import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import ShareModeDialog from "@/components/ShareModeDialog";
 import SubscribeFromLinkDialog from "@/components/SubscribeFromLinkDialog";
-import { deleteCustomMode, listCustomModes } from "@/lib/ipc";
+import { deleteCustomMode, detachCustomMode, listCustomModes } from "@/lib/ipc";
 import type { CustomMode, ModeSubscriptionStatus } from "@/lib/types";
 
 type EditorState =
@@ -40,9 +40,18 @@ interface ModeCardProps {
   onEdit: () => void;
   onDelete: () => void;
   onShare: () => void;
+  onDetach: () => void;
+  detaching: boolean;
 }
 
-function ModeCard({ mode, onEdit, onDelete, onShare }: ModeCardProps): JSX.Element {
+function ModeCard({
+  mode,
+  onEdit,
+  onDelete,
+  onShare,
+  onDetach,
+  detaching,
+}: ModeCardProps): JSX.Element {
   const isSubscriber = mode.subscription_status !== undefined;
   const status = mode.subscription_status;
   const isStale = status === "degraded" || status === "orphan";
@@ -79,14 +88,21 @@ function ModeCard({ mode, onEdit, onDelete, onShare }: ModeCardProps): JSX.Eleme
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {isSubscriber ? (
-            <span
-              title="Detach to edit"
-              className="inline-flex"
-            >
-              <Button size="sm" variant="ghost" disabled>
-                Edit
+            <>
+              <span title="Detach to edit" className="inline-flex">
+                <Button size="sm" variant="ghost" disabled>
+                  Edit
+                </Button>
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onDetach}
+                disabled={detaching}
+              >
+                {detaching ? "Detaching…" : "Detach"}
               </Button>
-            </span>
+            </>
           ) : (
             <>
               <Button size="sm" variant="ghost" onClick={onEdit}>
@@ -107,7 +123,7 @@ function ModeCard({ mode, onEdit, onDelete, onShare }: ModeCardProps): JSX.Eleme
           {status === "orphan"
             ? "The author deleted this mode. Your local copy still works for sessions, but won't receive updates."
             : "The author revoked sharing. Your local copy still works for sessions, but won't receive updates."}
-          {" "}Detach to convert it into your own editable copy.
+          {" "}Detach to convert it into your own editable copy, or delete to remove it.
         </div>
       )}
     </Card>
@@ -121,6 +137,7 @@ export default function Modes(): JSX.Element {
   const [listError, setListError] = useState<string | null>(null);
   const [sharing, setSharing] = useState<CustomMode | null>(null);
   const [subscribeOpen, setSubscribeOpen] = useState(false);
+  const [detachingId, setDetachingId] = useState<string | null>(null);
 
   const refreshModes = useCallback(async () => {
     try {
@@ -139,6 +156,28 @@ export default function Modes(): JSX.Element {
   useEffect(() => {
     void refreshModes();
   }, [refreshModes]);
+
+  async function handleDetach(mode: CustomMode): Promise<void> {
+    if (
+      !window.confirm(
+        `Detach "${mode.label}"? You'll get an editable copy that no longer tracks updates from the author. This can't be undone.`,
+      )
+    ) {
+      return;
+    }
+    setDetachingId(mode.id);
+    setListError(null);
+    try {
+      await detachCustomMode(mode.id);
+      await refreshModes();
+    } catch (e) {
+      setListError(
+        `Detach failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      setDetachingId(null);
+    }
+  }
 
   async function handleDelete(mode: CustomMode): Promise<void> {
     const isSubscriber = mode.subscription_status !== undefined;
@@ -238,6 +277,8 @@ export default function Modes(): JSX.Element {
                     onEdit={() => openEdit(m)}
                     onDelete={() => void handleDelete(m)}
                     onShare={() => setSharing(m)}
+                    onDetach={() => void handleDetach(m)}
+                    detaching={detachingId === m.id}
                   />
                 ))}
               </div>
