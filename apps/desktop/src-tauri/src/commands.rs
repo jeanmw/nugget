@@ -502,6 +502,27 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let client = reqwest::Client::new();
         let audit_started_at = std::time::Instant::now();
         let session_mode = session_data.session.mode.as_str();
+        let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
+
+        // Custom modes audit against their own coach_rules rubric; fall
+        // back to the discovery audit (with a warn) if the mode can't be
+        // loaded so we never lose the call's report.
+        let custom_mode_for_audit = match &parsed_audit_mode {
+            crate::coach::SessionMode::Custom(id) => {
+                match load_custom_mode_sync(&app_handle, id) {
+                    Some(cm) => Some(cm),
+                    None => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            mode_id = %id,
+                            "custom mode not found for audit; falling back to discovery audit"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
 
         let audit_json_result: Result<(String, crate::telemetry::events::ModelUsage), anyhow::Error> = if session_mode == "sales" {
             match audit::sales::generate_sales_audit(
@@ -520,6 +541,27 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                     serde_json::to_string(&sales_audit)
                         .map(|json| (json, usage))
                         .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}"))
+                }
+                Err(e) => Err(e),
+            }
+        } else if let Some(cm) = &custom_mode_for_audit {
+            match audit::custom::generate_custom_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+                cm,
+            )
+            .await
+            {
+                Ok((custom_audit, usage)) => {
+                    serde_json::to_string(&custom_audit)
+                        .map(|json| (json, usage))
+                        .map_err(|e| anyhow::anyhow!("failed to serialize custom audit: {e}"))
                 }
                 Err(e) => Err(e),
             }
@@ -3071,6 +3113,25 @@ pub async fn regenerate_audit(
 
     let client = reqwest::Client::new();
     let session_mode = session_data.session.mode.as_str();
+    let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
+
+    // Three-way, mirroring the post-session pipeline: custom modes audit
+    // against their own rubric; a missing mode warns and falls through to
+    // the discovery audit so regeneration never hard-fails.
+    let custom_mode_for_audit = match &parsed_audit_mode {
+        crate::coach::SessionMode::Custom(id) => match load_custom_mode_sync(&app, id) {
+            Some(cm) => Some(cm),
+            None => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    mode_id = %id,
+                    "custom mode not found for audit regeneration; falling back to discovery audit"
+                );
+                None
+            }
+        },
+        _ => None,
+    };
 
     let audit_json = if session_mode == "sales" {
         let (sales_audit, _usage) = audit::sales::generate_sales_audit(
@@ -3086,6 +3147,22 @@ pub async fn regenerate_audit(
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
         serde_json::to_string(&sales_audit)
+            .map_err(|e| format!("serialize audit: {e}"))?
+    } else if let Some(cm) = &custom_mode_for_audit {
+        let (custom_audit, _usage) = audit::custom::generate_custom_audit(
+            &audit_provider,
+            &install_id_str,
+            &client,
+            &audit_model,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+            &audit_ctx,
+            cm,
+        )
+        .await
+        .map_err(|e| format!("audit generation failed: {e}"))?;
+        serde_json::to_string(&custom_audit)
             .map_err(|e| format!("serialize audit: {e}"))?
     } else {
         let (audit, _usage) = audit::generate_audit(
