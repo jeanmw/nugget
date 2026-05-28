@@ -96,28 +96,40 @@ pub fn authed_request(
     authed_request_internal(client.request(method, &url), install_id)
 }
 
+/// Resolve the identity to present to the backend. Once activated, the
+/// keychain token is authoritative: app-data can drift independently of
+/// the keychain — a fresh distributable install regenerates
+/// `settings.privacy.install_id` (see `store::settings`) while the
+/// keychain auth token survives the reinstall — so we trust the token's
+/// bound install_id over the caller-supplied one. The previous
+/// `stored.install_id == caller_id` gate silently dropped the bearer on
+/// any drift, which dumped the request onto the legacy install_allowlist
+/// path with an unrecognized id and 403'd properly activated users.
+///
+/// Returns the install_id to send (in `x-install-id` and to sign) plus
+/// the bearer token when one exists. Pre-activation dogfood builds (no
+/// token) keep the caller-supplied id and send no bearer.
+fn resolve_identity(fallback_install_id: &str) -> (String, Option<String>) {
+    match crate::store::auth_token::read() {
+        Ok(Some(stored)) => (stored.install_id, Some(stored.token)),
+        _ => (fallback_install_id.to_string(), None),
+    }
+}
+
 /// Header-building shared by `proxy_post` and `authed_request` so the
 /// HMAC + bearer + version logic lives in exactly one place.
 fn authed_request_internal(
     builder: reqwest::RequestBuilder,
     install_id: &str,
 ) -> Result<reqwest::RequestBuilder> {
+    let (install_id, bearer) = resolve_identity(install_id);
     let mut req = builder
-        .header("x-install-id", install_id)
+        .header("x-install-id", &install_id)
         .header("x-nugget-version", APP_VERSION)
         .header("content-type", "application/json");
 
-    // Bearer token is the new (post-activation) gate. When the keychain
-    // entry exists, we always send it — the backend uses it to look up
-    // the install_id and verify the install_id header matches. When the
-    // entry doesn't exist (pre-activation dogfood builds), we fall
-    // through and the backend admits via the legacy install_allowlist
-    // path. Reading the keychain on every call is fine: keyring caches
-    // its own handles and these calls aren't hot-loop frequency.
-    if let Ok(Some(stored)) = crate::store::auth_token::read() {
-        if stored.install_id == install_id {
-            req = req.header("authorization", format!("Bearer {}", stored.token));
-        }
+    if let Some(bearer) = &bearer {
+        req = req.header("authorization", format!("Bearer {}", bearer));
     }
 
     if let Some(secret) = COMPILE_TIME_PROXY_SECRET.filter(|s| !s.is_empty()) {
@@ -514,17 +526,17 @@ pub async fn fetch_deepgram_key(install_id: &str) -> Result<String> {
         .timeout(Duration::from_secs(8))
         .build()
         .context("build http client")?;
+    let (install_id, bearer) = resolve_identity(install_id);
     let mut req = client
         .get(&url)
-        .header("x-install-id", install_id)
+        .header("x-install-id", &install_id)
         .header("x-nugget-version", APP_VERSION);
-    // Same dual-auth pattern as proxy_post: prefer Bearer when the
-    // keychain holds a token; backend falls back to the legacy
-    // install_allowlist path when no Bearer is present.
-    if let Ok(Some(stored)) = crate::store::auth_token::read() {
-        if stored.install_id == install_id {
-            req = req.header("authorization", format!("Bearer {}", stored.token));
-        }
+    // Prefer the keychain identity (see `resolve_identity`) so the bound
+    // token's install_id, sent with the Bearer, can't drift from a
+    // regenerated settings id. Pre-activation dogfood builds fall back to
+    // the legacy install_allowlist path with no Bearer.
+    if let Some(bearer) = &bearer {
+        req = req.header("authorization", format!("Bearer {}", bearer));
     }
     let resp = req.send().await.context("fetch deepgram/key")?;
     if !resp.status().is_success() {
