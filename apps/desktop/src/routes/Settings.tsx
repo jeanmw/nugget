@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { getVersion } from "@tauri-apps/api/app";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
@@ -30,7 +31,14 @@ export default function Settings(): JSX.Element {
   const [founderName, setFounderName] = useState<string>("");
   const [installId, setInstallId] = useState<string | null>(null);
   const [installIdCopied, setInstallIdCopied] = useState(false);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+
+  useEffect(() => {
+    getVersion()
+      .then(setAppVersion)
+      .catch((e) => console.error("failed to read app version", e));
+  }, []);
 
   async function handleCopyInstallId(): Promise<void> {
     if (!installId) return;
@@ -469,30 +477,42 @@ export default function Settings(): JSX.Element {
           </Card>
         </section>
 
-        {installId && (
+        {(installId || appVersion) && (
           <section className="mt-10">
             <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
               About
             </h2>
             <Card className="mt-3">
-              <div className="flex items-start justify-between gap-4 px-6 py-4">
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm text-text-primary">Install ID</div>
-                  <div className="mt-1 break-all font-mono text-xs text-text-muted">
-                    {installId}
+              {installId && (
+                <div className="flex items-start justify-between gap-4 px-6 py-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm text-text-primary">Install ID</div>
+                    <div className="mt-1 break-all font-mono text-xs text-text-muted">
+                      {installId}
+                    </div>
+                    <div className="mt-2 text-xs text-text-faint">
+                      Send this ID to your Nugget admin to be granted beta access.
+                    </div>
                   </div>
-                  <div className="mt-2 text-xs text-text-faint">
-                    Send this ID to your Nugget admin to be granted beta access.
+                  <Button
+                    size="sm"
+                    variant={installIdCopied ? "primary" : "ghost"}
+                    onClick={() => void handleCopyInstallId()}
+                  >
+                    {installIdCopied ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+              )}
+              {appVersion && (
+                <div className="flex items-start justify-between gap-4 border-t border-border-subtle px-6 py-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm text-text-primary">Version</div>
+                    <div className="mt-1 font-mono text-xs text-text-muted">
+                      {appVersion}
+                    </div>
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant={installIdCopied ? "primary" : "ghost"}
-                  onClick={() => void handleCopyInstallId()}
-                >
-                  {installIdCopied ? "Copied" : "Copy"}
-                </Button>
-              </div>
+              )}
             </Card>
           </section>
         )}
