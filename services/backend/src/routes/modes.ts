@@ -110,17 +110,21 @@ const bodySchema = z.object({
 
 const compileSchema = z.object({
   description: z.string().min(1).max(8000),
+  // `.nullish()` (= optional + nullable). The desktop's Rust `Option<T>`
+  // serializes as JSON `null` when None — `.optional()` alone would
+  // reject those bodies as invalid_body even though the field is absent
+  // in intent.
   ingested_url_summaries: z
     .array(
       z.object({
         url: z.string(),
         title: z.string(),
         summary: z.string(),
-        key_concepts: z.array(z.string()).optional(),
+        key_concepts: z.array(z.string()).nullish(),
       }),
     )
-    .optional(),
-  persona: z.string().optional(),
+    .nullish(),
+  persona: z.string().nullish(),
 });
 
 const ingestSchema = z.object({
