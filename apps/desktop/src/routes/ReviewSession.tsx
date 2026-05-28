@@ -23,7 +23,6 @@ import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
 import ModeBadge from "@/components/ModeBadge";
 import GuidancePanel from "@/components/GuidancePanel";
-import ReplayPanel from "@/components/ReplayPanel";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import Sidebar from "@/components/Sidebar";
@@ -600,9 +599,6 @@ export default function ReviewSession(): JSX.Element {
                 </CollapsibleSection>
               </div>
             )}
-            <div className="mt-10">
-              <ReplayPanel sessionId={activeSessionId} />
-            </div>
           </div>
         </div>
       ),
