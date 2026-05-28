@@ -4,11 +4,16 @@
 //! `{ "modes": [CustomMode, ...] }` object. Atomic write (tmp + rename)
 //! so a crashed write can't leave a zero-byte file behind. No SQLite —
 //! a JSON file is plenty here: O(low dozens) modes per install, full
-//! list re-read on every mode-picker open, no concurrent writers.
+//! list re-read on every mode-picker open. Writes CAN race: the desktop
+//! backend-sync fires cache write-throughs as fire-and-forget tasks, so
+//! `save_all` uses a unique per-write tmp name (see below). The final
+//! rename is last-write-wins, which is fine for a cache the backend is
+//! the source of truth for.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::coach::custom_mode::CustomMode;
 
@@ -51,7 +56,16 @@ pub fn save_all(data_dir: &Path, modes: &[CustomMode]) -> Result<()> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
     let final_path = file_path(data_dir);
-    let tmp_path = final_path.with_extension("json.tmp");
+    // Unique per-write tmp name. Concurrent fire-and-forget write-throughs
+    // would otherwise share `custom_modes.json.tmp`: one task renames it
+    // away and the other's rename fails with ENOENT. pid + an atomic
+    // counter guarantees a distinct source path per write.
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp_path = final_path.with_extension(format!(
+        "json.tmp.{}.{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed),
+    ));
     let file = File {
         modes: modes.to_vec(),
     };
@@ -153,13 +167,42 @@ mod tests {
 
     #[test]
     fn save_is_atomic_via_tmpfile() {
-        // Confirms the tmpfile is gone after a successful rename — the
-        // user can't end up with both `custom_modes.json` and a stale
-        // `custom_modes.json.tmp` lying around.
+        // Confirms no tmp file is left behind after a successful rename —
+        // the user can't end up with `custom_modes.json` plus a stale
+        // `custom_modes.json.tmp*` sibling. (tmp names are now unique per
+        // write, so check that none remain rather than a fixed name.)
         let dir = tempfile::tempdir().unwrap();
         save_all(dir.path(), &[fixture("01HK1", "a")]).unwrap();
-        let tmp = file_path(dir.path()).with_extension("json.tmp");
-        assert!(!tmp.exists(), "tmp file should be gone after rename");
+        let leftover_tmp = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .contains("custom_modes.json.tmp")
+            });
+        assert!(!leftover_tmp, "no tmp file should remain after rename");
+        assert!(file_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn concurrent_saves_do_not_collide() {
+        use std::sync::Arc;
+        // Reproduces the fire-and-forget write-through race: many threads
+        // writing the same cache file must not error on the tmp→final
+        // rename (the old shared-tmp bug surfaced as ENOENT).
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let d = Arc::clone(&dir);
+                std::thread::spawn(move || {
+                    save_all(d.path(), &[fixture("01HK1", &format!("m{i}"))])
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().expect("concurrent save must not error");
+        }
         assert!(file_path(dir.path()).exists());
     }
 
