@@ -8,6 +8,7 @@ import type {
   CustomMode,
   CustomModeShareInfo,
   IngestedUrl,
+  NudgeRow,
   PlannedSessionSummary,
   Session,
   SessionAskRow,
@@ -179,6 +180,23 @@ export async function getAudit(id: SessionId): Promise<Audit> {
 
 export async function regenerateAudit(sessionId: string): Promise<Audit> {
   return invoke<Audit>("regenerate_audit", { sessionId });
+}
+
+/**
+ * EXPERIMENTAL — re-run a coaching mode against a finished session's stored
+ * transcript and return the nudges it would have fired live. Makes N
+ * sequential LLM calls (one per coach tick), so it can take 10–60s. The
+ * returned rows are transient (id 0) and are not persisted. Used by the
+ * review page's ReplayPanel to validate a custom mode against a past call.
+ */
+export async function replaySessionNudges(
+  sessionId: string,
+  mode: SessionMode,
+): Promise<NudgeRow[]> {
+  return invoke<NudgeRow[]>("replay_session_nudges", {
+    sessionId,
+    mode: sessionModeToWire(mode),
+  });
 }
 
 export async function startFileSession(filePath: string, mode?: SessionMode): Promise<string> {
