@@ -269,6 +269,12 @@ export type FollowupEmailKind =
   | "recap_reframe"
   | "champion_enablement"
   | "cool_clean_exit"
+  | "concrete_next_step"
+  | "send_requested_materials"
+  | "push_for_decision"
+  | "address_objections"
+  | "thank_and_step_away"
+  | "something_else"
   | "custom";
 
 export interface FollowupEmailDraft {

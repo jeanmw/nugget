@@ -67,7 +67,7 @@ pub async fn run_guidance_loop(
     buffer: Arc<Mutex<TranscriptBuffer>>,
     card_tx: mpsc::UnboundedSender<GuidanceCard>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();

@@ -54,14 +54,13 @@ const BUILTIN_OPTIONS: ModeOption[] = [
     disabled: false,
   },
   {
-    // TODO: Un-disable when Fundraising Mode Pass B lands
     mode: FUNDRAISING_MODE,
     emoji: "💰",
     title: "Fundraising pitch",
     subtitle: "Investor pitch",
     accent: "border-l-amber-500",
     hoverBg: "hover:bg-amber-500/10",
-    disabled: true,
+    disabled: false,
   },
 ];
 

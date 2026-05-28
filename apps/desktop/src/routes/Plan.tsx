@@ -311,15 +311,11 @@ export default function Plan(): JSX.Element {
                 <button
                   key={m}
                   type="button"
-                  // TODO: Un-disable when Fundraising Mode Pass B lands
-                  disabled={m === "fundraising"}
                   onClick={() => setMode({ kind: "builtin", id: m })}
                   className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
                     isActive
                       ? "bg-accent/15 text-accent shadow-sm"
-                      : m === "fundraising"
-                        ? "text-text-faint/40 cursor-not-allowed"
-                        : "text-text-muted hover:text-text-primary"
+                      : "text-text-muted hover:text-text-primary"
                   }`}
                 >
                   {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}
@@ -333,7 +329,7 @@ export default function Plan(): JSX.Element {
               : mode.kind === "builtin" && mode.id === "sales"
                 ? "Commercial conversation with a prospect you've already qualified for interest."
                 : mode.kind === "builtin" && mode.id === "fundraising"
-                  ? "Investor pitch — coming soon."
+                  ? "Investor pitch — sharpen your narrative and field hard questions."
                   : "Custom mode."}
           </p>
         </div>

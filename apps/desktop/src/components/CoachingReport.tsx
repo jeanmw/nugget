@@ -4,6 +4,7 @@ import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import SalesReport from "@/components/SalesReport";
+import FundraisingReport from "@/components/FundraisingReport";
 import CustomReport from "@/components/CustomReport";
 import SummaryBullets from "@/components/SummaryBullets";
 import Button from "@/components/Button";
@@ -223,6 +224,8 @@ export default function CoachingReport({
   let reportBody: JSX.Element;
   if (audit.mode === "sales") {
     reportBody = <SalesReport audit={audit} />;
+  } else if (audit.mode === "fundraising") {
+    reportBody = <FundraisingReport audit={audit} />;
   } else if (audit.mode === "custom") {
     reportBody = <CustomReport audit={audit} />;
   } else {

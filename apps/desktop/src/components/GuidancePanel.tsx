@@ -10,6 +10,9 @@ const KIND_LABEL: Record<GuidanceKind, string> = {
   follow_up: "Follow up on",
   might_be_missing: "You might be missing",
   verify: "Verify",
+  ask_back: "Ask them",
+  anticipate: "Heads up",
+  surface: "Cover this",
 };
 
 /** Tiny markdown renderer for the ask-answer surface.

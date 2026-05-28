@@ -318,7 +318,7 @@ fn spawn_guidance_pipeline(
     session_id: String,
     db: Arc<Store>,
     coach_notify: bool,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -541,6 +541,26 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                     serde_json::to_string(&sales_audit)
                         .map(|json| (json, usage))
                         .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}"))
+                }
+                Err(e) => Err(e),
+            }
+        } else if session_mode == "fundraising" {
+            match audit::fundraising::generate_fundraising_audit(
+                &audit_provider,
+                &install_id_str,
+                &client,
+                &audit_model,
+                &session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &audit_ctx,
+            )
+            .await
+            {
+                Ok((fundraising_audit, usage)) => {
+                    serde_json::to_string(&fundraising_audit)
+                        .map(|json| (json, usage))
+                        .map_err(|e| anyhow::anyhow!("failed to serialize fundraising audit: {e}"))
                 }
                 Err(e) => Err(e),
             }
@@ -1079,7 +1099,7 @@ pub async fn start_file_session(
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let is_sales = session_mode == "sales";
+    let has_state_loop = session_mode == "sales" || session_mode == "fundraising";
 
     let parsed_mode = crate::coach::SessionMode::from_wire(session_mode);
     let (coach_base, guidance_base) = match &parsed_mode {
@@ -1091,13 +1111,10 @@ pub async fn start_file_session(
             crate::coach::prompts::sales::coach_system_prompt(),
             crate::coach::prompts::sales::guidance_system_prompt(),
         ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => {
-            tracing::warn!("fundraising mode requested but no prompts shipped; falling back to discovery");
-            (
-                coach_loop::SYSTEM_PROMPT.to_string(),
-                guidance::SYSTEM_PROMPT.to_string(),
-            )
-        }
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            crate::coach::prompts::fundraising::guidance_system_prompt(),
+        ),
         crate::coach::SessionMode::Custom(id) => {
             let cm = load_custom_mode_sync(&app, id)
                 .ok_or_else(|| format!("custom mode '{id}' not found"))?;
@@ -1145,7 +1162,7 @@ pub async fn start_file_session(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -1167,12 +1184,24 @@ pub async fn start_file_session(
     }
 
     // Shared transcript buffer for the coach
-    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+    let mut buf = TranscriptBuffer::new();
+    if session_mode == "fundraising" {
+        buf.set_prospect_label("INVESTOR");
+    }
+    let buffer = Arc::new(Mutex::new(buf));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
 
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
-        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        match session_mode {
+            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Sales(Default::default()),
+            ))),
+            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            ))),
+            _ => None,
+        };
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -1204,20 +1233,36 @@ pub async fn start_file_session(
         call_state.clone(),
     );
 
-    // Spawn state extraction loop for Sales mode
+    // Spawn state extraction loop for Sales/Fundraising modes
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
-        tokio::spawn(crate::coach::state::run_state_loop(
-            install_id_str.clone(),
-            state_model,
-            buffer_for_state,
-            state,
-            Arc::clone(&db),
-            session_id.clone(),
-            cancel_rx_st,
-            0,
-        ));
+        match session_mode {
+            "fundraising" => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+            _ => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+        }
     }
 
     // Spawn audio sender — streams at real-time pace
@@ -1415,7 +1460,7 @@ async fn run_live_recording(
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let is_sales = mode == "sales";
+    let has_state_loop = mode == "sales" || mode == "fundraising";
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -1460,13 +1505,10 @@ async fn run_live_recording(
             crate::coach::prompts::sales::coach_system_prompt(),
             crate::coach::prompts::sales::guidance_system_prompt(),
         ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => {
-            tracing::warn!("fundraising mode requested but no prompts shipped; falling back to discovery");
-            (
-                coach_loop::SYSTEM_PROMPT.to_string(),
-                guidance::SYSTEM_PROMPT.to_string(),
-            )
-        }
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            crate::coach::prompts::fundraising::guidance_system_prompt(),
+        ),
         crate::coach::SessionMode::Custom(id) => {
             let cm = load_custom_mode_sync(app, id)
                 .ok_or_else(|| format!("custom mode '{id}' not found"))?;
@@ -1530,7 +1572,7 @@ async fn run_live_recording(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if is_sales { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -1555,6 +1597,9 @@ async fn run_live_recording(
     }
 
     let mut initial_buffer = TranscriptBuffer::new();
+    if mode == "fundraising" {
+        initial_buffer.set_prospect_label("INVESTOR");
+    }
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
         session_start: Some(std::time::Instant::now()),
@@ -1565,8 +1610,16 @@ async fn run_live_recording(
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>> =
-        if is_sales { Some(Arc::new(tokio::sync::RwLock::new(Default::default()))) } else { None };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        match mode {
+            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Sales(Default::default()),
+            ))),
+            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            ))),
+            _ => None,
+        };
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
@@ -1598,16 +1651,32 @@ async fn run_live_recording(
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
-        tokio::spawn(crate::coach::state::run_state_loop(
-            install_id_str.clone(),
-            state_model,
-            buffer_for_state,
-            state,
-            Arc::clone(&db),
-            session_id.clone(),
-            cancel_rx_st,
-            0,
-        ));
+        match mode {
+            "fundraising" => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+            _ => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                ));
+            }
+        }
     }
 
     // Spawn audio forwarder.
@@ -3115,7 +3184,7 @@ pub async fn regenerate_audit(
     let session_mode = session_data.session.mode.as_str();
     let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
 
-    // Three-way, mirroring the post-session pipeline: custom modes audit
+    // Four-way, mirroring the post-session pipeline: custom modes audit
     // against their own rubric; a missing mode warns and falls through to
     // the discovery audit so regeneration never hard-fails.
     let custom_mode_for_audit = match &parsed_audit_mode {
@@ -3147,6 +3216,21 @@ pub async fn regenerate_audit(
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
         serde_json::to_string(&sales_audit)
+            .map_err(|e| format!("serialize audit: {e}"))?
+    } else if session_mode == "fundraising" {
+        let (fundraising_audit, _usage) = audit::fundraising::generate_fundraising_audit(
+            &audit_provider,
+            &install_id_str,
+            &client,
+            &audit_model,
+            &session_id,
+            &session_data.utterances,
+            &session_data.nudges,
+            &audit_ctx,
+        )
+        .await
+        .map_err(|e| format!("audit generation failed: {e}"))?;
+        serde_json::to_string(&fundraising_audit)
             .map_err(|e| format!("serialize audit: {e}"))?
     } else if let Some(cm) = &custom_mode_for_audit {
         let (custom_audit, _usage) = audit::custom::generate_custom_audit(
@@ -3452,10 +3536,8 @@ pub async fn suggest_call_plan(
     // not on the hot 12s loop but cheap enough to share that assignment.
     let model = backend::assignment_for(&snapshot, "live").model;
 
-    let is_sales = mode.as_deref() == Some("sales");
-
-    let system = if is_sales {
-        r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
+    let system = match mode.as_deref() {
+        Some("sales") => r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 5-8 questions organized by the SPIN question sequence. Do not name "SPIN" in the output — just follow the structure.
 
@@ -3483,9 +3565,35 @@ Return JSON only. Either:
 {"questions": ["...", "...", ...]} with 5-8 questions
 OR
 {"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're talking to or what this call is about, and try again."}
-Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
-    } else {
-        r#"You generate Mom-Test-aligned discovery questions for a customer interview.
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        Some("fundraising") => r#"You generate pre-meeting preparation questions for a founder about to pitch an investor (pre-seed or seed stage).
+You receive: investor context (who they are) and call context (what this meeting is about).
+YOUR JOB: produce 5-8 questions organized into four categories. Do not label categories in the output — flatten into a single list with inline category headers as comments.
+
+QUESTION STRUCTURE:
+- 3-5 questions the founder should be ready to answer (the investor will likely ask these based on the context). Ground them in what the investor cares about.
+- 2-3 questions the founder should ask the investor ("What does your typical follow-up process look like?", "What concerns would you want addressed before a next conversation?").
+- 2-3 anticipated objections specific to this company, framed as questions the investor might ask. If context is too thin for company-specific objections, use stage-appropriate generic objections and note they are generic.
+- 1 proposed concrete ask for the end of the meeting ("Would you be open to a follow-up next week with [specific deliverable]?").
+
+QUESTION QUALITY RULES:
+- Questions must be grounded in the provided context. If the investor is described as a partner at a health-tech fund, tailor questions to health-tech concerns.
+- No methodology jargon. No references to frameworks or named sales/pitch methodologies.
+- Anticipated objections should be specific enough to prepare for, not vague ("Why this market?" is too generic if the context gives enough to be specific).
+
+SUFFICIENCY RULE:
+Generate questions if EITHER of the following is true:
+(a) call_context contains at least one full sentence describing the company, raise, or meeting purpose. A name or single descriptor in investor context is acceptable when call_context is substantive.
+(b) investor context contains firm + role or firm + stage focus (e.g., "Partner at Sequoia, seed-stage", "Angel investor in B2B SaaS"). Empty call_context is acceptable when investor context provides this level of detail.
+Return insufficient_context ONLY if BOTH fields are nonsense, single characters, placeholder words, or genuinely empty.
+
+OUTPUT FORMAT:
+Return JSON only. Either:
+{"questions": ["...", "...", ...]} with 5-8 questions
+OR
+{"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're meeting with or what this pitch is about, and try again."}
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        _ => r#"You generate Mom-Test-aligned discovery questions for a customer interview.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 4-6 questions the founder can ask this prospect on this call.
 QUESTION QUALITY RULES:
@@ -3675,6 +3783,21 @@ fn followup_intent_for(kind: &str, custom_intent: Option<&str>) -> Result<String
         "recap_reframe" => "The conversation drifted into feature comparison or the prospect framed the problem in a way the founder wants to gently redirect. This email recaps the call warmly, then reframes the value around the prospect's stated pain (not features). Reference a specific pain or cost the prospect mentioned, and connect it to outcome language. No feature lists. No competitive comparisons. 5–7 sentences.",
         "champion_enablement" => "The prospect showed signs of being an internal champion — they're bought in and need ammunition to sell internally. This email gives them what they need: a concise summary of the problem and value proposition in THEIR language (not the founder's pitch), the key stats or quotes from the call that make the case, and a clear ask (\"feel free to forward this to [named person]\" or \"happy to put together a one-pager for your team\"). 5–7 sentences.",
         "cool_clean_exit" => "The call made clear this isn't a fit right now — wrong timing, wrong problem, wrong buyer. This email writes the graceful \"no\" so the founder can exit cleanly. Thank them for their time, acknowledge the situation honestly (\"it sounds like X isn't a priority right now\"), leave the door open without being pushy (\"if that changes, happy to pick it back up\"), and close. No guilt, no re-pitching. 3–5 sentences.",
+        // ── Fundraising email kinds ──
+        "concrete_next_step" => "The pitch ended with a concrete next step discussed or implied — a follow-up meeting, a partner introduction, sending a deck, or a specific deliverable. This email proposes or confirms that next step. Reference the exact action (who, what, when) from the call. If the investor asked for something specific, acknowledge it. Be direct and specific — 4–6 sentences. Do not add new asks beyond what was discussed.",
+        "send_requested_materials" => "The investor asked for specific materials during the meeting — a deck, financials, customer references, a technical doc. This email delivers them. Reference what was asked for and where in the conversation it came up. Keep framing natural. Leave `[deck / link / doc]` placeholders for the founder to fill in. 4–6 sentences.",
+        "push_for_decision" => "The meeting had positive signals but ended without a clear commitment. This email respectfully asks for an explicit next step or decision. Reference a specific moment of engagement or interest from the call to anchor the ask. One clear question — not a list. Do not be pushy or desperate. 4–6 sentences.",
+        "address_objections" => "The investor raised specific concerns or objections during the meeting. This email addresses them head-on with substance, not dismissal. Reference the exact concern the investor raised (by quoting or paraphrasing what they said), then provide the concrete response. Data and specifics over hand-waving. 5–7 sentences.",
+        "thank_and_step_away" => "The meeting was clearly a no — wrong stage, wrong thesis, wrong fit. This email exits cleanly and professionally. Thank them for their time, acknowledge the mismatch honestly without self-deprecation, and close. Do not re-pitch. Do not ask for referrals. Do not manufacture reasons to stay in touch. 3–4 sentences.",
+        "something_else" => {
+            let intent = custom_intent
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "something_else kind requires a non-empty intent".to_string())?;
+            return Ok(format!(
+                "The founder has a specific intent for this follow-up. Use their description as the governing goal and honor any constraints in it:\n\"{intent}\""
+            ));
+        }
         "custom" => {
             let intent = custom_intent
                 .map(str::trim)
@@ -3761,6 +3884,26 @@ pub async fn draft_followup_email(
             .to_string(),
     };
 
+    let session_mode = session_data.session.mode.as_str();
+
+    let (meeting_framing, recipient_label, reference_guidance) = match session_mode {
+        "sales" => (
+            "a first commercial sales conversation with a prospect",
+            "the prospect",
+            "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
+        ),
+        "fundraising" => (
+            "a pitch meeting with an investor",
+            "the investor",
+            "Reference something specific from the meeting: a question the investor asked, a concern they raised, a moment of engagement. Every fundraising follow-up email MUST include at least one specific reference to something the investor said or asked during the meeting — not a paraphrase, but a concrete callback that demonstrates you were listening. Exception: for 'clean exit' and 'send materials' emails, the materials or the graceful close is the substance — a meeting reference is still good but not mandatory.",
+        ),
+        _ => (
+            "a customer-discovery call",
+            "the prospect",
+            "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
+        ),
+    };
+
     let system = format!(
         r###"OUTPUT FORMAT — STRICT:
 Return ONLY a JSON object with exactly two keys: "subject" and "body".
@@ -3773,11 +3916,11 @@ You receive the transcript and audit summary for THIS specific call. You do NOT 
 - Background about the founder
 - Notes from other calls
 - Prep materials or research documents
-You write only about what happened on THIS call. If the transcript is brief or the prospect said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
+You write only about what happened on THIS call. If the transcript is brief or {recipient_label} said little, the email is brief. Do not invent context that isn't in the transcript or audit summary. Do not reference materials not visible to you.
 
-Draft a follow-up email from a founder who just finished a customer-discovery call. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
+Draft a follow-up email from a founder who just finished {meeting_framing}. Write it the way a real founder writes after a call — courteous, brief, direct. Treat the recipient like an adult.
 
-Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.
+{reference_guidance}
 
 HARD RULES — ABSOLUTE:
 - Maximum ~6 short body sentences. Count them. If your draft has 7+, strongly consider a rewrite.
@@ -3787,7 +3930,7 @@ HARD RULES — ABSOLUTE:
 {sign_off}
 
 CRITICAL — METHODOLOGY ISOLATION:
-You are drafting a follow-up email FROM the founder TO the prospect. The prospect was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
+You are drafting a follow-up email FROM the founder TO {recipient_label}. {recipient_label} was not part of any coaching or methodology analysis of the call. Do NOT include any of the following in the email:
 - Self-criticism about the founder's questioning style ("I realize I should have asked...", "my initial pitch wasn't the right angle")
 - References to questions the founder didn't ask but wishes they had
 - Meta-commentary about the structure of the call ("looking back at our conversation", "in retrospect")
@@ -3796,15 +3939,15 @@ You are drafting a follow-up email FROM the founder TO the prospect. The prospec
 The email should sound like what a normal professional would write the day after a meeting. Direct, warm, brief. No performance of self-awareness. If you find yourself writing coaching reflections, STOP and rewrite without them.
 
 POSITIVE FRAMING — WHAT TO WRITE ABOUT:
-Write only about things the prospect would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
-If the prospect agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
-If the prospect committed to a follow-up call: confirm the time or propose specific times.
-If the prospect provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
-The prospect's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
+Write only about things {recipient_label} would EXPECT you to mention given what was actually said and explicitly agreed to on the call.
+If {recipient_label} agreed to receive a link, doc, or intro: the email delivers that and is otherwise short.
+If {recipient_label} committed to a follow-up: confirm the time or propose specific times.
+If {recipient_label} provided no concrete commitments and the call ended without agreed next steps: the email is 1-2 sentences. A simple thank-you. Nothing more. Do NOT manufacture reasons to keep the conversation going. Do NOT pose follow-up questions in writing. Do NOT editorialize about what they shared. Do NOT propose another meeting unless they asked for one.
+The recipient's experience on the call is THEIR experience. You are not their analyst. You are not their coach. You are not their interviewer. You are someone who just had a meeting with them and is sending a normal, brief, professional follow-up.
 
 If your draft includes ANY of the following, rewrite it to remove them:
-- Statements that interpret or characterize the prospect's situation ("It sounds like...", "That tells me...", "I get why...")
-- Questions to the prospect about their experience, their decisions, their company, or their work
+- Statements that interpret or characterize {recipient_label}'s situation ("It sounds like...", "That tells me...", "I get why...")
+- Questions to {recipient_label} about their experience, their decisions, their company, or their work
 - Suggestions about what they might want to think about or share next
 - Reflective language about the call itself ("Looking back...", "I was struck by...", "What stuck with me...")
 - Any sentence whose purpose is to sound thoughtful or insightful
@@ -3824,8 +3967,8 @@ SELF-CHECK before returning:
 2. Count subject words. ≤6?
 3. Scan for banned phrases. Any present? Rewrite.
 4. Scan for methodology/coaching content. Any present? Rewrite.
-5. Does any sentence characterize, interpret, or reflect on what the prospect said? If yes, remove it.
-6. Does any sentence ask the prospect a question? If yes, was that question agreed to on the call? If not, remove it.
+5. Does any sentence characterize, interpret, or reflect on what {recipient_label} said? If yes, remove it.
+6. Does any sentence ask {recipient_label} a question? If yes, was that question agreed to on the call? If not, remove it.
 7. Could this email be shorter? If yes, shorten it.
 8. Would a normal professional, on autopilot the day after a meeting, write this email? If it sounds like a craft project, rewrite plainly.
 9. Did you use a name in the sign-off? If yes, was that name explicitly provided to you in this prompt? If you used a name that was NOT in the prompt, you hallucinated it. Remove it.

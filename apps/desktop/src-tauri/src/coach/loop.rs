@@ -68,6 +68,7 @@ pub struct TranscriptBuffer {
     utterances: Vec<Utterance>,
     last_coached_len: usize,
     context: SessionContext,
+    prospect_label: &'static str,
 }
 
 impl TranscriptBuffer {
@@ -76,7 +77,12 @@ impl TranscriptBuffer {
             utterances: Vec::new(),
             last_coached_len: 0,
             context: SessionContext::default(),
+            prospect_label: "PROSPECT",
         }
+    }
+
+    pub fn set_prospect_label(&mut self, label: &'static str) {
+        self.prospect_label = label;
     }
 
     pub fn set_context(&mut self, context: SessionContext) {
@@ -186,7 +192,7 @@ impl TranscriptBuffer {
         for u in &window {
             let label = match u.speaker {
                 SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
             lines.push(format!(
@@ -274,7 +280,7 @@ impl TranscriptBuffer {
             }
             let label = match u.speaker {
                 SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
             let line = format!(
@@ -376,7 +382,7 @@ impl TranscriptBuffer {
             }
             let label = match u.speaker {
                 SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => "PROSPECT",
+                SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
             lines.push(format!(
@@ -440,7 +446,7 @@ pub async fn run_coach_loop(
     nudge_tx: mpsc::UnboundedSender<Nudge>,
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
-    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::CallState>>>,
+    call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
