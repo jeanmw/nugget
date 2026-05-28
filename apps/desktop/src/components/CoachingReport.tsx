@@ -35,6 +35,7 @@ export default function CoachingReport({
 }: CoachingReportProps): JSX.Element {
   const [audit, setAudit] = useState<AuditType | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [regenerating, setRegenerating] = useState(false);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -132,6 +133,23 @@ export default function CoachingReport({
     };
   }, [sessionId, loadState, onAuditReady]);
 
+  // Force a fresh audit over the existing one — e.g. to re-run a call
+  // under an edited custom mode's rules, or to pick up a new audit
+  // pipeline. Overwrites the stored audit; routes by the session's mode
+  // (custom modes hit the mode-aware audit).
+  async function handleRegenerate(): Promise<void> {
+    setRegenerating(true);
+    try {
+      const data = await regenerateAudit(sessionId);
+      setAudit(data);
+      onAuditReady?.(data);
+    } catch (err) {
+      console.error("CoachingReport: regenerate failed", err);
+    } finally {
+      setRegenerating(false);
+    }
+  }
+
   if (loadState === "loading") {
     return (
       <div className="flex flex-col items-center justify-center px-8 py-24">
@@ -202,17 +220,14 @@ export default function CoachingReport({
     );
   }
 
+  let reportBody: JSX.Element;
   if (audit.mode === "sales") {
-    return <SalesReport audit={audit} />;
-  }
-
-  if (audit.mode === "custom") {
-    return <CustomReport audit={audit} />;
-  }
-
-  const discoveryAudit = audit;
-
-  return (
+    reportBody = <SalesReport audit={audit} />;
+  } else if (audit.mode === "custom") {
+    reportBody = <CustomReport audit={audit} />;
+  } else {
+    const discoveryAudit = audit;
+    reportBody = (
     <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
       <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
         {new Date(discoveryAudit.createdAt).toLocaleDateString("en-US", {
@@ -380,5 +395,22 @@ export default function CoachingReport({
         </ul>
       </section>
     </article>
+    );
+  }
+
+  return (
+    <div className="relative">
+      <div className="absolute right-4 top-4 z-10">
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void handleRegenerate()}
+          disabled={regenerating}
+        >
+          {regenerating ? "Regenerating…" : "Regenerate"}
+        </Button>
+      </div>
+      {reportBody}
+    </div>
   );
 }
