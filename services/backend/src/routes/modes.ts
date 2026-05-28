@@ -614,7 +614,11 @@ export function createModesRoutes(
     }
 
     const body = {
-      model: 'claude-sonnet-4-6',
+      // Opus for compilation: a one-shot, infrequent, quality-critical
+      // generation — the rules it emits shape every future session in the
+      // mode, and latency/cost don't matter for a one-time compile. (The
+      // URL-ingestion summarizer below stays on Haiku — cheap text work.)
+      model: 'claude-opus-4-7',
       max_tokens: 6144,
       system: [
         {
