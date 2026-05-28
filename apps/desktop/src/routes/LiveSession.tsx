@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   askSession,
   dismissGuidanceCard,
+  getCustomMode,
   getSession,
   startFileSession,
   stopFileSession,
@@ -394,6 +395,30 @@ export default function LiveSession(): JSX.Element {
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
   const [sessionMode, setSessionMode] = useState<SessionMode>(fileMode ?? DISCOVERY_MODE);
   const [modeLocked, setModeLocked] = useState(false);
+  // Label + emoji for the active custom mode so the live chip shows the
+  // real name (e.g. "VC Pitch Coach") rather than a generic "Custom".
+  // Built-ins use the static BUILTIN_CHIP_LABEL map instead.
+  const [customModeChip, setCustomModeChip] = useState<{ label: string; emoji: string } | null>(null);
+
+  useEffect(() => {
+    if (sessionMode.kind !== "custom") {
+      setCustomModeChip(null);
+      return;
+    }
+    let cancelled = false;
+    getCustomMode(sessionMode.id)
+      .then((m) => {
+        if (!cancelled) {
+          setCustomModeChip(m ? { label: m.label, emoji: m.emoji } : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCustomModeChip(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionMode]);
 
   // ── Mode confirm banner state ───────────────────────────────────────
   const [showModeBanner, setShowModeBanner] = useState(isLive);
@@ -1144,7 +1169,9 @@ export default function LiveSession(): JSX.Element {
             >
               {sessionMode.kind === "builtin"
                 ? BUILTIN_CHIP_LABEL[sessionMode.id]
-                : "Custom"}
+                : customModeChip
+                  ? `${customModeChip.emoji} ${customModeChip.label}`
+                  : "Custom"}
             </button>
           </span>
         }
