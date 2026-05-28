@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useState } from "react";
+import Button from "@/components/Button";
+import Card from "@/components/Card";
+import PageHeader from "@/components/PageHeader";
+import Breadcrumb from "@/components/Breadcrumb";
+import { deleteCustomMode, listCustomModes } from "@/lib/ipc";
+import type { CustomMode, ModeSubscriptionStatus } from "@/lib/types";
+
+type EditorState =
+  | { kind: "closed" }
+  | { kind: "create" }
+  | { kind: "edit"; mode: CustomMode };
+
+function SubscriptionBadge({
+  status,
+}: {
+  status: ModeSubscriptionStatus;
+}): JSX.Element | null {
+  if (status === "detached") return null;
+  if (status === "active") {
+    return (
+      <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-accent">
+        Subscribed
+      </span>
+    );
+  }
+  const label = status === "orphan" ? "Author deleted" : "No longer maintained";
+  return (
+    <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-400">
+      {label}
+    </span>
+  );
+}
+
+interface ModeCardProps {
+  mode: CustomMode;
+  onEdit: () => void;
+  onDelete: () => void;
+}
+
+function ModeCard({ mode, onEdit, onDelete }: ModeCardProps): JSX.Element {
+  const isSubscriber = mode.subscription_status !== undefined;
+  const status = mode.subscription_status;
+  const isStale = status === "degraded" || status === "orphan";
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex items-start justify-between gap-4 px-6 py-4">
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-xl"
+            style={{ backgroundColor: `${mode.accent_color}22` }}
+          >
+            {mode.emoji}
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-sm font-medium text-text-primary">
+                {mode.label}
+              </div>
+              {status && <SubscriptionBadge status={status} />}
+            </div>
+            <div className="mt-0.5 text-xs text-text-faint">
+              {mode.persona}
+            </div>
+            <div className="mt-1 text-xs text-text-muted">
+              {mode.one_liner}
+            </div>
+            <div className="mt-2 text-[10px] uppercase tracking-wider text-text-faint">
+              {mode.coach_rules.length}{" "}
+              {mode.coach_rules.length === 1 ? "rule" : "rules"} · v
+              {mode.version}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {isSubscriber ? (
+            <span
+              title="Detach to edit"
+              className="inline-flex"
+            >
+              <Button size="sm" variant="ghost" disabled>
+                Edit
+              </Button>
+            </span>
+          ) : (
+            <Button size="sm" variant="ghost" onClick={onEdit}>
+              Edit
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={onDelete}>
+            Delete
+          </Button>
+        </div>
+      </div>
+      {isStale && (
+        <div className="border-t border-amber-500/30 bg-amber-500/5 px-6 py-3 text-xs text-amber-300">
+          {status === "orphan"
+            ? "The author deleted this mode. Your local copy still works for sessions, but won't receive updates."
+            : "The author revoked sharing. Your local copy still works for sessions, but won't receive updates."}
+          {" "}Detach to convert it into your own editable copy.
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export default function Modes(): JSX.Element {
+  const [modes, setModes] = useState<CustomMode[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [editor, setEditor] = useState<EditorState>({ kind: "closed" });
+  const [listError, setListError] = useState<string | null>(null);
+
+  const refreshModes = useCallback(async () => {
+    try {
+      const list = await listCustomModes();
+      setModes(list);
+      setListError(null);
+    } catch (e) {
+      setListError(
+        `Couldn't load custom modes: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshModes();
+  }, [refreshModes]);
+
+  async function handleDelete(mode: CustomMode): Promise<void> {
+    const isSubscriber = mode.subscription_status !== undefined;
+    const msg = isSubscriber
+      ? "Remove this subscription? You'll lose access to the author's updates and the mode will disappear from your picker."
+      : "Delete this custom mode? Sessions already started with it keep working. Anyone subscribed to it will see it as orphaned.";
+    if (!window.confirm(msg)) return;
+    try {
+      await deleteCustomMode(mode.id);
+      await refreshModes();
+    } catch (e) {
+      setListError(
+        `Delete failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  function openCreate(): void {
+    setEditor({ kind: "create" });
+  }
+
+  function openEdit(mode: CustomMode): void {
+    setEditor({ kind: "edit", mode });
+  }
+
+  function closeEditor(): void {
+    setEditor({ kind: "closed" });
+  }
+
+  // Placeholder until ModeEditor lands in commit 2.
+  const editorOpen = editor.kind !== "closed";
+
+  return (
+    <>
+      <PageHeader
+        title="Custom modes"
+        leading={
+          <Breadcrumb
+            items={[{ label: "Home", to: "/" }, { label: "Custom modes" }]}
+          />
+        }
+      />
+      <div className="bg-surface-0 px-10 py-8">
+        <div className="mx-auto max-w-3xl space-y-8">
+          <section>
+            <p className="text-sm text-text-muted">
+              Describe the kind of call you take and the moves you want to be
+              held accountable for. Nugget compiles a coaching rulebook from
+              your description. Saved modes show up in the picker on the home
+              screen.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <Button
+                size="md"
+                variant="primary"
+                onClick={openCreate}
+                disabled={editorOpen}
+              >
+                + Create new mode
+              </Button>
+              <Button
+                size="md"
+                variant="outline"
+                disabled
+                title="Subscribe-from-link arrives next"
+              >
+                Subscribe from link
+              </Button>
+            </div>
+          </section>
+
+          {listError && (
+            <div className="rounded-md border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300">
+              {listError}
+            </div>
+          )}
+
+          <section>
+            <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+              Your modes
+            </h2>
+            {loaded && modes.length === 0 ? (
+              <Card className="mt-3 px-6 py-8 text-center">
+                <p className="text-sm text-text-muted">
+                  You haven't created any modes yet.
+                </p>
+                <p className="mt-1 text-xs text-text-faint">
+                  Click <span className="text-text-primary">Create new mode</span>{" "}
+                  to start, or paste a share link from someone who has.
+                </p>
+              </Card>
+            ) : (
+              <div className="mt-3 space-y-3">
+                {modes.map((m) => (
+                  <ModeCard
+                    key={m.id}
+                    mode={m}
+                    onEdit={() => openEdit(m)}
+                    onDelete={() => void handleDelete(m)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {editorOpen && (
+            <Card className="px-6 py-6">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h2 className="text-sm font-medium text-text-primary">
+                    {editor.kind === "create" ? "New mode" : "Edit mode"}
+                  </h2>
+                  <p className="mt-1 text-xs text-text-faint">
+                    Editor lands in the next commit.
+                  </p>
+                </div>
+                <Button size="sm" variant="ghost" onClick={closeEditor}>
+                  Close
+                </Button>
+              </div>
+            </Card>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}

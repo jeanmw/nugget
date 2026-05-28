@@ -5,6 +5,7 @@ import Onboarding, { ONBOARDING_FLAG_KEY } from "./routes/Onboarding";
 import Plan from "./routes/Plan";
 import Sessions from "./routes/Sessions";
 import Settings from "./routes/Settings";
+import Modes from "./routes/Modes";
 import Audit from "./routes/Audit";
 import Legal from "./routes/Legal";
 import Reports from "./routes/Reports";
@@ -168,6 +169,7 @@ export default function App(): JSX.Element {
           <Route path="/sessions" element={<Sessions />} />
           <Route path="/session/:id" element={<SessionRouter />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/modes" element={<Modes />} />
           <Route path="/audit/:id" element={<Audit />} />
           <Route path="/reports" element={<Reports />} />
           <Route path="/legal" element={<Legal />} />
