@@ -191,8 +191,32 @@ pub fn run() {
             // Watches for Zoom / Teams and emits `meeting:detected` so
             // the frontend can surface the "want to record this call?"
             // prompt. Gated on settings.meeting_detection.enabled.
-            let settings = store::settings::load_or_default(data_dir.clone())
+            let mut settings = store::settings::load_or_default(data_dir.clone())
                 .unwrap_or_default();
+
+            // ── Install identity reconciliation ──────────────────────
+            // The activation install_id lives in the OS keychain and
+            // survives reinstall; the backend binds the auth token AND
+            // every owned row (custom modes) to it. A fresh install
+            // regenerates settings.privacy.install_id to a new random
+            // UUID, so on reinstall the two diverge — which silently
+            // orphans backend-owned rows under the dead id (share/edit
+            // then 404). Pin settings back to the keychain identity
+            // whenever a token exists so there is one canonical install
+            // id everywhere (request header, telemetry, About panel,
+            // backend ownership). Holds across the invite-code → paid
+            // transition: both issue a keychain-held activation token.
+            if let Ok(Some(stored)) = store::auth_token::read() {
+                if !stored.install_id.is_empty()
+                    && settings.privacy.install_id.as_deref() != Some(stored.install_id.as_str())
+                {
+                    tracing::info!("reconciling settings install_id to keychain identity");
+                    settings.privacy.install_id = Some(stored.install_id.clone());
+                    if let Err(e) = store::settings::save(&data_dir, &settings) {
+                        tracing::warn!(error = %e, "failed to persist reconciled install_id");
+                    }
+                }
+            }
 
             // ── Telemetry ────────────────────────────────────────────
             // Spawned eagerly so app_launched lands even if the user
