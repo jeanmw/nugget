@@ -21,6 +21,7 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
 import { createHealthRoutes } from './routes/health.js';
+import { createDownloadsRoutes } from './routes/downloads.js';
 import { createTelemetryRoutes } from './routes/telemetry.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createProxyRoutes } from './routes/proxy.js';
@@ -122,6 +123,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
 
   app.route('/health', createHealthRoutes(version));
+  app.route('/downloads', createDownloadsRoutes({ minVersion: minVersionService }));
   app.route('/auth', createAuthRoutes({ authService, mailer, log }));
   app.route('/telemetry', createTelemetryRoutes({ db, log }));
   app.route(

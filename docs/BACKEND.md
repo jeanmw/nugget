@@ -1,12 +1,13 @@
 # Backend
 
-The Hono service in `services/backend/` handles five things today:
+The Hono service in `services/backend/` handles six things today:
 
 1. **Magic-link auth + workspace invites + shared-artifact storage** (originally for the cloud-share path; gated by login, currently unused by the desktop client — `share/mod.rs` stubs are still `unimplemented!()`).
 2. **Anonymous metrics-only telemetry** ingested at `POST /telemetry/events` with strict allow-listed event types. Aggregations are exposed at `GET /admin/metrics` (HTML) / `GET /admin/metrics.json` for the admin/owner.
 3. **Admin-managed provider API key store** at `PUT/DELETE /admin/keys/:provider`, encrypted at rest with the existing master key. Read in-process by the model proxy (see #4); there is intentionally no HTTP route that returns a key's plaintext.
 4. **Managed model proxy + per-surface model assignments.** The desktop fetches `/v1/models/config` at session start to learn which (provider, model) pair to use for each surface (`live`, `guidance`, `audit`, `ask`), and routes every LLM call through `/v1/proxy/<provider>`. The proxy reveals the upstream key from `provider_keys` and forwards the request body verbatim. Admins edit assignments via `/admin/models-ui` (HTML form) or `PUT /admin/models/:surface` (JSON).
 5. **Custom-mode storage, compilation, and sharing** under `/v1/modes/*` (install-auth-scoped) plus the unauthenticated `GET /v1/modes/preview/:share_token`. CRUD for user-authored coaching modes, the natural-language→rulebook **compiler** (`POST /v1/modes/compile`, Claude Opus 4.8), SSRF-hardened URL **ingestion** (`POST /v1/modes/ingest-url`, Haiku summarizer), and one-way subscribe-share (`/share`, `/subscribe/:token`, `/detach`). Compile + ingest reuse the same `ProviderKeyService` + proxy plumbing as #4 — no new key infra. Full detail in [CUSTOM_MODES.md](./CUSTOM_MODES.md); migration is `migrations/0008_custom_modes.sql`.
+6. **Public downloads page** at `GET /downloads` (unauthenticated HTML). Renders version-pinned R2 install links (`releases.nugget.rocks/v<version>/…`) for the macOS universal `.dmg` and Windows x64 `.msi`, derived from the current `min_version` — which the release checklist bumps to each new tag, so the page tracks the latest blessed build. `routes/downloads.ts`.
 
 All admin routes are bearer-gated by `ADMIN_TOKEN`. Telemetry ingest and the proxy have no bearer auth — both are scoped by `install_id` (UUID) and rate-limited per install. The `/v1/modes/*` routes (except the public preview) sit behind the per-install auth middleware in `lib/install_auth.ts`.
 
