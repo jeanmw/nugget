@@ -167,7 +167,7 @@ export default function GuidancePanel({
         <button
           type="button"
           onClick={onToggle}
-          className={`fixed right-0 top-24 z-20 hidden items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 sm:flex ${
+          className={`fixed right-0 top-24 z-50 hidden items-center gap-2 rounded-l-lg border border-r-0 border-border-subtle bg-surface-1 px-3 py-2 text-xs text-text-muted shadow-sm transition-all hover:bg-surface-2 sm:flex ${
             isOpen ? "translate-x-full opacity-0 pointer-events-none" : ""
           }`}
           aria-label="Open Ask Nugget"
@@ -189,7 +189,7 @@ export default function GuidancePanel({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", stiffness: 280, damping: 32 }}
-            className="fixed right-0 top-0 z-20 flex h-screen w-[360px] max-w-[90vw] flex-col border-l border-border-subtle bg-surface-0 shadow-2xl shadow-black/30"
+            className="fixed right-0 top-0 z-50 flex h-screen w-[360px] max-w-[90vw] flex-col border-l border-border-subtle bg-surface-0 shadow-2xl shadow-black/30"
           >
             <header className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
               <div className="flex items-center gap-2">
