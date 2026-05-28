@@ -116,7 +116,7 @@ The backend treats the payload as opaque — body validation is the desktop's jo
 
 ### Frontend (React)
 
-- **Route:** [`apps/desktop/src/routes/Modes.tsx`](../apps/desktop/src/routes/Modes.tsx). Lists owned + subscribed modes with status badges, Edit / Share / Delete / Detach actions, "+ Create new mode" + "Subscribe from link" buttons.
+- **Route:** [`apps/desktop/src/routes/Modes.tsx`](../apps/desktop/src/routes/Modes.tsx). Lists owned + subscribed modes with status badges, Edit / Share / Delete / Detach actions, "+ Create new mode" + "Subscribe from link" buttons. Also shows a read-only "Built-in modes" reference section (discovery / sales / fundraising) at the bottom — hard-coded card list, not backed by `CustomMode` payloads since built-ins are hand-tuned Rust prompts. The data here duplicates the picker's `BUILTIN_OPTIONS` and must be kept in sync if a new built-in ships.
 - **Editor:** [`components/ModeEditor.tsx`](../apps/desktop/src/components/ModeEditor.tsx). Two-pane: compose (description + URL ingestion list + Compile) + edit (header + rule-card list + Save). Re-compile merges by `rule.id`.
 - **Rule card:** [`components/RuleCardEditor.tsx`](../apps/desktop/src/components/RuleCardEditor.tsx). All fields editable; arrow reorder; add/remove examples.
 - **URL ingestion list:** [`components/UrlIngestionList.tsx`](../apps/desktop/src/components/UrlIngestionList.tsx). Accumulating list, cap 5.

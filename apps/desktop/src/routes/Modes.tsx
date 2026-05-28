@@ -35,6 +35,71 @@ function SubscriptionBadge({
   );
 }
 
+interface BuiltinModeInfo {
+  emoji: string;
+  label: string;
+  oneLiner: string;
+  accentColor: string;
+  disabled?: boolean;
+}
+
+const BUILTIN_MODES: BuiltinModeInfo[] = [
+  {
+    emoji: "🔍",
+    label: "Discovery call",
+    oneLiner:
+      "Customer interviews: past-behavior evidence, real problems over features, convert polite enthusiasm into commitments.",
+    accentColor: "#14b8a6",
+  },
+  {
+    emoji: "💼",
+    label: "Sales call",
+    oneLiner:
+      "First commercial conversations: uncover real pain with cost, confirm value, lock a concrete next step.",
+    accentColor: "#a855f7",
+  },
+  {
+    emoji: "💰",
+    label: "Fundraising pitch",
+    oneLiner: "Investor pitches. In development — not yet enabled in the picker.",
+    accentColor: "#f59e0b",
+    disabled: true,
+  },
+];
+
+function BuiltinModeCard({ info }: { info: BuiltinModeInfo }): JSX.Element {
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex items-start justify-between gap-4 px-6 py-4">
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-xl"
+            style={{ backgroundColor: `${info.accentColor}22` }}
+          >
+            {info.emoji}
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-sm font-medium text-text-primary">
+                {info.label}
+              </div>
+              <span className="rounded-full border border-border-subtle px-2 py-0.5 text-[10px] uppercase tracking-wider text-text-faint">
+                Built-in
+              </span>
+              {info.disabled && (
+                <span className="rounded-full border border-border-subtle bg-surface-2 px-2 py-0.5 text-[10px] uppercase tracking-wider text-text-faint">
+                  Coming soon
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-xs text-text-muted">{info.oneLiner}</div>
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 interface ModeCardProps {
   mode: CustomMode;
   onEdit: () => void;
@@ -283,6 +348,20 @@ export default function Modes(): JSX.Element {
                 ))}
               </div>
             )}
+          </section>
+
+          <section>
+            <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+              Built-in modes
+            </h2>
+            <p className="mt-1 text-xs text-text-faint">
+              These ship with Nugget. They're hand-tuned by us and can't be edited or shared from here, but they show up in the picker on the home screen alongside your custom modes.
+            </p>
+            <div className="mt-3 space-y-3">
+              {BUILTIN_MODES.map((m) => (
+                <BuiltinModeCard key={m.label} info={m} />
+              ))}
+            </div>
           </section>
 
           {editor.kind !== "closed" && (
