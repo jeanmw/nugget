@@ -8,6 +8,13 @@ primary_region = "iad"
   PORT = "8787"
   NODE_ENV = "production"
   DATABASE_URL = "/data/discovery.db"
+  # Public host used to compose share-mode links (`${APP_BASE_URL}/m/<token>`).
+  # Unset, config.ts falls back to the dev default http://localhost:1420,
+  # which leaks into prod share links. WEB_BASE_URL composes magic-link /
+  # workspace-invite URLs (`${WEB_BASE_URL}/auth/verify`), served by this
+  # backend, so it points at the api host.
+  APP_BASE_URL = "https://nugget.rocks"
+  WEB_BASE_URL = "https://api.nugget.rocks"
 
 [[mounts]]
   source = "discovery_data"
