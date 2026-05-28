@@ -23,7 +23,7 @@ pub struct CompiledMode {
 /// pinned model in `services/backend/src/routes/modes.ts`. Drift here
 /// only affects the audit-trail field; the actual compile call is
 /// driven by the backend.
-pub const COMPILER_MODEL: &str = "claude-sonnet-4-6";
+pub const COMPILER_MODEL: &str = "claude-opus-4-8";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomMode {
