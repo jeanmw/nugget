@@ -6,6 +6,7 @@ import type {
   Audit,
   CompiledMode,
   CustomMode,
+  IngestedUrl,
   PlannedSessionSummary,
   Session,
   SessionAskRow,
@@ -392,14 +393,22 @@ export async function updateSessionAgenda(
 
 /** Compile a free-form mode description into a CompiledMode draft for
  *  preview/editing. Does not persist. Errors if the description is empty
- *  or exceeds the backend's 8 KB cap. */
+ *  or exceeds the backend's 8 KB cap. Optional URL summaries and persona
+ *  flow through to the compiler as additional context. */
 export async function compileCustomModePreview(
   description: string,
+  options?: { urlSummaries?: IngestedUrl[]; persona?: string },
 ): Promise<CompiledMode> {
-  return invoke<CompiledMode>("compile_custom_mode_preview", { description });
+  return invoke<CompiledMode>("compile_custom_mode_preview", {
+    description,
+    urlSummaries: options?.urlSummaries ?? [],
+    persona: options?.persona ?? null,
+  });
 }
 
-/** List all custom modes saved for this install. */
+/** List all custom modes for this install. Backend is source of truth;
+ *  the desktop falls back to its local cache on network failure so the
+ *  picker stays usable offline. */
 export async function listCustomModes(): Promise<CustomMode[]> {
   return invoke<CustomMode[]>("list_custom_modes");
 }
@@ -407,7 +416,7 @@ export async function listCustomModes(): Promise<CustomMode[]> {
 /** Persist a CompiledMode as a new CustomMode, recording the original
  *  description in `source.free_form_description` for future recompiles.
  *  Returns the saved CustomMode (with id, slug, source, version filled
- *  in by the backend). */
+ *  in by the backend — the backend may rewrite the slug on collision). */
 export async function saveCustomMode(
   compiled: CompiledMode,
   description: string,
@@ -419,7 +428,8 @@ export async function deleteCustomMode(id: string): Promise<void> {
   await invoke("delete_custom_mode", { id });
 }
 
-/** Fetch one custom mode by id. Returns null if not found. */
+/** Fetch one custom mode by id. Returns null if not found. Backend-first
+ *  with cache fallback, same as listCustomModes. */
 export async function getCustomMode(id: string): Promise<CustomMode | null> {
   return invoke<CustomMode | null>("get_custom_mode", { id });
 }

@@ -9,7 +9,6 @@ pub mod coach_loop;
 pub mod ask;
 pub mod context;
 pub mod custom_mode;
-pub mod custom_mode_compiler;
 pub mod guidance;
 pub mod state;
 

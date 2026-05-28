@@ -150,7 +150,7 @@ export interface CustomMode {
 
 /** What the compiler LLM is responsible for — id/slug/source/version are
  *  filled in by the caller before persisting. Mirrors the Rust
- *  CompiledMode struct in custom_mode_compiler.rs. */
+ *  CompiledMode struct in coach::custom_mode. */
 export interface CompiledMode {
   label: string;
   emoji: string;

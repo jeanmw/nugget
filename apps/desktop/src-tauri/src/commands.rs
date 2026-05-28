@@ -73,9 +73,14 @@ fn install_id(app: &tauri::AppHandle) -> String {
         .unwrap_or_default()
 }
 
-/// Synchronous helper for the runtime mode selector — loads the
-/// saved CustomMode by id from `<app_data_dir>/custom_modes.json`.
-/// Blocking, but only runs once at session start, so the cost is fine.
+/// Synchronous helper for the runtime mode selector — reads the
+/// saved CustomMode by id from the local cache file. Cache is kept
+/// fresh by `list_custom_modes` / `save_custom_mode` write-throughs;
+/// we deliberately don't hit the backend here because (a) the mode
+/// picker has already paid the network cost moments before, and
+/// (b) a session-start RTT against a slow backend would block the
+/// user from recording. If the cache is stale or missing the mode,
+/// caller logs a warning and falls back to the discovery defaults.
 fn load_custom_mode_sync(
     app: &tauri::AppHandle,
     id: &str,
@@ -3781,11 +3786,98 @@ fn build_followup_user_prompt(
     sections.join("\n\n")
 }
 
+// ── Custom modes ─────────────────────────────────────────────────────
+//
+// All CRUD on custom modes goes through the Hono backend at
+// /v1/modes/*. The local `custom_modes.json` is kept as a
+// write-through cache so the session-start mode picker still
+// resolves a CustomMode by id when the network is flaky (see
+// `load_custom_mode_sync` above). Backend is source of truth on
+// every successful call; cache is the offline fallback.
+
+/// Refresh the local cache from a Vec<CustomMode>. Atomic via tmp+rename
+/// inside `store::custom_modes::save_all`. Errors are logged but never
+/// surfaced — a cache write failure shouldn't fail the IPC call when the
+/// backend already accepted the change.
+async fn write_cache(
+    data_dir: std::path::PathBuf,
+    modes: Vec<crate::coach::custom_mode::CustomMode>,
+) {
+    let result = tokio::task::spawn_blocking(move || {
+        store::custom_modes::save_all(&data_dir, &modes)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache write failed"),
+        Err(e) => tracing::warn!(error = %e, "custom_modes cache write task panicked"),
+    }
+}
+
+/// Upsert a single CustomMode into the local cache (replace-by-id,
+/// append if new). Used after every successful create/update/subscribe/detach
+/// so the next session-start `load_custom_mode_sync` finds the fresh row.
+async fn upsert_cache(
+    data_dir: std::path::PathBuf,
+    mode: crate::coach::custom_mode::CustomMode,
+) {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut existing = store::custom_modes::load_all(&data_dir)?;
+        if let Some(slot) = existing.iter_mut().find(|m| m.id == mode.id) {
+            *slot = mode.clone();
+        } else {
+            existing.push(mode);
+        }
+        store::custom_modes::save_all(&data_dir, &existing)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache upsert failed"),
+        Err(e) => tracing::warn!(error = %e, "custom_modes cache upsert task panicked"),
+    }
+}
+
+async fn remove_from_cache(data_dir: std::path::PathBuf, id: String) {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let existing = store::custom_modes::load_all(&data_dir)?;
+        let next: Vec<_> = existing.into_iter().filter(|m| m.id != id).collect();
+        store::custom_modes::save_all(&data_dir, &next)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache remove failed"),
+        Err(e) => tracing::warn!(error = %e, "custom_modes cache remove task panicked"),
+    }
+}
+
+/// Pull a JSON body out of a reqwest response, returning a friendly
+/// error string when the status isn't 2xx. Centralises the auth-401
+/// keychain clear so every modes IPC behaves identically on a revoked
+/// token.
+async fn backend_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    context: &str,
+) -> Result<T, String> {
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("{context}: {status} {body}"));
+    }
+    resp.json::<T>()
+        .await
+        .map_err(|e| format!("{context}: parse response: {e}"))
+}
+
 #[tauri::command]
 pub async fn compile_custom_mode_preview(
     app: tauri::AppHandle,
     description: String,
-) -> Result<crate::coach::custom_mode_compiler::CompiledMode, String> {
+    url_summaries: Option<Vec<crate::coach::custom_mode::IngestedUrl>>,
+    persona: Option<String>,
+) -> Result<crate::coach::custom_mode::CompiledMode, String> {
     let trimmed = description.trim();
     if trimmed.is_empty() {
         return Err("description is empty".into());
@@ -3794,15 +3886,37 @@ pub async fn compile_custom_mode_preview(
         return Err("description exceeds 8000 character limit".into());
     }
     let install_id_str = install_id(&app);
-    crate::coach::custom_mode_compiler::compile(&install_id_str, trimmed)
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "description": trimmed,
+        "ingested_url_summaries": url_summaries.unwrap_or_default(),
+        "persona": persona,
+    });
+
+    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes/compile", &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
         .await
-        .map_err(|e| format!("{e}"))
+        .map_err(|e| format!("compile request failed: {e}"))?;
+
+    #[derive(serde::Deserialize)]
+    struct R {
+        compiled: crate::coach::custom_mode::CompiledMode,
+    }
+    let parsed: R = backend_json(resp, "compile custom mode").await?;
+    Ok(parsed.compiled)
 }
 
 /// Kebab-case a free-form label into a slug. Strips non-alphanumerics
 /// (whitespace + punctuation become single dashes), lowercases, trims
 /// runs of dashes. Used to derive a stable per-install slug when saving
-/// a brand-new custom mode.
+/// a brand-new custom mode. The backend may rewrite the slug on
+/// collision; the response is the source of truth.
 fn slugify(label: &str) -> String {
     let mut out = String::with_capacity(label.len());
     let mut prev_dash = true;
@@ -3826,24 +3940,6 @@ fn slugify(label: &str) -> String {
     out
 }
 
-/// Ensure `desired` is unique within `existing`. Appends `-2`, `-3`, …
-/// until a free slot is found. Bounded scan (slugs per install will be
-/// in single digits for the foreseeable future).
-fn unique_slug(desired: &str, existing: &[crate::coach::custom_mode::CustomMode]) -> String {
-    let taken: std::collections::HashSet<&str> =
-        existing.iter().map(|m| m.slug.as_str()).collect();
-    if !taken.contains(desired) {
-        return desired.to_string();
-    }
-    for n in 2.. {
-        let candidate = format!("{desired}-{n}");
-        if !taken.contains(candidate.as_str()) {
-            return candidate;
-        }
-    }
-    unreachable!("slug counter exhausted");
-}
-
 #[tauri::command]
 pub async fn list_custom_modes(
     app: tauri::AppHandle,
@@ -3852,10 +3948,49 @@ pub async fn list_custom_modes(
         .path()
         .app_data_dir()
         .map_err(|e| format!("resolve app data dir: {e}"))?;
-    tokio::task::spawn_blocking(move || store::custom_modes::load_all(&data_dir))
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("load custom modes: {e}"))
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    // Two failure modes both fall through to the local cache so the
+    // mode picker stays responsive offline:
+    //   1. authed_request errors (backend URL disabled at build time)
+    //   2. .send() errors (network down, DNS fail, TLS bad, …)
+    // Backend 5xx / 4xx is also treated as a soft failure in
+    // backend_json — same fallback.
+    let response = match backend::authed_request(&client, reqwest::Method::GET, "/v1/modes", &install_id_str) {
+        Ok(req) => match req.send().await {
+            Ok(resp) => Some(resp),
+            Err(e) => {
+                tracing::warn!(error = %e, "list_custom_modes network error; serving cache");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "list_custom_modes build failed; serving cache");
+            None
+        }
+    };
+
+    if let Some(resp) = response {
+        #[derive(serde::Deserialize)]
+        struct R {
+            modes: Vec<crate::coach::custom_mode::CustomMode>,
+        }
+        match backend_json::<R>(resp, "list custom modes").await {
+            Ok(parsed) => {
+                write_cache(data_dir, parsed.modes.clone()).await;
+                return Ok(parsed.modes);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "list_custom_modes backend call failed; serving cache");
+            }
+        }
+    }
+
+    store::custom_modes::load_all(&data_dir).map_err(|e| format!("load custom modes cache: {e}"))
 }
 
 #[tauri::command]
@@ -3867,61 +4002,102 @@ pub async fn get_custom_mode(
         .path()
         .app_data_dir()
         .map_err(|e| format!("resolve app data dir: {e}"))?;
-    tokio::task::spawn_blocking(move || store::custom_modes::load_by_id(&data_dir, &id))
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("load custom mode: {e}"))
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}");
+    let req = backend::authed_request(&client, reqwest::Method::GET, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?;
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            match backend_json::<crate::coach::custom_mode::CustomMode>(resp, "get custom mode").await {
+                Ok(mode) => {
+                    upsert_cache(data_dir, mode.clone()).await;
+                    Ok(Some(mode))
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "get_custom_mode backend call failed; serving cache");
+                    store::custom_modes::load_by_id(&data_dir, &id)
+                        .map_err(|e| format!("load custom mode cache: {e}"))
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "get_custom_mode network error; serving cache");
+            store::custom_modes::load_by_id(&data_dir, &id)
+                .map_err(|e| format!("load custom mode cache: {e}"))
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn save_custom_mode(
     app: tauri::AppHandle,
-    compiled: crate::coach::custom_mode_compiler::CompiledMode,
+    compiled: crate::coach::custom_mode::CompiledMode,
     description: String,
 ) -> Result<crate::coach::custom_mode::CustomMode, String> {
-    use crate::coach::custom_mode::{CustomMode, ModeSource};
-    use crate::coach::custom_mode_compiler::COMPILER_MODEL;
+    use crate::coach::custom_mode::{CustomMode, ModeSource, COMPILER_MODEL};
 
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
 
     let id = format!("cm_{}", uuid::Uuid::new_v4().simple());
+    let slug = slugify(&compiled.label);
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    let new_mode = tokio::task::spawn_blocking(move || -> anyhow::Result<CustomMode> {
-        let existing = store::custom_modes::load_all(&data_dir)?;
-        let slug = unique_slug(&slugify(&compiled.label), &existing);
-        let mode = CustomMode {
-            id,
-            slug,
-            label: compiled.label,
-            emoji: compiled.emoji,
-            accent_color: compiled.accent_color,
-            persona: compiled.persona,
-            one_liner: compiled.one_liner,
-            coach_rules: compiled.coach_rules,
-            guidance_focus: compiled.guidance_focus,
-            shared_triggers: compiled.shared_triggers,
-            source: ModeSource {
-                free_form_description: description,
-                ingested_urls: Vec::new(),
-                compiled_at: now_ms,
-                compiler_model: COMPILER_MODEL.to_string(),
-            },
-            version: 1,
-        };
-        let mut next = existing;
-        next.push(mode.clone());
-        store::custom_modes::save_all(&data_dir, &next)?;
-        Ok(mode)
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("save custom mode: {e}"))?;
+    let label = compiled.label.clone();
+    let payload = CustomMode {
+        id: id.clone(),
+        slug: slug.clone(),
+        label: compiled.label,
+        emoji: compiled.emoji,
+        accent_color: compiled.accent_color,
+        persona: compiled.persona,
+        one_liner: compiled.one_liner,
+        coach_rules: compiled.coach_rules,
+        guidance_focus: compiled.guidance_focus,
+        shared_triggers: compiled.shared_triggers,
+        source: ModeSource {
+            free_form_description: description,
+            ingested_urls: Vec::new(),
+            compiled_at: now_ms,
+            compiler_model: COMPILER_MODEL.to_string(),
+        },
+        version: 1,
+    };
 
-    Ok(new_mode)
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "slug": slug,
+        "label": label,
+    });
+
+    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes", &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("save request failed: {e}"))?;
+
+    let saved: CustomMode = backend_json(resp, "save custom mode").await?;
+    upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -3930,42 +4106,32 @@ pub async fn delete_custom_mode(app: tauri::AppHandle, id: String) -> Result<(),
         .path()
         .app_data_dir()
         .map_err(|e| format!("resolve app data dir: {e}"))?;
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let existing = store::custom_modes::load_all(&data_dir)?;
-        let next: Vec<_> = existing.into_iter().filter(|m| m.id != id).collect();
-        store::custom_modes::save_all(&data_dir, &next)
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("delete custom mode: {e}"))
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/modes/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::DELETE, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("delete request failed: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("delete custom mode: {status} {body}"));
+    }
+    remove_from_cache(data_dir, id).await;
+    Ok(())
 }
 
 #[cfg(test)]
 mod custom_mode_tests {
     use super::*;
-    use crate::coach::custom_mode::{CustomMode, ModeSource};
-
-    fn fake_mode(slug: &str) -> CustomMode {
-        CustomMode {
-            id: format!("id-{slug}"),
-            slug: slug.into(),
-            label: slug.into(),
-            emoji: "x".into(),
-            accent_color: "#000".into(),
-            persona: "p".into(),
-            one_liner: "o".into(),
-            coach_rules: vec![],
-            guidance_focus: vec![],
-            shared_triggers: vec![],
-            source: ModeSource {
-                free_form_description: "d".into(),
-                ingested_urls: vec![],
-                compiled_at: 0,
-                compiler_model: "m".into(),
-            },
-            version: 1,
-        }
-    }
 
     #[test]
     fn slugify_strips_punctuation_and_spaces() {
@@ -3978,15 +4144,5 @@ mod custom_mode_tests {
     fn slugify_empty_falls_back() {
         assert_eq!(slugify(""), "custom-mode");
         assert_eq!(slugify("!!!"), "custom-mode");
-    }
-
-    #[test]
-    fn unique_slug_appends_counter() {
-        let existing = vec![fake_mode("vc-pitch-coach")];
-        assert_eq!(unique_slug("vc-pitch-coach", &existing), "vc-pitch-coach-2");
-        assert_eq!(unique_slug("new-mode", &existing), "new-mode");
-
-        let existing = vec![fake_mode("vc-pitch-coach"), fake_mode("vc-pitch-coach-2")];
-        assert_eq!(unique_slug("vc-pitch-coach", &existing), "vc-pitch-coach-3");
     }
 }

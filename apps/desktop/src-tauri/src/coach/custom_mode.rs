@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
 
+/// Subset of `CustomMode` that the compiler LLM produces. The caller
+/// fills in `id`, `slug`, `source`, and `version` when persisting.
+/// Same wire shape as the backend's `/v1/modes/compile` response under
+/// the `compiled` key.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompiledMode {
+    pub label: String,
+    pub emoji: String,
+    pub accent_color: String,
+    pub persona: String,
+    pub one_liner: String,
+    pub coach_rules: Vec<MethodologyRule>,
+    #[serde(default)]
+    pub guidance_focus: Vec<String>,
+    #[serde(default)]
+    pub shared_triggers: Vec<SharedTrigger>,
+}
+
+/// Model identifier reported in `ModeSource.compiler_model` when the
+/// desktop persists a freshly compiled mode. Mirrors the backend's
+/// pinned model in `services/backend/src/routes/modes.ts`. Drift here
+/// only affects the audit-trail field; the actual compile call is
+/// driven by the backend.
+pub const COMPILER_MODEL: &str = "claude-sonnet-4-6";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomMode {
     pub id: String,
@@ -153,6 +178,23 @@ mod tests {
     fn shared_trigger_serializes_snake_case() {
         let json = serde_json::to_string(&SharedTrigger::ComplimentWarmNoise).unwrap();
         assert_eq!(json, "\"compliment_warm_noise\"");
+    }
+
+    #[test]
+    fn compiled_mode_round_trips() {
+        let m = CompiledMode {
+            label: "VC".into(),
+            emoji: "💸".into(),
+            accent_color: "#7c3aed".into(),
+            persona: "VC".into(),
+            one_liner: "Catch hype".into(),
+            coach_rules: vec![],
+            guidance_focus: vec!["traction".into()],
+            shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        let back: CompiledMode = serde_json::from_str(&json).unwrap();
+        assert_eq!(m, back);
     }
 
     #[test]
