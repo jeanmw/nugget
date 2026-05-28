@@ -64,6 +64,8 @@ function renderDownloadsPage(version: string, updatedAt: number): string {
   .sub { color: #666; font-size: 13px; margin: 0 0 22px; }
   .version { font-weight: 600; color: #111; }
   .dl { display: flex; flex-direction: column; gap: 10px; }
+  .row { display: flex; gap: 8px; align-items: stretch; }
+  .row a.btn { flex: 1; }
   a.btn {
     display: flex; align-items: center; justify-content: space-between;
     padding: 14px 16px; border-radius: 10px; text-decoration: none;
@@ -73,6 +75,14 @@ function renderDownloadsPage(version: string, updatedAt: number): string {
   a.btn:hover { opacity: 0.88; }
   a.btn .os { font-weight: 600; }
   a.btn .arch { font-weight: 400; font-size: 12px; opacity: 0.7; }
+  button.copy {
+    flex: 0 0 auto; padding: 0 14px; border-radius: 10px; cursor: pointer;
+    border: 1px solid #e3e3e3; background: #fff; color: #111;
+    font: inherit; font-size: 13px; font-weight: 600;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  button.copy:hover { background: #f4f4f4; }
+  button.copy.copied { background: #0a7c2f; color: #fff; border-color: #0a7c2f; }
   .note { color: #888; font-size: 12px; line-height: 1.5; margin-top: 20px; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 </style>
@@ -82,19 +92,40 @@ function renderDownloadsPage(version: string, updatedAt: number): string {
     <h1>Download Nugget</h1>
     <p class="sub">Latest build: <span class="version">${v}</span></p>
     <div class="dl">
-      <a class="btn" href="${macHref}">
-        <span class="os">macOS</span>
-        <span class="arch">Apple Silicon + Intel · .dmg</span>
-      </a>
-      <a class="btn" href="${winHref}">
-        <span class="os">Windows</span>
-        <span class="arch">x64 · .msi</span>
-      </a>
+      <div class="row">
+        <a class="btn" href="${macHref}">
+          <span class="os">macOS</span>
+          <span class="arch">Apple Silicon + Intel · .dmg</span>
+        </a>
+        <button class="copy" type="button" data-copy="${macHref}" aria-label="Copy macOS download link">Copy</button>
+      </div>
+      <div class="row">
+        <a class="btn" href="${winHref}">
+          <span class="os">Windows</span>
+          <span class="arch">x64 · .msi</span>
+        </a>
+        <button class="copy" type="button" data-copy="${winHref}" aria-label="Copy Windows download link">Copy</button>
+      </div>
     </div>
     <p class="note">
       Beta build — for invited testers. After installing, paste your
       invite code on first launch. Version published ${escapeHtml(setAt)}.
     </p>
   </div>
+  <script>
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-copy]');
+      if (!btn) return;
+      navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(function () {
+        var original = btn.textContent;
+        btn.textContent = 'Copied';
+        btn.classList.add('copied');
+        setTimeout(function () {
+          btn.textContent = original;
+          btn.classList.remove('copied');
+        }, 1400);
+      });
+    });
+  </script>
 </body></html>`;
 }

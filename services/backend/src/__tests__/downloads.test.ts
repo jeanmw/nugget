@@ -56,6 +56,22 @@ describe('GET /downloads', () => {
     expect(html).toContain('0.1.0-beta.28');
   });
 
+  it('exposes copy-to-clipboard controls for both download links', async () => {
+    const { db, app } = makeApp();
+    createMinVersionService(db).set('0.1.0-beta.28');
+
+    const res = await app.request('/downloads');
+    const html = await res.text();
+
+    expect(html).toContain(
+      'data-copy="https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg"',
+    );
+    expect(html).toContain(
+      'data-copy="https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64_en-US.msi"',
+    );
+    expect(html).toContain('navigator.clipboard.writeText');
+  });
+
   it('is publicly reachable without auth headers', async () => {
     const { app } = makeApp();
     const res = await app.request('/downloads');
