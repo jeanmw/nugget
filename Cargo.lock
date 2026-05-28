@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "nugget"
-version = "0.1.0-beta.29"
+version = "0.1.0-beta.30"
 dependencies = [
  "aes-gcm",
  "anyhow",
