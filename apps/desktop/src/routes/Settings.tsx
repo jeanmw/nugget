@@ -1,21 +1,14 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
-import {
-  compileCustomModePreview,
-  deleteCustomMode,
-  getSettings,
-  listCustomModes,
-  saveCustomMode,
-  updateSettings,
-} from "@/lib/ipc";
-import type { CompiledMode, CustomMode } from "@/lib/types";
+import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
+  const navigate = useNavigate();
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
     return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
   });
@@ -38,69 +31,6 @@ export default function Settings(): JSX.Element {
   const [installId, setInstallId] = useState<string | null>(null);
   const [installIdCopied, setInstallIdCopied] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
-
-  const [customModes, setCustomModes] = useState<CustomMode[]>([]);
-  const [customDescription, setCustomDescription] = useState("");
-  const [compiling, setCompiling] = useState(false);
-  const [compiledPreview, setCompiledPreview] = useState<CompiledMode | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [customError, setCustomError] = useState<string | null>(null);
-
-  async function refreshCustomModes(): Promise<void> {
-    try {
-      const list = await listCustomModes();
-      setCustomModes(list);
-    } catch (e) {
-      console.error("failed to list custom modes", e);
-    }
-  }
-
-  async function handleCompile(): Promise<void> {
-    const trimmed = customDescription.trim();
-    if (!trimmed) {
-      setCustomError("Describe the mode first.");
-      return;
-    }
-    setCustomError(null);
-    setCompiling(true);
-    setCompiledPreview(null);
-    try {
-      const result = await compileCustomModePreview(trimmed);
-      setCompiledPreview(result);
-    } catch (e) {
-      setCustomError(`Compile failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setCompiling(false);
-    }
-  }
-
-  async function handleSaveCompiled(): Promise<void> {
-    if (!compiledPreview) return;
-    setSaving(true);
-    setCustomError(null);
-    try {
-      await saveCustomMode(compiledPreview, customDescription.trim());
-      setCompiledPreview(null);
-      setCustomDescription("");
-      await refreshCustomModes();
-    } catch (e) {
-      setCustomError(`Save failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleDeleteCustomMode(id: string): Promise<void> {
-    if (!window.confirm("Delete this custom mode? Sessions already started with it keep working.")) {
-      return;
-    }
-    try {
-      await deleteCustomMode(id);
-      await refreshCustomModes();
-    } catch (e) {
-      setCustomError(`Delete failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
 
   async function handleCopyInstallId(): Promise<void> {
     if (!installId) return;
@@ -210,10 +140,6 @@ export default function Settings(): JSX.Element {
     }, 400);
     return () => window.clearTimeout(h);
   }, [settingsLoaded, founderName]);
-
-  useEffect(() => {
-    refreshCustomModes();
-  }, []);
 
   return (
     <>
@@ -471,153 +397,25 @@ export default function Settings(): JSX.Element {
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
             Custom modes <span className="ml-1 lowercase tracking-normal text-text-faint">(experimental)</span>
           </h2>
-          <p className="mt-1 text-xs text-text-faint">
-            Describe a kind of call you take and the moves you want to be held accountable for. Nugget compiles a coaching rulebook from your description. Saved modes show up in the picker on the home screen.
-          </p>
-
-          {customModes.length > 0 && (
-            <Card className="mt-3 divide-y divide-border-subtle">
-              {customModes.map((m) => (
-                <div key={m.id} className="flex items-center justify-between px-6 py-3">
-                  <div className="flex items-center gap-3">
-                    <span
-                      className="flex h-7 w-7 items-center justify-center rounded-md text-base"
-                      style={{ backgroundColor: `${m.accent_color}22` }}
-                    >
-                      {m.emoji}
-                    </span>
-                    <div>
-                      <div className="text-sm text-text-primary">{m.label}</div>
-                      <div className="text-xs text-text-faint">{m.one_liner}</div>
-                    </div>
-                  </div>
-                  <Button size="sm" variant="ghost" onClick={() => handleDeleteCustomMode(m.id)}>
-                    Delete
-                  </Button>
-                </div>
-              ))}
-            </Card>
-          )}
-
           <Card className="mt-3">
-            <div className="px-6 py-4">
-              <label className="text-xs text-text-faint">Describe the mode</label>
-              <textarea
-                value={customDescription}
-                onChange={(e) => {
-                  setCustomDescription(e.target.value);
-                  if (customError) setCustomError(null);
-                }}
-                placeholder={`e.g. I'm a seed VC taking founder pitches. I want to catch when I'm getting wooed by hype instead of probing the business — fuzzy TAM math, traction claims without comparables, founder-market-fit handwaving, no clear ask.`}
-                rows={6}
-                maxLength={4000}
-                disabled={compiling || saving}
-                className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-60"
-              />
-              <div className="mt-1 text-right text-[10px] text-text-faint">
-                {customDescription.length}/4000
-              </div>
-              <div className="mt-3 flex items-center justify-between gap-3">
-                <span className="text-[11px] text-text-faint">
-                  Compilation takes ~10s and runs through your backend proxy.
-                </span>
-                <Button
-                  size="sm"
-                  onClick={handleCompile}
-                  disabled={compiling || saving || !customDescription.trim()}
-                >
-                  {compiling ? "Compiling…" : compiledPreview ? "Re-compile" : "Compile"}
-                </Button>
-              </div>
-              {customError && (
-                <div className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                  {customError}
+            <button
+              type="button"
+              onClick={() => navigate("/modes")}
+              className="flex w-full items-center justify-between rounded-xl px-6 py-4 text-left transition-colors hover:bg-surface-2"
+            >
+              <div>
+                <div className="text-sm text-text-primary">
+                  Manage custom modes
                 </div>
-              )}
-            </div>
+                <div className="text-xs text-text-faint">
+                  Create, edit, and share modes tailored to the calls you take.
+                </div>
+              </div>
+              <span aria-hidden="true" className="text-text-faint">
+                &rarr;
+              </span>
+            </button>
           </Card>
-
-          {compiledPreview && (
-            <Card className="mt-3">
-              <div className="px-6 py-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <span
-                      className="flex h-9 w-9 items-center justify-center rounded-md text-xl"
-                      style={{ backgroundColor: `${compiledPreview.accent_color}22` }}
-                    >
-                      {compiledPreview.emoji}
-                    </span>
-                    <div>
-                      <div className="text-sm font-medium text-text-primary">{compiledPreview.label}</div>
-                      <div className="text-xs text-text-faint">{compiledPreview.persona}</div>
-                      <div className="mt-0.5 text-xs text-text-faint">{compiledPreview.one_liner}</div>
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => setCompiledPreview(null)} disabled={saving}>
-                      Discard
-                    </Button>
-                    <Button size="sm" onClick={handleSaveCompiled} disabled={saving}>
-                      {saving ? "Saving…" : "Save"}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-2">
-                  {compiledPreview.coach_rules.map((rule) => (
-                    <div
-                      key={rule.id}
-                      className="rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-text-primary">
-                          {rule.emoji_default} {rule.id} — {rule.name}
-                        </span>
-                        <span className="text-[10px] uppercase tracking-wider text-text-faint">
-                          {rule.family}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-text-faint">{rule.trigger}</div>
-                      <div className="mt-1 text-text-primary">→ {rule.nudge_action}</div>
-                    </div>
-                  ))}
-                </div>
-
-                {compiledPreview.shared_triggers.length > 0 && (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] uppercase tracking-wider text-text-faint">
-                      Shared triggers:
-                    </span>
-                    {compiledPreview.shared_triggers.map((t) => (
-                      <span
-                        key={t}
-                        className="rounded-full border border-border-subtle px-2 py-0.5 text-[10px] text-text-faint"
-                      >
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {compiledPreview.guidance_focus.length > 0 && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] uppercase tracking-wider text-text-faint">
-                      Guidance focus:
-                    </span>
-                    {compiledPreview.guidance_focus.map((f) => (
-                      <span
-                        key={f}
-                        className="rounded-full border border-border-subtle px-2 py-0.5 text-[10px] text-text-faint"
-                      >
-                        {f}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </Card>
-          )}
         </section>
 
         <section className="mt-10">

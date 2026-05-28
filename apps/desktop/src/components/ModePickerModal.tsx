@@ -135,10 +135,8 @@ export default function ModePickerModal({
   }
 
   function handleCreateNew(): void {
-    // Settings panel doesn't have the custom-modes section yet (Phase 1)
-    // — for now route to /settings so the flow doesn't dead-end.
     onCancel();
-    navigate("/settings");
+    navigate("/modes");
   }
 
   return (
