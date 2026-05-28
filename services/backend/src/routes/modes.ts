@@ -618,7 +618,7 @@ export function createModesRoutes(
       // generation — the rules it emits shape every future session in the
       // mode, and latency/cost don't matter for a one-time compile. (The
       // URL-ingestion summarizer below stays on Haiku — cheap text work.)
-      model: 'claude-opus-4-7',
+      model: 'claude-opus-4-8',
       max_tokens: 6144,
       system: [
         {
