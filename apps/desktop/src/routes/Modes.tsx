@@ -4,6 +4,8 @@ import Card from "@/components/Card";
 import ModeEditor from "@/components/ModeEditor";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
+import ShareModeDialog from "@/components/ShareModeDialog";
+import SubscribeFromLinkDialog from "@/components/SubscribeFromLinkDialog";
 import { deleteCustomMode, listCustomModes } from "@/lib/ipc";
 import type { CustomMode, ModeSubscriptionStatus } from "@/lib/types";
 
@@ -37,9 +39,10 @@ interface ModeCardProps {
   mode: CustomMode;
   onEdit: () => void;
   onDelete: () => void;
+  onShare: () => void;
 }
 
-function ModeCard({ mode, onEdit, onDelete }: ModeCardProps): JSX.Element {
+function ModeCard({ mode, onEdit, onDelete, onShare }: ModeCardProps): JSX.Element {
   const isSubscriber = mode.subscription_status !== undefined;
   const status = mode.subscription_status;
   const isStale = status === "degraded" || status === "orphan";
@@ -85,9 +88,14 @@ function ModeCard({ mode, onEdit, onDelete }: ModeCardProps): JSX.Element {
               </Button>
             </span>
           ) : (
-            <Button size="sm" variant="ghost" onClick={onEdit}>
-              Edit
-            </Button>
+            <>
+              <Button size="sm" variant="ghost" onClick={onEdit}>
+                Edit
+              </Button>
+              <Button size="sm" variant="ghost" onClick={onShare}>
+                Share
+              </Button>
+            </>
           )}
           <Button size="sm" variant="ghost" onClick={onDelete}>
             Delete
@@ -111,6 +119,8 @@ export default function Modes(): JSX.Element {
   const [loaded, setLoaded] = useState(false);
   const [editor, setEditor] = useState<EditorState>({ kind: "closed" });
   const [listError, setListError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<CustomMode | null>(null);
+  const [subscribeOpen, setSubscribeOpen] = useState(false);
 
   const refreshModes = useCallback(async () => {
     try {
@@ -191,8 +201,8 @@ export default function Modes(): JSX.Element {
               <Button
                 size="md"
                 variant="outline"
-                disabled
-                title="Subscribe-from-link arrives next"
+                onClick={() => setSubscribeOpen(true)}
+                disabled={editorOpen}
               >
                 Subscribe from link
               </Button>
@@ -227,6 +237,7 @@ export default function Modes(): JSX.Element {
                     mode={m}
                     onEdit={() => openEdit(m)}
                     onDelete={() => void handleDelete(m)}
+                    onShare={() => setSharing(m)}
                   />
                 ))}
               </div>
@@ -245,6 +256,24 @@ export default function Modes(): JSX.Element {
           )}
         </div>
       </div>
+
+      {sharing && (
+        <ShareModeDialog
+          open={true}
+          mode={sharing}
+          onClose={() => setSharing(null)}
+          onChanged={() => void refreshModes()}
+        />
+      )}
+
+      <SubscribeFromLinkDialog
+        open={subscribeOpen}
+        onClose={() => setSubscribeOpen(false)}
+        onSubscribed={() => {
+          setSubscribeOpen(false);
+          void refreshModes();
+        }}
+      />
     </>
   );
 }
