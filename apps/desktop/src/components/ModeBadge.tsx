@@ -71,23 +71,28 @@ export default function ModeBadge({
     );
   }
 
-  // Custom mode: drive the chip color from accent_color, with the emoji
-  // inline to disambiguate from built-ins at a glance.
+  // Custom mode: keep the label in bright neutral text (legible for any
+  // user-chosen hue on the dark theme) and carry the mode's color
+  // identity in a small accent dot + a faint accent-tinted background.
+  // Using the raw accent_color as the text color reads poorly for
+  // mid/dark hues (e.g. a purple on near-black).
   const accent = resolved?.accent_color;
   const label = resolved?.label ?? "Custom";
-  const emoji = resolved?.emoji;
-  const styleAttrs = accent
-    ? { backgroundColor: `${accent}26`, color: accent }
-    : undefined;
 
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full font-medium uppercase tracking-wide ${
-        accent ? "" : "bg-surface-2 text-text-muted"
+      className={`inline-flex items-center gap-1.5 rounded-full font-medium uppercase tracking-wide text-text-primary ${
+        accent ? "" : "bg-surface-2"
       } ${sizeClass}`}
-      style={styleAttrs}
+      style={accent ? { backgroundColor: `${accent}26` } : undefined}
     >
-      {emoji && <span aria-hidden="true">{emoji}</span>}
+      {accent && (
+        <span
+          aria-hidden="true"
+          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: accent }}
+        />
+      )}
       <span>{label}</span>
     </span>
   );

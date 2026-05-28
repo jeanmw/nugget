@@ -22,6 +22,19 @@ const BUILTIN_LABEL: Record<BuiltinMode, string> = {
   fundraising: "FUNDRAISING MODE",
 };
 
+/** Pick black or white text for a solid hex background by relative
+ *  luminance, so a custom mode's accent (which the user picks freely)
+ *  stays legible whether it's a dark purple or a pale yellow. */
+function readableOn(hex: string): string {
+  const h = hex.replace("#", "");
+  if (h.length < 6) return "#ffffff";
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.6 ? "#0a0a0a" : "#ffffff";
+}
+
 export default function ModeConfirmBanner({
   mode,
   customMode,
@@ -64,12 +77,14 @@ export default function ModeConfirmBanner({
     inlineStyle = undefined;
   } else {
     bg = "";
-    text = "text-white";
     emoji = resolved?.emoji ?? "✨";
     label = (resolved?.label ?? "Custom").toUpperCase() + " MODE";
-    inlineStyle = resolved?.accent_color
-      ? { backgroundColor: resolved.accent_color }
-      : { backgroundColor: "#475569" };
+    const accent = resolved?.accent_color ?? "#475569";
+    // Inline color (not a Tailwind class) so it can track an arbitrary
+    // user-chosen accent; `text` is left empty and the container carries
+    // the computed color.
+    text = "";
+    inlineStyle = { backgroundColor: accent, color: readableOn(accent) };
   }
 
   return (

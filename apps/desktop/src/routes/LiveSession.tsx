@@ -1170,7 +1170,7 @@ export default function LiveSession(): JSX.Element {
               {sessionMode.kind === "builtin"
                 ? BUILTIN_CHIP_LABEL[sessionMode.id]
                 : customModeChip
-                  ? `${customModeChip.emoji} ${customModeChip.label}`
+                  ? customModeChip.label
                   : "Custom"}
             </button>
           </span>
