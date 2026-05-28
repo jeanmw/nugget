@@ -526,13 +526,17 @@ mod tests {
     fn guidance_card_parses_sales_schema() {
         use crate::coach::guidance::GuidanceCard;
 
+        // No t_anchor — the model never emits it; the runtime fills it
+        // after parsing. The struct must default it or every real card
+        // fails to deserialize on the missing field.
         let json = r#"[
-            {"kind":"follow_up","emoji":"🎯","text":"Who else on your team would need to sign off before a pilot?","evidence_quote":"we'd need to run it by our VP","t_anchor":0.0},
-            {"kind":"might_be_missing","emoji":"🔍","text":"How are you funding tools in this area today?","evidence_quote":"the manual process is killing us","t_anchor":0.0}
+            {"kind":"follow_up","emoji":"🎯","text":"Who else on your team would need to sign off before a pilot?","evidence_quote":"we'd need to run it by our VP"},
+            {"kind":"might_be_missing","emoji":"🔍","text":"How are you funding tools in this area today?","evidence_quote":"the manual process is killing us"}
         ]"#;
         let cards: Vec<GuidanceCard> = serde_json::from_str(json).unwrap();
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].kind, "follow_up");
+        assert_eq!(cards[0].t_anchor, 0.0);
         assert_eq!(cards[1].kind, "might_be_missing");
     }
 
@@ -540,7 +544,7 @@ mod tests {
     fn guidance_card_verify_kind() {
         use crate::coach::guidance::GuidanceCard;
 
-        let json = r#"[{"kind":"verify","emoji":"✓","text":"Can we book 30 minutes next Tuesday to walk through this with your team?","evidence_quote":"send me an email and we'll discuss internally","t_anchor":0.0}]"#;
+        let json = r#"[{"kind":"verify","emoji":"✓","text":"Can we book 30 minutes next Tuesday to walk through this with your team?","evidence_quote":"send me an email and we'll discuss internally"}]"#;
         let cards: Vec<GuidanceCard> = serde_json::from_str(json).unwrap();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].kind, "verify");

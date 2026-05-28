@@ -44,6 +44,10 @@ pub struct GuidanceCard {
     /// End-timestamp (seconds) of the most recent utterance the card is
     /// reasoning about. Lets the UI anchor the card to the transcript even
     /// when API latency puts the card's arrival well after the moment.
+    /// The model never emits this — the runtime fills it from the snapshot
+    /// anchor after parsing — so it must default, or every card fails to
+    /// deserialize on the missing field.
+    #[serde(default)]
     pub t_anchor: f64,
 }
 
