@@ -201,17 +201,29 @@ async fn call_anthropic(
         trimmed
     };
 
-    if cleaned.is_empty() || cleaned == "null" {
+    if cleaned.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Preferred schema is a JSON array of 0–2 cards; tolerate a single
-    // object response as well since older prompt versions returned that
-    // shape and we don't want a transient regression to lose a card.
-    if let Ok(cards) = serde_json::from_str::<Vec<GuidanceCard>>(cleaned) {
+    // Read just the first JSON value and ignore any trailing prose the
+    // model appended (more common on custom-mode prompts). Preferred
+    // schema is a JSON array of 0–2 cards; tolerate a single object too,
+    // since older prompt versions returned that shape and we don't want a
+    // transient regression to lose a card.
+    let mut stream =
+        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    let value = match stream.next() {
+        None | Some(Ok(serde_json::Value::Null)) => return Ok(Vec::new()),
+        Some(Ok(v)) => v,
+        Some(Err(_)) => {
+            tracing::warn!(raw = trimmed, "failed to parse guidance JSON");
+            return Ok(Vec::new());
+        }
+    };
+    if let Ok(cards) = serde_json::from_value::<Vec<GuidanceCard>>(value.clone()) {
         return Ok(cards);
     }
-    if let Ok(card) = serde_json::from_str::<GuidanceCard>(cleaned) {
+    if let Ok(card) = serde_json::from_value::<GuidanceCard>(value) {
         return Ok(vec![card]);
     }
     tracing::warn!(raw = trimmed, "failed to parse guidance JSON");

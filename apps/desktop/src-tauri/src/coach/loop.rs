@@ -603,7 +603,16 @@ async fn call_anthropic(
         .and_then(|t| t.as_str())
         .unwrap_or("null");
 
-    // Strip markdown code fences if present (Haiku sometimes wraps JSON in ```json ... ```)
+    Ok(parse_nudge_text(content_text))
+}
+
+/// Parse the model's text response into an optional Nudge. Tolerant of
+/// markdown fences and of trailing prose after the JSON value — the model
+/// (especially on custom-mode prompts) sometimes emits
+/// `null\n\n<explanation>` or `{…}\n\n<explanation>`. We read only the
+/// first JSON value and ignore the rest rather than failing the parse,
+/// which would silently drop a real nudge or the intended silence.
+fn parse_nudge_text(content_text: &str) -> Option<Nudge> {
     let trimmed = content_text.trim();
     let cleaned = if trimmed.starts_with("```") {
         trimmed
@@ -615,15 +624,24 @@ async fn call_anthropic(
         trimmed
     };
 
-    if cleaned == "null" || cleaned.is_empty() {
-        return Ok(None);
+    if cleaned.is_empty() {
+        return None;
     }
 
-    match serde_json::from_str::<Nudge>(cleaned) {
-        Ok(nudge) => Ok(Some(nudge)),
-        Err(e) => {
+    let mut stream =
+        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    match stream.next() {
+        None | Some(Ok(serde_json::Value::Null)) => None,
+        Some(Ok(value)) => match serde_json::from_value::<Nudge>(value) {
+            Ok(nudge) => Some(nudge),
+            Err(e) => {
+                tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
+                None
+            }
+        },
+        Some(Err(e)) => {
             tracing::warn!(raw = trimmed, "failed to parse nudge JSON: {e}");
-            Ok(None)
+            None
         }
     }
 }
@@ -640,6 +658,42 @@ mod tests {
             t_end,
             is_final: true,
         }
+    }
+
+    #[test]
+    fn parse_nudge_null_is_none() {
+        assert!(parse_nudge_text("null").is_none());
+        assert!(parse_nudge_text("  null  ").is_none());
+        assert!(parse_nudge_text("").is_none());
+    }
+
+    #[test]
+    fn parse_nudge_null_with_trailing_prose_is_none() {
+        // The exact failure case from the field: model returned `null`
+        // then explained itself. Must be treated as silence, not a parse
+        // error that drops the tick.
+        let raw = "null\n\nThe FOUNDER is asking a clarifying, exploratory question. This is standard discovery. Return silence.";
+        assert!(parse_nudge_text(raw).is_none());
+    }
+
+    #[test]
+    fn parse_nudge_object_with_trailing_prose_parses() {
+        let raw = "{\"emoji\":\"🎯\",\"label\":\"Pitching\",\"text\":\"Ask about their world\",\"severity\":\"critical\",\"rule\":\"pitching\",\"evidence_quote\":\"we built a platform\"}\n\nI flagged this because the founder pitched.";
+        let nudge = parse_nudge_text(raw).expect("should parse the leading object");
+        assert_eq!(nudge.rule, "pitching");
+        assert_eq!(nudge.severity, "critical");
+    }
+
+    #[test]
+    fn parse_nudge_handles_code_fences() {
+        let raw = "```json\n{\"emoji\":\"🎯\",\"label\":\"Leading\",\"text\":\"Ask neutrally\",\"severity\":\"critical\",\"rule\":\"leading\",\"evidence_quote\":\"don't you think\"}\n```";
+        let nudge = parse_nudge_text(raw).expect("should parse fenced object");
+        assert_eq!(nudge.rule, "leading");
+    }
+
+    #[test]
+    fn parse_nudge_garbage_is_none() {
+        assert!(parse_nudge_text("I don't think anything is wrong here.").is_none());
     }
 
     #[test]

@@ -266,12 +266,20 @@ async fn call_extraction(
         trimmed
     };
 
-    if cleaned.is_empty() || cleaned == "null" {
+    if cleaned.is_empty() {
         return Ok(CallStatePatch::default());
     }
 
-    serde_json::from_str::<CallStatePatch>(cleaned)
-        .context("failed to parse state extraction JSON")
+    // Read just the first JSON value; ignore trailing prose the model
+    // sometimes appends. A bare `null` or no value means "no update".
+    let mut stream =
+        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    match stream.next() {
+        None | Some(Ok(serde_json::Value::Null)) => Ok(CallStatePatch::default()),
+        Some(Ok(value)) => serde_json::from_value::<CallStatePatch>(value)
+            .context("failed to parse state extraction JSON"),
+        Some(Err(e)) => Err(e).context("failed to parse state extraction JSON"),
+    }
 }
 
 #[cfg(test)]
