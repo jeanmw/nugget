@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import EmojiPicker from "@/components/EmojiPicker";
@@ -25,6 +25,24 @@ interface ModeEditorProps {
   mode: CustomMode | null;
   onClose: () => void;
   onSaved: (saved: CustomMode) => void;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+/** Bring an element to the top of the viewport. Falls back to an instant
+ *  jump when the user has reduced-motion enabled. `scrollMarginTop` on the
+ *  target keeps it clear of the sticky top nav. */
+function scrollElementIntoView(el: HTMLElement | null): void {
+  if (!el) return;
+  el.scrollIntoView({
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
+    block: "start",
+  });
 }
 
 /** A rule with a local dirty flag so re-compile knows to preserve it.
@@ -132,6 +150,49 @@ function mergeCompile(
   };
 }
 
+function StepPill({
+  index,
+  label,
+  active,
+  done,
+}: {
+  index: number;
+  label: string;
+  active: boolean;
+  done: boolean;
+}): JSX.Element {
+  const dotClass = active
+    ? "border-accent bg-accent text-surface-0"
+    : done
+      ? "border-accent/50 bg-accent/15 text-accent"
+      : "border-border-subtle bg-surface-0 text-text-faint";
+  const labelClass = active
+    ? "text-text-primary"
+    : done
+      ? "text-text-muted"
+      : "text-text-faint";
+  return (
+    <li className="flex items-center gap-1.5">
+      <span
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-medium ${dotClass}`}
+        aria-hidden="true"
+      >
+        {done ? "✓" : index}
+      </span>
+      <span className={`font-medium ${labelClass}`}>{label}</span>
+    </li>
+  );
+}
+
+function StepConnector({ done }: { done: boolean }): JSX.Element {
+  return (
+    <li
+      aria-hidden="true"
+      className={`h-px w-5 ${done ? "bg-accent/40" : "bg-border-subtle"}`}
+    />
+  );
+}
+
 export default function ModeEditor({
   mode,
   onClose,
@@ -160,6 +221,34 @@ export default function ModeEditor({
 
   const hasWorking = working !== null;
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const editorPaneRef = useRef<HTMLDivElement | null>(null);
+  // Set when a fresh compile has just produced an editor pane to reveal;
+  // consumed by the layout effect below so we only scroll on the explicit
+  // compile transition, never on every keystroke / re-render.
+  const pendingRevealRef = useRef(false);
+
+  // Reveal the editor as soon as it mounts (Create or Edit) so the user
+  // sees that clicking the button did something, even when it renders far
+  // down the page.
+  useEffect(() => {
+    const id = requestAnimationFrame(() => scrollElementIntoView(rootRef.current));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  // After a compile populates the editor pane, bring that pane into view.
+  // useLayoutEffect so the scroll fires once the freshly-rendered rules are
+  // in the DOM. Guarded by pendingRevealRef so a re-render (e.g. typing in
+  // a rule card) never re-triggers it.
+  useLayoutEffect(() => {
+    if (!pendingRevealRef.current || !hasWorking) return;
+    pendingRevealRef.current = false;
+    const id = requestAnimationFrame(() =>
+      scrollElementIntoView(editorPaneRef.current),
+    );
+    return () => cancelAnimationFrame(id);
+  });
+
   async function handleCompile(): Promise<void> {
     const trimmed = description.trim();
     if (!trimmed) {
@@ -173,6 +262,7 @@ export default function ModeEditor({
         urlSummaries: urls,
         persona: working?.persona,
       });
+      pendingRevealRef.current = true;
       setWorking((prev) => mergeCompile(prev, result));
     } catch (e) {
       setError(
@@ -279,8 +369,14 @@ export default function ModeEditor({
     return hasWorking ? "Re-compile" : "Compile";
   }, [compiling, hasWorking]);
 
+  // The describe step is "active" until the user has a compiled rulebook;
+  // after that the review/edit step takes over as the focus. Edits open
+  // straight on the review step.
+  const onReviewStep = hasWorking;
+
   return (
-    <Card className="overflow-hidden">
+    <div ref={rootRef} className="scroll-mt-20">
+      <Card className="overflow-hidden">
       <div className="border-b border-border-subtle px-6 py-4">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -297,11 +393,33 @@ export default function ModeEditor({
             Cancel
           </Button>
         </div>
+
+        <ol className="mt-4 flex items-center gap-2 text-[11px]">
+          <StepPill index={1} label="Describe" active={!onReviewStep} done={onReviewStep} />
+          <StepConnector done={onReviewStep} />
+          <StepPill
+            index={2}
+            label="Review & edit rules"
+            active={onReviewStep}
+            done={false}
+          />
+          <StepConnector done={false} />
+          <StepPill index={3} label="Save" active={false} done={false} />
+        </ol>
       </div>
 
       <div className="space-y-6 px-6 py-5">
-        <section>
-          <label className="text-xs text-text-faint">
+        <section
+          className={
+            onReviewStep
+              ? "rounded-lg border border-border-subtle bg-surface-0/40 px-4 py-4"
+              : undefined
+          }
+        >
+          <h3 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Step 1 — Describe
+          </h3>
+          <label className="mt-3 block text-xs text-text-faint">
             Describe the mode
           </label>
           <textarea
@@ -319,32 +437,40 @@ export default function ModeEditor({
           <div className="mt-1 text-right text-[10px] text-text-faint">
             {description.length}/4000
           </div>
-        </section>
 
-        <section>
-          <UrlIngestionList
-            urls={urls}
-            onChange={setUrls}
-            disabled={compiling || saving}
-          />
-        </section>
+          <div className="mt-5">
+            <UrlIngestionList
+              urls={urls}
+              onChange={setUrls}
+              disabled={compiling || saving}
+            />
+          </div>
 
-        <section className="flex items-center justify-between gap-3 border-t border-border-subtle pt-4">
-          <span className="text-[11px] text-text-faint">
-            Compilation takes ~10s and runs through your backend proxy.
-            Re-compile preserves rules you've edited.
-          </span>
-          <Button
-            size="sm"
-            onClick={() => void handleCompile()}
-            disabled={compiling || saving || !description.trim()}
-          >
-            {compileButtonLabel}
-          </Button>
+          <div className="mt-4 flex items-center justify-between gap-3 border-t border-border-subtle pt-4">
+            <span className="text-[11px] text-text-faint">
+              Compilation takes ~10s and runs through your backend proxy.
+              {onReviewStep && " Re-compile preserves rules you've edited."}
+            </span>
+            <Button
+              size={onReviewStep ? "sm" : "md"}
+              variant={onReviewStep ? "outline" : "primary"}
+              onClick={() => void handleCompile()}
+              disabled={compiling || saving || !description.trim()}
+            >
+              {compileButtonLabel}
+            </Button>
+          </div>
         </section>
 
         {hasWorking && working && (
-          <>
+          <div ref={editorPaneRef} className="scroll-mt-20 space-y-6">
+            <h3 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+              Step 2 — Review &amp; edit rules
+            </h3>
+            <p className="-mt-3 text-[11px] text-text-faint">
+              Nugget drafted the rulebook below from your description. Tweak
+              anything, reorder or remove rules, then save.
+            </p>
             <section className="rounded-lg border border-border-subtle bg-surface-0 px-4 py-4">
               <div className="flex items-start gap-3">
                 <div className="flex shrink-0 flex-col items-center gap-1">
@@ -478,7 +604,7 @@ export default function ModeEditor({
                 </div>
               )}
             </section>
-          </>
+          </div>
         )}
 
         {error && (
@@ -488,8 +614,13 @@ export default function ModeEditor({
         )}
 
         <section className="flex items-center justify-end gap-2 border-t border-border-subtle pt-4">
+          <span className="mr-auto text-[11px] text-text-faint">
+            {onReviewStep
+              ? "Step 3 — Save adds this mode to the picker on your home screen."
+              : "Compile a rulebook above to continue."}
+          </span>
           <Button
-            size="sm"
+            size="md"
             variant="ghost"
             onClick={onClose}
             disabled={saving}
@@ -497,7 +628,8 @@ export default function ModeEditor({
             Cancel
           </Button>
           <Button
-            size="sm"
+            size="md"
+            variant="primary"
             onClick={() => void handleSave()}
             disabled={!hasWorking || saving || compiling}
           >
@@ -505,6 +637,7 @@ export default function ModeEditor({
           </Button>
         </section>
       </div>
-    </Card>
+      </Card>
+    </div>
   );
 }

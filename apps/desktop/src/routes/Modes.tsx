@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import ModeEditor from "@/components/ModeEditor";
@@ -107,6 +107,7 @@ interface ModeCardProps {
   onShare: () => void;
   onDetach: () => void;
   detaching: boolean;
+  highlight: boolean;
 }
 
 function ModeCard({
@@ -116,13 +117,20 @@ function ModeCard({
   onShare,
   onDetach,
   detaching,
+  highlight,
 }: ModeCardProps): JSX.Element {
   const isSubscriber = mode.subscription_status !== undefined;
   const status = mode.subscription_status;
   const isStale = status === "degraded" || status === "orphan";
 
   return (
-    <Card className="overflow-hidden">
+    <Card
+      className={`overflow-hidden transition-shadow duration-700 ${
+        highlight
+          ? "ring-2 ring-accent/70 shadow-[0_0_0_4px_rgba(20,184,166,0.12)]"
+          : "ring-0 ring-transparent"
+      }`}
+    >
       <div className="flex items-start justify-between gap-4 px-6 py-4">
         <div className="flex min-w-0 items-start gap-3">
           <span
@@ -203,6 +211,12 @@ export default function Modes(): JSX.Element {
   const [sharing, setSharing] = useState<CustomMode | null>(null);
   const [subscribeOpen, setSubscribeOpen] = useState(false);
   const [detachingId, setDetachingId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  // Set when a save completes; once the list re-renders with this mode
+  // present we scroll to it and briefly flash it, then clear.
+  const pendingScrollIdRef = useRef<string | null>(null);
 
   const refreshModes = useCallback(async () => {
     try {
@@ -221,6 +235,23 @@ export default function Modes(): JSX.Element {
   useEffect(() => {
     void refreshModes();
   }, [refreshModes]);
+
+  // After a save, the editor closes and the list refreshes. Once the saved
+  // mode shows up in the rendered list, scroll it into view and flash it so
+  // the user sees where it went.
+  useEffect(() => {
+    const id = pendingScrollIdRef.current;
+    if (!id) return;
+    const el = cardRefs.current.get(id);
+    if (!el) return;
+    pendingScrollIdRef.current = null;
+    const reduce =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+    setHighlightedId(id);
+    const t = window.setTimeout(() => setHighlightedId(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [modes]);
 
   async function handleDetach(mode: CustomMode): Promise<void> {
     if (
@@ -336,15 +367,24 @@ export default function Modes(): JSX.Element {
             ) : (
               <div className="mt-3 space-y-3">
                 {modes.map((m) => (
-                  <ModeCard
+                  <div
                     key={m.id}
-                    mode={m}
-                    onEdit={() => openEdit(m)}
-                    onDelete={() => void handleDelete(m)}
-                    onShare={() => setSharing(m)}
-                    onDetach={() => void handleDetach(m)}
-                    detaching={detachingId === m.id}
-                  />
+                    ref={(el) => {
+                      if (el) cardRefs.current.set(m.id, el);
+                      else cardRefs.current.delete(m.id);
+                    }}
+                    className="scroll-mt-24"
+                  >
+                    <ModeCard
+                      mode={m}
+                      onEdit={() => openEdit(m)}
+                      onDelete={() => void handleDelete(m)}
+                      onShare={() => setSharing(m)}
+                      onDetach={() => void handleDetach(m)}
+                      detaching={detachingId === m.id}
+                      highlight={highlightedId === m.id}
+                    />
+                  </div>
                 ))}
               </div>
             )}
@@ -368,7 +408,8 @@ export default function Modes(): JSX.Element {
             <ModeEditor
               mode={editor.kind === "edit" ? editor.mode : null}
               onClose={closeEditor}
-              onSaved={() => {
+              onSaved={(saved) => {
+                pendingScrollIdRef.current = saved.id;
                 closeEditor();
                 void refreshModes();
               }}
