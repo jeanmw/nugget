@@ -4,6 +4,7 @@ import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
 import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import SalesReport from "@/components/SalesReport";
+import CustomReport from "@/components/CustomReport";
 import SummaryBullets from "@/components/SummaryBullets";
 import Button from "@/components/Button";
 import type { Audit as AuditType } from "@/lib/types";
@@ -203,6 +204,10 @@ export default function CoachingReport({
 
   if (audit.mode === "sales") {
     return <SalesReport audit={audit} />;
+  }
+
+  if (audit.mode === "custom") {
+    return <CustomReport audit={audit} />;
   }
 
   const discoveryAudit = audit;

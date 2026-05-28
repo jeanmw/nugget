@@ -464,9 +464,50 @@ export interface SalesAudit {
   planCoverage?: PlanCoverageEntry[] | null;
 }
 
+// ── Custom-mode audit ──
+
+/** Universal vitals that mean the same thing in every mode — no Mom Test
+ *  scorecard. `founderTalkRatio` is the share of talk time taken by the
+ *  call-runner (the "founder"/user side); `questionCount` is how many
+ *  questions they asked. */
+export interface CustomVitals {
+  founderTalkRatio: number;
+  questionCount: number;
+}
+
+export type RuleHandling = "well" | "mixed" | "poorly" | "not_applicable";
+
+/** One row of the custom audit's per-rule readout. The rule's `arose`
+ *  flag gates `handling`: when `arose` is false, `handling` is
+ *  "not_applicable" and `quote` is empty. */
+export interface RuleAssessment {
+  ruleId: string;
+  ruleName: string;
+  arose: boolean;
+  handling: RuleHandling;
+  note: string;
+  quote: string;
+}
+
+export interface CustomAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "custom";
+  /** The custom mode's display label, surfaced in the report header. */
+  modeLabel: string;
+  callSummary?: CallSummary | null;
+  headline: string;
+  summary: string;
+  vitals: CustomVitals;
+  ruleAssessments: RuleAssessment[];
+  highlights: AuditHighlight[];
+  recommendedNextSteps: string[];
+}
+
 // ── Discriminated union ──
 
-export type Audit = DiscoveryAudit | SalesAudit;
+export type Audit = DiscoveryAudit | SalesAudit | CustomAudit;
 
 export interface SingleKeyStatus {
   set: boolean;
