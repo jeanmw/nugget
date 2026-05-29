@@ -38,18 +38,6 @@ const STEPS: { id: Step; label: string }[] = [
  *  the next launch. Cleared manually via DevTools for re-runs. */
 export const ONBOARDING_FLAG_KEY = "nugget.onboardingSeen";
 
-/** Intro video, served from the public Cloudflare R2 bucket
- *  (`nugget-assets`, custom domain `assets.nugget.rocks`). Hosted
- *  externally rather than bundled so the installer stays lean.
- *  Network-only on first launch; if R2 is unreachable, the video
- *  swaps to a graceful fallback and the user can still proceed.
- *  Note for devs: if the video fails to load on a machine where the
- *  domain just got connected, fully quit the app (not just close the
- *  window) — Tauri's webview caches DNS at process start, and a
- *  flush mid-session won't help. */
-const INTRO_VIDEO_URL =
-  "https://nug-assets.nugget.rocks/new-nugget-intro-video.mp4";
-
 /** Canned nudges for the live-demo pill on the "How it works" step.
  *  These are throwaway fixtures — only `severity` + `headline` are read
  *  by <Pill>, but the full shape is built so the type stays honest. */
@@ -411,21 +399,6 @@ function PermissionPill({
 export default function Onboarding(): JSX.Element {
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>("welcome");
-  // Hide the <video> element if the asset fails to load (R2 down, DNS
-  // not yet propagated for a new install, offline first launch). The
-  // onboarding step still renders its headline + body — the video is
-  // a nice-to-have, not a gate.
-  const [videoFailed, setVideoFailed] = useState(false);
-  // Continue is locked on the welcome step until the user finishes the
-  // video. videoFailed flips the lock too so a broken asset doesn't trap
-  // the user.
-  const [videoEnded, setVideoEnded] = useState(false);
-  // True once the video element has buffered enough to display its
-  // first frame. The 72 MB intro takes a beat over slow connections;
-  // we overlay a loading state on the black container until then so
-  // users don't stare at a blank rectangle.
-  const [videoReady, setVideoReady] = useState(false);
-  const canAdvanceFromWelcome = videoEnded || videoFailed;
 
   // Permissions step state. `permsStatus` is null until the user clicks
   // "Grant permissions"; while the IPC is in-flight `permsRequesting`
@@ -484,70 +457,19 @@ export default function Onboarding(): JSX.Element {
         </div>
 
         {step === "welcome" && (
-          <Card className="overflow-hidden p-0">
-            {!videoFailed ? (
-              <div className="relative aspect-video w-full bg-black">
-                <video
-                  src={INTRO_VIDEO_URL}
-                  // No autoplay — without subtitles, the video needs
-                  // sound, and unmuted autoplay is blocked by every
-                  // webview engine. User clicks the standard play
-                  // control once; audio plays from there.
-                  controls
-                  playsInline
-                  preload="auto"
-                  onLoadedData={() => setVideoReady(true)}
-                  onEnded={() => setVideoEnded(true)}
-                  onError={() => setVideoFailed(true)}
-                  className="h-full w-full"
-                />
-                {!videoReady && (
-                  // Overlay only — the <video> stays mounted underneath
-                  // so onLoadedData / onError still fire. Pointer events
-                  // pass through so the user could click play the moment
-                  // the controls render.
-                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/60">
-                    <div className="flex items-center gap-3 text-xs text-text-faint">
-                      <span className="inline-flex h-3 w-3 animate-spin rounded-full border-2 border-text-faint border-t-transparent" />
-                      <span>Loading intro video…</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              // Graceful fallback when the asset can't be reached.
-              // The onboarding still works; the user just doesn't see
-              // the intro clip.
-              <div className="flex aspect-video w-full items-center justify-center bg-surface-1 px-6 text-center">
-                <div className="text-xs text-text-faint">
-                  Intro video unavailable. You can continue without it.
-                </div>
-              </div>
-            )}
-            <div className="p-8">
-              <h2 className="font-serif text-3xl text-text-primary">
-                Strike gold in every conversation.
-              </h2>
-              <p className="mt-4 text-sm leading-relaxed text-text-muted">
-                Tell Nugget what a great call sounds like, what to listen for,
-                and what to flag. It rides along live, nudges you in the
-                moment, and writes up thorough coaching after. Build one for
-                any call that matters. We&rsquo;re founders, so we made three
-                to start: discovery, sales, and fundraising.
-              </p>
-              <div className="mt-8 flex items-center gap-4">
-                <Button
-                  onClick={() => setStep("live")}
-                  disabled={!canAdvanceFromWelcome}
-                  title={
-                    canAdvanceFromWelcome
-                      ? undefined
-                      : "Finish the video to continue."
-                  }
-                >
-                  Continue
-                </Button>
-              </div>
+          <Card className="p-8">
+            <h2 className="font-serif text-3xl text-text-primary">
+              Strike gold in every conversation.
+            </h2>
+            <p className="mt-4 text-sm leading-relaxed text-text-muted">
+              Tell Nugget what a great call sounds like, what to listen for,
+              and what to flag. It rides along live, nudges you in the moment,
+              and writes up thorough coaching after. Build one for any call
+              that matters. We&rsquo;re founders, so we made three to start:
+              discovery, sales, and fundraising.
+            </p>
+            <div className="mt-8 flex items-center gap-4">
+              <Button onClick={() => setStep("live")}>Continue</Button>
             </div>
           </Card>
         )}
