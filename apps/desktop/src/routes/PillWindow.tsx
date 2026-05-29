@@ -41,7 +41,9 @@ function formatElapsed(seconds: number): string {
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
 }
 
-const MAX_ITEMS = 12;
+// Keep the overlay glanceable: only the most recent few nudges, no
+// scrolling. Older coaching lives in the full app's feed / transcript.
+const MAX_ITEMS = 3;
 
 export default function PillWindow(): JSX.Element {
   const [items, setItems] = useState<FeedItem[]>([]);
