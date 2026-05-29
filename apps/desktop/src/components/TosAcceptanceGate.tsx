@@ -61,12 +61,9 @@ export default function TosAcceptanceGate({
       >
         {/* Header */}
         <div className="flex-shrink-0 px-6 pt-6 pb-4">
-          <h2 className="font-serif text-2xl leading-tight text-text-primary">
-            Welcome to Nugget!
+          <h2 className="font-serif text-3xl leading-tight text-text-primary">
+            Get more from your meetings
           </h2>
-          <p className="mt-1.5 text-sm leading-snug text-text-muted">
-            Your fast-track for finding PMF.
-          </p>
         </div>
 
         {/* Tab switcher */}
