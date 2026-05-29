@@ -29,8 +29,8 @@
       {
         "label": "pill",
         "title": "Nugget Pill",
-        "width": 320,
-        "height": 80,
+        "width": 360,
+        "height": 240,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -38,6 +38,7 @@
         "skipTaskbar": true,
         "visible": false,
         "shadow": false,
+        "contentProtected": true,
         "url": "/pill"
       }
     ],

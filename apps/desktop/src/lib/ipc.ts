@@ -232,6 +232,26 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
 }
 
+// ── Compact coaching overlay ──────────────────────────────────────────
+// Pure window operations; the caller decides when based on
+// ui.coaching_window_mode. See src-tauri/src/commands.rs.
+
+export async function openCoachingOverlay(startedAtMs: number): Promise<void> {
+  await invoke("open_coaching_overlay", { startedAtMs });
+}
+
+export async function closeCoachingOverlay(): Promise<void> {
+  await invoke("close_coaching_overlay");
+}
+
+export async function expandToFull(): Promise<void> {
+  await invoke("expand_to_full");
+}
+
+export async function collapseToOverlay(): Promise<void> {
+  await invoke("collapse_to_overlay");
+}
+
 export async function toggleMicMute(sessionId: string): Promise<boolean> {
   return invoke<boolean>("toggle_mic_mute", { sessionId });
 }
