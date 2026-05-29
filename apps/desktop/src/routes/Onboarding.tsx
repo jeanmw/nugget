@@ -1,3 +1,4 @@
+import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
@@ -13,6 +14,7 @@ import type { Nudge } from "@/lib/types";
 type Step =
   | "welcome"
   | "live"
+  | "ask"
   | "coaches"
   | "after"
   | "permissions"
@@ -21,6 +23,7 @@ type Step =
 const STEPS: { id: Step; label: string }[] = [
   { id: "welcome", label: "Welcome" },
   { id: "live", label: "How it works" },
+  { id: "ask", label: "Ask" },
   { id: "coaches", label: "Coaches" },
   { id: "after", label: "After the call" },
   { id: "permissions", label: "Permissions" },
@@ -52,6 +55,8 @@ function demoNudge(
   severity: Nudge["severity"],
   kind: Nudge["kind"],
   headline: string,
+  detail: string,
+  suggestedFollowup: string,
 ): Nudge {
   return {
     id,
@@ -59,9 +64,9 @@ function demoNudge(
     kind,
     severity,
     headline,
-    detail: "",
+    detail,
     quote: null,
-    suggestedFollowup: null,
+    suggestedFollowup,
     tAnchor: 0,
     shownAt: null,
   };
@@ -69,19 +74,48 @@ function demoNudge(
 
 /** null slots are the "listening" resting state — cycling through them
  *  reproduces the real glance-down rhythm: quiet, then a nudge, then
- *  quiet again. */
+ *  quiet again. Headlines are kept short so the pill shows them in full,
+ *  exactly as a real (well-written) nudge would. */
 const DEMO_SEQUENCE: (Nudge | null)[] = [
   null,
-  demoNudge("d1", "warn", "leading_question", "Leading question — let them answer"),
-  demoNudge("d2", "critical", "missing_evidence", "Ask for a real example"),
+  demoNudge(
+    "d1",
+    "warn",
+    "leading_question",
+    "Leading question",
+    "You suggested the answer inside the question. Let them tell you unprompted.",
+    "How do you handle that part today?",
+  ),
+  demoNudge(
+    "d2",
+    "critical",
+    "missing_evidence",
+    "Ask for a real example",
+    "They are speaking in generalities. Anchor them to the last time it actually happened.",
+    "When did this last bite you, and what did it cost?",
+  ),
   null,
-  demoNudge("d3", "info", "good_specific", "Nice — a concrete past detail"),
+  demoNudge(
+    "d3",
+    "info",
+    "good_specific",
+    "Nice, a concrete example",
+    "That is a specific past event, exactly what you want. Dig in while it is open.",
+    "Walk me through what you did right after that.",
+  ),
 ];
 
+const demoSeverityColor: Record<Nudge["severity"], string> = {
+  critical: "var(--color-signal-critical)",
+  warn: "var(--color-signal-warn)",
+  info: "var(--color-accent)",
+};
+
 /** Live, theme-accurate demo of the floating pill. Renders the SAME
- *  <Pill> the user sees mid-call (not a screenshot), with a ticking
- *  timer and a scripted nudge cycle, so onboarding trains them on the
- *  exact visual they need to glance at during a real call. */
+ *  <Pill> the user sees mid-call (not a screenshot) with a ticking timer
+ *  and a scripted nudge cycle, then expands the active nudge in full
+ *  underneath — so onboarding trains them on the exact visual to glance
+ *  at AND spells out what a nudge is telling them to do. */
 function PillDemo(): JSX.Element {
   const [elapsed, setElapsed] = useState(132);
   const [phase, setPhase] = useState(0);
@@ -89,19 +123,72 @@ function PillDemo(): JSX.Element {
     const tick = setInterval(() => setElapsed((e) => e + 1), 1000);
     const cycle = setInterval(
       () => setPhase((p) => (p + 1) % DEMO_SEQUENCE.length),
-      2800,
+      3200,
     );
     return () => {
       clearInterval(tick);
       clearInterval(cycle);
     };
   }, []);
+  const nudge = DEMO_SEQUENCE[phase] ?? null;
   return (
-    <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-lg border border-border-subtle bg-gradient-to-b from-surface-1 to-surface-0">
-      <span className="absolute left-4 top-3 text-[10px] uppercase tracking-[0.16em] text-text-faint">
+    <div className="rounded-lg border border-border-subtle bg-gradient-to-b from-surface-1 to-surface-0 p-5">
+      <div className="text-[10px] uppercase tracking-[0.16em] text-text-faint">
         Floats on top of your call
-      </span>
-      <Pill recording elapsedSec={elapsed} nudge={DEMO_SEQUENCE[phase] ?? null} />
+      </div>
+      <div className="mt-4 flex justify-center">
+        <Pill recording elapsedSec={elapsed} nudge={nudge} />
+      </div>
+      <div className="mt-4 min-h-[112px]">
+        <AnimatePresence mode="wait">
+          {nudge ? (
+            <motion.div
+              key={nudge.id}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22 }}
+              className="rounded-lg border border-border-subtle bg-surface-0 p-4"
+              style={{
+                borderLeft: `2px solid ${demoSeverityColor[nudge.severity]}`,
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: demoSeverityColor[nudge.severity] }}
+                />
+                <span className="text-sm font-medium text-text-primary">
+                  {nudge.headline}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+                {nudge.detail}
+              </p>
+              {nudge.suggestedFollowup ? (
+                <p className="mt-2 text-xs leading-relaxed">
+                  <span className="font-medium text-accent">Try asking: </span>
+                  <span className="text-text-muted">
+                    &ldquo;{nudge.suggestedFollowup}&rdquo;
+                  </span>
+                </p>
+              ) : null}
+            </motion.div>
+          ) : (
+            <motion.div
+              key="listening"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22 }}
+              className="flex h-full items-center justify-center rounded-lg border border-dashed border-border-subtle p-4 text-xs text-text-faint"
+            >
+              Listening. Nudges appear here the moment something needs
+              attention.
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }
@@ -127,31 +214,106 @@ function CoachCard({
   );
 }
 
-/** One finding row in the post-call report scaffold. */
-function FindingRow({
-  marker,
-  color,
+/** One headline metric in the post-call report scaffold. */
+function Stat({
   label,
-  text,
+  value,
+  tone,
 }: {
-  marker: string;
-  color: string;
   label: string;
-  text: string;
+  value: string;
+  tone?: "warn";
 }): JSX.Element {
   return (
-    <div className="flex items-start gap-3 py-2">
-      <span
-        className="mt-0.5 shrink-0 font-mono text-sm leading-none"
-        style={{ color }}
+    <div>
+      <div
+        className={`font-serif text-2xl leading-none ${
+          tone === "warn" ? "text-signal-warn" : "text-text-primary"
+        }`}
       >
-        {marker}
-      </span>
-      <div className="min-w-0">
-        <span className="text-[11px] font-medium uppercase tracking-wide" style={{ color }}>
-          {label}
+        {value}
+      </div>
+      <div className="mt-1 text-[10px] uppercase tracking-wide text-text-faint">
+        {label}
+      </div>
+    </div>
+  );
+}
+
+/** A win/miss highlight in the post-call report scaffold — pairs a real
+ *  quote from the call with the coaching note attached to it, mirroring
+ *  the AuditHighlight shape the live report renders. */
+function HighlightCard({
+  kind,
+  speaker,
+  quote,
+  advice,
+}: {
+  kind: "win" | "miss";
+  speaker: string;
+  quote: string;
+  advice: string;
+}): JSX.Element {
+  const tone =
+    kind === "win"
+      ? {
+          color: "var(--color-signal-ok)",
+          label: "Win",
+          bg: "bg-signal-ok/[0.08]",
+          border: "border-signal-ok/30",
+        }
+      : {
+          color: "var(--color-signal-warn)",
+          label: "Miss",
+          bg: "bg-signal-warn/[0.08]",
+          border: "border-signal-warn/30",
+        };
+  return (
+    <div className={`rounded-lg border ${tone.border} ${tone.bg} p-4`}>
+      <div className="flex items-center gap-2">
+        <span
+          className="text-[10px] font-semibold uppercase tracking-wide"
+          style={{ color: tone.color }}
+        >
+          {tone.label}
         </span>
-        <span className="ml-2 text-sm text-text-muted">{text}</span>
+        <span className="text-[10px] uppercase tracking-wide text-text-faint">
+          {speaker}
+        </span>
+      </div>
+      <blockquote
+        className="mt-2 border-l-2 pl-3 text-sm italic leading-snug text-text-primary"
+        style={{ borderColor: tone.color }}
+      >
+        &ldquo;{quote}&rdquo;
+      </blockquote>
+      <p className="mt-2 text-xs leading-relaxed text-text-muted">{advice}</p>
+    </div>
+  );
+}
+
+/** Static mock of the ask surface — a question the user typed and
+ *  Nugget's transcript-grounded answer. Illustrative copy only; the
+ *  real surface is driven by `coach/ask.rs`. */
+function AskDemo(): JSX.Element {
+  return (
+    <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
+      <div className="flex justify-end">
+        <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-accent/15 px-4 py-2 text-sm text-text-primary">
+          What did they say about their current workflow?
+        </div>
+      </div>
+      <div className="mt-3 flex justify-start">
+        <div className="max-w-[85%] rounded-2xl rounded-bl-sm bg-surface-2 px-4 py-3">
+          <p className="text-sm leading-relaxed text-text-primary">
+            They export to CSV about three times a month and reformat every
+            column by hand. They called it &ldquo;the most annoying part of my
+            week.&rdquo;
+          </p>
+          <p className="mt-2 text-[11px] text-text-faint">
+            From the transcript · 12:04 and 18:37
+          </p>
+        </div>
       </div>
     </div>
   );
@@ -361,7 +523,7 @@ export default function Onboarding(): JSX.Element {
                 Tell Nugget what a great call sounds like, what to listen for,
                 and what to flag. It rides along live, nudges you in the
                 moment, and writes up thorough coaching after. Build one for
-                any call that matters — we&rsquo;re founders, so we made three
+                any call that matters. We&rsquo;re founders, so we made three
                 to start: discovery, sales, and fundraising.
               </p>
               <div className="mt-8 flex items-center gap-4">
@@ -389,7 +551,7 @@ export default function Onboarding(): JSX.Element {
             <p className="mt-4 text-sm leading-relaxed text-text-muted">
               This is a <span className="text-text-primary">live</span> coach,
               not just a note-taker. Keep Nugget open beside your meeting
-              window during the call — a small pill floats on top and nudges
+              window during the call. A small pill floats on top and nudges
               you the moment something needs attention, so you can adjust
               while it still matters.
             </p>
@@ -400,12 +562,42 @@ export default function Onboarding(): JSX.Element {
 
             <p className="mt-4 text-xs leading-relaxed text-text-faint">
               The pill is invisible to screen-share and recording, so the
-              other side never sees it. Glance at it like a speedometer — most
+              other side never sees it. Glance at it like a speedometer. Most
               of the call it just says &ldquo;listening.&rdquo;
             </p>
 
             <div className="mt-8 flex gap-3">
               <Button variant="ghost" onClick={() => setStep("welcome")}>
+                Back
+              </Button>
+              <Button onClick={() => setStep("ask")}>Continue</Button>
+            </div>
+          </Card>
+        )}
+
+        {step === "ask" && (
+          <Card className="p-8">
+            <h2 className="font-serif text-3xl text-text-primary">
+              Ask Nugget about the call
+            </h2>
+            <p className="mt-4 text-sm leading-relaxed text-text-muted">
+              The nudges are not the only help. You can ask Nugget questions
+              about the conversation at any point, whether you are still on the
+              call or reviewing it days later. It answers from the transcript
+              in seconds, so you never have to scrub back through a recording.
+            </p>
+
+            <div className="mt-6">
+              <AskDemo />
+            </div>
+
+            <p className="mt-4 text-xs leading-relaxed text-text-faint">
+              Useful mid-call when you blank on what they said earlier, and
+              afterward when you are writing up notes or prepping a follow-up.
+            </p>
+
+            <div className="mt-8 flex gap-3">
+              <Button variant="ghost" onClick={() => setStep("live")}>
                 Back
               </Button>
               <Button onClick={() => setStep("coaches")}>Continue</Button>
@@ -416,16 +608,17 @@ export default function Onboarding(): JSX.Element {
         {step === "coaches" && (
           <Card className="p-8">
             <h2 className="font-serif text-3xl text-text-primary">
-              Pick a coach for the call
+              A coach for every kind of call
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-text-muted">
               Each coach knows what a great call of its kind sounds like and
-              what to flag. Start with one we built, or define your own.
+              what to flag. Keep one for every type of call you run, then pick
+              the right one each time you hit record. Start with one we built:
             </p>
 
             <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
               <CoachCard
-                tag="Discovery — default"
+                tag="Discovery · default"
                 title="Customer interviews"
                 blurb="Pushes for past-tense specifics and real evidence; flags leading questions."
               />
@@ -441,19 +634,34 @@ export default function Onboarding(): JSX.Element {
               />
             </div>
 
-            <div className="mt-3 rounded-lg border border-dashed border-border-subtle bg-surface-1 p-5">
-              <div className="text-[10px] uppercase tracking-[0.16em] text-text-faint">
-                Build your own
+            <div className="mt-4 rounded-lg border border-accent/40 bg-accent/[0.06] p-6">
+              <div className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+                Or build your own
               </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
-                Take a different kind of call? Describe the moves you want
-                flagged and Nugget compiles a live coach and post-call report
-                for exactly your goal.
+              <p className="mt-2 text-sm leading-relaxed text-text-primary">
+                Describe the goals you have for a certain kind of call, and
+                Nugget compiles a live coach and a matching post-call report
+                just for it.
               </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {[
+                  "User research",
+                  "Partnership calls",
+                  "Candidate screens",
+                  "Board updates",
+                ].map((example) => (
+                  <span
+                    key={example}
+                    className="rounded-full border border-border-subtle bg-surface-2 px-2.5 py-1 text-xs text-text-muted"
+                  >
+                    {example}
+                  </span>
+                ))}
+              </div>
             </div>
 
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("live")}>
+              <Button variant="ghost" onClick={() => setStep("ask")}>
                 Back
               </Button>
               <Button onClick={() => setStep("after")}>Continue</Button>
@@ -468,7 +676,7 @@ export default function Onboarding(): JSX.Element {
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-text-muted">
               When the call ends, Nugget grades how it went against your
-              coach — what you did well, what to fix, and the exact follow-ups
+              coach: what you did well, what to fix, and the exact follow-ups
               to ask next time. That&rsquo;s how you improve call over call.
             </p>
 
@@ -484,25 +692,42 @@ export default function Onboarding(): JSX.Element {
                   <span className="text-xs text-text-faint">/ 10</span>
                 </div>
               </div>
-              <div className="mt-4 border-t border-border-subtle pt-2">
-                <FindingRow
-                  marker="✓"
-                  color="var(--color-signal-ok)"
-                  label="Strong"
-                  text="Asked for a concrete last-time example."
+
+              <div className="mt-4 grid grid-cols-3 gap-3 border-t border-border-subtle pt-4">
+                <Stat label="Your talk ratio" value="38%" />
+                <Stat label="Specific answers" value="6" />
+                <Stat label="Leading questions" value="2" tone="warn" />
+              </div>
+
+              <div className="mt-4 space-y-3">
+                <HighlightCard
+                  kind="win"
+                  speaker="Prospect"
+                  quote="Last month I exported to CSV three times and reformatted every column by hand."
+                  advice="Strong. You anchored them to a specific, recent moment instead of a hypothetical."
                 />
-                <FindingRow
-                  marker="⚠"
-                  color="var(--color-signal-warn)"
-                  label="Watch"
-                  text="Two leading questions — let them answer first."
+                <HighlightCard
+                  kind="miss"
+                  speaker="You"
+                  quote="Would you pay for something that automated all this?"
+                  advice="Leading and hypothetical. Ask what they have already tried and what it cost them instead."
                 />
-                <FindingRow
-                  marker="→"
-                  color="var(--color-accent)"
-                  label="Next"
-                  text="Dig into what they tried before and why it failed."
-                />
+              </div>
+
+              <div className="mt-4 border-t border-border-subtle pt-3">
+                <div className="text-[10px] uppercase tracking-[0.16em] text-text-faint">
+                  Ask next time
+                </div>
+                <ul className="mt-2 space-y-1.5">
+                  <li className="flex gap-2 text-sm text-text-muted">
+                    <span className="text-accent">→</span>
+                    What did you try before this, and why did it not stick?
+                  </li>
+                  <li className="flex gap-2 text-sm text-text-muted">
+                    <span className="text-accent">→</span>
+                    Walk me through the last time this cost you real time.
+                  </li>
+                </ul>
               </div>
             </div>
 

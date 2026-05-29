@@ -38,8 +38,9 @@ export default function WelcomeGate({
           Strike gold in every conversation.
         </h1>
         <p className="mt-5 text-lg leading-relaxed text-text-muted">
-          Tell Nugget what a great call sounds like. It rides along live,
-          nudges you in the moment, and writes up coaching after.
+          A live coach for any call that matters: it nudges you in the moment
+          and writes up coaching after. Start with a ready-made mode like
+          discovery, sales, or fundraising, or define your own.
         </p>
         <div className="mt-12">
           <Button onClick={handleContinue}>Continue</Button>
