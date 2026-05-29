@@ -33,7 +33,9 @@ function makeApp() {
   return { db, app };
 }
 
-describe('GET /downloads', () => {
+const adminAuth = { Authorization: `Bearer ${testConfig.ADMIN_TOKEN}` };
+
+describe('GET /admin/downloads', () => {
   beforeAll(async () => {
     await initCrypto();
   });
@@ -42,7 +44,7 @@ describe('GET /downloads', () => {
     const { db, app } = makeApp();
     createMinVersionService(db).set('0.1.0-beta.28');
 
-    const res = await app.request('/downloads');
+    const res = await app.request('/admin/downloads', { headers: adminAuth });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
 
@@ -60,7 +62,7 @@ describe('GET /downloads', () => {
     const { db, app } = makeApp();
     createMinVersionService(db).set('0.1.0-beta.28');
 
-    const res = await app.request('/downloads');
+    const res = await app.request('/admin/downloads', { headers: adminAuth });
     const html = await res.text();
 
     expect(html).toContain(
@@ -72,9 +74,14 @@ describe('GET /downloads', () => {
     expect(html).toContain('navigator.clipboard.writeText');
   });
 
-  it('is publicly reachable without auth headers', async () => {
+  it('is gated behind admin auth — unauthenticated requests do not get the page', async () => {
     const { app } = makeApp();
-    const res = await app.request('/downloads');
-    expect(res.status).toBe(200);
+    const res = await app.request('/admin/downloads', {
+      headers: { Accept: 'text/html' },
+    });
+    // HTML GETs without a valid cookie/bearer are redirected to the
+    // admin login rather than served the download links.
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toContain('/admin/login');
   });
 });
