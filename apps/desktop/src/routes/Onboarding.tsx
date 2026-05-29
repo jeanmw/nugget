@@ -13,7 +13,6 @@ import {
 import type { Nudge } from "@/lib/types";
 
 type Step =
-  | "welcome"
   | "live"
   | "ask"
   | "coaches"
@@ -23,7 +22,6 @@ type Step =
   | "disclosure";
 
 const STEPS: { id: Step; label: string }[] = [
-  { id: "welcome", label: "Welcome" },
   { id: "live", label: "How it works" },
   { id: "ask", label: "Ask" },
   { id: "coaches", label: "Coaches" },
@@ -112,15 +110,18 @@ function PillDemo(): JSX.Element {
   const [phase, setPhase] = useState(0);
   useEffect(() => {
     const tick = setInterval(() => setElapsed((e) => e + 1), 1000);
-    const cycle = setInterval(
-      () => setPhase((p) => (p + 1) % DEMO_SEQUENCE.length),
-      3200,
-    );
-    return () => {
-      clearInterval(tick);
-      clearInterval(cycle);
-    };
+    return () => clearInterval(tick);
   }, []);
+  useEffect(() => {
+    // Linger on a nudge long enough to read it; pass through the
+    // "listening" resting state quickly so the demo doesn't sit idle.
+    const delay = DEMO_SEQUENCE[phase] != null ? 3400 : 1100;
+    const advance = setTimeout(
+      () => setPhase((p) => (p + 1) % DEMO_SEQUENCE.length),
+      delay,
+    );
+    return () => clearTimeout(advance);
+  }, [phase]);
   const nudge = DEMO_SEQUENCE[phase] ?? null;
   return (
     <div className="rounded-lg border border-border-subtle bg-gradient-to-b from-surface-1 to-surface-0 p-5">
@@ -398,7 +399,7 @@ function PermissionPill({
 
 export default function Onboarding(): JSX.Element {
   const navigate = useNavigate();
-  const [step, setStep] = useState<Step>("welcome");
+  const [step, setStep] = useState<Step>("live");
 
   // Permissions step state. `permsStatus` is null until the user clicks
   // "Grant permissions"; while the IPC is in-flight `permsRequesting`
@@ -456,24 +457,6 @@ export default function Onboarding(): JSX.Element {
           ))}
         </div>
 
-        {step === "welcome" && (
-          <Card className="p-8">
-            <h2 className="font-serif text-3xl text-text-primary">
-              Strike gold in every conversation.
-            </h2>
-            <p className="mt-4 text-sm leading-relaxed text-text-muted">
-              Tell Nugget what a great call sounds like, what to listen for,
-              and what to flag. It rides along live, nudges you in the moment,
-              and writes up thorough coaching after. Build one for any call
-              that matters. We&rsquo;re founders, so we made three to start:
-              discovery, sales, and fundraising.
-            </p>
-            <div className="mt-8 flex items-center gap-4">
-              <Button onClick={() => setStep("live")}>Continue</Button>
-            </div>
-          </Card>
-        )}
-
         {step === "live" && (
           <Card className="p-8">
             <h2 className="font-serif text-3xl text-text-primary">
@@ -498,9 +481,6 @@ export default function Onboarding(): JSX.Element {
             </p>
 
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("welcome")}>
-                Back
-              </Button>
               <Button onClick={() => setStep("ask")}>Continue</Button>
             </div>
           </Card>

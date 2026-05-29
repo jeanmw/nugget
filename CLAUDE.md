@@ -106,8 +106,7 @@ User-facing path on a fresh install (`apps/desktop/src/App.tsx`):
 
 1. **TOS + Privacy gate** (`TosAcceptanceGate`) — version-pinned via `CURRENT_TOS_VERSION` / `CURRENT_PP_VERSION` in `apps/desktop/src/lib/legal.ts`. Bumps to either constant re-prompt every user.
 2. **Activation gate** (`ActivationGate`) — email + invite code → `/v1/activate` → `(install_id, auth_token)` written to OS keychain via `apps/desktop/src-tauri/src/store/auth_token.rs`. Token is sent on every proxy / Deepgram-key call.
-3. **Onboarding** at `/onboarding` (`apps/desktop/src/routes/Onboarding.tsx`) — auto-route when the `nugget.onboardingSeen` localStorage flag is unset. The `STEPS` array drives the stepper; steps in order:
-   - **Welcome** — positioning headline + subtitle only (no video — an earlier R2-hosted intro clip was removed; may return later). Continue is not gated.
+3. **Onboarding** at `/onboarding` (`apps/desktop/src/routes/Onboarding.tsx`) — auto-route when the `nugget.onboardingSeen` localStorage flag is unset. The `STEPS` array drives the stepper; steps in order (no Welcome slide — the positioning pitch already lives on the first-launch `WelcomeGate`, so onboarding opens on "How it works"):
    - **How it works** — teaches the *live* coaching model. Renders the real `Pill` component (props-driven, theme-accurate — not a screenshot) with a ticking timer + scripted nudge cycle, plus an expanded card showing the full active nudge. Copy tells users to keep Nugget open beside the meeting window.
    - **Ask** — shows you can question the transcript live or after the fact (mirrors the `coach/ask.rs` surface; static mock).
    - **Coaches** — the three built-in modes (Discovery default, Sales, Fundraising) plus a prominent "build your own" custom-mode callout. Discovery copy uses best-practice methodology framing — we deliberately don't say "Mom Test" by name in onboarding.
