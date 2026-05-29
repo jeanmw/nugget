@@ -8,7 +8,7 @@ use anyhow::Context as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
@@ -1577,6 +1577,22 @@ async fn run_live_recording(
     let mut audio_rx = started.rx;
     let audio_layout = started.layout;
 
+    // macOS: if Screen Recording is off, system audio (the other person)
+    // isn't captured and we're silently recording mic-only. Warn the user
+    // immediately — a native notification reaches them even in compact mode
+    // where the main window (and its in-app banner) is minimized.
+    #[cfg(target_os = "macos")]
+    if !crate::meeting_detector::window_scan_macos::screen_recording_permission_granted() {
+        tracing::warn!("screen recording not granted — recording mic-only (other side not captured)");
+        let _ = app
+            .notification()
+            .builder()
+            .title("Recording your side only")
+            .body("Screen Recording is off, so the other person isn't being captured. Enable Nugget in System Settings → Privacy & Security → Screen Recording, then fully quit and relaunch.")
+            .show();
+        let _ = app.emit("audio:system_audio_unavailable", ());
+    }
+
     let dg_layout = match audio_layout {
         AudioLayout::StereoMicSystem => ChannelLayout::Stereo,
         AudioLayout::Mono => ChannelLayout::Mono,
@@ -2231,6 +2247,108 @@ pub async fn set_session_paused(
         Ok(())
     } else {
         Err(format!("session {session_id} not found"))
+    }
+}
+
+// ── Screen Recording permission (system audio = the other person) ────
+//
+// System audio (the counterpart's voice) is captured via ScreenCaptureKit,
+// which is gated by macOS Screen Recording permission. Without it the
+// session silently degrades to mic-only — only the user's side. These let
+// the UI detect that and point the user at the fix.
+
+/// Non-prompting check. macOS only; other platforms have no equivalent
+/// gate for system audio and always return true.
+#[tauri::command]
+pub fn screen_recording_permitted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::meeting_detector::window_scan_macos::screen_recording_permission_granted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Open System Settings to the Screen Recording pane (macOS no-op elsewhere).
+#[tauri::command]
+pub fn open_screen_recording_settings() -> Result<(), String> {
+    open_macos_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+}
+
+#[tauri::command]
+pub fn open_microphone_settings() -> Result<(), String> {
+    open_macos_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+}
+
+#[tauri::command]
+pub fn open_notification_settings() -> Result<(), String> {
+    open_macos_settings("x-apple.systempreferences:com.apple.preference.notifications")
+}
+
+#[allow(unused_variables)]
+fn open_macos_settings(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("failed to open System Settings: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Non-prompting snapshot of the OS permissions Nugget relies on. Drives
+/// the Settings health view + the proactive permission banner. macOS does
+/// real checks; on other platforms the capture-gating perms don't apply,
+/// so they report "granted" to avoid false warnings (notifications are
+/// still checked for real, cross-platform).
+#[derive(Clone, Serialize)]
+pub struct PermissionStatus {
+    /// "granted" | "denied" | "unknown"
+    pub mic: String,
+    pub screen_recording: String,
+    pub notifications: String,
+}
+
+#[tauri::command]
+pub fn get_permission_status(app: tauri::AppHandle) -> PermissionStatus {
+    let notifications = match app.notification().permission_state() {
+        Ok(PermissionState::Granted) => "granted",
+        Ok(PermissionState::Denied) => "denied",
+        _ => "unknown",
+    }
+    .to_string();
+
+    #[cfg(target_os = "macos")]
+    {
+        let screen_recording =
+            if crate::meeting_detector::window_scan_macos::screen_recording_permission_granted() {
+                "granted"
+            } else {
+                "denied"
+            }
+            .to_string();
+        let mic = match PlatformAudioSource::mic_permission_status() {
+            Some(3) => "granted",
+            Some(1) | Some(2) => "denied",
+            _ => "unknown",
+        }
+        .to_string();
+        PermissionStatus {
+            mic,
+            screen_recording,
+            notifications,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PermissionStatus {
+            mic: "granted".to_string(),
+            screen_recording: "granted".to_string(),
+            notifications,
+        }
     }
 }
 

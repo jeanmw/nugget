@@ -263,6 +263,37 @@ export async function setSessionPaused(
   await invoke("set_session_paused", { sessionId, paused });
 }
 
+/** macOS: false when Screen Recording permission is off (system audio /
+ *  the other person won't be captured). Always true on other platforms. */
+export async function screenRecordingPermitted(): Promise<boolean> {
+  return invoke<boolean>("screen_recording_permitted");
+}
+
+export async function openScreenRecordingSettings(): Promise<void> {
+  await invoke("open_screen_recording_settings");
+}
+
+export async function openMicrophoneSettings(): Promise<void> {
+  await invoke("open_microphone_settings");
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  await invoke("open_notification_settings");
+}
+
+export type PermissionState = "granted" | "denied" | "unknown";
+
+export interface PermissionStatus {
+  mic: PermissionState;
+  screen_recording: PermissionState;
+  notifications: PermissionState;
+}
+
+/** Non-prompting snapshot of the OS permissions Nugget relies on. */
+export async function getPermissionStatus(): Promise<PermissionStatus> {
+  return invoke<PermissionStatus>("get_permission_status");
+}
+
 export async function toggleMicMute(sessionId: string): Promise<boolean> {
   return invoke<boolean>("toggle_mic_mute", { sessionId });
 }
