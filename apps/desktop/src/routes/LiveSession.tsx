@@ -40,7 +40,11 @@ import GuidancePanel from "@/components/GuidancePanel";
 import ModeConfirmBanner from "@/components/ModeConfirmBanner";
 import ModePickerModal from "@/components/ModePickerModal";
 import PageHeader from "@/components/PageHeader";
-import { getSettings } from "@/lib/ipc";
+import {
+  closeCoachingOverlay,
+  getSettings,
+  openCoachingOverlay,
+} from "@/lib/ipc";
 import {
   DemoNudgeCard,
   GuidanceMarginCard,
@@ -352,6 +356,9 @@ export default function LiveSession(): JSX.Element {
   // carries ?sid= even though recording has stopped).
   const [liveSessionVerified, setLiveSessionVerified] = useState(!isLive);
   const [error, setError] = useState<string | null>(null);
+  // True when the user chose the compact floating-overlay coaching mode.
+  // Hydrated from settings on mount; drives the overlay lifecycle below.
+  const [compactMode, setCompactMode] = useState(false);
 
   const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -725,6 +732,8 @@ export default function LiveSession(): JSX.Element {
           .meeting_detection;
         autoStopEnabledRef.current =
           typeof md?.auto_stop_on_end === "boolean" ? md.auto_stop_on_end : true;
+        const ui = (raw as { ui?: { coaching_window_mode?: string } }).ui;
+        setCompactMode(ui?.coaching_window_mode === "compact");
       })
       .catch(() => {
         autoStopEnabledRef.current = true;
@@ -1062,6 +1071,50 @@ export default function LiveSession(): JSX.Element {
     }
     navigate(`/session/${sessionId}`);
   }, [sessionId, isLive, navigate]);
+
+  // Keep the latest handleStop reachable from the overlay listener below
+  // without re-subscribing (which would re-open the overlay).
+  const handleStopRef = useRef(handleStop);
+  useEffect(() => {
+    handleStopRef.current = handleStop;
+  }, [handleStop]);
+
+  // Compact coaching overlay lifecycle. When the user chose compact mode,
+  // a live call floats the tiny always-on-top overlay and tucks this
+  // window away (Rust hides it). The overlay's controls come back as
+  // events: "Ask" → coaching:focus_ask (open the ask panel), "Stop" →
+  // coaching:request_stop (run the normal stop flow). On unmount — which
+  // happens when the stop flow navigates to the summary — we restore the
+  // main window via closeCoachingOverlay so the user lands on the report.
+  useEffect(() => {
+    // LiveSession only mounts for an active session (live recording or
+    // file replay), so compactMode alone gates the overlay here.
+    if (isReview || !compactMode) return;
+    let cancelled = false;
+    const unlisteners: UnlistenFn[] = [];
+
+    void openCoachingOverlay(Date.now());
+
+    listen("coaching:focus_ask", () => {
+      setIsGuidanceOpen(true);
+    }).then((u) => {
+      if (cancelled) u();
+      else unlisteners.push(u);
+    });
+
+    listen("coaching:request_stop", () => {
+      void handleStopRef.current();
+    }).then((u) => {
+      if (cancelled) u();
+      else unlisteners.push(u);
+    });
+
+    return () => {
+      cancelled = true;
+      unlisteners.forEach((u) => u());
+      void closeCoachingOverlay();
+    };
+  }, [isReview, compactMode]);
 
   const handleToggleMute = useCallback(async () => {
     if (!sessionId) return;

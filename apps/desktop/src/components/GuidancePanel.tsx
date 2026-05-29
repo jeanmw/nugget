@@ -131,12 +131,19 @@ export default function GuidancePanel({
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const scrollbackRef = useRef<HTMLDivElement>(null);
+  const askInputRef = useRef<HTMLTextAreaElement>(null);
 
   // Auto-scroll the scrollback when new asks land.
   useEffect(() => {
     const el = scrollbackRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [asks.length, isAsking]);
+
+  // Focus the ask input whenever the panel opens — lets the compact
+  // overlay's "Ask" action land the user straight in the question box.
+  useEffect(() => {
+    if (isOpen) askInputRef.current?.focus();
+  }, [isOpen]);
 
   async function handleSubmit(e: React.FormEvent): Promise<void> {
     e.preventDefault();
@@ -369,6 +376,7 @@ export default function GuidancePanel({
                   className="flex items-end gap-2 border-t border-border-subtle px-5 py-3"
                 >
                     <textarea
+                      ref={askInputRef}
                       value={question}
                       onChange={(e) => setQuestion(e.target.value)}
                       onKeyDown={(e) => {
