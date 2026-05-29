@@ -288,7 +288,8 @@ pub async fn generate_fundraising_audit(
         "fundraising_audit.starting"
     );
 
-    let user_prompt = crate::audit::build_user_prompt_with_label(utterances, nudges, ctx, "INVESTOR");
+    let user_prompt =
+        crate::audit::build_user_prompt_with_label(utterances, nudges, ctx, "INVESTOR");
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
@@ -394,8 +395,10 @@ async fn call_anthropic_audit(
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value =
-        resp.json().await.context("failed to parse anthropic response")?;
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse anthropic response")?;
 
     let content_text = resp_json
         .get("content")
@@ -503,7 +506,8 @@ mod tests {
     fn fundraising_audit_prompt_bans_strategic_advice() {
         let lower = SYSTEM_PROMPT.to_lowercase();
         assert!(
-            lower.contains("in-room execution only") || lower.contains("do not critique their business model"),
+            lower.contains("in-room execution only")
+                || lower.contains("do not critique their business model"),
             "fundraising audit prompt must scope to in-room execution, not strategic advice"
         );
     }

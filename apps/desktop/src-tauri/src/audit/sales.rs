@@ -265,7 +265,11 @@ pub struct SalesAudit {
     #[serde(rename = "createdAt")]
     pub created_at: String,
     pub mode: String,
-    #[serde(default, rename = "callSummary", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "callSummary",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub call_summary: Option<CallSummary>,
     pub headline: String,
     pub summary: String,
@@ -284,7 +288,11 @@ pub struct SalesAudit {
     pub recommended_next_questions: Vec<String>,
     #[serde(rename = "followupEmailContext")]
     pub followup_email_context: FollowupEmailContext,
-    #[serde(default, rename = "planCoverage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "planCoverage",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub plan_coverage: Option<Vec<PlanCoverageEntry>>,
 }
 
@@ -412,8 +420,10 @@ async fn call_anthropic_audit(
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value =
-        resp.json().await.context("failed to parse anthropic response")?;
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse anthropic response")?;
 
     let content_text = resp_json
         .get("content")
@@ -470,9 +480,9 @@ mod tests {
         ];
         let mut last_pos: Option<usize> = None;
         for element in elements {
-            let pos = block.find(element).unwrap_or_else(|| {
-                panic!("sales audit schema missing MEDDPICC key: {element}")
-            });
+            let pos = block
+                .find(element)
+                .unwrap_or_else(|| panic!("sales audit schema missing MEDDPICC key: {element}"));
             if let Some(prev) = last_pos {
                 assert!(
                     pos > prev,
@@ -485,8 +495,12 @@ mod tests {
 
     #[test]
     fn sales_audit_prompt_has_spin_counts() {
-        for field in ["situationQuestionCount", "problemQuestionCount",
-                     "implicationQuestionCount", "needPayoffQuestionCount"] {
+        for field in [
+            "situationQuestionCount",
+            "problemQuestionCount",
+            "implicationQuestionCount",
+            "needPayoffQuestionCount",
+        ] {
             assert!(
                 SYSTEM_PROMPT.contains(field),
                 "sales audit prompt missing SPIN field: {field}"
@@ -512,9 +526,18 @@ mod tests {
     #[test]
     fn sales_audit_prompt_has_no_methodology_names_in_prose() {
         let lower = SYSTEM_PROMPT.to_lowercase();
-        assert!(!lower.contains("spin selling"), "must not mention SPIN Selling by name");
-        assert!(!lower.contains("mom test"), "must not mention Mom Test by name");
-        assert!(!lower.contains("challenger"), "must not mention Challenger by name");
+        assert!(
+            !lower.contains("spin selling"),
+            "must not mention SPIN Selling by name"
+        );
+        assert!(
+            !lower.contains("mom test"),
+            "must not mention Mom Test by name"
+        );
+        assert!(
+            !lower.contains("challenger"),
+            "must not mention Challenger by name"
+        );
     }
 
     #[test]

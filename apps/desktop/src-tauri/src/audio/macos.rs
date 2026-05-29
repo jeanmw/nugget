@@ -46,8 +46,7 @@ impl MacOSAudioSource {
 
     /// Spawn the Swift helper and pipe its PCM into `chunk_tx` tagged as SystemOutput.
     async fn start_system_audio_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
-        let binary = Self::find_helper_binary()
-            .context("nugget-audio-capture binary not found")?;
+        let binary = Self::find_helper_binary().context("nugget-audio-capture binary not found")?;
 
         tracing::info!("launching audio helper: {}", binary.display());
 

@@ -91,9 +91,15 @@ impl DeepgramStream {
 
         let request = Request::builder()
             .uri(&url)
-            .header("Authorization", format!("Token {}", api_key.expose_secret()))
+            .header(
+                "Authorization",
+                format!("Token {}", api_key.expose_secret()),
+            )
             .header("dg-retention", "none")
-            .header("Sec-WebSocket-Key", tungstenite::handshake::client::generate_key())
+            .header(
+                "Sec-WebSocket-Key",
+                tungstenite::handshake::client::generate_key(),
+            )
             .header("Sec-WebSocket-Version", "13")
             .header("Connection", "Upgrade")
             .header("Upgrade", "websocket")
@@ -132,10 +138,7 @@ impl DeepgramStream {
                 }
                 last_send = send_now;
 
-                let bytes: Vec<u8> = pcm_i16
-                    .iter()
-                    .flat_map(|s| s.to_le_bytes())
-                    .collect();
+                let bytes: Vec<u8> = pcm_i16.iter().flat_map(|s| s.to_le_bytes()).collect();
 
                 frames_sent += pcm_i16.len() as u64;
                 bytes_sent += bytes.len();
@@ -193,10 +196,7 @@ impl DeepgramStream {
                     continue;
                 }
 
-                let channel_index = resp
-                    .channel_index
-                    .as_ref()
-                    .and_then(|v| v.first().copied());
+                let channel_index = resp.channel_index.as_ref().and_then(|v| v.first().copied());
 
                 let channel = match resp.channel {
                     Some(c) => c,
@@ -381,20 +381,14 @@ mod tests {
     fn interleave_lr_basic() {
         let l = [0.1_f32, 0.2, 0.3];
         let r = [0.4_f32, 0.5, 0.6];
-        assert_eq!(
-            interleave_lr(&l, &r),
-            vec![0.1, 0.4, 0.2, 0.5, 0.3, 0.6]
-        );
+        assert_eq!(interleave_lr(&l, &r), vec![0.1, 0.4, 0.2, 0.5, 0.3, 0.6]);
     }
 
     #[test]
     fn interleave_lr_pads_shorter_side_with_silence() {
         let l = [0.1_f32, 0.2, 0.3];
         let r = [0.4_f32];
-        assert_eq!(
-            interleave_lr(&l, &r),
-            vec![0.1, 0.4, 0.2, 0.0, 0.3, 0.0]
-        );
+        assert_eq!(interleave_lr(&l, &r), vec![0.1, 0.4, 0.2, 0.0, 0.3, 0.0]);
     }
 
     #[test]

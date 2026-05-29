@@ -41,7 +41,9 @@ pub async fn answer_question(
     let user_prompt = build_user_prompt(utterances, question);
 
     match provider {
-        "anthropic" => anthropic::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await,
+        "anthropic" => {
+            anthropic::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await
+        }
         "google" => google::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await,
         "openai" => openai::complete_text(install_id, model, SYSTEM_PROMPT, &user_prompt).await,
         other => Err(anyhow!("unsupported ask provider: {other}")),

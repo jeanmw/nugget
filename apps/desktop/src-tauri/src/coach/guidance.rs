@@ -214,8 +214,7 @@ async fn call_anthropic(
     // schema is a JSON array of 0–2 cards; tolerate a single object too,
     // since older prompt versions returned that shape and we don't want a
     // transient regression to lose a card.
-    let mut stream =
-        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    let mut stream = serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
     let value = match stream.next() {
         None | Some(Ok(serde_json::Value::Null)) => return Ok(Vec::new()),
         Some(Ok(v)) => v,

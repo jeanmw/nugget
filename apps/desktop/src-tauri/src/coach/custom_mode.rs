@@ -53,6 +53,36 @@ pub struct MethodologyRule {
     pub examples: Vec<RuleExample>,
     pub nudge_action: String,
     pub emoji_default: String,
+    /// Present only for deterministic "avoid these words/phrases" rules.
+    /// When set, the coach matches these literal patterns against each
+    /// finalized utterance in real time (count-aware), bypassing the 12s
+    /// LLM tick and the same-rule debounce. Emitted only by the
+    /// custom-mode compiler; built-in modes never set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lexical_match: Option<LexicalMatch>,
+}
+
+/// A deterministic lexical "avoid" matcher attached to a rule. Each
+/// occurrence of any pattern (whole-word, case-insensitive) is a
+/// countable violation the live coach flags immediately.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LexicalMatch {
+    /// Literal words / short phrases to flag, including inflections
+    /// (e.g. "synergy", "synergistic", "synergies"). Matched lowercase.
+    pub patterns: Vec<String>,
+    /// Whose speech to scan. Defaults to the user (the person running
+    /// the call).
+    #[serde(default)]
+    pub speaker: LexicalSpeaker,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LexicalSpeaker {
+    #[default]
+    User,
+    Counterpart,
+    Any,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -147,7 +177,7 @@ mod tests {
                 }],
                 nudge_action: "Ask where the $40B number comes from.".into(),
                 emoji_default: "🔍".into(),
-            }],
+                lexical_match: None,            }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             source: ModeSource {

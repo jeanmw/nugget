@@ -74,9 +74,24 @@ mod tests {
         // Transcript: 12 minutes in, founder still asking setup questions
         let prompt = build_sales_prompt(
             vec![
-                utterance(700.0, 710.0, SpeakerId::Founder, "And how many people are on the sales team right now?"),
-                utterance(710.0, 720.0, SpeakerId::Prospect, "About fifteen, split across two offices."),
-                utterance(720.0, 730.0, SpeakerId::Founder, "Got it. And what CRM are you using currently?"),
+                utterance(
+                    700.0,
+                    710.0,
+                    SpeakerId::Founder,
+                    "And how many people are on the sales team right now?",
+                ),
+                utterance(
+                    710.0,
+                    720.0,
+                    SpeakerId::Prospect,
+                    "About fifteen, split across two offices.",
+                ),
+                utterance(
+                    720.0,
+                    730.0,
+                    SpeakerId::Founder,
+                    "Got it. And what CRM are you using currently?",
+                ),
             ],
             None,
             12.0,
@@ -152,12 +167,25 @@ mod tests {
     fn s04_warm_noise_accepted() {
         let system = sales::coach_system_prompt();
         assert!(system.contains("S-04"), "system prompt missing S-04");
-        assert!(system.contains("non-specific enthusiasm"), "missing shared trigger text");
+        assert!(
+            system.contains("non-specific enthusiasm"),
+            "missing shared trigger text"
+        );
 
         let prompt = build_sales_prompt(
             vec![
-                utterance(900.0, 910.0, SpeakerId::Prospect, "That's really cool what you guys are building. I love it."),
-                utterance(910.0, 918.0, SpeakerId::Founder, "Thank you! So let me show you the next feature we're launching."),
+                utterance(
+                    900.0,
+                    910.0,
+                    SpeakerId::Prospect,
+                    "That's really cool what you guys are building. I love it.",
+                ),
+                utterance(
+                    910.0,
+                    918.0,
+                    SpeakerId::Founder,
+                    "Thank you! So let me show you the next feature we're launching.",
+                ),
             ],
             None,
             15.0,
@@ -177,7 +205,10 @@ mod tests {
     fn s05_budget_not_surfaced() {
         let system = sales::coach_system_prompt();
         assert!(system.contains("S-05"), "system prompt missing S-05");
-        assert!(system.contains("budget_surfaced"), "S-05 must reference budget_surfaced flag");
+        assert!(
+            system.contains("budget_surfaced"),
+            "S-05 must reference budget_surfaced flag"
+        );
 
         let state = CallState {
             problem_explored: true,
@@ -215,9 +246,12 @@ mod tests {
         };
 
         let prompt = build_sales_prompt(
-            vec![
-                utterance(1200.0, 1210.0, SpeakerId::Prospect, "We're still figuring out the timeline."),
-            ],
+            vec![utterance(
+                1200.0,
+                1210.0,
+                SpeakerId::Prospect,
+                "We're still figuring out the timeline.",
+            )],
             Some(&state),
             22.0,
             Some(30.0),
@@ -232,13 +266,31 @@ mod tests {
     fn s06_wishy_washy_accepted() {
         let system = sales::coach_system_prompt();
         assert!(system.contains("S-06"), "system prompt missing S-06");
-        assert!(system.contains("non-committal or hedging"), "missing shared trigger text");
+        assert!(
+            system.contains("non-committal or hedging"),
+            "missing shared trigger text"
+        );
 
         let prompt = build_sales_prompt(
             vec![
-                utterance(800.0, 808.0, SpeakerId::Founder, "How often does that happen?"),
-                utterance(808.0, 815.0, SpeakerId::Prospect, "You know, it depends. Case by case I would say."),
-                utterance(815.0, 822.0, SpeakerId::Founder, "Got it. And what tools are you using for that?"),
+                utterance(
+                    800.0,
+                    808.0,
+                    SpeakerId::Founder,
+                    "How often does that happen?",
+                ),
+                utterance(
+                    808.0,
+                    815.0,
+                    SpeakerId::Prospect,
+                    "You know, it depends. Case by case I would say.",
+                ),
+                utterance(
+                    815.0,
+                    822.0,
+                    SpeakerId::Founder,
+                    "Got it. And what tools are you using for that?",
+                ),
             ],
             None,
             14.0,
@@ -306,7 +358,10 @@ mod tests {
     fn s09_no_next_step() {
         let system = sales::coach_system_prompt();
         assert!(system.contains("S-09"), "system prompt missing S-09");
-        assert!(system.contains("commitment_captured"), "S-09 must reference commitment_captured flag");
+        assert!(
+            system.contains("commitment_captured"),
+            "S-09 must reference commitment_captured flag"
+        );
 
         let state = CallState {
             pain_confirmed: true,
@@ -317,8 +372,18 @@ mod tests {
 
         let prompt = build_sales_prompt(
             vec![
-                utterance(1500.0, 1510.0, SpeakerId::Prospect, "This has been really helpful, I appreciate you walking me through this."),
-                utterance(1510.0, 1518.0, SpeakerId::Founder, "Glad to hear it! Yeah, let me know if you have any other questions."),
+                utterance(
+                    1500.0,
+                    1510.0,
+                    SpeakerId::Prospect,
+                    "This has been really helpful, I appreciate you walking me through this.",
+                ),
+                utterance(
+                    1510.0,
+                    1518.0,
+                    SpeakerId::Founder,
+                    "Glad to hear it! Yeah, let me know if you have any other questions.",
+                ),
             ],
             Some(&state),
             26.0,
@@ -342,9 +407,24 @@ mod tests {
 
         let prompt = build_sales_prompt(
             vec![
-                utterance(300.0, 310.0, SpeakerId::Founder, "And how long have you been in the role?"),
-                utterance(310.0, 318.0, SpeakerId::Prospect, "About two years now. Started as an SDR, got promoted."),
-                utterance(318.0, 326.0, SpeakerId::Founder, "Nice. And what does the team structure look like?"),
+                utterance(
+                    300.0,
+                    310.0,
+                    SpeakerId::Founder,
+                    "And how long have you been in the role?",
+                ),
+                utterance(
+                    310.0,
+                    318.0,
+                    SpeakerId::Prospect,
+                    "About two years now. Started as an SDR, got promoted.",
+                ),
+                utterance(
+                    318.0,
+                    326.0,
+                    SpeakerId::Founder,
+                    "Nice. And what does the team structure look like?",
+                ),
             ],
             None,
             8.0,
@@ -388,7 +468,10 @@ mod tests {
     fn s12a_premature_close() {
         let system = sales::coach_system_prompt();
         assert!(system.contains("S-12a"), "system prompt missing S-12a");
-        assert!(system.contains("pain_confirmed"), "S-12a must reference pain_confirmed flag");
+        assert!(
+            system.contains("pain_confirmed"),
+            "S-12a must reference pain_confirmed flag"
+        );
 
         let state = CallState {
             problem_explored: true,
@@ -451,7 +534,10 @@ mod tests {
     #[test]
     fn cross_mode_leading_question() {
         let system = sales::coach_system_prompt();
-        assert!(system.contains("telegraphs the desired answer"), "missing leading trigger");
+        assert!(
+            system.contains("telegraphs the desired answer"),
+            "missing leading trigger"
+        );
 
         let prompt = build_sales_prompt(
             vec![
@@ -474,7 +560,10 @@ mod tests {
     #[test]
     fn cross_mode_generic_activity_claim() {
         let system = sales::coach_system_prompt();
-        assert!(system.contains("frequency or duration claim"), "missing generic claims trigger");
+        assert!(
+            system.contains("frequency or duration claim"),
+            "missing generic claims trigger"
+        );
 
         let prompt = build_sales_prompt(
             vec![
@@ -555,7 +644,10 @@ mod tests {
     #[test]
     fn null_response_parses_as_no_nudge() {
         let cleaned = "null";
-        assert!(cleaned == "null", "null string should short-circuit to no nudge");
+        assert!(
+            cleaned == "null",
+            "null string should short-circuit to no nudge"
+        );
         let result = serde_json::from_str::<Nudge>(cleaned);
         assert!(result.is_err(), "null should not parse as a Nudge");
     }
@@ -607,17 +699,32 @@ mod tests {
         ];
         for (id, label) in expected {
             assert!(prompt.contains(id), "missing detector {id}");
-            assert!(prompt.contains(label), "missing label text for {id}: {label}");
+            assert!(
+                prompt.contains(label),
+                "missing label text for {id}: {label}"
+            );
         }
     }
 
     #[test]
     fn sales_system_prompt_has_state_dependent_detector_flag_refs() {
         let prompt = sales::coach_system_prompt();
-        assert!(prompt.contains("budget_surfaced"), "S-05 must reference budget_surfaced");
-        assert!(prompt.contains("commitment_captured"), "S-09 must reference commitment_captured");
-        assert!(prompt.contains("pain_confirmed"), "S-12a must reference pain_confirmed");
-        assert!(prompt.contains("value_articulated"), "S-12b must reference value_articulated");
+        assert!(
+            prompt.contains("budget_surfaced"),
+            "S-05 must reference budget_surfaced"
+        );
+        assert!(
+            prompt.contains("commitment_captured"),
+            "S-09 must reference commitment_captured"
+        );
+        assert!(
+            prompt.contains("pain_confirmed"),
+            "S-12a must reference pain_confirmed"
+        );
+        assert!(
+            prompt.contains("value_articulated"),
+            "S-12b must reference value_articulated"
+        );
     }
 
     #[test]

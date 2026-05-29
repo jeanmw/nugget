@@ -202,7 +202,10 @@ mod tests {
     #[test]
     fn sales_coach_prompt_has_all_detectors() {
         let prompt = coach_system_prompt();
-        for id in ["S-01", "S-02", "S-03", "S-04", "S-05", "S-06", "S-07", "S-08", "S-09", "S-10", "S-11", "S-12a", "S-12b"] {
+        for id in [
+            "S-01", "S-02", "S-03", "S-04", "S-05", "S-06", "S-07", "S-08", "S-09", "S-10", "S-11",
+            "S-12a", "S-12b",
+        ] {
             assert!(prompt.contains(id), "missing detector {id}");
         }
     }
@@ -210,26 +213,50 @@ mod tests {
     #[test]
     fn sales_coach_prompt_has_shared_triggers() {
         let prompt = coach_system_prompt();
-        assert!(prompt.contains("non-specific enthusiasm"), "missing compliment trigger");
-        assert!(prompt.contains("non-committal or hedging"), "missing wishy-washy trigger");
-        assert!(prompt.contains("describes their product"), "missing pitching trigger");
-        assert!(prompt.contains("telegraphs the desired answer"), "missing leading trigger");
-        assert!(prompt.contains("frequency or duration claim"), "missing generic claims trigger");
+        assert!(
+            prompt.contains("non-specific enthusiasm"),
+            "missing compliment trigger"
+        );
+        assert!(
+            prompt.contains("non-committal or hedging"),
+            "missing wishy-washy trigger"
+        );
+        assert!(
+            prompt.contains("describes their product"),
+            "missing pitching trigger"
+        );
+        assert!(
+            prompt.contains("telegraphs the desired answer"),
+            "missing leading trigger"
+        );
+        assert!(
+            prompt.contains("frequency or duration claim"),
+            "missing generic claims trigger"
+        );
     }
 
     #[test]
     fn sales_coach_prompt_has_no_methodology_names() {
         let prompt = coach_system_prompt();
         let lower = prompt.to_lowercase();
-        assert!(!lower.contains("spin selling"), "must not mention SPIN Selling by name");
+        assert!(
+            !lower.contains("spin selling"),
+            "must not mention SPIN Selling by name"
+        );
         assert!(!lower.contains("meddic"), "must not mention MEDDIC by name");
-        assert!(!lower.contains("mom test"), "must not mention Mom Test by name");
+        assert!(
+            !lower.contains("mom test"),
+            "must not mention Mom Test by name"
+        );
     }
 
     #[test]
     fn sales_coach_prompt_has_counter_interpretation() {
         let prompt = coach_system_prompt();
-        assert!(prompt.contains("counter-interpretation"), "missing counter-interpretation guard");
+        assert!(
+            prompt.contains("counter-interpretation"),
+            "missing counter-interpretation guard"
+        );
     }
 
     #[test]
@@ -242,22 +269,39 @@ mod tests {
     fn sales_guidance_prompt_has_card_kinds() {
         let prompt = guidance_system_prompt();
         assert!(prompt.contains("follow_up"), "missing follow_up kind");
-        assert!(prompt.contains("might_be_missing"), "missing might_be_missing kind");
+        assert!(
+            prompt.contains("might_be_missing"),
+            "missing might_be_missing kind"
+        );
         assert!(prompt.contains("verify"), "missing verify kind");
     }
 
     #[test]
     fn sales_guidance_prompt_has_state_awareness() {
         let prompt = guidance_system_prompt();
-        assert!(prompt.contains("budget_surfaced"), "missing budget_surfaced reference");
-        assert!(prompt.contains("commitment_captured"), "missing commitment_captured reference");
+        assert!(
+            prompt.contains("budget_surfaced"),
+            "missing budget_surfaced reference"
+        );
+        assert!(
+            prompt.contains("commitment_captured"),
+            "missing commitment_captured reference"
+        );
     }
 
     #[test]
     fn sales_prompts_not_suspiciously_short() {
         let coach = coach_system_prompt();
         let guidance = guidance_system_prompt();
-        assert!(coach.len() > 3000, "sales coach prompt suspiciously short ({} bytes)", coach.len());
-        assert!(guidance.len() > 1000, "sales guidance prompt suspiciously short ({} bytes)", guidance.len());
+        assert!(
+            coach.len() > 3000,
+            "sales coach prompt suspiciously short ({} bytes)",
+            coach.len()
+        );
+        assert!(
+            guidance.len() > 1000,
+            "sales guidance prompt suspiciously short ({} bytes)",
+            guidance.len()
+        );
     }
 }

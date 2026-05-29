@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
-use tauri::{AppHandle, Emitter};
 #[cfg(target_os = "windows")]
 use tauri::Manager;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 /// Display priority when multiple apps are detected simultaneously
@@ -30,8 +30,7 @@ use tauri_plugin_notification::{NotificationExt, PermissionState};
 /// emits last so it wins the last-write-wins state machine in the
 /// frontend toast — the browser tab is almost always the thing the
 /// user just did, while Zoom might have been running all day.
-const EMIT_ORDER: &[MeetingApp] =
-    &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
+const EMIT_ORDER: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
 #[cfg(target_os = "macos")]
 pub(crate) mod window_scan_macos;
@@ -348,10 +347,7 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
     loop {
         let mut stripped = false;
         for t in TRAILS {
-            if title
-                .to_lowercase()
-                .ends_with(&t.to_lowercase())
-            {
+            if title.to_lowercase().ends_with(&t.to_lowercase()) {
                 title.truncate(title.len() - t.len());
                 title = title.trim_end().to_string();
                 stripped = true;
@@ -606,9 +602,8 @@ const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingAp
 /// seeds the shared `fired` map so the poll loop doesn't re-fire the
 /// same app after the stability gate elapses.
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
-    let mut sys = System::new_with_specifics(
-        RefreshKind::new().with_processes(ProcessRefreshKind::new()),
-    );
+    let mut sys =
+        System::new_with_specifics(RefreshKind::new().with_processes(ProcessRefreshKind::new()));
     let mut first_seen: HashMap<MeetingApp, Instant> = HashMap::new();
     let mut fired: HashMap<MeetingApp, Instant> = HashMap::new();
     let mut missing_since: HashMap<MeetingApp, Instant> = HashMap::new();
@@ -700,7 +695,11 @@ mod tests {
     #[test]
     fn normalize_strips_browser_suffix() {
         assert_eq!(
-            normalize_title(MeetingApp::Meet, "Q2 Planning - Google Meet - Google Chrome").as_deref(),
+            normalize_title(
+                MeetingApp::Meet,
+                "Q2 Planning - Google Meet - Google Chrome"
+            )
+            .as_deref(),
             Some("Q2 Planning")
         );
     }
@@ -723,10 +722,7 @@ mod tests {
 
     #[test]
     fn normalize_rejects_bare_zoom() {
-        assert_eq!(
-            normalize_title(MeetingApp::Zoom, "Zoom Meeting"),
-            None
-        );
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Zoom Meeting"), None);
     }
 
     #[test]
@@ -747,7 +743,9 @@ mod tests {
 
     #[test]
     fn meet_matches_google_meet_suffix() {
-        assert!(title_looks_like_meet("Q2 Planning - Google Meet - Google Chrome"));
+        assert!(title_looks_like_meet(
+            "Q2 Planning - Google Meet - Google Chrome"
+        ));
     }
 
     #[test]
@@ -771,7 +769,10 @@ mod tests {
     }
 
     fn window(pid: u32, title: &str) -> VisibleWindow {
-        VisibleWindow { pid, title: title.to_string() }
+        VisibleWindow {
+            pid,
+            title: title.to_string(),
+        }
     }
 
     #[test]

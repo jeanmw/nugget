@@ -202,7 +202,11 @@ pub struct MethodologyAudit {
     pub session_id: String,
     #[serde(rename = "createdAt")]
     pub created_at: String,
-    #[serde(default, rename = "callSummary", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "callSummary",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub call_summary: Option<CallSummary>,
     pub headline: String,
     pub summary: String,
@@ -212,7 +216,11 @@ pub struct MethodologyAudit {
     pub missed_followups: Vec<MissedFollowup>,
     #[serde(rename = "recommendedNextQuestions")]
     pub recommended_next_questions: Vec<String>,
-    #[serde(default, rename = "planCoverage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "planCoverage",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub plan_coverage: Option<Vec<PlanCoverageEntry>>,
 }
 
@@ -366,7 +374,6 @@ pub async fn generate_audit(
         "audit.starting"
     );
 
-
     let user_prompt = build_user_prompt(utterances, nudges, ctx);
 
     let (raw_text, usage) = match provider {
@@ -469,8 +476,10 @@ async fn call_anthropic_audit(
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value =
-        resp.json().await.context("failed to parse anthropic response")?;
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse anthropic response")?;
 
     let content_text = resp_json
         .get("content")
@@ -504,4 +513,3 @@ async fn call_anthropic_audit(
 
     Ok((content_text, usage))
 }
-

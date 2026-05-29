@@ -34,8 +34,7 @@ pub fn load_all(data_dir: &Path) -> Result<Vec<CustomMode>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let bytes = std::fs::read(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -70,8 +69,7 @@ pub fn save_all(data_dir: &Path, modes: &[CustomMode]) -> Result<()> {
         modes: modes.to_vec(),
     };
     let bytes = serde_json::to_vec_pretty(&file).context("serializing custom modes")?;
-    std::fs::write(&tmp_path, &bytes)
-        .with_context(|| format!("writing {}", tmp_path.display()))?;
+    std::fs::write(&tmp_path, &bytes).with_context(|| format!("writing {}", tmp_path.display()))?;
     std::fs::rename(&tmp_path, &final_path).with_context(|| {
         format!(
             "renaming {} -> {}",
@@ -114,6 +112,7 @@ mod tests {
                 }],
                 nudge_action: "Ask where the number comes from.".into(),
                 emoji_default: "🔍".into(),
+                lexical_match: None,
             }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],

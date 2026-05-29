@@ -151,7 +151,8 @@ impl TelemetryClient {
     /// it's allowed through even when the client is "disabled" so the
     /// backend learns about the toggle flip.
     pub fn emit(&self, event: Event) {
-        let allowed = self.enabled.load(Ordering::Relaxed) || matches!(event, Event::MetricsOptOut {});
+        let allowed =
+            self.enabled.load(Ordering::Relaxed) || matches!(event, Event::MetricsOptOut {});
         if !allowed {
             return;
         }

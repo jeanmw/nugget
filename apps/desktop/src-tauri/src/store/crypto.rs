@@ -16,8 +16,7 @@ pub struct Encrypted {
 
 #[cfg(not(debug_assertions))]
 fn load_or_create_key() -> Result<[u8; 32]> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .context("creating keyring entry")?;
+    let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).context("creating keyring entry")?;
 
     match entry.get_password() {
         Ok(encoded) => {
@@ -111,8 +110,6 @@ fn hex_decode(s: &str) -> Result<Vec<u8>> {
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| anyhow!("hex decode: {e}"))
-        })
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| anyhow!("hex decode: {e}")))
         .collect()
 }

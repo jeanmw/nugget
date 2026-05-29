@@ -40,13 +40,7 @@ fn build_swift_audio_helper() {
     // since Swift 5.3; every macOS toolchain we support ships ≥ that.
     let result = std::process::Command::new("swift")
         .args([
-            "build",
-            "-c",
-            "release",
-            "--arch",
-            "arm64",
-            "--arch",
-            "x86_64",
+            "build", "-c", "release", "--arch", "arm64", "--arch", "x86_64",
         ])
         .current_dir(&helper_dir)
         .output();
@@ -54,9 +48,7 @@ fn build_swift_audio_helper() {
     let out = match result {
         Ok(o) => o,
         Err(e) => {
-            println!(
-                "cargo:warning=swift not found — system audio capture will be disabled: {e}"
-            );
+            println!("cargo:warning=swift not found — system audio capture will be disabled: {e}");
             return;
         }
     };
