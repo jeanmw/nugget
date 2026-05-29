@@ -703,13 +703,16 @@ export default function LiveSession(): JSX.Element {
   // user is already near the bottom. Direct scrollTop assignment is more
   // reliable than { behavior: "smooth" } for a fast-moving live transcript —
   // smooth animations get preempted by subsequent content and fall behind.
+  // Depends on nudges + guidance too, not just transcript lines: a nudge
+  // often lands a beat after its transcript line, so without these deps the
+  // feed wouldn't scroll to the freshly-rendered nudge card.
   useEffect(() => {
     if (!scrollRef.current || isReview) return;
     if (stickToBottomRef.current) {
       const el = scrollRef.current;
       el.scrollTop = el.scrollHeight;
     }
-  }, [lines, currentInterim, isReview]);
+  }, [lines, currentInterim, reviewNudges, guidanceCards, isReview]);
 
   // Load the auto-stop preference once on mount. Default to enabled if
   // the settings shape is missing the field (older settings.json).
