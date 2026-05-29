@@ -4671,6 +4671,129 @@ pub async fn detach_custom_mode(
     Ok(saved)
 }
 
+// ── Compact coaching overlay ──────────────────────────────────────────
+//
+// In "compact" coaching-window mode the main window tucks away during a
+// call and a tiny always-on-top window (label "pill") floats with just
+// the nudges. These commands are pure window operations — the frontend
+// (LiveSession) reads `ui.coaching_window_mode` and drives them across
+// the call lifecycle. We only ever `hide()`/`show()` the overlay, never
+// `close()` it (its close is intercepted as non-dismissible in lib.rs).
+//
+// Screen-capture exclusion (`set_content_protected`) maps to
+// NSWindowSharingNone on macOS and WDA_EXCLUDEFROMCAPTURE on Windows, so
+// neither the overlay nor the main window leaks onto a screen-share while
+// a call is active.
+
+/// Best-effort: pin the overlay to the top-right of the primary monitor.
+/// Drag-to-reposition is out of scope for v1; a wrong placement is
+/// cosmetic, so failures are logged, not propagated.
+fn position_overlay_top_right(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = app.primary_monitor() else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let mon = monitor.size();
+    let mon_logical_w = mon.width as f64 / scale;
+    let win_logical_w = match win.outer_size() {
+        Ok(s) => s.width as f64 / scale,
+        Err(_) => 360.0,
+    };
+    let margin = 16.0;
+    let x = (mon_logical_w - win_logical_w - margin).max(0.0);
+    let y = 48.0; // clear of the macOS menu bar
+    let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+}
+
+fn set_capture_protection(app: &tauri::AppHandle, label: &str, protected: bool) {
+    if let Some(w) = app.get_webview_window(label) {
+        if let Err(e) = w.set_content_protected(protected) {
+            tracing::warn!(label, protected, "set_content_protected failed: {e}");
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct OverlayStartedEvent {
+    started_at_ms: i64,
+}
+
+/// Show the compact overlay and tuck the main window away. Called when a
+/// call starts in compact mode. `started_at_ms` anchors the overlay's
+/// local elapsed timer.
+#[tauri::command]
+pub async fn open_coaching_overlay(app: tauri::AppHandle, started_at_ms: i64) -> Result<(), String> {
+    let pill = app
+        .get_webview_window("pill")
+        .ok_or_else(|| "pill window not found".to_string())?;
+
+    let _ = pill.set_size(tauri::LogicalSize::new(360.0, 240.0));
+    pill.show().map_err(|e| format!("show overlay: {e}"))?;
+    position_overlay_top_right(&app, &pill);
+    let _ = pill.set_always_on_top(true);
+    set_capture_protection(&app, "pill", true);
+
+    // Protect + hide the main window for the duration of the call.
+    set_capture_protection(&app, "main", true);
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+
+    let _ = app.emit(
+        "coaching:overlay_started",
+        OverlayStartedEvent { started_at_ms },
+    );
+    Ok(())
+}
+
+/// Tear down the overlay and restore the main window. Called when the
+/// call ends; the main window is already navigated to the summary by the
+/// frontend stop flow.
+#[tauri::command]
+pub async fn close_coaching_overlay(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(pill) = app.get_webview_window("pill") {
+        let _ = pill.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    // Call is over — the main window is capturable again.
+    set_capture_protection(&app, "main", false);
+    Ok(())
+}
+
+/// Bring the full window forward without ending the call (the overlay's
+/// "Ask" action). Keeps the main window content-protected since the call
+/// is still live, and asks the full window to focus its ask input.
+#[tauri::command]
+pub async fn expand_to_full(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(pill) = app.get_webview_window("pill") {
+        let _ = pill.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    let _ = app.emit("coaching:focus_ask", ());
+    Ok(())
+}
+
+/// Return to the floating overlay from the full window mid-call.
+#[tauri::command]
+pub async fn collapse_to_overlay(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    if let Some(pill) = app.get_webview_window("pill") {
+        let _ = pill.show();
+        let _ = pill.set_always_on_top(true);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod custom_mode_tests {
     use super::*;

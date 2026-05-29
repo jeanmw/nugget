@@ -125,7 +125,11 @@ pub fn run() {
         // either the tray menu or the Reopen handler in .run() below.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+                // The main window hides-to-tray instead of closing; the
+                // compact coaching overlay ("pill") is non-dismissible —
+                // we only ever hide() it programmatically across the call
+                // lifecycle, never let the user close it mid-call.
+                if window.label() == "main" || window.label() == "pill" {
                     let _ = window.hide();
                     api.prevent_close();
                 }
@@ -375,6 +379,10 @@ pub fn run() {
             commands::preview_shared_mode,
             commands::subscribe_to_shared_mode,
             commands::detach_custom_mode,
+            commands::open_coaching_overlay,
+            commands::close_coaching_overlay,
+            commands::expand_to_full,
+            commands::collapse_to_overlay,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
