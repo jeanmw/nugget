@@ -18,6 +18,7 @@ import type { InstallService } from '../services/install.service.js';
 import type { MinVersionService } from '../services/min_version.service.js';
 import type { ActivationService } from '../services/activation.service.js';
 import type { BackendErrorService } from '../services/backend_error.service.js';
+import { createDownloadsRoutes } from './downloads.js';
 
 export interface AdminRouteDeps {
   db: DB;
@@ -916,6 +917,12 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     }
     return c.json({ error: 'unauthorized' }, 401);
   });
+
+  // Download links for testers. Mounted here (below the auth gate)
+  // rather than as a public top-level route so the latest version and
+  // installer URLs aren't world-enumerable — reachable only with the
+  // admin cookie / bearer.
+  app.route('/downloads', createDownloadsRoutes({ minVersion }));
 
   app.get('/metrics', (c) => {
     const summary = buildSummary(db);
