@@ -273,6 +273,27 @@ export async function openScreenRecordingSettings(): Promise<void> {
   await invoke("open_screen_recording_settings");
 }
 
+export async function openMicrophoneSettings(): Promise<void> {
+  await invoke("open_microphone_settings");
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  await invoke("open_notification_settings");
+}
+
+export type PermissionState = "granted" | "denied" | "unknown";
+
+export interface PermissionStatus {
+  mic: PermissionState;
+  screen_recording: PermissionState;
+  notifications: PermissionState;
+}
+
+/** Non-prompting snapshot of the OS permissions Nugget relies on. */
+export async function getPermissionStatus(): Promise<PermissionStatus> {
+  return invoke<PermissionStatus>("get_permission_status");
+}
+
 export async function toggleMicMute(sessionId: string): Promise<boolean> {
   return invoke<boolean>("toggle_mic_mute", { sessionId });
 }

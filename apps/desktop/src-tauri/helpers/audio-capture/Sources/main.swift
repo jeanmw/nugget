@@ -93,6 +93,16 @@ class AudioCapture: NSObject, SCStreamOutput {
 // on a real call (founder = ch0, prospect = ch1 in the live
 // transcript).
 
+// Permission probe mode: report mic authorization without prompting or
+// starting capture, then exit. Used by the app's permission-health check.
+// Prints the AVAuthorizationStatus rawValue (0 notDetermined, 1 restricted,
+// 2 denied, 3 authorized) to stdout.
+if CommandLine.arguments.contains("--check-mic-permission") {
+    let status = AVCaptureDevice.authorizationStatus(for: .audio)
+    print(status.rawValue)
+    exit(0)
+}
+
 let capture = AudioCapture()
 
 // Handle SIGTERM / SIGPIPE gracefully

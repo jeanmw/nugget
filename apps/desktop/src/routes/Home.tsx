@@ -15,6 +15,7 @@ import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
 import ModePickerModal from "@/components/ModePickerModal";
 import UpcomingSessionCard from "@/components/UpcomingSessionCard";
+import { PermissionBanner } from "@/components/Permissions";
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -132,6 +133,9 @@ export default function Home(): JSX.Element {
 
   return (
     <div className="flex flex-col items-center bg-surface-0 px-8 pt-16 pb-12">
+      <div className="w-full max-w-md">
+        <PermissionBanner />
+      </div>
       <motion.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}

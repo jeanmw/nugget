@@ -8,7 +8,7 @@ use anyhow::Context as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
@@ -2274,14 +2274,82 @@ pub fn screen_recording_permitted() -> bool {
 /// Open System Settings to the Screen Recording pane (macOS no-op elsewhere).
 #[tauri::command]
 pub fn open_screen_recording_settings() -> Result<(), String> {
+    open_macos_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+}
+
+#[tauri::command]
+pub fn open_microphone_settings() -> Result<(), String> {
+    open_macos_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+}
+
+#[tauri::command]
+pub fn open_notification_settings() -> Result<(), String> {
+    open_macos_settings("x-apple.systempreferences:com.apple.preference.notifications")
+}
+
+#[allow(unused_variables)]
+fn open_macos_settings(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .arg(url)
             .spawn()
             .map_err(|e| format!("failed to open System Settings: {e}"))?;
     }
     Ok(())
+}
+
+/// Non-prompting snapshot of the OS permissions Nugget relies on. Drives
+/// the Settings health view + the proactive permission banner. macOS does
+/// real checks; on other platforms the capture-gating perms don't apply,
+/// so they report "granted" to avoid false warnings (notifications are
+/// still checked for real, cross-platform).
+#[derive(Clone, Serialize)]
+pub struct PermissionStatus {
+    /// "granted" | "denied" | "unknown"
+    pub mic: String,
+    pub screen_recording: String,
+    pub notifications: String,
+}
+
+#[tauri::command]
+pub fn get_permission_status(app: tauri::AppHandle) -> PermissionStatus {
+    let notifications = match app.notification().permission_state() {
+        Ok(PermissionState::Granted) => "granted",
+        Ok(PermissionState::Denied) => "denied",
+        _ => "unknown",
+    }
+    .to_string();
+
+    #[cfg(target_os = "macos")]
+    {
+        let screen_recording =
+            if crate::meeting_detector::window_scan_macos::screen_recording_permission_granted() {
+                "granted"
+            } else {
+                "denied"
+            }
+            .to_string();
+        let mic = match PlatformAudioSource::mic_permission_status() {
+            Some(3) => "granted",
+            Some(1) | Some(2) => "denied",
+            _ => "unknown",
+        }
+        .to_string();
+        PermissionStatus {
+            mic,
+            screen_recording,
+            notifications,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PermissionStatus {
+            mic: "granted".to_string(),
+            screen_recording: "granted".to_string(),
+            notifications,
+        }
+    }
 }
 
 // ── Planned session commands ─────────────────────────────────────────

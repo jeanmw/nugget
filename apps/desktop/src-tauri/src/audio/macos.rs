@@ -27,7 +27,7 @@ impl MacOSAudioSource {
     }
 
     /// Locate the nugget-audio-capture binary.
-    fn find_helper_binary() -> Option<std::path::PathBuf> {
+    pub(crate) fn find_helper_binary() -> Option<std::path::PathBuf> {
         // 1. Next to the running binary (bundled app)
         if let Ok(exe) = std::env::current_exe() {
             let sibling = exe.parent().unwrap().join("nugget-audio-capture");
@@ -42,6 +42,20 @@ impl MacOSAudioSource {
             return Some(dev_path);
         }
         None
+    }
+
+    /// Non-prompting mic-permission probe. Runs the helper in
+    /// `--check-mic-permission` mode (it queries AVCaptureDevice without
+    /// prompting or starting capture) and returns the AVAuthorizationStatus
+    /// rawValue: 0 notDetermined, 1 restricted, 2 denied, 3 authorized.
+    /// `None` if the helper can't be found / run.
+    pub(crate) fn mic_permission_status() -> Option<i32> {
+        let binary = Self::find_helper_binary()?;
+        let output = std::process::Command::new(&binary)
+            .arg("--check-mic-permission")
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&output.stdout).trim().parse::<i32>().ok()
     }
 
     /// Spawn the Swift helper and pipe its PCM into `chunk_tx` tagged as SystemOutput.

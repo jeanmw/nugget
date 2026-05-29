@@ -7,6 +7,7 @@ import Button from "@/components/Button";
 import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
+import { PermissionsSection } from "@/components/Permissions";
 import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
@@ -180,6 +181,18 @@ export default function Settings(): JSX.Element {
             Transcription and coaching models are both managed by the Nugget
             team. No API keys are needed on this device.
           </p>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Permissions
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Microphone captures your side; Screen Recording captures the other
+            person (macOS). After granting in System Settings, fully quit and
+            relaunch Nugget for the change to take effect.
+          </p>
+          <PermissionsSection />
         </section>
 
         <section className="mt-10">
