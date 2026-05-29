@@ -45,6 +45,13 @@ function extractBearer(header: string | undefined | null): string | null {
 const RATE_CAPACITY = 120;
 const RATE_REFILL_PER_SEC = 2;
 
+/// Max time to wait for the upstream provider to begin responding
+/// (headers). Generous on purpose — a cold prompt-cache miss with a
+/// large context can take 20-30s before first byte. Once headers land
+/// we stop the clock; the streaming body has no cap. Only a genuinely
+/// hung connection trips this.
+const UPSTREAM_TTFB_TIMEOUT_MS = 60_000;
+
 interface Bucket {
   tokens: number;
   lastRefill: number;
@@ -305,6 +312,13 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       return c.json({ error: 'invalid_body' }, 400);
     }
 
+    // Guard only time-to-first-byte: a hung upstream that never sends
+    // response headers shouldn't tie up a connection forever (those pile
+    // up and eat the machine's concurrency budget under load). We clear
+    // the timer the instant headers arrive, so streaming bodies — long
+    // live-coaching / audit responses — are never cut mid-stream.
+    const controller = new AbortController();
+    const ttfbTimer = setTimeout(() => controller.abort(), UPSTREAM_TTFB_TIMEOUT_MS);
     const t0 = Date.now();
     let upstream: Response;
     try {
@@ -312,11 +326,18 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
         method: 'POST',
         headers: upstreamHeaders,
         body: bodyBytes,
+        signal: controller.signal,
       });
     } catch (e) {
+      const timedOut = controller.signal.aborted;
       const msg = e instanceof Error ? e.message : String(e);
-      log.warn({ provider, err: msg }, 'proxy upstream fetch failed');
-      return c.json({ error: 'upstream_unreachable' }, 502);
+      log.warn({ provider, err: msg, timedOut }, 'proxy upstream fetch failed');
+      return c.json(
+        { error: timedOut ? 'upstream_timeout' : 'upstream_unreachable' },
+        timedOut ? 504 : 502,
+      );
+    } finally {
+      clearTimeout(ttfbTimer);
     }
 
     const elapsed = Date.now() - t0;

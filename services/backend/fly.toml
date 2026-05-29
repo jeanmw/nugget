@@ -27,6 +27,16 @@ primary_region = "iad"
   auto_start_machines = true
   min_machines_running = 1
 
+  # Backstop only — generous limits so a genuine overload sheds with
+  # 503s instead of OOM-ing the box. Well above normal traffic; tune
+  # down once we have real concurrency numbers. With a single machine
+  # these act purely as a hard ceiling; they become autoscale triggers
+  # once we move off single-volume SQLite to multiple machines.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 300
+
   [[http_service.checks]]
     grace_period = "10s"
     interval = "30s"
@@ -37,5 +47,5 @@ primary_region = "iad"
 
 [[vm]]
   cpu_kind = "shared"
-  cpus = 1
-  memory_mb = 256
+  cpus = 2
+  memory_mb = 1024
