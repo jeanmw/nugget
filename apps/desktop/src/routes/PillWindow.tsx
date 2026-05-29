@@ -23,6 +23,8 @@ type FeedItem = {
   text: string;
   /** "critical" | "warn" | "info" for nudges; guidance is always "info". */
   severity: string;
+  /** A short slice of the evidence quote, for reference at a glance. */
+  quote?: string;
 };
 
 const severityColor: Record<string, string> = {
@@ -39,6 +41,15 @@ function formatElapsed(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+}
+
+/** A short reference slice of the evidence quote. The card also truncates
+ *  visually; this just bounds what we hold. Empty → undefined so the row
+ *  is omitted. */
+function quoteSnippet(quote: string | null | undefined): string | undefined {
+  const trimmed = (quote ?? "").trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > 120 ? `${trimmed.slice(0, 120)}…` : trimmed;
 }
 
 // Keep the overlay glanceable: only the most recent few nudges, no
@@ -113,6 +124,19 @@ export default function PillWindow(): JSX.Element {
       }),
     );
 
+    // Theme: this is a separate window with its own document, so a
+    // mid-session theme switch in the main window doesn't reach it.
+    // Re-apply on mount and follow theme:changed broadcasts.
+    document.documentElement.setAttribute(
+      "data-theme",
+      localStorage.getItem("nugget-theme") ?? "dark",
+    );
+    unlisteners.push(
+      listen<string>("theme:changed", (e) => {
+        document.documentElement.setAttribute("data-theme", e.payload);
+      }),
+    );
+
     unlisteners.push(
       listen<NudgeEvent>("coach:nudge", (e) => {
         const n = e.payload;
@@ -122,6 +146,7 @@ export default function PillWindow(): JSX.Element {
           emoji: n.emoji,
           text: n.text,
           severity: n.severity,
+          quote: quoteSnippet(n.evidence_quote),
         };
         // Newest on top, capped — glanceable without scrolling.
         setItems((prev) => [item, ...prev].slice(0, MAX_ITEMS));
@@ -137,6 +162,7 @@ export default function PillWindow(): JSX.Element {
           emoji: g.emoji,
           text: g.text,
           severity: "info",
+          quote: quoteSnippet(g.evidenceQuote),
         };
         setItems((prev) => [item, ...prev].slice(0, MAX_ITEMS));
       }),
@@ -236,10 +262,17 @@ export default function PillWindow(): JSX.Element {
                     className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: dotColor(item.severity) }}
                   />
-                  <span className="text-[12px] leading-snug text-text-primary">
-                    {item.emoji ? `${item.emoji} ` : ""}
-                    {item.text}
-                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[12px] leading-snug text-text-primary">
+                      {item.emoji ? `${item.emoji} ` : ""}
+                      {item.text}
+                    </div>
+                    {item.quote ? (
+                      <div className="mt-0.5 truncate text-[11px] italic leading-snug text-text-faint">
+                        &ldquo;{item.quote}&rdquo;
+                      </div>
+                    ) : null}
+                  </div>
                 </motion.div>
               ))}
             </AnimatePresence>

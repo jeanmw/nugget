@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getVersion } from "@tauri-apps/api/app";
+import { emit } from "@tauri-apps/api/event";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
@@ -18,6 +19,9 @@ export default function Settings(): JSX.Element {
     setThemeState(t);
     document.documentElement.setAttribute("data-theme", t);
     localStorage.setItem("nugget-theme", t);
+    // Propagate to other windows (e.g. the compact overlay), which have
+    // their own document and won't see this change otherwise.
+    void emit("theme:changed", t);
   }
   const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
