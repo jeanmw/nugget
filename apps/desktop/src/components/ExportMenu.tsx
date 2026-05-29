@@ -175,8 +175,11 @@ export default function ExportMenu({
 
       {open && (
         <>
+          {/* Subtle scrim — dims the transcript ~5% so the open menu
+              reads as a distinct layer instead of blending into the
+              content behind it. Also the click-away target. */}
           <div
-            className="fixed inset-0 z-40"
+            className="fixed inset-0 z-40 bg-black/5"
             onClick={() => setOpen(false)}
           />
           <div className="absolute right-0 top-full z-50 mt-1 min-w-[240px] overflow-hidden rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-xl shadow-black/40">
