@@ -18,6 +18,7 @@ type Step =
   | "ask"
   | "coaches"
   | "after"
+  | "privacy"
   | "permissions"
   | "disclosure";
 
@@ -27,6 +28,7 @@ const STEPS: { id: Step; label: string }[] = [
   { id: "ask", label: "Ask" },
   { id: "coaches", label: "Coaches" },
   { id: "after", label: "After the call" },
+  { id: "privacy", label: "Privacy" },
   { id: "permissions", label: "Permissions" },
   { id: "disclosure", label: "Consent" },
 ];
@@ -742,6 +744,63 @@ export default function Onboarding(): JSX.Element {
               <Button variant="ghost" onClick={() => setStep("coaches")}>
                 Back
               </Button>
+              <Button onClick={() => setStep("privacy")}>Continue</Button>
+            </div>
+          </Card>
+        )}
+
+        {step === "privacy" && (
+          <Card className="p-8">
+            <h2 className="font-serif text-3xl text-text-primary">
+              Your call data stays yours
+            </h2>
+            <p className="mt-4 text-sm leading-relaxed text-text-muted">
+              Nugget is built so the substance of your calls lives with you,
+              not with us.
+            </p>
+
+            <div className="mt-6 space-y-3">
+              <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
+                <div className="text-sm font-medium text-text-primary">
+                  Stored only on your device
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+                  Transcripts, nudges, and coaching reports are saved locally
+                  and encrypted at rest. They are never stored on our servers.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
+                <div className="text-sm font-medium text-text-primary">
+                  Processed live, not retained
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+                  To transcribe and coach you in the moment, audio and
+                  transcript snippets are sent securely to our transcription
+                  and AI providers, used to generate your coaching, and not
+                  kept by them or by us.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
+                <div className="text-sm font-medium text-text-primary">
+                  Shared only when you choose
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+                  Nothing reaches a teammate unless you explicitly share it.
+                  Only anonymous usage stats &mdash; never your call content
+                  &mdash; come back to us, and you can opt out.
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-4 text-xs leading-relaxed text-text-faint">
+              Full details are in the Terms &amp; Privacy Policy you accepted
+              on first launch.
+            </p>
+
+            <div className="mt-8 flex gap-3">
+              <Button variant="ghost" onClick={() => setStep("after")}>
+                Back
+              </Button>
               <Button onClick={() => setStep("permissions")}>Continue</Button>
             </div>
           </Card>
@@ -791,7 +850,7 @@ export default function Onboarding(): JSX.Element {
             )}
 
             <div className="mt-8 flex items-center gap-4">
-              <Button variant="ghost" onClick={() => setStep("after")}>
+              <Button variant="ghost" onClick={() => setStep("privacy")}>
                 Back
               </Button>
               {!permsStatus ? (
