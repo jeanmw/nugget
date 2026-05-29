@@ -2,14 +2,15 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub mod providers;
-pub mod prompts;
+pub mod ask;
 #[path = "loop.rs"]
 pub mod coach_loop;
-pub mod ask;
 pub mod context;
 pub mod custom_mode;
 pub mod guidance;
+pub mod lexical;
+pub mod prompts;
+pub mod providers;
 pub mod replay;
 pub mod state;
 
@@ -121,15 +122,21 @@ pub fn compose_system_prompt(
     let founder = founder_context.map(|s| s.trim()).filter(|s| !s.is_empty());
     if let Some(ctx) = founder {
         prompt.push_str("\n\n## Founder context\n");
-        prompt.push_str("The following is background about the founder running this call. Use it ONLY to:\n");
-        prompt.push_str("- Recognize when the founder is speaking from domain expertise vs. pitching\n");
+        prompt.push_str(
+            "The following is background about the founder running this call. Use it ONLY to:\n",
+        );
+        prompt.push_str(
+            "- Recognize when the founder is speaking from domain expertise vs. pitching\n",
+        );
         prompt.push_str("- Interpret jargon the founder uses naturally\n");
         prompt.push_str("- Calibrate which nudges to fire (a founder who's a domain expert needs different nudges than a novice in the same domain)\n");
         prompt.push_str("Do NOT use this to fill gaps in what's known about the prospect. Do NOT generate nudges based on the founder's identity. The call is about THE PROSPECT, not the founder.\n\n");
         prompt.push_str(ctx);
     }
 
-    let summary = live_context_summary.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let summary = live_context_summary
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     if let Some(ctx) = summary {
         prompt.push_str("\n\n## Session context\n");
         prompt.push_str("The founder provided context about the prospect and the call before recording started. The summary below is your standing context for this conversation. Use it actively:\n\n");

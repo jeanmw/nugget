@@ -12,9 +12,9 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
-use crate::audit::{self, MethodologyAudit};
 use crate::audio::file_source;
 use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
+use crate::audit::{self, MethodologyAudit};
 use crate::backend;
 use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
 use crate::coach::guidance::{self, GuidanceCard};
@@ -162,7 +162,11 @@ impl EchoGuard {
         Self::push_and_expire(&mut self.recent_founder, t_end, text);
     }
 
-    fn push_and_expire(buf: &mut std::collections::VecDeque<(f64, String)>, t_end: f64, text: &str) {
+    fn push_and_expire(
+        buf: &mut std::collections::VecDeque<(f64, String)>,
+        t_end: f64,
+        text: &str,
+    ) {
         buf.push_back((t_end, text.to_string()));
         while let Some(&(front_t, _)) = buf.front() {
             if t_end - front_t > ECHO_WINDOW_SECS {
@@ -402,7 +406,11 @@ fn fire_guidance_notification(app: &tauri::AppHandle, card: &GuidanceCard) {
         String::new()
     } else {
         let capped: String = quote.chars().take(140).collect();
-        let suffix = if quote.chars().count() > 140 { "…" } else { "" };
+        let suffix = if quote.chars().count() > 140 {
+            "…"
+        } else {
+            ""
+        };
         format!("\u{201C}{capped}{suffix}\u{201D}")
     };
     let mut builder = app.notification().builder().title(&title_line);
@@ -466,10 +474,9 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         // Load utterances and nudges from SQLite
         let db_for_load = Arc::clone(&db);
         let sid_for_load = session_id.clone();
-        let session_data = tokio::task::spawn_blocking(move || {
-            db_for_load.get_session_with_data(&sid_for_load)
-        })
-        .await;
+        let session_data =
+            tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
+                .await;
 
         let session_data = match session_data {
             Ok(Ok(data)) => data,
@@ -508,23 +515,24 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         // back to the discovery audit (with a warn) if the mode can't be
         // loaded so we never lose the call's report.
         let custom_mode_for_audit = match &parsed_audit_mode {
-            crate::coach::SessionMode::Custom(id) => {
-                match load_custom_mode_sync(&app_handle, id) {
-                    Some(cm) => Some(cm),
-                    None => {
-                        tracing::warn!(
-                            session_id = %session_id,
-                            mode_id = %id,
-                            "custom mode not found for audit; falling back to discovery audit"
-                        );
-                        None
-                    }
+            crate::coach::SessionMode::Custom(id) => match load_custom_mode_sync(&app_handle, id) {
+                Some(cm) => Some(cm),
+                None => {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        mode_id = %id,
+                        "custom mode not found for audit; falling back to discovery audit"
+                    );
+                    None
                 }
-            }
+            },
             _ => None,
         };
 
-        let audit_json_result: Result<(String, crate::telemetry::events::ModelUsage), anyhow::Error> = if session_mode == "sales" {
+        let audit_json_result: Result<
+            (String, crate::telemetry::events::ModelUsage),
+            anyhow::Error,
+        > = if session_mode == "sales" {
             match audit::sales::generate_sales_audit(
                 &audit_provider,
                 &install_id_str,
@@ -537,11 +545,9 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             )
             .await
             {
-                Ok((sales_audit, usage)) => {
-                    serde_json::to_string(&sales_audit)
-                        .map(|json| (json, usage))
-                        .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}"))
-                }
+                Ok((sales_audit, usage)) => serde_json::to_string(&sales_audit)
+                    .map(|json| (json, usage))
+                    .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}")),
                 Err(e) => Err(e),
             }
         } else if session_mode == "fundraising" {
@@ -557,11 +563,9 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             )
             .await
             {
-                Ok((fundraising_audit, usage)) => {
-                    serde_json::to_string(&fundraising_audit)
-                        .map(|json| (json, usage))
-                        .map_err(|e| anyhow::anyhow!("failed to serialize fundraising audit: {e}"))
-                }
+                Ok((fundraising_audit, usage)) => serde_json::to_string(&fundraising_audit)
+                    .map(|json| (json, usage))
+                    .map_err(|e| anyhow::anyhow!("failed to serialize fundraising audit: {e}")),
                 Err(e) => Err(e),
             }
         } else if let Some(cm) = &custom_mode_for_audit {
@@ -578,11 +582,9 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             )
             .await
             {
-                Ok((custom_audit, usage)) => {
-                    serde_json::to_string(&custom_audit)
-                        .map(|json| (json, usage))
-                        .map_err(|e| anyhow::anyhow!("failed to serialize custom audit: {e}"))
-                }
+                Ok((custom_audit, usage)) => serde_json::to_string(&custom_audit)
+                    .map(|json| (json, usage))
+                    .map_err(|e| anyhow::anyhow!("failed to serialize custom audit: {e}")),
                 Err(e) => Err(e),
             }
         } else {
@@ -598,11 +600,9 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             )
             .await
             {
-                Ok((discovery_audit, usage)) => {
-                    serde_json::to_string(&discovery_audit)
-                        .map(|json| (json, usage))
-                        .map_err(|e| anyhow::anyhow!("failed to serialize audit: {e}"))
-                }
+                Ok((discovery_audit, usage)) => serde_json::to_string(&discovery_audit)
+                    .map(|json| (json, usage))
+                    .map_err(|e| anyhow::anyhow!("failed to serialize audit: {e}")),
                 Err(e) => Err(e),
             }
         };
@@ -647,8 +647,8 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 }
 
                 // Emit event to frontend
-                let mut audit_value: serde_json::Value = serde_json::from_str(&audit_json)
-                    .unwrap_or_else(|_| serde_json::json!({}));
+                let mut audit_value: serde_json::Value =
+                    serde_json::from_str(&audit_json).unwrap_or_else(|_| serde_json::json!({}));
                 if audit_value.get("mode").is_none() {
                     audit_value["mode"] = serde_json::Value::String("discovery".to_string());
                 }
@@ -804,7 +804,10 @@ pub async fn save_api_key(
     if key.trim().is_empty() {
         store.delete(&store_key);
     } else {
-        store.set(&store_key, serde_json::Value::String(key.trim().to_string()));
+        store.set(
+            &store_key,
+            serde_json::Value::String(key.trim().to_string()),
+        );
     }
     store.save().map_err(|e| format!("save error: {e}"))?;
     Ok(())
@@ -871,7 +874,8 @@ pub async fn activate_with_code(
         .path()
         .app_data_dir()
         .map_err(|e| format!("data_dir: {e}"))?;
-    let mut settings = crate::store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
+    let mut settings =
+        crate::store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
     settings.privacy.install_id = Some(install_id.clone());
     let _ = crate::store::settings::save(&data_dir, &settings);
 
@@ -1129,25 +1133,27 @@ pub async fn start_file_session(
             )
         }
     };
-    let coach_system_prompt = crate::coach::compose_system_prompt(
-        &coach_base,
-        founder_context.as_deref(),
-        None,
-    );
-    let guidance_system_prompt = crate::coach::compose_system_prompt(
-        &guidance_base,
-        founder_context.as_deref(),
-        None,
-    );
+    let coach_system_prompt =
+        crate::coach::compose_system_prompt(&coach_base, founder_context.as_deref(), None);
+    let guidance_system_prompt =
+        crate::coach::compose_system_prompt(&guidance_base, founder_context.as_deref(), None);
+
+    // Deterministic lexical "avoid" rules (custom modes only) run per
+    // utterance off the LLM tick. None for built-ins / modes without them.
+    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &parsed_mode {
+        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(&app, id)
+            .map(|cm| crate::coach::lexical::LexicalMatcher::from_mode(&cm))
+            .filter(|m| !m.is_empty()),
+        _ => None,
+    };
 
     // Decode the audio file on a blocking thread (symphonia is sync)
     let path = PathBuf::from(&file_path);
-    let (pcm_f32, _sample_rate) = tokio::task::spawn_blocking(move || {
-        file_source::decode_mp3(&path)
-    })
-    .await
-    .map_err(|e| format!("decode task panicked: {e}"))?
-    .map_err(|e| format!("failed to decode audio: {e}"))?;
+    let (pcm_f32, _sample_rate) =
+        tokio::task::spawn_blocking(move || file_source::decode_mp3(&path))
+            .await
+            .map_err(|e| format!("decode task panicked: {e}"))?
+            .map_err(|e| format!("failed to decode audio: {e}"))?;
 
     // Convert to i16 for Deepgram
     let pcm_i16 = deepgram::f32_to_i16(&pcm_f32);
@@ -1167,7 +1173,11 @@ pub async fn start_file_session(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop {
+        Some(cancel_tx.subscribe())
+    } else {
+        None
+    };
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -1212,6 +1222,8 @@ pub async fn start_file_session(
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+    // Lexical matcher fires nudges into the same channel as the coach loop.
+    let lexical_nudge_tx = nudge_tx.clone();
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
@@ -1296,6 +1308,7 @@ pub async fn start_file_session(
     let sid_for_utterances = session_id.clone();
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
+        let mut lexical_matcher = lexical_matcher;
         while let Some(u) = utterance_rx.recv().await {
             let speaker_str = match u.speaker {
                 SpeakerId::Founder => "founder",
@@ -1313,6 +1326,13 @@ pub async fn start_file_session(
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
+                // Deterministic lexical "avoid" rules: fire per occurrence,
+                // off the LLM tick / debounce.
+                if let Some(matcher) = lexical_matcher.as_mut() {
+                    for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
+                        let _ = lexical_nudge_tx.send(nudge);
+                    }
+                }
                 // Write to SQLite
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
@@ -1499,7 +1519,11 @@ async fn run_live_recording(
         }
     };
 
-    let context_for_prompts = if use_call_context { live_context_summary.as_deref() } else { None };
+    let context_for_prompts = if use_call_context {
+        live_context_summary.as_deref()
+    } else {
+        None
+    };
 
     let parsed_mode = crate::coach::SessionMode::from_wire(mode);
     let (coach_base, guidance_base) = match &parsed_mode {
@@ -1535,6 +1559,15 @@ async fn run_live_recording(
         founder_context.as_deref(),
         context_for_prompts,
     );
+
+    // Deterministic lexical "avoid" rules (custom modes only) run per
+    // utterance off the LLM tick. None for built-ins / modes without them.
+    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &parsed_mode {
+        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(app, id)
+            .map(|cm| crate::coach::lexical::LexicalMatcher::from_mode(&cm))
+            .filter(|m| !m.is_empty()),
+        _ => None,
+    };
 
     let mut audio_source = PlatformAudioSource::new();
     let started = audio_source
@@ -1578,7 +1611,11 @@ async fn run_live_recording(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if has_state_loop { Some(cancel_tx.subscribe()) } else { None };
+    let cancel_rx_state = if has_state_loop {
+        Some(cancel_tx.subscribe())
+    } else {
+        None
+    };
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -1619,19 +1656,21 @@ async fn run_live_recording(
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
-        match mode {
-            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
-                crate::coach::state::AnyCallState::Sales(Default::default()),
-            ))),
-            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
-                crate::coach::state::AnyCallState::Fundraising(Default::default()),
-            ))),
-            _ => None,
-        };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> = match mode
+    {
+        "sales" => Some(Arc::new(tokio::sync::RwLock::new(
+            crate::coach::state::AnyCallState::Sales(Default::default()),
+        ))),
+        "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
+            crate::coach::state::AnyCallState::Fundraising(Default::default()),
+        ))),
+        _ => None,
+    };
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+    // Lexical matcher fires nudges into the same channel as the coach loop.
+    let lexical_nudge_tx = nudge_tx.clone();
 
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
@@ -1835,35 +1874,33 @@ async fn run_live_recording(
                     }
                 }
             }
-            AudioLayout::Mono => {
-                loop {
-                    tokio::select! {
-                        chunk = audio_rx.recv() => {
-                            match chunk {
-                                Some(chunk) => {
-                                    let pcm_i16 = if paused_for_audio.load(Ordering::Relaxed)
-                                        || (chunk.channel == AudioChannel::Microphone
-                                            && mic_muted_for_audio.load(Ordering::Relaxed))
-                                    {
-                                        vec![0i16; chunk.pcm.len()]
-                                    } else {
-                                        deepgram::f32_to_i16(&chunk.pcm)
-                                    };
-                                    if audio_tx.send(pcm_i16).await.is_err() {
-                                        break;
-                                    }
+            AudioLayout::Mono => loop {
+                tokio::select! {
+                    chunk = audio_rx.recv() => {
+                        match chunk {
+                            Some(chunk) => {
+                                let pcm_i16 = if paused_for_audio.load(Ordering::Relaxed)
+                                    || (chunk.channel == AudioChannel::Microphone
+                                        && mic_muted_for_audio.load(Ordering::Relaxed))
+                                {
+                                    vec![0i16; chunk.pcm.len()]
+                                } else {
+                                    deepgram::f32_to_i16(&chunk.pcm)
+                                };
+                                if audio_tx.send(pcm_i16).await.is_err() {
+                                    break;
                                 }
-                                None => break,
                             }
+                            None => break,
                         }
-                        _ = cancel.changed() => {
-                            if *cancel.borrow() {
-                                break;
-                            }
+                    }
+                    _ = cancel.changed() => {
+                        if *cancel.borrow() {
+                            break;
                         }
                     }
                 }
-            }
+            },
         }
         drop(audio_tx);
         audio_source.stop().await;
@@ -1877,6 +1914,7 @@ async fn run_live_recording(
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
         let mut echo_guard = EchoGuard::new();
+        let mut lexical_matcher = lexical_matcher;
         while let Some(u) = utterance_rx.recv().await {
             if u.is_final {
                 match u.speaker {
@@ -1914,6 +1952,13 @@ async fn run_live_recording(
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
+                // Deterministic lexical "avoid" rules: fire per occurrence,
+                // off the LLM tick / debounce. After echo-dedup above.
+                if let Some(matcher) = lexical_matcher.as_mut() {
+                    for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
+                        let _ = lexical_nudge_tx.send(nudge);
+                    }
+                }
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
                 let speaker = speaker_str.to_string();
@@ -2031,7 +2076,11 @@ pub async fn start_live_session(
             &sid_for_db,
             &started_str,
             &resolved_title,
-            if plan_for_db.is_empty() { None } else { Some(plan_for_db.as_slice()) },
+            if plan_for_db.is_empty() {
+                None
+            } else {
+                Some(plan_for_db.as_slice())
+            },
             planned_duration_sec,
             &mode_for_db,
         )
@@ -2040,7 +2089,15 @@ pub async fn start_live_session(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now, &session_mode).await?;
+    run_live_recording(
+        &app,
+        session_id.clone(),
+        plan,
+        planned_duration_sec,
+        now,
+        &session_mode,
+    )
+    .await?;
     Ok(session_id)
 }
 
@@ -2055,7 +2112,11 @@ fn fire_nudge_notification(app: &tauri::AppHandle, nudge: &Nudge) {
         String::new()
     } else {
         let capped: String = quote.chars().take(140).collect();
-        let suffix = if quote.chars().count() > 140 { "…" } else { "" };
+        let suffix = if quote.chars().count() > 140 {
+            "…"
+        } else {
+            ""
+        };
         format!("\u{201C}{capped}{suffix}\u{201D}")
     };
     let mut builder = app.notification().builder().title(&title_line);
@@ -2210,7 +2271,11 @@ pub async fn create_planned_session(
             &sid,
             &created_at,
             &resolved_title,
-            if plan.is_empty() { None } else { Some(plan.as_slice()) },
+            if plan.is_empty() {
+                None
+            } else {
+                Some(plan.as_slice())
+            },
             planned_duration_sec,
             prospect_ctx.as_deref(),
             call_ctx.as_deref(),
@@ -2257,7 +2322,11 @@ pub async fn update_planned_session(
         db.update_planned_session(
             &id,
             &resolved_title,
-            if plan.is_empty() { None } else { Some(plan.as_slice()) },
+            if plan.is_empty() {
+                None
+            } else {
+                Some(plan.as_slice())
+            },
             planned_duration_sec,
             prospect_ctx.as_deref(),
             call_ctx.as_deref(),
@@ -2319,7 +2388,15 @@ pub async fn start_recording_from_plan(
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))?;
 
-    run_live_recording(&app, session_id.clone(), plan, planned_duration_sec, now, &session_mode).await?;
+    run_live_recording(
+        &app,
+        session_id.clone(),
+        plan,
+        planned_duration_sec,
+        now,
+        &session_mode,
+    )
+    .await?;
     Ok(session_id)
 }
 
@@ -2340,7 +2417,10 @@ pub async fn update_session_agenda(
     session_id: String,
     questions: Vec<AgendaQuestionDto>,
 ) -> Result<(), String> {
-    let texts: Vec<String> = questions.iter().map(|q| q.text.trim().to_string()).collect();
+    let texts: Vec<String> = questions
+        .iter()
+        .map(|q| q.text.trim().to_string())
+        .collect();
     let covered: Vec<bool> = questions.iter().map(|q| q.covered).collect();
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -2393,12 +2473,10 @@ pub async fn attach_file_to_session(
     let db = app.state::<Arc<Store>>();
     let db1 = Arc::clone(&db);
     let sid = session_id.clone();
-    let existing = tokio::task::spawn_blocking(move || {
-        db1.count_attachments_by_kind(&sid, "file")
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("db error: {e}"))?;
+    let existing = tokio::task::spawn_blocking(move || db1.count_attachments_by_kind(&sid, "file"))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
 
     if existing >= 10 {
         return Err("maximum 10 files per session".to_string());
@@ -2408,9 +2486,7 @@ pub async fn attach_file_to_session(
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    let session_dir = data_dir
-        .join("session_attachments")
-        .join(&session_id);
+    let session_dir = data_dir.join("session_attachments").join(&session_id);
     std::fs::create_dir_all(&session_dir)
         .map_err(|e| format!("cannot create attachments dir: {e}"))?;
 
@@ -2429,7 +2505,16 @@ pub async fn attach_file_to_session(
     let rel2 = relative_path.clone();
     let now2 = now.clone();
     let row_id = tokio::task::spawn_blocking(move || {
-        db2.create_attachment(&sid2, "file", &name2, &mime2, size_bytes, Some(&rel2), None, &now2)
+        db2.create_attachment(
+            &sid2,
+            "file",
+            &name2,
+            &mime2,
+            size_bytes,
+            Some(&rel2),
+            None,
+            &now2,
+        )
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -2466,12 +2551,10 @@ pub async fn attach_url_to_session(
     let db = app.state::<Arc<Store>>();
     let db1 = Arc::clone(&db);
     let sid = session_id.clone();
-    let existing = tokio::task::spawn_blocking(move || {
-        db1.count_attachments_by_kind(&sid, "url")
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("db error: {e}"))?;
+    let existing = tokio::task::spawn_blocking(move || db1.count_attachments_by_kind(&sid, "url"))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
 
     if existing >= 10 {
         return Err("maximum 10 URLs per session".to_string());
@@ -2504,10 +2587,7 @@ pub async fn attach_url_to_session(
 }
 
 #[tauri::command]
-pub async fn remove_attachment(
-    app: tauri::AppHandle,
-    attachment_id: i64,
-) -> Result<(), String> {
+pub async fn remove_attachment(app: tauri::AppHandle, attachment_id: i64) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
 
     let db1 = Arc::clone(&db);
@@ -2564,7 +2644,10 @@ pub async fn list_sessions(app: tauri::AppHandle) -> Result<Vec<store::SessionSu
 }
 
 #[tauri::command]
-pub async fn get_session(app: tauri::AppHandle, id: String) -> Result<store::SessionDetail, String> {
+pub async fn get_session(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<store::SessionDetail, String> {
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.get_session_with_data(&id))
@@ -2607,12 +2690,11 @@ pub async fn ask_session(
     let db = app.state::<Arc<Store>>();
     let db_for_load = Arc::clone(&db);
     let sid_for_load = session_id.clone();
-    let utterances = tokio::task::spawn_blocking(move || {
-        db_for_load.list_utterances(&sid_for_load)
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("db error: {e}"))?;
+    let utterances =
+        tokio::task::spawn_blocking(move || db_for_load.list_utterances(&sid_for_load))
+            .await
+            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+            .map_err(|e| format!("db error: {e}"))?;
 
     if utterances.is_empty() {
         return Err("session has no transcript yet".to_string());
@@ -2666,10 +2748,7 @@ pub async fn ask_session(
 }
 
 #[tauri::command]
-pub async fn dismiss_guidance_card(
-    app: tauri::AppHandle,
-    card_id: i64,
-) -> Result<(), String> {
+pub async fn dismiss_guidance_card(app: tauri::AppHandle, card_id: i64) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.dismiss_guidance_card(card_id))
@@ -2784,12 +2863,11 @@ async fn render_session_export(
 
     let db_for_load = Arc::clone(&db);
     let sid_for_load = id.clone();
-    let session_data = tokio::task::spawn_blocking(move || {
-        db_for_load.get_session_with_data(&sid_for_load)
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("db error: {e}"))?;
+    let session_data =
+        tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
+            .await
+            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+            .map_err(|e| format!("db error: {e}"))?;
 
     let audit_json = {
         let db_for_audit = Arc::clone(&db);
@@ -2902,7 +2980,10 @@ fn render_audit_md(audit: &MethodologyAudit) -> String {
 
     out.push_str("## Scorecard\n\n");
     let sc = &audit.scorecard;
-    out.push_str(&format!("- Specificity: {:.0}%\n", sc.specificity_score * 100.0));
+    out.push_str(&format!(
+        "- Specificity: {:.0}%\n",
+        sc.specificity_score * 100.0
+    ));
     out.push_str(&format!(
         "- Past evidence: {:.0}%\n",
         sc.past_evidence_score * 100.0
@@ -3253,8 +3334,7 @@ pub async fn regenerate_audit(
         )
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&sales_audit)
-            .map_err(|e| format!("serialize audit: {e}"))?
+        serde_json::to_string(&sales_audit).map_err(|e| format!("serialize audit: {e}"))?
     } else if session_mode == "fundraising" {
         let (fundraising_audit, _usage) = audit::fundraising::generate_fundraising_audit(
             &audit_provider,
@@ -3268,8 +3348,7 @@ pub async fn regenerate_audit(
         )
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&fundraising_audit)
-            .map_err(|e| format!("serialize audit: {e}"))?
+        serde_json::to_string(&fundraising_audit).map_err(|e| format!("serialize audit: {e}"))?
     } else if let Some(cm) = &custom_mode_for_audit {
         let (custom_audit, _usage) = audit::custom::generate_custom_audit(
             &audit_provider,
@@ -3284,8 +3363,7 @@ pub async fn regenerate_audit(
         )
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&custom_audit)
-            .map_err(|e| format!("serialize audit: {e}"))?
+        serde_json::to_string(&custom_audit).map_err(|e| format!("serialize audit: {e}"))?
     } else {
         let (audit, _usage) = audit::generate_audit(
             &audit_provider,
@@ -3299,8 +3377,7 @@ pub async fn regenerate_audit(
         )
         .await
         .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&audit)
-            .map_err(|e| format!("serialize audit: {e}"))?
+        serde_json::to_string(&audit).map_err(|e| format!("serialize audit: {e}"))?
     };
 
     let db2 = app.state::<Arc<Store>>();
@@ -3458,12 +3535,11 @@ pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, St
         .path()
         .app_data_dir()
         .map_err(|e| format!("no app data dir: {e}"))?;
-    let settings = tokio::task::spawn_blocking(move || {
-        crate::store::settings::load_or_default(data_dir)
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-    .map_err(|e| format!("load settings: {e}"))?;
+    let settings =
+        tokio::task::spawn_blocking(move || crate::store::settings::load_or_default(data_dir))
+            .await
+            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+            .map_err(|e| format!("load settings: {e}"))?;
     serde_json::to_value(settings).map_err(|e| format!("serialize settings: {e}"))
 }
 
@@ -3487,8 +3563,8 @@ pub async fn update_settings(
         settings::merge_json(&mut as_json, patch_for_save);
         // Round-trip through the typed Settings so garbage fields can't
         // sneak into settings.json — we only persist what we understand.
-        let merged: settings::Settings = serde_json::from_value(as_json)
-            .context("merged settings failed schema validation")?;
+        let merged: settings::Settings =
+            serde_json::from_value(as_json).context("merged settings failed schema validation")?;
         settings::save(&data_dir, &merged)?;
         let _ = prior_metrics; // currently unused; kept for future side-effects
         Ok(merged)
@@ -3539,10 +3615,12 @@ fn emit_settings_changes(t: &TelemetryClient, patch: &serde_json::Value) {
                     serde_json::Value::Bool(b) => *b,
                     _ => true,
                 };
-                t.emit(telemetry::Event::SettingsChanged(tel::SettingsChangedAttrs {
-                    key: prefix.to_string(),
-                    has_value,
-                }));
+                t.emit(telemetry::Event::SettingsChanged(
+                    tel::SettingsChangedAttrs {
+                        key: prefix.to_string(),
+                        has_value,
+                    },
+                ));
             }
         }
     }
@@ -3575,7 +3653,8 @@ pub async fn suggest_call_plan(
     let model = backend::assignment_for(&snapshot, "live").model;
 
     let system = match mode.as_deref() {
-        Some("sales") => r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
+        Some("sales") => {
+            r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 5-8 questions organized by the SPIN question sequence. Do not name "SPIN" in the output — just follow the structure.
 
@@ -3603,8 +3682,10 @@ Return JSON only. Either:
 {"questions": ["...", "...", ...]} with 5-8 questions
 OR
 {"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're talking to or what this call is about, and try again."}
-Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
-        Some("fundraising") => r#"You generate pre-meeting preparation questions for a founder about to pitch an investor (pre-seed or seed stage).
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
+        }
+        Some("fundraising") => {
+            r#"You generate pre-meeting preparation questions for a founder about to pitch an investor (pre-seed or seed stage).
 You receive: investor context (who they are) and call context (what this meeting is about).
 YOUR JOB: produce 5-8 questions organized into four categories. Do not label categories in the output — flatten into a single list with inline category headers as comments.
 
@@ -3630,8 +3711,10 @@ Return JSON only. Either:
 {"questions": ["...", "...", ...]} with 5-8 questions
 OR
 {"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're meeting with or what this pitch is about, and try again."}
-Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
-        _ => r#"You generate Mom-Test-aligned discovery questions for a customer interview.
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
+        }
+        _ => {
+            r#"You generate Mom-Test-aligned discovery questions for a customer interview.
 You receive: prospect context (who they are) and call context (what this call is about).
 YOUR JOB: produce 4-6 questions the founder can ask this prospect on this call.
 QUESTION QUALITY RULES:
@@ -3665,12 +3748,19 @@ Return JSON only. Either:
 OR
 {"insufficient_context": true, "message": "..."}
 Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
+        }
     };
 
     let mut user_parts: Vec<String> = Vec::new();
 
-    let pc = prospect_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let cc = call_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let pc = prospect_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cc = call_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     if let Some(p) = pc {
         user_parts.push(format!("## About the prospect\n{p}"));
@@ -3683,7 +3773,9 @@ Return NOTHING outside the JSON object. No commentary, no markdown, no preamble.
         return Ok(SuggestCallPlanResult {
             questions: vec![],
             insufficient_context: true,
-            message: Some("Add prospect or call context above to auto-suggest agenda questions.".to_string()),
+            message: Some(
+                "Add prospect or call context above to auto-suggest agenda questions.".to_string(),
+            ),
         });
     }
 
@@ -3732,8 +3824,16 @@ Return NOTHING outside the JSON object. No commentary, no markdown, no preamble.
     let val: serde_json::Value = serde_json::from_str(cleaned)
         .map_err(|e| format!("model didn't return valid JSON: {e} (got: {content_text})"))?;
 
-    if val.get("insufficient_context").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("Not enough context to generate questions.").to_string();
+    if val
+        .get("insufficient_context")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let msg = val
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Not enough context to generate questions.")
+            .to_string();
         return Ok(SuggestCallPlanResult {
             questions: vec![],
             insufficient_context: true,
@@ -3744,7 +3844,11 @@ Return NOTHING outside the JSON object. No commentary, no markdown, no preamble.
     let raw: Vec<String> = val
         .get("questions")
         .and_then(|q| q.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
 
     Ok(SuggestCallPlanResult {
@@ -3780,7 +3884,12 @@ pub async fn save_email_draft(
 ) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
     let now = chrono::Utc::now().to_rfc3339();
-    let draft = EmailDraftPersisted { kind, subject, body, generated_at: now };
+    let draft = EmailDraftPersisted {
+        kind,
+        subject,
+        body,
+        generated_at: now,
+    };
     let json = serde_json::to_string(&draft).map_err(|e| format!("serialize draft: {e}"))?;
     let db_clone = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db_clone.save_email_draft(&session_id, &json))
@@ -3869,14 +3978,14 @@ pub async fn draft_followup_email(
     // Email drafts piggyback on the live surface (same Haiku-class
     // model — fast enough for an interactive UI button).
     let model = backend::assignment_for(&snapshot, "live").model;
-    let founder_name = settings
-        .founder
-        .founder_name
-        .clone()
-        .and_then(|s| {
-            let t = s.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
-        });
+    let founder_name = settings.founder.founder_name.clone().and_then(|s| {
+        let t = s.trim().to_string();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    });
 
     // Load session (full transcript + plan) + latest audit from SQLite.
     // Bounded by a cap so a multi-hour call doesn't blow the context
@@ -3884,21 +3993,18 @@ pub async fn draft_followup_email(
     let db = app.state::<Arc<Store>>();
     let db_for_load = Arc::clone(&db);
     let sid_for_load = session_id.clone();
-    let session_data = tokio::task::spawn_blocking(move || {
-        db_for_load.get_session_with_data(&sid_for_load)
-    })
-    .await
-    .map_err(|e| format!("db join: {e}"))?
-    .map_err(|e| format!("load session: {e}"))?;
+    let session_data =
+        tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
+            .await
+            .map_err(|e| format!("db join: {e}"))?
+            .map_err(|e| format!("load session: {e}"))?;
 
     let db_for_audit = Arc::clone(&db);
     let sid_for_audit = session_id.clone();
-    let audit_json = tokio::task::spawn_blocking(move || {
-        db_for_audit.get_audit(&sid_for_audit)
-    })
-    .await
-    .map_err(|e| format!("db join: {e}"))?
-    .map_err(|e| format!("load audit: {e}"))?;
+    let audit_json = tokio::task::spawn_blocking(move || db_for_audit.get_audit(&sid_for_audit))
+        .await
+        .map_err(|e| format!("db join: {e}"))?
+        .map_err(|e| format!("load audit: {e}"))?;
 
     let transcript = render_transcript_for_email(&session_data.utterances);
     let user_prompt = build_followup_user_prompt(
@@ -4110,10 +4216,7 @@ fn build_followup_user_prompt(
                 .and_then(|cs| cs.get("nextSteps"))
                 .and_then(|ns| ns.as_array())
             {
-                let items: Vec<&str> = next_steps
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .collect();
+                let items: Vec<&str> = next_steps.iter().filter_map(|v| v.as_str()).collect();
                 if !items.is_empty() {
                     let mut block = String::from("## Agreed next steps from the call\n");
                     for item in &items {
@@ -4127,9 +4230,7 @@ fn build_followup_user_prompt(
                 .and_then(|fc| fc.get("primaryMissedElement"))
                 .and_then(|v| v.as_str())
             {
-                sections.push(format!(
-                    "## Primary missed qualification element\n{missed}"
-                ));
+                sections.push(format!("## Primary missed qualification element\n{missed}"));
             }
             if let Some(summary) = val.get("summary").and_then(|v| v.as_str()) {
                 sections.push(format!("## Post-call audit summary (for color)\n{summary}"));
@@ -4192,10 +4293,8 @@ async fn write_cache(
     data_dir: std::path::PathBuf,
     modes: Vec<crate::coach::custom_mode::CustomMode>,
 ) {
-    let result = tokio::task::spawn_blocking(move || {
-        store::custom_modes::save_all(&data_dir, &modes)
-    })
-    .await;
+    let result =
+        tokio::task::spawn_blocking(move || store::custom_modes::save_all(&data_dir, &modes)).await;
     match result {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(error = %e, "custom_modes cache write failed"),
@@ -4206,10 +4305,7 @@ async fn write_cache(
 /// Upsert a single CustomMode into the local cache (replace-by-id,
 /// append if new). Used after every successful create/update/subscribe/detach
 /// so the next session-start `load_custom_mode_sync` finds the fresh row.
-async fn upsert_cache(
-    data_dir: std::path::PathBuf,
-    mode: crate::coach::custom_mode::CustomMode,
-) {
+async fn upsert_cache(data_dir: std::path::PathBuf, mode: crate::coach::custom_mode::CustomMode) {
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let mut existing = store::custom_modes::load_all(&data_dir)?;
         if let Some(slot) = existing.iter_mut().find(|m| m.id == mode.id) {
@@ -4286,12 +4382,17 @@ pub async fn compile_custom_mode_preview(
         "persona": persona,
     });
 
-    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes/compile", &install_id_str)
-        .map_err(|e| format!("build request: {e}"))?
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("compile request failed: {e}"))?;
+    let resp = backend::authed_request(
+        &client,
+        reqwest::Method::POST,
+        "/v1/modes/compile",
+        &install_id_str,
+    )
+    .map_err(|e| format!("build request: {e}"))?
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("compile request failed: {e}"))?;
 
     #[derive(serde::Deserialize)]
     struct R {
@@ -4349,7 +4450,12 @@ pub async fn list_custom_modes(
     //   2. .send() errors (network down, DNS fail, TLS bad, …)
     // Backend 5xx / 4xx is also treated as a soft failure in
     // backend_json — same fallback.
-    let response = match backend::authed_request(&client, reqwest::Method::GET, "/v1/modes", &install_id_str) {
+    let response = match backend::authed_request(
+        &client,
+        reqwest::Method::GET,
+        "/v1/modes",
+        &install_id_str,
+    ) {
         Ok(req) => match req.send().await {
             Ok(resp) => Some(resp),
             Err(e) => {
@@ -4407,7 +4513,9 @@ pub async fn get_custom_mode(
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Ok(None);
             }
-            match backend_json::<crate::coach::custom_mode::CustomMode>(resp, "get custom mode").await {
+            match backend_json::<crate::coach::custom_mode::CustomMode>(resp, "get custom mode")
+                .await
+            {
                 Ok(mode) => {
                     upsert_cache(data_dir, mode.clone()).await;
                     Ok(Some(mode))
@@ -4477,12 +4585,13 @@ pub async fn save_custom_mode(
         "label": label,
     });
 
-    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes", &install_id_str)
-        .map_err(|e| format!("build request: {e}"))?
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("save request failed: {e}"))?;
+    let resp =
+        backend::authed_request(&client, reqwest::Method::POST, "/v1/modes", &install_id_str)
+            .map_err(|e| format!("build request: {e}"))?
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("save request failed: {e}"))?;
 
     let saved: CustomMode = backend_json(resp, "save custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
@@ -4569,12 +4678,17 @@ pub async fn ingest_url(
 
     let body = serde_json::json!({ "url": url });
 
-    let resp = backend::authed_request(&client, reqwest::Method::POST, "/v1/modes/ingest-url", &install_id_str)
-        .map_err(|e| format!("build request: {e}"))?
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("ingest request failed: {e}"))?;
+    let resp = backend::authed_request(
+        &client,
+        reqwest::Method::POST,
+        "/v1/modes/ingest-url",
+        &install_id_str,
+    )
+    .map_err(|e| format!("build request: {e}"))?
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("ingest request failed: {e}"))?;
 
     #[derive(serde::Deserialize)]
     struct R {
@@ -4606,10 +4720,7 @@ pub async fn share_custom_mode(
 }
 
 #[tauri::command]
-pub async fn revoke_custom_mode_share(
-    app: tauri::AppHandle,
-    id: String,
-) -> Result<(), String> {
+pub async fn revoke_custom_mode_share(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let install_id_str = install_id(&app);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -4760,7 +4871,10 @@ struct OverlayStartedEvent {
 /// call starts in compact mode. `started_at_ms` anchors the overlay's
 /// local elapsed timer.
 #[tauri::command]
-pub async fn open_coaching_overlay(app: tauri::AppHandle, started_at_ms: i64) -> Result<(), String> {
+pub async fn open_coaching_overlay(
+    app: tauri::AppHandle,
+    started_at_ms: i64,
+) -> Result<(), String> {
     let pill = app
         .get_webview_window("pill")
         .ok_or_else(|| "pill window not found".to_string())?;
@@ -4906,15 +5020,16 @@ mod custom_mode_tests {
                 title: "x".into(),
                 summary: "s".into(),
             }],
-            shared_triggers: vec![
-                crate::coach::custom_mode::SharedTrigger::ComplimentWarmNoise,
-            ],
+            shared_triggers: vec![crate::coach::custom_mode::SharedTrigger::ComplimentWarmNoise],
         };
         let json = serde_json::to_string(&p).unwrap();
         let back: SharedModePreview = serde_json::from_str(&json).unwrap();
         assert_eq!(p.label, back.label);
         assert_eq!(p.rule_count, back.rule_count);
-        assert_eq!(p.ingested_url_summaries.len(), back.ingested_url_summaries.len());
+        assert_eq!(
+            p.ingested_url_summaries.len(),
+            back.ingested_url_summaries.len()
+        );
         assert_eq!(p.shared_triggers, back.shared_triggers);
     }
 }

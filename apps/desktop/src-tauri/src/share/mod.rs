@@ -28,11 +28,7 @@ impl ShareClient {
         unimplemented!()
     }
 
-    pub async fn upload_artifact(
-        &self,
-        _session_id: &str,
-        _body: Vec<u8>,
-    ) -> Result<String> {
+    pub async fn upload_artifact(&self, _session_id: &str, _body: Vec<u8>) -> Result<String> {
         // TODO: POST /artifacts, return share URL
         unimplemented!()
     }

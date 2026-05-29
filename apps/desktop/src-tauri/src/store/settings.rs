@@ -49,7 +49,9 @@ pub struct CoachConfig {
     pub use_call_context_for_coaching: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 impl Default for CoachConfig {
     fn default() -> Self {
@@ -251,8 +253,7 @@ pub fn save(app_data_dir: &PathBuf, settings: &Settings) -> Result<()> {
     let final_path = settings_path(app_data_dir);
     let tmp_path = final_path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(settings).context("serializing settings")?;
-    std::fs::write(&tmp_path, &bytes)
-        .with_context(|| format!("writing {}", tmp_path.display()))?;
+    std::fs::write(&tmp_path, &bytes).with_context(|| format!("writing {}", tmp_path.display()))?;
     std::fs::rename(&tmp_path, &final_path).with_context(|| {
         format!(
             "renaming {} -> {}",

@@ -65,7 +65,12 @@ impl WindowsAudioSource {
         // tracks wherever Windows routes call audio, including Bluetooth
         // comms headsets whose render endpoint differs from the multimedia
         // default.
-        let stop_tx = match spawn_wasapi_capture(true, WasapiRole::Communications, Some(WasapiRole::Console), chunk_tx.clone()) {
+        let stop_tx = match spawn_wasapi_capture(
+            true,
+            WasapiRole::Communications,
+            Some(WasapiRole::Console),
+            chunk_tx.clone(),
+        ) {
             Ok(tx) => tx,
             Err(e) => {
                 tracing::warn!(
@@ -116,8 +121,7 @@ fn spawn_wasapi_capture(
     use windows::{
         Win32::Media::Audio::{
             eCapture, eCommunications, eConsole, eRender, IAudioCaptureClient, IAudioClient,
-            IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
-            WAVEFORMATEX,
+            IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
         },
         Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
     };
@@ -150,7 +154,12 @@ fn spawn_wasapi_capture(
             WasapiRole::Communications => "WASAPI loopback",
             WasapiRole::Console => "WASAPI loopback (default)",
         };
-        (eRender, AudioChannel::SystemOutput, BASE_FLAGS | LOOPBACK_FLAG, lbl)
+        (
+            eRender,
+            AudioChannel::SystemOutput,
+            BASE_FLAGS | LOOPBACK_FLAG,
+            lbl,
+        )
     } else {
         (eCapture, AudioChannel::Microphone, BASE_FLAGS, "AEC mic")
     };
@@ -183,7 +192,8 @@ fn spawn_wasapi_capture(
                 let enumerator: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
 
-                let device = enumerator.GetDefaultAudioEndpoint(data_flow, current_mmdevice_role)?;
+                let device =
+                    enumerator.GetDefaultAudioEndpoint(data_flow, current_mmdevice_role)?;
                 let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
 
                 // Log the device's native mix format before we initialize with our
@@ -373,7 +383,8 @@ fn spawn_wasapi_capture(
                             // returns 0 indefinitely. Detect this and restart.
                             if loopback {
                                 silence_ticks += 1;
-                                if silence_ticks >= 300 { // 3s at 10ms per tick
+                                if silence_ticks >= 300 {
+                                    // 3s at 10ms per tick
                                     tracing::info!(
                                         target: "audio.win.init",
                                         label,
@@ -392,8 +403,8 @@ fn spawn_wasapi_capture(
                         let mut frames: u32 = 0;
                         let mut buf_flags: u32 = 0;
 
-                        if let Err(e) = capture
-                            .GetBuffer(&mut data, &mut frames, &mut buf_flags, None, None)
+                        if let Err(e) =
+                            capture.GetBuffer(&mut data, &mut frames, &mut buf_flags, None, None)
                         {
                             let hresult = e.code().0 as u32;
                             if hresult == AUDCLNT_E_DEVICE_INVALIDATED {
@@ -433,10 +444,7 @@ fn spawn_wasapi_capture(
                         // Accumulate for per-second diagnostic aggregate.
                         frame_count += frames as u64;
                         if !pcm.is_empty() {
-                            rms_sq_acc += pcm
-                                .iter()
-                                .map(|&s| (s as f64) * (s as f64))
-                                .sum::<f64>();
+                            rms_sq_acc += pcm.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>();
                         }
                         let log_now = std::time::Instant::now();
                         if log_now.duration_since(last_frame_log).as_secs_f32() >= 1.0 {
@@ -445,8 +453,18 @@ fn spawn_wasapi_capture(
                             } else {
                                 0.0
                             };
-                            let evt = if loopback { "audio.win.loopback.frame" } else { "audio.win.mic.frame" };
-                            tracing::debug!(event = evt, label, frames = frame_count, rms, "1s audio aggregate");
+                            let evt = if loopback {
+                                "audio.win.loopback.frame"
+                            } else {
+                                "audio.win.mic.frame"
+                            };
+                            tracing::debug!(
+                                event = evt,
+                                label,
+                                frames = frame_count,
+                                rms,
+                                "1s audio aggregate"
+                            );
                             frame_count = 0;
                             rms_sq_acc = 0.0;
                             last_frame_log = log_now;
@@ -777,7 +795,10 @@ impl AudioSource for WindowsAudioSource {
             }
         };
 
-        Ok(StartedAudio { rx: chunk_rx, layout })
+        Ok(StartedAudio {
+            rx: chunk_rx,
+            layout,
+        })
     }
 
     async fn stop(&mut self) {

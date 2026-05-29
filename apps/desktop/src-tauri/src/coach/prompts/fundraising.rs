@@ -199,7 +199,9 @@ mod tests {
     #[test]
     fn fundraising_coach_prompt_has_all_detectors() {
         let prompt = coach_system_prompt();
-        for id in ["F-01", "F-02", "F-03a", "F-03b", "F-03c", "F-04", "F-05", "F-06"] {
+        for id in [
+            "F-01", "F-02", "F-03a", "F-03b", "F-03c", "F-04", "F-05", "F-06",
+        ] {
             assert!(prompt.contains(id), "missing detector {id}");
         }
     }
@@ -209,9 +211,20 @@ mod tests {
         let prompt = coach_system_prompt();
         let lower = prompt.to_lowercase();
         let blocklist = [
-            "frame control", "reframe", "klaff", "spin selling", "meddic",
-            "meddpicc", "mom test", "challenger", "bant", "pitch anything",
-            "formidability", "fitzpatrick", "graham", "seibel",
+            "frame control",
+            "reframe",
+            "klaff",
+            "spin selling",
+            "meddic",
+            "meddpicc",
+            "mom test",
+            "challenger",
+            "bant",
+            "pitch anything",
+            "formidability",
+            "fitzpatrick",
+            "graham",
+            "seibel",
         ];
         for term in blocklist {
             assert!(
@@ -241,9 +254,21 @@ mod tests {
     #[test]
     fn fundraising_coach_prompt_has_call_state_refs() {
         let prompt = coach_system_prompt();
-        assert!(prompt.contains("number_asked_pending"), "missing number_asked_pending state ref");
-        assert!(prompt.contains("next_step_proposed"), "missing next_step_proposed state ref");
-        assert!(prompt.contains("compliment_pending_conversion"), "missing compliment_pending_conversion state ref");
-        assert!(prompt.contains("meeting_closing"), "missing meeting_closing state ref");
+        assert!(
+            prompt.contains("number_asked_pending"),
+            "missing number_asked_pending state ref"
+        );
+        assert!(
+            prompt.contains("next_step_proposed"),
+            "missing next_step_proposed state ref"
+        );
+        assert!(
+            prompt.contains("compliment_pending_conversion"),
+            "missing compliment_pending_conversion state ref"
+        );
+        assert!(
+            prompt.contains("meeting_closing"),
+            "missing meeting_closing state ref"
+        );
     }
 }

@@ -147,9 +147,7 @@ fn authed_request_internal(
         mac.update(b".");
         mac.update(ts.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
-        req = req
-            .header("x-nugget-sig", sig)
-            .header("x-nugget-ts", ts);
+        req = req.header("x-nugget-sig", sig).header("x-nugget-ts", ts);
     }
 
     Ok(req)
@@ -224,10 +222,7 @@ struct ActivateResponse {
     auth_token: String,
 }
 
-pub async fn redeem_activation_code(
-    email: &str,
-    code: &str,
-) -> Result<(String, String)> {
+pub async fn redeem_activation_code(email: &str, code: &str) -> Result<(String, String)> {
     let base = base_url().context("backend URL disabled")?;
     let url = format!("{}/v1/activate", base);
     let client = reqwest::Client::builder()
@@ -330,7 +325,11 @@ async fn fetch_surface_models() -> Result<HashMap<String, SurfaceAssignment>> {
         .timeout(Duration::from_secs(8))
         .build()
         .context("build http client")?;
-    let resp = client.get(&url).send().await.context("fetch models/config")?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .context("fetch models/config")?;
     if !resp.status().is_success() {
         anyhow::bail!("models/config returned {}", resp.status());
     }

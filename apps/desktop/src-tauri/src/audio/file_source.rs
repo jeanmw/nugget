@@ -38,11 +38,7 @@ pub fn decode_mp3(path: &Path) -> Result<(Vec<f32>, u32)> {
         .clone();
 
     let source_rate = track.codec_params.sample_rate.unwrap_or(44_100);
-    let channels = track
-        .codec_params
-        .channels
-        .map(|c| c.count())
-        .unwrap_or(1);
+    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1);
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())

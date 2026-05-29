@@ -86,7 +86,11 @@ pub struct CustomAudit {
     pub mode: String,
     #[serde(rename = "modeLabel")]
     pub mode_label: String,
-    #[serde(default, rename = "callSummary", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "callSummary",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub call_summary: Option<CallSummary>,
     pub headline: String,
     pub summary: String,
@@ -123,7 +127,11 @@ pub fn build_system_prompt(mode: &CustomMode) -> String {
     for rule in &mode.coach_rules {
         let _ = writeln!(out, "### {id} — {name}", id = rule.id, name = rule.name);
         let _ = writeln!(out, "Watches for: {}", rule.trigger.trim());
-        let _ = writeln!(out, "Intended move when it fires: {}", rule.nudge_action.trim());
+        let _ = writeln!(
+            out,
+            "Intended move when it fires: {}",
+            rule.nudge_action.trim()
+        );
         out.push('\n');
     }
 
@@ -293,8 +301,10 @@ async fn call_anthropic_audit(
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value =
-        resp.json().await.context("failed to parse anthropic response")?;
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse anthropic response")?;
 
     let content_text = resp_json
         .get("content")
@@ -352,6 +362,7 @@ mod tests {
                     }],
                     nudge_action: "Ask where the number comes from.".into(),
                     emoji_default: "🔍".into(),
+                    lexical_match: None,
                 },
                 MethodologyRule {
                     id: "VC-02".into(),
@@ -361,6 +372,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask the starting base.".into(),
                     emoji_default: "🔔".into(),
+                    lexical_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into()],
@@ -398,9 +410,13 @@ mod tests {
     #[test]
     fn prompt_has_skeptical_framing_and_evidence_requirement() {
         let prompt = build_system_prompt(&vc_mode());
-        assert!(prompt.contains("Skeptical stance"), "missing skeptical stance");
         assert!(
-            prompt.contains("cite a specific transcript quote") || prompt.contains("Cite a specific transcript quote"),
+            prompt.contains("Skeptical stance"),
+            "missing skeptical stance"
+        );
+        assert!(
+            prompt.contains("cite a specific transcript quote")
+                || prompt.contains("Cite a specific transcript quote"),
             "missing evidence (quote) requirement"
         );
         assert!(
@@ -444,7 +460,10 @@ mod tests {
             "recommendedNextSteps",
             "callSummary",
         ] {
-            assert!(prompt.contains(field), "output schema missing field {field}");
+            assert!(
+                prompt.contains(field),
+                "output schema missing field {field}"
+            );
         }
     }
 

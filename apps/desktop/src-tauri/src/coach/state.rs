@@ -104,11 +104,20 @@ impl CallState {
     pub fn format_block(&self, elapsed_min: f64, planned_min: Option<f64>) -> String {
         let mut block = String::from("## Call state (updated every 90s — treat as ground truth)\n");
         block.push_str(&format!("- budget_surfaced: {}\n", self.budget_surfaced));
-        block.push_str(&format!("- commitment_captured: {}\n", self.commitment_captured));
-        block.push_str(&format!("- problem_question_asked: {}\n", self.problem_question_asked));
+        block.push_str(&format!(
+            "- commitment_captured: {}\n",
+            self.commitment_captured
+        ));
+        block.push_str(&format!(
+            "- problem_question_asked: {}\n",
+            self.problem_question_asked
+        ));
         block.push_str(&format!("- problem_explored: {}\n", self.problem_explored));
         block.push_str(&format!("- pain_confirmed: {}\n", self.pain_confirmed));
-        block.push_str(&format!("- value_articulated: {}\n", self.value_articulated));
+        block.push_str(&format!(
+            "- value_articulated: {}\n",
+            self.value_articulated
+        ));
         block.push_str(&format!("- elapsed_min: {:.0}\n", elapsed_min));
         if let Some(planned) = planned_min {
             block.push_str(&format!("- planned_min: {:.0}", planned));
@@ -168,9 +177,7 @@ pub async fn run_state_loop(
 
             let current_state = state.read().await;
             let state_json = match &*current_state {
-                AnyCallState::Sales(s) => {
-                    serde_json::to_string_pretty(s).unwrap_or_default()
-                }
+                AnyCallState::Sales(s) => serde_json::to_string_pretty(s).unwrap_or_default(),
                 _ => {
                     tracing::error!("sales state loop received non-sales state");
                     return;
@@ -210,7 +217,8 @@ pub async fn run_state_loop(
                     if let Err(e) = db_clone.set_session_state_json(&sid, &json_for_db) {
                         tracing::warn!("failed to persist call state: {e}");
                     }
-                }).await;
+                })
+                .await;
 
                 tracing::debug!(
                     session_id = %session_id,
@@ -289,8 +297,7 @@ async fn call_extraction(
 
     // Read just the first JSON value; ignore trailing prose the model
     // sometimes appends. A bare `null` or no value means "no update".
-    let mut stream =
-        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    let mut stream = serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
     match stream.next() {
         None | Some(Ok(serde_json::Value::Null)) => Ok(CallStatePatch::default()),
         Some(Ok(value)) => serde_json::from_value::<CallStatePatch>(value)
@@ -377,8 +384,14 @@ impl FundraisingCallState {
 
     pub fn format_block(&self, elapsed_min: f64, planned_min: Option<f64>) -> String {
         let mut block = String::from("## Call state (updated every 90s — treat as ground truth)\n");
-        block.push_str(&format!("- number_asked_pending: {}\n", self.number_asked_pending));
-        block.push_str(&format!("- next_step_proposed: {}\n", self.next_step_proposed));
+        block.push_str(&format!(
+            "- number_asked_pending: {}\n",
+            self.number_asked_pending
+        ));
+        block.push_str(&format!(
+            "- next_step_proposed: {}\n",
+            self.next_step_proposed
+        ));
         block.push_str(&format!(
             "- compliment_pending_conversion: {}\n",
             self.compliment_pending_conversion
@@ -455,9 +468,7 @@ pub async fn run_fundraising_state_loop(
 
             let current_state = state.read().await;
             let state_json = match &*current_state {
-                AnyCallState::Fundraising(f) => {
-                    serde_json::to_string_pretty(f).unwrap_or_default()
-                }
+                AnyCallState::Fundraising(f) => serde_json::to_string_pretty(f).unwrap_or_default(),
                 _ => {
                     tracing::error!("fundraising state loop received non-fundraising state");
                     return;
@@ -602,7 +613,10 @@ mod tests {
             budget_surfaced: Some(false),
             ..Default::default()
         });
-        assert!(state.budget_surfaced, "monotonic: must not flip back to false");
+        assert!(
+            state.budget_surfaced,
+            "monotonic: must not flip back to false"
+        );
     }
 
     #[test]
@@ -622,8 +636,14 @@ mod tests {
 
     #[test]
     fn extraction_prompt_has_all_flag_definitions() {
-        for flag in ["budget_surfaced", "commitment_captured", "problem_question_asked",
-                     "problem_explored", "pain_confirmed", "value_articulated"] {
+        for flag in [
+            "budget_surfaced",
+            "commitment_captured",
+            "problem_question_asked",
+            "problem_explored",
+            "pain_confirmed",
+            "value_articulated",
+        ] {
             assert!(
                 STATE_EXTRACTION_PROMPT.contains(flag),
                 "extraction prompt missing flag definition: {flag}"
@@ -664,12 +684,18 @@ mod tests {
             meeting_closing: Some(false),
             ..Default::default()
         });
-        assert!(!state.number_asked_pending, "non-monotonic: must flip back to false");
+        assert!(
+            !state.number_asked_pending,
+            "non-monotonic: must flip back to false"
+        );
         assert!(
             !state.compliment_pending_conversion,
             "non-monotonic: must flip back to false"
         );
-        assert!(!state.meeting_closing, "non-monotonic: must flip back to false");
+        assert!(
+            !state.meeting_closing,
+            "non-monotonic: must flip back to false"
+        );
     }
 
     #[test]
@@ -687,7 +713,10 @@ mod tests {
             next_step_proposed: Some(false),
             ..Default::default()
         });
-        assert!(state.next_step_proposed, "monotonic: must not flip back to false");
+        assert!(
+            state.next_step_proposed,
+            "monotonic: must not flip back to false"
+        );
     }
 
     #[test]
@@ -728,12 +757,16 @@ mod tests {
             budget_surfaced: true,
             ..Default::default()
         });
-        assert!(sales.format_block(10.0, None).contains("budget_surfaced: true"));
+        assert!(sales
+            .format_block(10.0, None)
+            .contains("budget_surfaced: true"));
 
         let fundraising = AnyCallState::Fundraising(FundraisingCallState {
             number_asked_pending: true,
             ..Default::default()
         });
-        assert!(fundraising.format_block(10.0, None).contains("number_asked_pending: true"));
+        assert!(fundraising
+            .format_block(10.0, None)
+            .contains("number_asked_pending: true"));
     }
 }

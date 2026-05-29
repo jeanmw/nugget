@@ -34,11 +34,7 @@ fn app_log_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = std::env::var_os("HOME")
-        .map(|h| {
-            std::path::PathBuf::from(h)
-                .join(".local")
-                .join("share")
-        })
+        .map(|h| std::path::PathBuf::from(h).join(".local").join("share"))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     base.join(APP_ID).join("logs")
 }
@@ -73,9 +69,7 @@ pub fn run() {
             .init();
         Some(guard)
     } else {
-        tracing_subscriber::fmt()
-            .with_env_filter(env_filter)
-            .init();
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
         None
     };
 
@@ -195,8 +189,8 @@ pub fn run() {
             // Watches for Zoom / Teams and emits `meeting:detected` so
             // the frontend can surface the "want to record this call?"
             // prompt. Gated on settings.meeting_detection.enabled.
-            let mut settings = store::settings::load_or_default(data_dir.clone())
-                .unwrap_or_default();
+            let mut settings =
+                store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
 
             // ── Install identity reconciliation ──────────────────────
             // The activation install_id lives in the OS keychain and
@@ -227,17 +221,15 @@ pub fn run() {
             // closes the window before opening it. Honours the
             // share_anonymized_metrics toggle; metrics_opt_out always
             // bypasses that flag so the backend learns about flips.
-            let install_id = settings
-                .privacy
-                .install_id
-                .clone()
-                .unwrap_or_default();
+            let install_id = settings.privacy.install_id.clone().unwrap_or_default();
             let telemetry = telemetry::TelemetryClient::new(
                 install_id.clone(),
                 settings.privacy.share_anonymized_metrics,
             );
             telemetry.emit(telemetry::Event::AppLaunched(
-                telemetry::events::AppLaunchedAttrs { first_launch: false },
+                telemetry::events::AppLaunchedAttrs {
+                    first_launch: false,
+                },
             ));
             app.manage(telemetry);
 
@@ -274,10 +266,7 @@ pub fn run() {
                         use tauri_plugin_store::StoreExt;
                         match app_handle_for_dg.store("api_keys.json") {
                             Ok(store) => {
-                                store.set(
-                                    "api_key_deepgram",
-                                    serde_json::Value::String(key),
-                                );
+                                store.set("api_key_deepgram", serde_json::Value::String(key));
                                 if let Err(e) = store.save() {
                                     tracing::warn!("deepgram key cache save failed: {e}");
                                 }
@@ -292,7 +281,6 @@ pub fn run() {
                     }
                 }
             });
-
 
             // Notification permission is requested during the onboarding
             // Permissions slide (see `request_onboarding_permissions` in

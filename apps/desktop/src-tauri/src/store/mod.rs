@@ -325,8 +325,7 @@ fn add_column_if_missing(
 fn composite_from_audit_json(raw: &str) -> Option<f64> {
     let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     let sc = v.get("scorecard")?;
-    let good = sc.get("specificityScore")?.as_f64()?
-        + sc.get("pastEvidenceScore")?.as_f64()?;
+    let good = sc.get("specificityScore")?.as_f64()? + sc.get("pastEvidenceScore")?.as_f64()?;
     let bad = sc.get("leadingQuestionRate")?.as_f64()?
         + sc.get("hypotheticalAcceptanceRate")?.as_f64()?;
     let composite = (good - bad) / 2.0; // range -1..1
@@ -373,7 +372,12 @@ impl Store {
         // beta.21. Default empty so old rows still render — UI falls
         // back to no prefix.
         add_column_if_missing(&conn, "nudges", "label", "TEXT NOT NULL DEFAULT ''")?;
-        add_column_if_missing(&conn, "sessions", "mode", "TEXT NOT NULL DEFAULT 'discovery'")?;
+        add_column_if_missing(
+            &conn,
+            "sessions",
+            "mode",
+            "TEXT NOT NULL DEFAULT 'discovery'",
+        )?;
         add_column_if_missing(&conn, "sessions", "session_state_json", "TEXT")?;
         Ok(())
     }
@@ -527,9 +531,7 @@ impl Store {
         )?;
         let rows = stmt.query_map([], |row| {
             let audit_json: Option<String> = row.get(10)?;
-            let composite_score = audit_json
-                .as_deref()
-                .and_then(composite_from_audit_json);
+            let composite_score = audit_json.as_deref().and_then(composite_from_audit_json);
             Ok(SessionSummary {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -742,7 +744,15 @@ impl Store {
             "INSERT INTO guidance_cards
                 (session_id, kind, emoji, text, evidence_quote, t_anchor, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![session_id, kind, emoji, text, evidence_quote, t_anchor, created_at],
+            rusqlite::params![
+                session_id,
+                kind,
+                emoji,
+                text,
+                evidence_quote,
+                t_anchor,
+                created_at
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -926,7 +936,15 @@ impl Store {
                 call_context = ?6,
                 mode = ?7
              WHERE id = ?1 AND status = 'planned'",
-            rusqlite::params![id, title, plan_json, planned_duration_sec, prospect_context, call_context, mode],
+            rusqlite::params![
+                id,
+                title,
+                plan_json,
+                planned_duration_sec,
+                prospect_context,
+                call_context,
+                mode
+            ],
         )?;
         if rows == 0 {
             anyhow::bail!("planned session {id} not found or already started");
@@ -1037,7 +1055,9 @@ impl Store {
             "INSERT INTO session_attachments
                 (session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at)
              VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![session_id, kind, name, mime_type, size_bytes, data_path, url, created_at],
+            rusqlite::params![
+                session_id, kind, name, mime_type, size_bytes, data_path, url, created_at
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -1106,7 +1126,12 @@ impl Store {
     /// Replace the live agenda for a session: updates both the ordered question
     /// texts and the parallel covered-state array. Works on any session status
     /// so mid-call edits from the AgendaPanel go through the same path.
-    pub fn update_session_agenda(&self, session_id: &str, questions: &[String], covered: &[bool]) -> Result<()> {
+    pub fn update_session_agenda(
+        &self,
+        session_id: &str,
+        questions: &[String],
+        covered: &[bool],
+    ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let plan_json = serde_json::to_string(questions).context("serializing agenda questions")?;
         let covered_json = serde_json::to_string(covered).context("serializing covered array")?;

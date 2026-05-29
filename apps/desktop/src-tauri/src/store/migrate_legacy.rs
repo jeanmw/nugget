@@ -60,9 +60,8 @@ pub fn run(new_dir: &Path) -> Result<()> {
         }
         let _ = std::fs::remove_dir(&legacy_dir);
     } else {
-        std::fs::rename(&legacy_dir, new_dir).with_context(|| {
-            format!("rename {} → {}", legacy_dir.display(), new_dir.display())
-        })?;
+        std::fs::rename(&legacy_dir, new_dir)
+            .with_context(|| format!("rename {} → {}", legacy_dir.display(), new_dir.display()))?;
     }
 
     let old_db = new_dir.join(LEGACY_DB_NAME);
@@ -77,10 +76,9 @@ pub fn run(new_dir: &Path) -> Result<()> {
 }
 
 fn migrate_keyring() -> Result<()> {
-    let legacy = keyring::Entry::new(LEGACY_APP_ID, KEYRING_USER)
-        .context("open legacy keyring entry")?;
-    let new =
-        keyring::Entry::new(NEW_APP_ID, KEYRING_USER).context("open new keyring entry")?;
+    let legacy =
+        keyring::Entry::new(LEGACY_APP_ID, KEYRING_USER).context("open legacy keyring entry")?;
+    let new = keyring::Entry::new(NEW_APP_ID, KEYRING_USER).context("open new keyring entry")?;
 
     if new.get_password().is_ok() {
         return Ok(());

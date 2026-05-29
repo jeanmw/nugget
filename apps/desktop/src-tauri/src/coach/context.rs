@@ -126,7 +126,9 @@ pub fn load_session_context(
                         mime_type: att.mime_type.clone(),
                         data,
                     }),
-                    Err(e) => tracing::warn!(path = %full.display(), "could not read attachment: {e}"),
+                    Err(e) => {
+                        tracing::warn!(path = %full.display(), "could not read attachment: {e}")
+                    }
                 }
             }
         }
@@ -139,7 +141,6 @@ pub fn load_session_context(
         urls,
     }
 }
-
 
 /// Call Haiku once with the full SessionContextBundle and return the
 /// structured summary string. The caller is responsible for persisting it.
@@ -253,7 +254,10 @@ pub async fn generate_live_context_summary(
         anyhow::bail!("Anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value = resp.json().await.context("failed to parse summary response")?;
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse summary response")?;
     let summary = resp_json
         .get("content")
         .and_then(|c| c.as_array())

@@ -178,6 +178,7 @@ mod tests {
                     }],
                     nudge_action: "Ask where the number comes from.".into(),
                     emoji_default: "🔍".into(),
+                    lexical_match: None,
                 },
                 MethodologyRule {
                     id: "VC-02".into(),
@@ -187,6 +188,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask the starting base.".into(),
                     emoji_default: "🔔".into(),
+                    lexical_match: None,
                 },
                 MethodologyRule {
                     id: "VC-03".into(),
@@ -196,6 +198,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask which portfolio they've spoken to.".into(),
                     emoji_default: "🔔".into(),
+                    lexical_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into(), "moat".into()],
@@ -227,7 +230,10 @@ mod tests {
     #[test]
     fn coach_prompt_has_skeptical_stance() {
         let prompt = coach_system_prompt(&vc_mode());
-        assert!(prompt.contains("Skeptical stance"), "missing skeptical stance");
+        assert!(
+            prompt.contains("Skeptical stance"),
+            "missing skeptical stance"
+        );
     }
 
     #[test]
@@ -251,8 +257,14 @@ mod tests {
     #[test]
     fn coach_prompt_has_output_schema() {
         let prompt = coach_system_prompt(&vc_mode());
-        assert!(prompt.contains("\"severity\""), "missing JSON output schema");
-        assert!(prompt.contains("Return ONLY valid JSON"), "missing output format header");
+        assert!(
+            prompt.contains("\"severity\""),
+            "missing JSON output schema"
+        );
+        assert!(
+            prompt.contains("Return ONLY valid JSON"),
+            "missing output format header"
+        );
     }
 
     #[test]
@@ -290,6 +302,7 @@ mod tests {
             examples: vec![],
             nudge_action: "Ask when that last happened.".into(),
             emoji_default: "💡".into(),
+            lexical_match: None,
         });
         let prompt = coach_system_prompt(&m);
         let proactive_section_start = prompt.find("VC-P1").expect("VC-P1 missing");
@@ -340,5 +353,4 @@ mod tests {
         let prompt = guidance_system_prompt(&vc_mode());
         assert!(prompt.contains("Tone of voice"), "missing tone rules");
     }
-
 }

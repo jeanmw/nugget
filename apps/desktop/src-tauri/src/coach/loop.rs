@@ -155,11 +155,7 @@ impl TranscriptBuffer {
 
     /// Finalized utterances within the rolling window.
     fn rolling_window(&self) -> Vec<&Utterance> {
-        let latest_t = self
-            .utterances
-            .last()
-            .map(|u| u.t_end)
-            .unwrap_or(0.0);
+        let latest_t = self.utterances.last().map(|u| u.t_end).unwrap_or(0.0);
         let cutoff = (latest_t - ROLLING_WINDOW_SECS).max(0.0);
 
         self.utterances
@@ -283,10 +279,7 @@ impl TranscriptBuffer {
                 SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
-            let line = format!(
-                "[{:.1}s-{:.1}s] {}: {}",
-                u.t_start, u.t_end, label, u.text
-            );
+            let line = format!("[{:.1}s-{:.1}s] {}: {}", u.t_start, u.t_end, label, u.text);
 
             if idx < new_after {
                 context_lines.push(line);
@@ -318,10 +311,7 @@ impl TranscriptBuffer {
             sections.extend(context_lines);
             sections.push(String::new());
         }
-        sections.push(
-            "## New utterances since last check — flag ONLY these"
-                .to_string(),
-        );
+        sections.push("## New utterances since last check — flag ONLY these".to_string());
         if new_lines.is_empty() {
             sections.push("(none)".to_string());
         } else {
@@ -357,10 +347,14 @@ impl TranscriptBuffer {
     /// position even when API latency delays their arrival.
     pub fn snapshot_for_guidance(&self) -> GuidanceSnapshot {
         let anchor = self.utterances.last().map(|u| u.t_end).unwrap_or(0.0);
-        let elapsed = self.context.session_start
+        let elapsed = self
+            .context
+            .session_start
             .map(|s| s.elapsed().as_secs() as f64 / 60.0)
             .unwrap_or(0.0);
-        let planned = self.context.planned_duration
+        let planned = self
+            .context
+            .planned_duration
             .map(|d| d.as_secs() as f64 / 60.0);
         GuidanceSnapshot {
             transcript_block: self.build_user_prompt(),
@@ -385,15 +379,16 @@ impl TranscriptBuffer {
                 SpeakerId::Prospect => self.prospect_label,
                 SpeakerId::Unknown => "UNKNOWN",
             };
-            lines.push(format!(
-                "[{:.1}s] {}: {}",
-                u.t_end, label, u.text
-            ));
+            lines.push(format!("[{:.1}s] {}: {}", u.t_end, label, u.text));
         }
-        let elapsed = self.context.session_start
+        let elapsed = self
+            .context
+            .session_start
             .map(|s| s.elapsed())
             .unwrap_or_default();
-        let planned = self.context.planned_duration
+        let planned = self
+            .context
+            .planned_duration
             .map(|d| d.as_secs() as f64 / 60.0);
         StateSnapshot {
             transcript_block: lines.join("\n"),
@@ -476,10 +471,14 @@ pub async fn run_coach_loop(
 
             if let Some(ref cs) = call_state {
                 let state = cs.read().await;
-                let elapsed = buf.context.session_start
+                let elapsed = buf
+                    .context
+                    .session_start
                     .map(|s| s.elapsed().as_secs() as f64 / 60.0)
                     .unwrap_or(0.0);
-                let planned = buf.context.planned_duration
+                let planned = buf
+                    .context
+                    .planned_duration
                     .map(|d| d.as_secs() as f64 / 60.0);
                 prompt.push_str("\n\n");
                 prompt.push_str(&state.format_block(elapsed, planned));
@@ -514,9 +513,7 @@ pub async fn run_coach_loop(
                     .unwrap_or(fallback_anchor);
 
                 // Check debounce — skip if same rule fired recently
-                let dominated = recent_nudges
-                    .iter()
-                    .any(|n| n.rule == nudge.rule);
+                let dominated = recent_nudges.iter().any(|n| n.rule == nudge.rule);
 
                 if !dominated {
                     tracing::info!(
@@ -598,7 +595,10 @@ pub(crate) async fn call_anthropic(
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value = resp.json().await.context("failed to parse anthropic response")?;
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse anthropic response")?;
 
     // Extract the text content from the response
     let content_text = resp_json
@@ -634,8 +634,7 @@ pub(crate) fn parse_nudge_text(content_text: &str) -> Option<Nudge> {
         return None;
     }
 
-    let mut stream =
-        serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
+    let mut stream = serde_json::Deserializer::from_str(cleaned).into_iter::<serde_json::Value>();
     match stream.next() {
         None | Some(Ok(serde_json::Value::Null)) => None,
         Some(Ok(value)) => match serde_json::from_value::<Nudge>(value) {
@@ -737,7 +736,9 @@ mod tests {
         buf.push(sample_utterance(0.0, 3.0, SpeakerId::Prospect, "Hello"));
 
         let split = buf.build_coach_prompt();
-        assert!(split.user_prompt.contains("## Questions the founder wants to cover"));
+        assert!(split
+            .user_prompt
+            .contains("## Questions the founder wants to cover"));
         assert!(split.user_prompt.contains("1. Ask about last Tuesday"));
     }
 

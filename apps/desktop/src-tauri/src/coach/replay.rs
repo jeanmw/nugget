@@ -48,16 +48,17 @@ struct RecentNudge {
 /// loop does, against the synthetic clock rather than wall time. Sequential
 /// by design — replay isn't latency-sensitive and sequential avoids proxy
 /// rate limits.
-pub(crate) async fn drive_replay<F, Fut>(
-    utterances: Vec<Utterance>,
-    mut run_tick: F,
-) -> Vec<Nudge>
+pub(crate) async fn drive_replay<F, Fut>(utterances: Vec<Utterance>, mut run_tick: F) -> Vec<Nudge>
 where
     F: FnMut(ReplayTick) -> Fut,
     Fut: Future<Output = Option<Nudge>>,
 {
     let mut finals: Vec<Utterance> = utterances.into_iter().filter(|u| u.is_final).collect();
-    finals.sort_by(|a, b| a.t_end.partial_cmp(&b.t_end).unwrap_or(std::cmp::Ordering::Equal));
+    finals.sort_by(|a, b| {
+        a.t_end
+            .partial_cmp(&b.t_end)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let mut out: Vec<Nudge> = Vec::new();
     if finals.is_empty() {
@@ -152,7 +153,11 @@ pub(crate) fn resolve_coach_system_prompt(
         }
     };
 
-    Ok(crate::coach::compose_system_prompt(&base, founder_context, None))
+    Ok(crate::coach::compose_system_prompt(
+        &base,
+        founder_context,
+        None,
+    ))
 }
 
 #[cfg(test)]
@@ -270,7 +275,11 @@ mod tests {
             async move { Some(dummy_nudge("pitching", &quote)) }
         })
         .await;
-        assert_eq!(nudges.len(), 1, "same-rule nudge within debounce should collapse to one");
+        assert_eq!(
+            nudges.len(),
+            1,
+            "same-rule nudge within debounce should collapse to one"
+        );
         assert_eq!(nudges[0].rule, "pitching");
     }
 
@@ -287,7 +296,11 @@ mod tests {
                 .map(|u| u.text.clone())
                 .unwrap_or_default();
             async move {
-                let rule = if txt.contains("platform") { "pitching" } else { "leading" };
+                let rule = if txt.contains("platform") {
+                    "pitching"
+                } else {
+                    "leading"
+                };
                 Some(dummy_nudge(rule, &txt))
             }
         })
@@ -324,7 +337,12 @@ mod tests {
         // Two hits of the same rule >90s apart should both fire.
         let utts = vec![
             u(0.0, 4.0, SpeakerId::Founder, "we built a platform"),
-            u(120.0, 124.0, SpeakerId::Founder, "we built a platform once more"),
+            u(
+                120.0,
+                124.0,
+                SpeakerId::Founder,
+                "we built a platform once more",
+            ),
         ];
         let nudges = drive_replay(utts, |t| {
             let quote = t
@@ -335,6 +353,10 @@ mod tests {
             async move { Some(dummy_nudge("pitching", &quote)) }
         })
         .await;
-        assert_eq!(nudges.len(), 2, "rule outside debounce window should re-fire");
+        assert_eq!(
+            nudges.len(),
+            2,
+            "rule outside debounce window should re-fire"
+        );
     }
 }
