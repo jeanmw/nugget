@@ -69,13 +69,14 @@ pub struct UiConfig {
     /// How coaching surfaces during a live call: "full" keeps the normal
     /// app window (transcript + ask + feed), "compact" tucks the main
     /// window away and floats a tiny always-on-top nudges-only overlay.
-    /// Defaults to "full" so existing users are unaffected.
+    /// Defaults to "compact" — the unobtrusive floating overlay is the
+    /// intended default experience; users can switch to "full" in Settings.
     #[serde(default = "default_coaching_window_mode")]
     pub coaching_window_mode: String,
 }
 
 fn default_coaching_window_mode() -> String {
-    "full".into()
+    "compact".into()
 }
 
 impl Default for UiConfig {

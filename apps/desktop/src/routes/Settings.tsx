@@ -29,7 +29,7 @@ export default function Settings(): JSX.Element {
     useState(true);
   const [coachingWindowMode, setCoachingWindowMode] = useState<
     "full" | "compact"
-  >("full");
+  >("compact");
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [installId, setInstallId] = useState<string | null>(null);
