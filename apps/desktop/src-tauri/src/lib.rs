@@ -383,6 +383,7 @@ pub fn run() {
             commands::close_coaching_overlay,
             commands::expand_to_full,
             commands::collapse_to_overlay,
+            commands::set_coaching_overlay_visible,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

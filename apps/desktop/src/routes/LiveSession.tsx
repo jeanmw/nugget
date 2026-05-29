@@ -14,7 +14,7 @@ import {
   toggleMicMute,
   updateSessionTitle,
 } from "@/lib/ipc";
-import { Mic, MicOff, Square } from "lucide-react";
+import { Mic, MicOff, PictureInPicture2, Square } from "lucide-react";
 import {
   isPermissionGranted,
   requestPermission,
@@ -44,6 +44,7 @@ import {
   closeCoachingOverlay,
   getSettings,
   openCoachingOverlay,
+  setCoachingOverlayVisible,
 } from "@/lib/ipc";
 import {
   DemoNudgeCard,
@@ -359,6 +360,9 @@ export default function LiveSession(): JSX.Element {
   // True when the user chose the compact floating-overlay coaching mode.
   // Hydrated from settings on mount; drives the overlay lifecycle below.
   const [compactMode, setCompactMode] = useState(false);
+  // Whether the floating overlay window is currently shown. Tracks the
+  // main-window toggle; starts on for compact-mode calls.
+  const [overlayVisible, setOverlayVisible] = useState(false);
 
   const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -1079,21 +1083,17 @@ export default function LiveSession(): JSX.Element {
     handleStopRef.current = handleStop;
   }, [handleStop]);
 
-  // Compact coaching overlay lifecycle. When the user chose compact mode,
-  // a live call floats the tiny always-on-top overlay and tucks this
-  // window away (Rust hides it). The overlay's controls come back as
-  // events: "Ask" → coaching:focus_ask (open the ask panel), "Stop" →
-  // coaching:request_stop (run the normal stop flow). On unmount — which
-  // happens when the stop flow navigates to the summary — we restore the
-  // main window via closeCoachingOverlay so the user lands on the report.
+  // Overlay control events stay live for the whole session so the
+  // overlay's buttons work whether it was floated by compact-mode start
+  // or toggled on manually from the full window: "Ask" → coaching:focus_ask
+  // (open the ask panel), "Stop" → coaching:request_stop (normal stop
+  // flow). On teardown — which happens when the stop flow navigates to the
+  // summary — restore the main window via closeCoachingOverlay so the user
+  // lands on the report (no-op in full mode where it was never tucked).
   useEffect(() => {
-    // LiveSession only mounts for an active session (live recording or
-    // file replay), so compactMode alone gates the overlay here.
-    if (isReview || !compactMode) return;
+    if (isReview) return;
     let cancelled = false;
     const unlisteners: UnlistenFn[] = [];
-
-    void openCoachingOverlay(Date.now());
 
     listen("coaching:focus_ask", () => {
       setIsGuidanceOpen(true);
@@ -1114,7 +1114,24 @@ export default function LiveSession(): JSX.Element {
       unlisteners.forEach((u) => u());
       void closeCoachingOverlay();
     };
+  }, [isReview]);
+
+  // Compact mode: float the overlay + tuck the main window away when the
+  // call starts. LiveSession only mounts for an active session, so
+  // compactMode alone gates this.
+  useEffect(() => {
+    if (isReview || !compactMode) return;
+    void openCoachingOverlay(Date.now());
+    setOverlayVisible(true);
   }, [isReview, compactMode]);
+
+  const handleToggleOverlay = useCallback(() => {
+    setOverlayVisible((prev) => {
+      const next = !prev;
+      void setCoachingOverlayVisible(next);
+      return next;
+    });
+  }, []);
 
   const handleToggleMute = useCallback(async () => {
     if (!sessionId) return;
@@ -1241,6 +1258,23 @@ export default function LiveSession(): JSX.Element {
             <span className="hidden text-xs text-text-faint sm:inline">
               {lines.filter((l) => l.is_final).length} utterances
             </span>
+            <button
+              type="button"
+              onClick={handleToggleOverlay}
+              title={
+                overlayVisible
+                  ? "Hide the floating nudge overlay"
+                  : "Show the floating nudge overlay"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                overlayVisible
+                  ? "bg-accent/15 text-accent hover:bg-accent/25"
+                  : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
+              }`}
+            >
+              <PictureInPicture2 size={14} />
+              Overlay {overlayVisible ? "on" : "off"}
+            </button>
             {isLive && (
               <button
                 type="button"

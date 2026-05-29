@@ -123,10 +123,15 @@ export default function PillWindow(): JSX.Element {
 
   return (
     <div className="flex h-screen w-screen flex-col bg-transparent p-2">
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1/90 shadow-pill backdrop-blur-xl">
-        {/* Header: recording dot + elapsed timer, Ask + Stop controls. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill">
+        {/* The window is undecorated, so the left cluster is the drag
+            handle (data-tauri-drag-region). The buttons sit outside it so
+            their clicks aren't swallowed by the drag. */}
         <div className="flex items-center justify-between gap-2 px-3 py-2">
-          <div className="flex items-center gap-2">
+          <div
+            data-tauri-drag-region
+            className="flex flex-1 cursor-grab select-none items-center gap-2 active:cursor-grabbing"
+          >
             <span
               className="rec-dot h-2 w-2 rounded-full"
               style={{ backgroundColor: "var(--color-signal-critical)" }}

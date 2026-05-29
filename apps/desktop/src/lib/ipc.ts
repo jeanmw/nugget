@@ -252,6 +252,10 @@ export async function collapseToOverlay(): Promise<void> {
   await invoke("collapse_to_overlay");
 }
 
+export async function setCoachingOverlayVisible(visible: boolean): Promise<void> {
+  await invoke("set_coaching_overlay_visible", { visible });
+}
+
 export async function toggleMicMute(sessionId: string): Promise<boolean> {
   return invoke<boolean>("toggle_mic_mute", { sessionId });
 }

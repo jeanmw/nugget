@@ -4765,13 +4765,12 @@ pub async fn close_coaching_overlay(app: tauri::AppHandle) -> Result<(), String>
 }
 
 /// Bring the full window forward without ending the call (the overlay's
-/// "Ask" action). Keeps the main window content-protected since the call
-/// is still live, and asks the full window to focus its ask input.
+/// "Ask" action). The overlay stays put (it floats over the full window)
+/// so the user doesn't lose their glanceable nudges. Keeps the main
+/// window content-protected since the call is still live, and asks the
+/// full window to focus its ask input.
 #[tauri::command]
 pub async fn expand_to_full(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(pill) = app.get_webview_window("pill") {
-        let _ = pill.hide();
-    }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
@@ -4790,6 +4789,29 @@ pub async fn collapse_to_overlay(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(pill) = app.get_webview_window("pill") {
         let _ = pill.show();
         let _ = pill.set_always_on_top(true);
+    }
+    Ok(())
+}
+
+/// Show or hide the floating overlay independently of the main window —
+/// the main window's prominent "Floating overlay On/Off" toggle. When
+/// showing, re-assert always-on-top + capture protection.
+#[tauri::command]
+pub async fn set_coaching_overlay_visible(
+    app: tauri::AppHandle,
+    visible: bool,
+) -> Result<(), String> {
+    let pill = app
+        .get_webview_window("pill")
+        .ok_or_else(|| "pill window not found".to_string())?;
+    if visible {
+        let _ = pill.set_size(tauri::LogicalSize::new(360.0, 240.0));
+        pill.show().map_err(|e| format!("show overlay: {e}"))?;
+        position_overlay_top_right(&app, &pill);
+        let _ = pill.set_always_on_top(true);
+        set_capture_protection(&app, "pill", true);
+    } else {
+        let _ = pill.hide();
     }
     Ok(())
 }
