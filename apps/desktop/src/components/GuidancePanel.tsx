@@ -108,6 +108,11 @@ interface GuidancePanelProps {
    *  trigger, so the floating tab would just overlap. The slide-in panel
    *  itself still renders normally when isOpen is true. */
   hideTrigger?: boolean;
+  /** Optional compact-overlay toggle, shown in the panel header. Only
+   *  passed during a live session in compact mode — gives a reachable
+   *  toggle when the panel covers the rest of the window. */
+  overlayVisible?: boolean;
+  onToggleOverlay?: () => void;
 }
 
 export default function GuidancePanel({
@@ -120,6 +125,8 @@ export default function GuidancePanel({
   onAsk,
   readOnly = false,
   hideTrigger = false,
+  overlayVisible,
+  onToggleOverlay,
 }: GuidancePanelProps): JSX.Element {
   const visibleCards = cards.filter((c) => !c.dismissed);
 
@@ -208,13 +215,32 @@ export default function GuidancePanel({
                   Ask Nugget
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={onToggle}
-                className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
-                aria-label="Collapse Ask Nugget panel"
-                title="Collapse"
-              >
+              <div className="flex items-center gap-1">
+                {onToggleOverlay && (
+                  <button
+                    type="button"
+                    onClick={onToggleOverlay}
+                    title={
+                      overlayVisible
+                        ? "Hide the floating nudge overlay"
+                        : "Show the floating nudge overlay"
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                      overlayVisible
+                        ? "bg-accent/15 text-accent hover:bg-accent/25"
+                        : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
+                    }`}
+                  >
+                    Overlay {overlayVisible ? "on" : "off"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onToggle}
+                  className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
+                  aria-label="Collapse Ask Nugget panel"
+                  title="Collapse"
+                >
                 <span>Collapse</span>
                 <svg
                   width="14"
@@ -232,7 +258,8 @@ export default function GuidancePanel({
                     strokeLinejoin="round"
                   />
                 </svg>
-              </button>
+                </button>
+              </div>
             </header>
 
             <div className="flex min-h-0 flex-1 flex-col">

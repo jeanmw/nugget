@@ -1396,6 +1396,8 @@ export default function LiveSession(): JSX.Element {
         onDismiss={handleDismissGuidance}
         onAsk={handleAsk}
         readOnly={false}
+        overlayVisible={overlayVisible}
+        onToggleOverlay={handleToggleOverlay}
       />
 
       <ModePickerModal

@@ -1,8 +1,19 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { expandToFull } from "@/lib/ipc";
 import type { GuidanceCardEvent, NudgeEvent } from "@/lib/transcript";
+
+/** Start an OS window drag from a header mousedown, unless the press
+ *  landed on an interactive control (the Ask/Stop buttons). Programmatic
+ *  startDragging is more reliable than data-tauri-drag-region for a
+ *  transparent, undecorated, always-on-top window. */
+function startWindowDrag(e: React.MouseEvent): void {
+  if (e.button !== 0) return;
+  if ((e.target as HTMLElement).closest("button")) return;
+  void getCurrentWindow().startDragging();
+}
 
 /** Window route `/pill` — the compact coaching overlay. A tiny,
  *  always-on-top, non-dismissible window that floats during a call in
@@ -124,17 +135,14 @@ export default function PillWindow(): JSX.Element {
   return (
     <div className="flex h-screen w-screen flex-col bg-transparent p-2">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill">
-        {/* The window is undecorated, so the whole header is the drag
-            handle. Tauri only starts a drag when the click target itself
-            carries data-tauri-drag-region, so the non-interactive children
-            (dot + timer) are pointer-events-none — clicks pass through to
-            this div and drag. The buttons keep pointer events, so they
-            click instead of dragging. */}
+        {/* The window is undecorated; the header is the drag handle.
+            onMouseDown starts an OS window drag unless the press landed on
+            a button (see startWindowDrag). */}
         <div
-          data-tauri-drag-region
+          onMouseDown={startWindowDrag}
           className="flex cursor-grab select-none items-center justify-between gap-2 px-3 py-2 active:cursor-grabbing"
         >
-          <div className="pointer-events-none flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <span
               className="rec-dot h-2 w-2 rounded-full"
               style={{ backgroundColor: "var(--color-signal-critical)" }}
