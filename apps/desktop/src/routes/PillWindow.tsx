@@ -55,6 +55,7 @@ const MAX_ITEMS = 12;
 export default function PillWindow(): JSX.Element {
   const [items, setItems] = useState<FeedItem[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [paused, setPaused] = useState(false);
   const startedAtRef = useRef<number | null>(null);
   const seqRef = useRef(0);
 
@@ -86,6 +87,14 @@ export default function PillWindow(): JSX.Element {
         );
         // Fresh call — clear any stale nudges from a previous session.
         setItems([]);
+        setPaused(false);
+      }),
+    );
+
+    // Stay in sync with the main window's pause state.
+    unlisteners.push(
+      listen<{ paused: boolean }>("coaching:paused", (e) => {
+        setPaused(e.payload.paused);
       }),
     );
 
@@ -144,11 +153,15 @@ export default function PillWindow(): JSX.Element {
         >
           <div className="flex items-center gap-2">
             <span
-              className="rec-dot h-2 w-2 rounded-full"
-              style={{ backgroundColor: "var(--color-signal-critical)" }}
+              className={paused ? "h-2 w-2 rounded-full" : "rec-dot h-2 w-2 rounded-full"}
+              style={{
+                backgroundColor: paused
+                  ? "var(--color-text-faint)"
+                  : "var(--color-signal-critical)",
+              }}
             />
             <span className="font-mono text-[11px] tabular-nums text-text-muted">
-              {formatElapsed(elapsedSec)}
+              {paused ? "Paused" : formatElapsed(elapsedSec)}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -158,6 +171,13 @@ export default function PillWindow(): JSX.Element {
               className="rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-text-primary transition-colors hover:bg-surface-2/70"
             >
               Ask
+            </button>
+            <button
+              type="button"
+              onClick={() => void emit("coaching:request_pause_toggle")}
+              className="rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-text-primary transition-colors hover:bg-surface-2/70"
+            >
+              {paused ? "Resume" : "Pause"}
             </button>
             <button
               type="button"

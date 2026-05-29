@@ -256,6 +256,13 @@ export async function setCoachingOverlayVisible(visible: boolean): Promise<void>
   await invoke("set_coaching_overlay_visible", { visible });
 }
 
+export async function setSessionPaused(
+  sessionId: string,
+  paused: boolean,
+): Promise<void> {
+  await invoke("set_session_paused", { sessionId, paused });
+}
+
 export async function toggleMicMute(sessionId: string): Promise<boolean> {
   return invoke<boolean>("toggle_mic_mute", { sessionId });
 }

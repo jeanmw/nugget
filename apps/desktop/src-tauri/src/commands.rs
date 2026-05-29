@@ -723,6 +723,11 @@ struct ActiveSession {
     cancel_tx: watch::Sender<bool>,
     started_at: chrono::DateTime<chrono::Utc>,
     mic_muted: Arc<AtomicBool>,
+    /// While true, both audio channels are silenced before they reach
+    /// Deepgram, so nothing transcribes and the coach loop has no new
+    /// input — a soft pause that keeps the session (and the Deepgram
+    /// stream) alive, unlike Stop.
+    paused: Arc<AtomicBool>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
@@ -1173,6 +1178,7 @@ pub async fn start_file_session(
                 cancel_tx,
                 started_at: now,
                 mic_muted: Arc::new(AtomicBool::new(false)),
+                paused: Arc::new(AtomicBool::new(false)),
             },
         );
     }
@@ -1576,6 +1582,8 @@ async fn run_live_recording(
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
+    let paused = Arc::new(AtomicBool::new(false));
+    let paused_for_audio = Arc::clone(&paused);
 
     let session_map = get_session_map(app);
     {
@@ -1586,6 +1594,7 @@ async fn run_live_recording(
                 cancel_tx,
                 started_at: now,
                 mic_muted,
+                paused,
             },
         );
     }
@@ -1779,13 +1788,18 @@ async fn run_live_recording(
                                 last_gate_open = gate_open;
                             }
 
-                            let mic_out = if gate_open || mic_muted_for_audio.load(Ordering::Relaxed) {
+                            let paused_now = paused_for_audio.load(Ordering::Relaxed);
+                            let mic_out = if paused_now
+                                || gate_open
+                                || mic_muted_for_audio.load(Ordering::Relaxed)
+                            {
                                 vec![0.0f32; mic.len()]
                             } else {
                                 mic
                             };
+                            let sys_out = if paused_now { vec![0.0f32; sys.len()] } else { sys };
 
-                            let interleaved = deepgram::interleave_lr(&mic_out, &sys);
+                            let interleaved = deepgram::interleave_lr(&mic_out, &sys_out);
                             let pcm_i16 = deepgram::f32_to_i16(&interleaved);
 
                             // Deepgram send gap and per-second byte aggregate.
@@ -1827,8 +1841,9 @@ async fn run_live_recording(
                         chunk = audio_rx.recv() => {
                             match chunk {
                                 Some(chunk) => {
-                                    let pcm_i16 = if chunk.channel == AudioChannel::Microphone
-                                        && mic_muted_for_audio.load(Ordering::Relaxed)
+                                    let pcm_i16 = if paused_for_audio.load(Ordering::Relaxed)
+                                        || (chunk.channel == AudioChannel::Microphone
+                                            && mic_muted_for_audio.load(Ordering::Relaxed))
                                     {
                                         vec![0i16; chunk.pcm.len()]
                                     } else {
@@ -2130,6 +2145,29 @@ pub async fn get_mic_mute_state(app: tauri::AppHandle, session_id: String) -> Re
     let map = session_map.lock().await;
     if let Some(session) = map.get(&session_id) {
         Ok(session.mic_muted.load(Ordering::Relaxed))
+    } else {
+        Err(format!("session {session_id} not found"))
+    }
+}
+
+// ── Pause / resume ───────────────────────────────────────────────────
+//
+// A soft pause: both channels are silenced before Deepgram, so nothing
+// transcribes and the coach loop idles, but the session and stream stay
+// alive (unlike Stop, which ends the call and generates the audit).
+
+#[tauri::command]
+pub async fn set_session_paused(
+    app: tauri::AppHandle,
+    session_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    let session_map = get_session_map(&app);
+    let map = session_map.lock().await;
+    if let Some(session) = map.get(&session_id) {
+        session.paused.store(paused, Ordering::Relaxed);
+        tracing::info!(session_id, paused, "session pause toggled");
+        Ok(())
     } else {
         Err(format!("session {session_id} not found"))
     }

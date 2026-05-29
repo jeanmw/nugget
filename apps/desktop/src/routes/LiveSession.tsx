@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   askSession,
   dismissGuidanceCard,
@@ -14,7 +14,7 @@ import {
   toggleMicMute,
   updateSessionTitle,
 } from "@/lib/ipc";
-import { Mic, MicOff, PictureInPicture2, Square } from "lucide-react";
+import { Mic, MicOff, Pause, PictureInPicture2, Play, Square } from "lucide-react";
 import {
   isPermissionGranted,
   requestPermission,
@@ -45,6 +45,7 @@ import {
   getSettings,
   openCoachingOverlay,
   setCoachingOverlayVisible,
+  setSessionPaused,
 } from "@/lib/ipc";
 import {
   DemoNudgeCard,
@@ -363,6 +364,9 @@ export default function LiveSession(): JSX.Element {
   // Whether the floating overlay window is currently shown. Tracks the
   // main-window toggle; starts on for compact-mode calls.
   const [overlayVisible, setOverlayVisible] = useState(false);
+  // Soft pause: silences both channels (no transcription/coaching) while
+  // keeping the session alive. Controllable from the header and overlay.
+  const [paused, setPaused] = useState(false);
 
   const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -1109,6 +1113,13 @@ export default function LiveSession(): JSX.Element {
       else unlisteners.push(u);
     });
 
+    listen("coaching:request_pause_toggle", () => {
+      handleTogglePauseRef.current();
+    }).then((u) => {
+      if (cancelled) u();
+      else unlisteners.push(u);
+    });
+
     return () => {
       cancelled = true;
       unlisteners.forEach((u) => u());
@@ -1132,6 +1143,21 @@ export default function LiveSession(): JSX.Element {
       return next;
     });
   }, []);
+
+  const handleTogglePause = useCallback(() => {
+    if (!sessionId) return;
+    setPaused((prev) => {
+      const next = !prev;
+      void setSessionPaused(sessionId, next);
+      // Keep the overlay's pause button in sync (separate window).
+      void emit("coaching:paused", { paused: next });
+      return next;
+    });
+  }, [sessionId]);
+  const handleTogglePauseRef = useRef(handleTogglePause);
+  useEffect(() => {
+    handleTogglePauseRef.current = handleTogglePause;
+  }, [handleTogglePause]);
 
   const handleToggleMute = useCallback(async () => {
     if (!sessionId) return;
@@ -1217,10 +1243,16 @@ export default function LiveSession(): JSX.Element {
         subtitle={
           <span className="inline-flex items-center gap-2">
             <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
+              {!paused && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+              )}
+              <span
+                className={`relative inline-flex h-2 w-2 rounded-full ${
+                  paused ? "bg-text-faint" : "bg-red-500"
+                }`}
+              />
             </span>
-            <span>Transcribing</span>
+            <span>{paused ? "Paused" : "Transcribing"}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">
               {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
@@ -1291,6 +1323,16 @@ export default function LiveSession(): JSX.Element {
               >
                 {micMuted ? <MicOff size={16} /> : <Mic size={16} />}
               </button>
+            )}
+            {isLive && (
+              <Button
+                size="md"
+                variant={paused ? "primary" : "secondary"}
+                onClick={handleTogglePause}
+              >
+                {paused ? <Play size={14} /> : <Pause size={14} />}
+                {paused ? "Resume" : "Pause"}
+              </Button>
             )}
             <Button size="md" variant="danger-solid" onClick={handleStop}>
               <Square size={14} fill="currentColor" />
