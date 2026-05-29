@@ -66,6 +66,16 @@ impl Default for CoachConfig {
 pub struct UiConfig {
     pub theme: String,
     pub pill_position: String,
+    /// How coaching surfaces during a live call: "full" keeps the normal
+    /// app window (transcript + ask + feed), "compact" tucks the main
+    /// window away and floats a tiny always-on-top nudges-only overlay.
+    /// Defaults to "full" so existing users are unaffected.
+    #[serde(default = "default_coaching_window_mode")]
+    pub coaching_window_mode: String,
+}
+
+fn default_coaching_window_mode() -> String {
+    "full".into()
 }
 
 impl Default for UiConfig {
@@ -73,6 +83,7 @@ impl Default for UiConfig {
         Self {
             theme: "dark".into(),
             pill_position: "top-right".into(),
+            coaching_window_mode: default_coaching_window_mode(),
         }
     }
 }

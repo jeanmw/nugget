@@ -27,6 +27,9 @@ export default function Settings(): JSX.Element {
     useState(false);
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
     useState(true);
+  const [coachingWindowMode, setCoachingWindowMode] = useState<
+    "full" | "compact"
+  >("full");
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [installId, setInstallId] = useState<string | null>(null);
@@ -79,6 +82,10 @@ export default function Settings(): JSX.Element {
         if (coach && typeof coach.use_call_context_for_coaching === "boolean") {
           setUseCallContextForCoaching(coach.use_call_context_for_coaching);
         }
+        const ui = (raw as { ui?: { coaching_window_mode?: string } }).ui;
+        if (ui && (ui.coaching_window_mode === "full" || ui.coaching_window_mode === "compact")) {
+          setCoachingWindowMode(ui.coaching_window_mode);
+        }
         const founder = (raw as {
           founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
         }).founder;
@@ -119,6 +126,9 @@ export default function Settings(): JSX.Element {
         coach_notifications: coachNotificationsEnabled,
         use_call_context_for_coaching: useCallContextForCoaching,
       },
+      ui: {
+        coaching_window_mode: coachingWindowMode,
+      },
     }).catch((e) => console.error("failed to save settings", e));
   }, [
     settingsLoaded,
@@ -127,6 +137,7 @@ export default function Settings(): JSX.Element {
     maxSessionHoursEnabled,
     coachNotificationsEnabled,
     useCallContextForCoaching,
+    coachingWindowMode,
   ]);
 
   useEffect(() => {
@@ -270,6 +281,51 @@ export default function Settings(): JSX.Element {
                   onClick={() => setMaxSessionHoursEnabled(false)}
                 >
                   Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Coaching window
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            How coaching appears during a call. Full keeps the normal window
+            with the transcript and ask. Compact tucks it away and floats a
+            tiny always-on-top window with just the nudges; tap Ask on it to
+            bring the full window back, and it expands to the summary when the
+            call ends.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Window during a call
+                </div>
+                <div className="text-xs text-text-faint">
+                  {coachingWindowMode === "compact"
+                    ? "Tiny floating nudges-only overlay."
+                    : "Normal window with transcript + ask."}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={coachingWindowMode === "full" ? "primary" : "ghost"}
+                  onClick={() => setCoachingWindowMode("full")}
+                >
+                  Full
+                </Button>
+                <Button
+                  size="sm"
+                  variant={
+                    coachingWindowMode === "compact" ? "primary" : "ghost"
+                  }
+                  onClick={() => setCoachingWindowMode("compact")}
+                >
+                  Compact
                 </Button>
               </div>
             </div>
