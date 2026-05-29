@@ -50,7 +50,7 @@ export default function Audit(): JSX.Element {
               sessionId={id ?? null}
               sessionTitle={sessionTitle}
               hasAudit={hasAudit}
-              variant="ghost"
+              variant="secondary"
             />
           </>
         }

@@ -680,7 +680,7 @@ export default function ReviewSession(): JSX.Element {
               sessionId={activeSessionId}
               sessionTitle={title}
               hasAudit={hasAudit}
-              variant="ghost"
+              variant="secondary"
             />
           }
         />

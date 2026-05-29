@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Download } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { copySessionExport, exportSession, type ExportFormat } from "@/lib/ipc";
@@ -161,7 +162,8 @@ export default function ExportMenu({
         onClick={() => setOpen((v) => !v)}
         disabled={disabled || busy}
       >
-        {busy ? "Exporting…" : copiedLabel ? "Copied ✓" : "Export"}
+        <Download size={14} />
+        {busy ? "Downloading…" : copiedLabel ? "Copied ✓" : "Download"}
       </Button>
 
       {error && (
