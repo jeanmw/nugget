@@ -3,8 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Nugget — Strike Gold in Every Discovery Call</title>
-  <meta name="description" content="AI coaching for founder discovery calls. Record unobtrusively, get live coaching as you talk, and mine real signal from every conversation.">
+  <title>Nugget — An expert coach for every founder call</title>
+  <meta name="description" content="You weren't trained to run discovery, close deals, or pitch investors. Nugget is a live AI coach for the calls that build your company — coaching you in real time, then grading the call when you hang up. Mac & Windows.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Sound like you've done this a hundred times.">
+  <meta property="og:description" content="A live AI coach for founder calls — discovery, sales, fundraising, and any call you build a coach for. Live nudges, post-call reports, next steps.">
+  <meta property="og:url" content="https://nugget.rocks">
+  <meta property="og:site_name" content="Nugget">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Sound like you've done this a hundred times.">
+  <meta name="twitter:description" content="A live AI coach for founder calls — discovery, sales, fundraising, and any call you build a coach for. Live nudges, post-call reports, next steps.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -283,14 +291,6 @@
         0 2px 14px rgba(0, 0, 0, 0.7);
     }
 
-    .hero .hero-badge {
-      background: rgba(20, 14, 8, 0.7);
-      border-color: rgba(245, 216, 122, 0.42);
-      color: var(--gold-pale);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-    }
-
     @media (max-width: 768px) {
       .hero-content::before { inset: -3rem -3rem; }
     }
@@ -317,20 +317,42 @@
       .hero-dust { display: none; }
     }
 
-    .hero-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.4rem 1rem;
-      border: 1px solid var(--border-strong);
-      border-radius: 100px;
-      font-size: 0.75rem;
-      font-weight: 500;
-      color: var(--gold-mid);
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-      margin-bottom: 2.5rem;
-      background: rgba(232, 185, 49, 0.04);
+    .hero-carousel-line {
+      font-family: var(--font-display);
+      font-size: clamp(1.35rem, 3.2vw, 2rem);
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--text-primary);
+      max-width: 680px;
+      margin-bottom: 2rem;
+      text-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.9),
+        0 2px 14px rgba(0, 0, 0, 0.7);
+    }
+
+    .hero-rotate-wrapper {
+      display: inline-block;
+      position: relative;
+      vertical-align: baseline;
+      text-align: center;
+    }
+
+    .hero-rotate-sizer {
+      display: inline-block;
+      visibility: hidden;
+      white-space: nowrap;
+      font-style: italic;
+    }
+
+    .hero-rotate {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      color: var(--gold-bright);
+      font-style: italic;
+      transition: opacity 0.5s ease-in-out;
     }
 
     .pickaxe-icon {
@@ -339,18 +361,6 @@
       -webkit-mask: url("assets/pickaxe.svg") no-repeat center / contain;
       mask: url("assets/pickaxe.svg") no-repeat center / contain;
       flex-shrink: 0;
-    }
-
-    .hero-badge .pickaxe-icon {
-      width: 0.9rem;
-      height: 0.9rem;
-    }
-
-    .download-card .pickaxe-icon {
-      width: 48px;
-      height: 48px;
-      margin: 0 auto 1.25rem;
-      color: var(--gold-mid);
     }
 
     h1 {
@@ -427,14 +437,6 @@
       flex-shrink: 0;
     }
 
-    .platform-note {
-      display: block;
-      font-size: 0.65rem;
-      font-weight: 400;
-      opacity: 0.7;
-      margin-top: 0.1rem;
-    }
-
     /* --- Section common --- */
     section {
       padding: 6rem 0;
@@ -458,7 +460,7 @@
       line-height: 1.02;
       letter-spacing: -0.025em;
       margin-bottom: 1.5rem;
-      max-width: 18ch;
+      max-width: 28ch;
     }
 
     h2 em {
@@ -472,11 +474,37 @@
       max-width: 520px;
       line-height: 1.7;
       margin-bottom: 3rem;
-      margin-left: clamp(0px, 28%, 260px);
     }
 
     @media (max-width: 768px) {
-      .section-desc { margin-left: 0; }
+      .section-desc { }
+    }
+
+    /* --- Problem section --- */
+    .problem-section {
+      text-align: center;
+      padding: 5rem 2rem 3rem;
+    }
+
+    .problem-section h2 {
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    .problem-section .problem-body {
+      color: var(--text-muted);
+      font-size: 1.15rem;
+      max-width: 540px;
+      margin: 0 auto;
+      line-height: 1.7;
+    }
+
+    .problem-resolve {
+      font-family: var(--font-display);
+      font-style: italic;
+      font-size: clamp(1.25rem, 2.8vw, 1.55rem);
+      color: var(--gold-bright);
+      margin-top: 1.5rem;
     }
 
     /* --- How it works --- */
@@ -541,7 +569,7 @@
       line-height: 1.65;
     }
 
-    /* --- Features --- */
+    /* --- Features / Coach cards --- */
     .features-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -553,17 +581,13 @@
       border: 1px solid var(--border-subtle);
       border-radius: 12px;
       background: var(--surface-1);
-      transition: border-color 0.3s;
+      transition: border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
     }
 
     .feature:hover {
       border-color: var(--teal);
       transform: translateY(-2px);
       box-shadow: 0 10px 24px rgba(0, 0, 0, 0.25);
-    }
-
-    .feature {
-      transition: border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
     }
 
     .feature-icon {
@@ -605,6 +629,45 @@
     .feature p {
       color: var(--text-muted);
       font-size: 0.875rem;
+      line-height: 1.65;
+    }
+
+    /* --- Coaches band --- */
+    .coaches-band {
+      background: var(--surface-1);
+      border-top: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .coaches-list {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .coach-item {
+      padding: 2rem;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .coach-item:nth-child(odd) {
+      border-right: 1px solid var(--border-subtle);
+    }
+
+    .coach-item:nth-last-child(-n+2) {
+      border-bottom: none;
+    }
+
+    .coach-item h3 {
+      font-family: var(--font-display);
+      font-size: 1.2rem;
+      font-weight: 700;
+      margin-bottom: 0.6rem;
+      color: var(--gold-bright);
+    }
+
+    .coach-item p {
+      color: var(--text-muted);
+      font-size: 0.9rem;
       line-height: 1.65;
     }
 
@@ -752,21 +815,14 @@
       padding: 6rem 0;
     }
 
-    .download-cards {
-      display: flex;
-      gap: 1.5rem;
-      justify-content: center;
-      flex-wrap: wrap;
-      margin-top: 2rem;
-    }
-
     .download-card {
       background: var(--surface-1);
       border: 1px solid var(--border-subtle);
       border-radius: 12px;
-      padding: 2.5rem 3rem;
+      padding: 3rem 3.5rem;
       text-align: center;
-      min-width: 260px;
+      max-width: 640px;
+      margin: 0 auto;
       transition: border-color 0.3s, transform 0.2s;
     }
 
@@ -775,22 +831,23 @@
       transform: translateY(-3px);
     }
 
-    .download-card h3 {
-      font-family: var(--font-display);
-      font-size: 1.25rem;
-      font-weight: 700;
-      margin-bottom: 0.35rem;
+    .download-card h2 {
+      font-size: clamp(1.6rem, 3.5vw, 2.2rem);
+      margin-left: auto;
+      margin-right: auto;
+      margin-bottom: 1rem;
     }
 
-    .download-card .version {
-      color: var(--text-faint);
-      font-size: 0.8rem;
-      margin-bottom: 1.25rem;
+    .download-card .download-desc {
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      line-height: 1.7;
+      margin-bottom: 1.5rem;
     }
 
     .download-card .btn {
-      width: 100%;
-      justify-content: center;
+      width: auto;
+      display: inline-flex;
     }
 
     /* --- Footer --- */
@@ -916,13 +973,16 @@
     @media (max-width: 768px) {
       .steps { grid-template-columns: 1fr; }
       .features-grid { grid-template-columns: 1fr; }
+      .coaches-list { grid-template-columns: 1fr; }
+      .coach-item { border-right: none !important; }
+      .coach-item:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-subtle); }
+      .coach-item:last-child { border-bottom: none; }
       .nav-links { gap: 1rem; }
       .hero { padding: 7rem 1.5rem 3rem; }
       section { padding: 4rem 0; }
-      .download-cards { flex-direction: column; align-items: center; }
-      .download-card { width: 100%; max-width: 320px; }
       .carousel { min-height: 260px; }
       .hero-fade-bottom { height: 18vh; }
+      .download-card { padding: 2rem 1.5rem; }
     }
 
     @media (max-width: 480px) {
@@ -1160,7 +1220,8 @@
   <nav>
     <a href="#" class="nav-brand">nugget</a>
     <ul class="nav-links">
-      <li><a href="#how-it-works" class="nav-link-text">How It Works</a></li>
+      <li><a href="#how-it-works" class="nav-link-text">How it works</a></li>
+      <li><a href="#coaches" class="nav-link-text">Coaches</a></li>
       <li><a href="#features" class="nav-link-text">Features</a></li>
       <li><a href="#download" class="nav-cta">Download</a></li>
     </ul>
@@ -1183,50 +1244,84 @@
     <div class="hero-fade-bottom" aria-hidden="true"></div>
 
     <div class="hero-content">
-      <div class="hero-badge">
-        <span>Now available for Mac &amp; Windows</span>
-      </div>
-      <h1>Strike <span class="gold">Gold</span> in Every Discovery Call</h1>
+      <h1>Strike <span class="gold">Gold</span> on Every Call</h1>
+      <p class="hero-carousel-line">You weren't trained for <span class="hero-rotate-wrapper"><span class="hero-rotate-sizer" aria-hidden="true">Candidate Interviews</span><span class="hero-rotate">Discovery Calls</span></span>.<br>Sound and perform like you've done this a hundred times.</p>
       <p class="hero-sub">
-        AI coaching for founder discovery calls. Record unobtrusively,
-        get live coaching as you talk, and mine real signal from every conversation.
+        Nugget is an expert AI coach for every call that matters. It sits in the background, provides live nudges, and writes a coaching report and next steps for every call.
       </p>
       <div class="hero-actions">
         <button type="button" class="btn btn-primary" data-open-request-modal>
-          <span>Request Beta Access<span class="platform-note">macOS &amp; Windows</span></span>
+          Request beta access
         </button>
-        <a href="#how-it-works" class="btn btn-secondary">See How It Works</a>
+        <a href="#how-it-works" class="btn btn-secondary">See how it works &#8595;</a>
       </div>
     </div>
   </section>
 
-  <!-- Divider -->
-  <div class="divider-stars">&#9733; &nbsp; &#9733; &nbsp; &#9733;</div>
+  <!-- Problem -->
+  <div class="problem-section fade-in">
+    <h2>Nobody trained you for half your job.</h2>
+    <p class="problem-body">Customer interviews. Early sales calls. Pitching investors. These decide whether your company makes it — and you're learning them live, with no one in your corner.</p>
+    <p class="problem-resolve">With Nugget, you don't have to go it alone.</p>
+  </div>
 
   <!-- How It Works -->
   <section id="how-it-works">
     <div class="container fade-in">
-      <p class="section-label">The Claim</p>
-      <h2>Three steps to better discovery</h2>
+      <h2>An expert in your corner, start to finish.</h2>
       <p class="section-desc">
-        No meeting bots. No awkward intros. Nugget rides along quietly
-        and keeps you honest while you prospect.
+        No meeting bots. Nugget rides along quietly and coaches you like someone who's run these calls a thousand times.
       </p>
       <div class="steps">
         <div class="step">
           <div class="step-number">I</div>
-          <h3>Stake your claim</h3>
-          <p>Plan your call. Jot down what you want to learn and who you're talking to. Nugget preps the coaching context before you dial in.</p>
+          <h3>Prep your call</h3>
+          <p>Tell Nugget who you're talking to and what you want to learn. It builds the coaching context before you dial in.</p>
         </div>
         <div class="step">
           <div class="step-number">II</div>
-          <h3>Pan the river</h3>
-          <p>Nugget records both sides of the call without any bots joining the meeting. Live coaching nudges appear right in your transcript when you slip into pitching, leading questions, or hypotheticals.</p>
+          <h3>Get coached live</h3>
+          <p>Nugget records both sides — no bot joins the meeting. A small pill floats beside your call and nudges you with guidance and warnings.</p>
         </div>
         <div class="step">
           <div class="step-number">III</div>
-          <h3>Enjoy the bounty</h3>
-          <p>After the call, a full coaching audit reviews your discovery technique and scores your conversation. See exactly where you struck signal and where you were just panning sand.</p>
+          <h3>Drive results</h3>
+          <p>Hang up and Nugget grades the call, summarizes next steps, and drafts your follow-up email.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Ornament -->
+  <div class="ornament">
+    <span class="ornament-line"></span>
+    <span>&#10041;</span>
+    <span class="ornament-line"></span>
+  </div>
+
+  <!-- Coaches -->
+  <section id="coaches" class="coaches-band">
+    <div class="container fade-in">
+      <h2>A coach for every kind of call.</h2>
+      <p class="section-desc">
+        You're the researcher, the closer, the recruiter, and the fundraiser — often all in the same day. You were trained for none of it. Nugget has an expert coach for each. Or build your own.
+      </p>
+      <div class="coaches-list">
+        <div class="coach-item">
+          <h3>Discovery</h3>
+          <p>Customer interviews. Pushes for past-tense specifics and flags the leading questions and compliments that fool you.</p>
+        </div>
+        <div class="coach-item">
+          <h3>Sales</h3>
+          <p>First commercial calls. Keeps you from pitching too early and tracks what a real deal actually needs.</p>
+        </div>
+        <div class="coach-item">
+          <h3>Fundraising</h3>
+          <p>Investor pitches. Listens for a crisp narrative, real traction, and the questions investors will ask.</p>
+        </div>
+        <div class="coach-item">
+          <h3>Build your own</h3>
+          <p>Describe any call — partner calls, candidate interviews, board updates — and Nugget compiles a live coach and a matching report for it.</p>
         </div>
       </div>
     </div>
@@ -1242,75 +1337,50 @@
   <!-- Features -->
   <section id="features">
     <div class="container fade-in">
-      <p class="section-label">What's in the pan</p>
-      <h2>Built for founders who dig deep</h2>
-      <p class="section-desc">
-        Every feature exists to help you find real customer truth,
-        not vanity metrics or polite nods.
-      </p>
+      <h2>An expert for every call, so you don't have to be.</h2>
       <div class="features-grid">
         <div class="feature">
           <div class="feature-icon" aria-hidden="true" style="--tilt: -5deg">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="8.5"/>
-              <polygon points="12 6 14 12 12 18 10 12" fill="currentColor" stroke="none"/>
-              <circle cx="12" cy="12" r="0.9" fill="currentColor"/>
+              <circle cx="12" cy="12" r="10"/>
+              <circle cx="12" cy="12" r="6"/>
+              <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>
             </svg>
           </div>
-          <h3>Guided follow-ups</h3>
-          <p>Real-time cards suggest follow-up questions, surface missed topics, and flag claims worth verifying so you never leave signal on the table.</p>
+          <h3>Coaching that's real with you.</h3>
+          <p>Most AI is a cheerleader. Nugget is built to be skeptical — it catches the fake "yes" even when the call feels like it's going great.</p>
         </div>
         <div class="feature">
           <div class="feature-icon" aria-hidden="true" style="--tilt: 4deg">
-            <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
-              <path d="M 13 2 L 4 14 L 11 14 L 10 22 L 20 9 L 13 9 Z"/>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
             </svg>
           </div>
-          <h3>Live nudges</h3>
-          <p>Coaching nudges appear inline in your transcript the moment you slip into pitching, leading questions, hypothetical acceptance, or compliment traps.</p>
+          <h3>Ask anything, anytime.</h3>
+          <p>"What did they say their budget was?" Ask Nugget — it answers from the full transcript, live or weeks later.</p>
         </div>
         <div class="feature">
           <div class="feature-icon" aria-hidden="true" style="--tilt: -3deg">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/>
-              <path d="M 5 11 a 7 7 0 0 0 14 0"/>
-              <line x1="12" y1="18" x2="12" y2="21"/>
-              <line x1="8.5" y1="21" x2="15.5" y2="21"/>
+              <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="16" y1="13" x2="8" y2="13"/>
+              <line x1="16" y1="17" x2="8" y2="17"/>
+              <line x1="10" y1="9" x2="8" y2="9"/>
             </svg>
           </div>
-          <h3>Unintrusive recording</h3>
-          <p>No bot joins the call. Nugget captures system audio natively on macOS and Windows, staying completely out of the way while you talk.</p>
+          <h3>A report after every call.</h3>
+          <p>A clear scorecard on how you did, with the exact follow-ups to ask next time. That's how you get better call over call.</p>
         </div>
         <div class="feature">
           <div class="feature-icon" aria-hidden="true" style="--tilt: 5deg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="4 13 10 19 20 6"/>
-            </svg>
-          </div>
-          <h3>Coaching audit</h3>
-          <p>After the call, a full methodology audit scores your discovery technique across specificity, past evidence, talk ratio, and more.</p>
-        </div>
-        <div class="feature">
-          <div class="feature-icon" aria-hidden="true" style="--tilt: -4deg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="9" r="3" fill="currentColor" stroke="none"/>
-              <circle cx="17" cy="9.5" r="2.4" fill="currentColor" stroke="none"/>
-              <path d="M 2 20 Q 2 13.5 8 13.5 Q 14 13.5 14 20"/>
-              <path d="M 13.5 20 Q 13.5 15 17 15 Q 20.5 15 20.5 20"/>
-            </svg>
-          </div>
-          <h3>Share with your posse</h3>
-          <p>Send call insights and audit results to your team. You control what gets shared and what stays on your machine.</p>
-        </div>
-        <div class="feature">
-          <div class="feature-icon" aria-hidden="true" style="--tilt: 3deg">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor" stroke="none"/>
               <path d="M 8 11 V 7 a 4 4 0 0 1 8 0 V 11"/>
             </svg>
           </div>
-          <h3>Built with privacy in mind</h3>
-          <p>Nugget is designed to keep your data local. Call recordings and transcripts live on your machine, and you decide what leaves it.</p>
+          <h3>On your device, not ours.</h3>
+          <p>Transcripts, nudges, and post-call audits are saved locally on your machine — not on our servers.</p>
         </div>
       </div>
     </div>
@@ -1325,19 +1395,7 @@
     </div>
     <div class="carousel" aria-live="polite">
       <div class="carousel-slide active">
-        <blockquote>"What you need to succeed in a startup is not expertise in startups. What you need is expertise in your own users."</blockquote>
-        <cite><strong>Paul Graham</strong></cite>
-      </div>
-      <div class="carousel-slide">
-        <blockquote>"We must learn what customers really want, not what they say they want or what we think they should want."</blockquote>
-        <cite><strong>Eric Ries</strong>, <em>The Lean Startup</em></cite>
-      </div>
-      <div class="carousel-slide">
-        <blockquote>"In the early stages of a startup, focusing on 'execution' will put you out of business. Instead, you need a 'learning and discovery' process so you can get the company to the point where you know what to execute."</blockquote>
-        <cite><strong>Steve Blank</strong>, <em>The Four Steps to the Epiphany</em></cite>
-      </div>
-      <div class="carousel-slide">
-        <blockquote>"Half the advice I give to startups is some form of 'talk to your customers.'"</blockquote>
+        <blockquote>"Understand your users. That's the key."</blockquote>
         <cite><strong>Paul Graham</strong></cite>
       </div>
       <div class="carousel-slide">
@@ -1345,16 +1403,8 @@
         <cite><strong>Eric Ries</strong>, <em>The Lean Startup</em></cite>
       </div>
       <div class="carousel-slide">
-        <blockquote>"When you let customers tell you what they're after, they will often reveal amazing details about what they find valuable as well what they're willing to pay for."</blockquote>
-        <cite><strong>Paul Graham</strong></cite>
-      </div>
-      <div class="carousel-slide">
         <blockquote>"Talk to your users."</blockquote>
         <cite><strong>Sam Altman</strong></cite>
-      </div>
-      <div class="carousel-slide">
-        <blockquote>"Understand your users. That's the key... The hardest part of that is knowing what to make for them. Once you know what to make, it's mere effort to make it, and most decent hackers are capable of that."</blockquote>
-        <cite><strong>Paul Graham</strong></cite>
       </div>
     </div>
     <div class="carousel-nav">
@@ -1371,20 +1421,14 @@
   <!-- Download -->
   <section id="download" class="download-section">
     <div class="container fade-in">
-      <p class="section-label">Stake Your Claim</p>
-      <h2>Request Beta Access</h2>
-      <p class="section-desc" style="margin-left: auto; margin-right: auto;">
-        Nugget is in private beta. Email us with a quick note about who you are and what you're building, and we'll send you an activation code for the desktop app. Available for macOS 13+ and Windows 10/11.
-      </p>
-      <div class="download-cards" style="justify-content: center;">
-        <div class="download-card" style="text-align: center;">
-          <span class="pickaxe-icon" aria-hidden="true"></span>
-          <h3>Stake your claim</h3>
-          <p class="version">Get an activation code by email — usually within a day.</p>
-          <button type="button" class="btn btn-primary" data-open-request-modal>
-            Request access
-          </button>
-        </div>
+      <div class="download-card">
+        <h2>Sound like you've done this a hundred times.</h2>
+        <p class="download-desc">
+          Nugget is in private beta. Tell us who you are and what you're building, and we'll send an activation code — usually within a day. Available for macOS 13+ and Windows 10/11.
+        </p>
+        <button type="button" class="btn btn-primary" data-open-request-modal>
+          Request beta access
+        </button>
       </div>
     </div>
   </section>
@@ -1394,7 +1438,7 @@
     <div class="footer-inner">
       <div>
         <p class="footer-brand">nugget</p>
-        <p class="footer-tagline">AI coaching for founder discovery calls.</p>
+        <p class="footer-tagline">An expert coach for every call that matters.</p>
       </div>
       <div class="footer-contact">
         <h4>Say howdy</h4>
@@ -1414,10 +1458,10 @@
       </button>
 
       <div data-modal-view="form">
-        <p class="modal-eyebrow">Stake your claim</p>
+        <p class="modal-eyebrow">Request access</p>
         <h3 id="request-modal-title">Request beta access</h3>
         <p class="modal-sub">
-          Tell us who you are and we'll send you an activation code — usually within a day.
+          Tell us who you are and what you're building, and we'll send you an activation code — usually within a day.
         </p>
         <form class="modal-form" id="request-form" novalidate>
           <div class="field">
@@ -1461,33 +1505,52 @@
   <!-- Scripts -->
   <script>
     // Scroll fade-in
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach(entry => {
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
         if (entry.isIntersecting) {
           entry.target.classList.add('visible');
         }
       });
     }, { threshold: 0.15 });
-    document.querySelectorAll('.fade-in').forEach(el => observer.observe(el));
+    document.querySelectorAll('.fade-in').forEach(function (el) { observer.observe(el); });
+
+    // Hero word carousel
+    (function () {
+      var el = document.querySelector('.hero-rotate');
+      if (!el) return;
+      var words = ['Discovery Calls', 'Sales Calls', 'Fundraising Pitches', 'Candidate Interviews', 'Board Meetings', 'Press Interviews'];
+      var idx = 0;
+
+      function rotateNext() {
+        el.style.opacity = '0';
+        setTimeout(function () {
+          idx = (idx + 1) % words.length;
+          el.textContent = words[idx];
+          el.style.opacity = '1';
+        }, 500);
+      }
+
+      setInterval(rotateNext, 2800);
+    })();
 
     // Quote carousel
     (function () {
-      const slides = document.querySelectorAll('.carousel-slide');
-      const dotsContainer = document.querySelector('.carousel-dots');
-      let current = 0;
-      let timer;
+      var slides = document.querySelectorAll('.carousel-slide');
+      var dotsContainer = document.querySelector('.carousel-dots');
+      var current = 0;
+      var timer;
 
-      slides.forEach((_, i) => {
-        const dot = document.createElement('button');
+      slides.forEach(function (_, i) {
+        var dot = document.createElement('button');
         dot.className = 'carousel-dot' + (i === 0 ? ' active' : '');
         dot.setAttribute('aria-label', 'Quote ' + (i + 1));
-        dot.addEventListener('click', () => goTo(i));
+        dot.addEventListener('click', function () { goTo(i); });
         dotsContainer.appendChild(dot);
       });
 
-      const dots = document.querySelectorAll('.carousel-dot');
-      const prevBtn = document.getElementById('carousel-prev');
-      const nextBtn = document.getElementById('carousel-next');
+      var dots = document.querySelectorAll('.carousel-dot');
+      var prevBtn = document.getElementById('carousel-prev');
+      var nextBtn = document.getElementById('carousel-next');
 
       function goTo(index) {
         slides[current].classList.remove('active');
@@ -1511,7 +1574,7 @@
 
       function resetTimer() {
         clearInterval(timer);
-        timer = setInterval(next, 8000);
+        timer = setInterval(next, 5000);
       }
 
       resetTimer();
@@ -1519,29 +1582,28 @@
 
     // Request access modal
     (function () {
-      const API_URL = 'https://api.nugget.rocks/v1/beta-request';
-      const backdrop = document.getElementById('request-modal');
-      const form = document.getElementById('request-form');
-      const statusEl = document.getElementById('rf-status');
-      const submitBtn = document.getElementById('rf-submit');
-      const formView = backdrop.querySelector('[data-modal-view="form"]');
-      const successView = backdrop.querySelector('[data-modal-view="success"]');
-      let lastFocus = null;
+      var API_URL = 'https://api.nugget.rocks/v1/beta-request';
+      var backdrop = document.getElementById('request-modal');
+      var form = document.getElementById('request-form');
+      var statusEl = document.getElementById('rf-status');
+      var submitBtn = document.getElementById('rf-submit');
+      var formView = backdrop.querySelector('[data-modal-view="form"]');
+      var successView = backdrop.querySelector('[data-modal-view="success"]');
+      var lastFocus = null;
 
       function open(trigger) {
         lastFocus = trigger || document.activeElement;
         backdrop.hidden = false;
-        // next frame so the CSS transition runs
-        requestAnimationFrame(() => backdrop.classList.add('open'));
+        requestAnimationFrame(function () { backdrop.classList.add('open'); });
         document.body.style.overflow = 'hidden';
         resetForm();
-        setTimeout(() => document.getElementById('rf-email').focus(), 60);
+        setTimeout(function () { document.getElementById('rf-email').focus(); }, 60);
       }
 
       function close() {
         backdrop.classList.remove('open');
         document.body.style.overflow = '';
-        setTimeout(() => {
+        setTimeout(function () {
           backdrop.hidden = true;
           resetForm();
           if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
@@ -1562,31 +1624,31 @@
         successView.hidden = false;
       }
 
-      document.querySelectorAll('[data-open-request-modal]').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+      document.querySelectorAll('[data-open-request-modal]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
           e.preventDefault();
           open(btn);
         });
       });
 
-      document.querySelectorAll('[data-close-request-modal]').forEach(btn => {
+      document.querySelectorAll('[data-close-request-modal]').forEach(function (btn) {
         btn.addEventListener('click', close);
       });
 
-      backdrop.addEventListener('click', (e) => {
+      backdrop.addEventListener('click', function (e) {
         if (e.target === backdrop) close();
       });
 
-      document.addEventListener('keydown', (e) => {
+      document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && !backdrop.hidden) close();
       });
 
-      form.addEventListener('submit', async (e) => {
+      form.addEventListener('submit', async function (e) {
         e.preventDefault();
-        const fd = new FormData(form);
-        const email = String(fd.get('email') || '').trim();
-        const name = String(fd.get('name') || '').trim();
-        const heardFrom = String(fd.get('heardFrom') || '').trim();
+        var fd = new FormData(form);
+        var email = String(fd.get('email') || '').trim();
+        var name = String(fd.get('name') || '').trim();
+        var heardFrom = String(fd.get('heardFrom') || '').trim();
 
         if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
           statusEl.textContent = 'Please enter a valid email.';
@@ -1610,10 +1672,10 @@
         statusEl.className = 'modal-status';
 
         try {
-          const res = await fetch(API_URL, {
+          var res = await fetch(API_URL, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ email, name, heardFrom }),
+            body: JSON.stringify({ email: email, name: name, heardFrom: heardFrom }),
           });
 
           if (res.ok) {
