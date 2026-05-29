@@ -116,6 +116,14 @@ export interface MethodologyRule {
   examples: RuleExample[];
   nudge_action: string;
   emoji_default: string;
+  /** Present only for deterministic "avoid these words/phrases" rules;
+   *  the live coach matches these literally per utterance. */
+  lexical_match?: LexicalMatch;
+}
+
+export interface LexicalMatch {
+  patterns: string[];
+  speaker?: "user" | "counterpart" | "any";
 }
 
 export interface IngestedUrl {

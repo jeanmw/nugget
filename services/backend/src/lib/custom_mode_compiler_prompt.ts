@@ -25,7 +25,8 @@ Return ONLY a JSON object matching this schema. No markdown fences. No prose. No
         { "utterance": "<short snippet of dialogue that matches>", "why_flagged": "<one line>" }
       ],
       "nudge_action": "<≤8 words, plain language, imperative — what the user should say or do next>",
-      "emoji_default": "<single emoji>"
+      "emoji_default": "<single emoji>",
+      "lexical_match": { "patterns": ["<lowercase word or short phrase>", "..."], "speaker": "user" | "counterpart" | "any" }   // OPTIONAL — omit entirely unless this is a literal "avoid these exact words/phrases" rule (see rule 11)
     }
   ],
   "guidance_focus": ["<short phrase>", "<short phrase>"],
@@ -63,6 +64,8 @@ Do NOT include \`id\`, \`slug\`, \`source\`, or \`version\` fields — those are
 9. **Family-emoji defaults.** Use these as \`emoji_default\` unless a specific rule clearly fits a different one: stop-and-redirect 🛑, test-the-signal 🔔, pin-to-past 🔍, proactive 💡, commercial-action 💰, re-anchor 🔁.
 
 10. **\`guidance_focus\`.** 3–5 short phrases naming the question families the user should be probing on this kind of call. The guidance surface uses these to suggest specific follow-up questions live. (For a VC mode: "traction", "team", "moat", "go-to-market", "use of funds".)
+
+11. **Deterministic "avoid these words/phrases" rules → \`lexical_match\`.** When a rule is literally about saying specific words or short phrases — filler words, banned jargon, a name they shouldn't use ("flag every time I say 'synergy'", "catch 'um', 'uh', 'like'", "stop me saying 'circle back'") — attach a \`lexical_match\`. Put the exact lowercase words/phrases in \`patterns\`, **including obvious inflections** (e.g. "synergy" → \`["synergy", "synergistic", "synergies"]\`). Set \`speaker\` to \`"user"\` for "things I say" (the default), \`"counterpart"\` for "things they say", or \`"any"\`. These are matched literally on every utterance and fired per occurrence (count-aware), bypassing the periodic LLM coach — so they actually catch every instance, which the normal coach can't. Still fill in \`trigger\`, a representative \`example\`, a \`nudge_action\` that names the better move ("swap in a concrete benefit"), \`family\` (usually \`stop-and-redirect\`), and \`emoji_default\` (🛑). **Only attach \`lexical_match\` when the rule is genuinely about literal surface strings AND the intent is to avoid/stop them.** If the rule needs judgment ("flag leading questions", "a claim without a number") or is about behavior/timing rather than specific words, OMIT \`lexical_match\` and let the normal coach handle it. When in doubt, omit — a missing \`lexical_match\` just means the rule runs on the normal coach.
 
 ## One worked example
 

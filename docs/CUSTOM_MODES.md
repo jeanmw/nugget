@@ -126,6 +126,26 @@ The backend treats the payload as opaque — body validation is the desktop's jo
 
 ---
 
+## Lexical "avoid these words" rules
+
+Some rules are literal — "flag every time I say *synergy*", "catch *um/uh/like*", "stop me saying *circle back*". These don't fit the periodic LLM coach: the 12s tick plus the ~90s same-rule debounce fires them at most once or twice a call, so a "flag every occurrence" rule badly under-fires.
+
+For these, the compiler attaches a `lexical_match` to the rule:
+
+```json
+"lexical_match": { "patterns": ["synergy", "synergistic", "synergies"], "speaker": "user" }
+```
+
+At runtime (`coach::lexical::LexicalMatcher`, built per session from the custom mode and run in the utterance-forwarding task — both file-replay and live paths) each finalized utterance is scanned for whole-word, case-insensitive matches. A match fires a **count-aware** nudge ("×3 — swap in a concrete benefit") immediately, with a short ~4s per-rule debounce so a stutter-repeat isn't machine-gunned. This bypasses the LLM tick and the same-rule debounce entirely, so every occurrence is caught.
+
+Scope and guardrails:
+- **Custom modes only**, **avoid-polarity only.** The compiler emits `lexical_match` only when the rule is genuinely about literal surface strings *and* the intent is to stop saying them; judgment/behavior/timing rules ("flag leading questions", "a claim without a number") omit it and stay on the normal coach. When in doubt the compiler omits it (rule 11 in the compiler prompt).
+- Built-in modes never produce lexical rules.
+- The matcher emits ordinary `Nudge`s into the same channel as the coach loop, so lexical nudges show in the pill/feed, persist, and reach the audit like any other.
+- Inflections are expanded explicitly by the compiler (not stemmed); `speaker` defaults to the user.
+
+---
+
 ## The safety floor
 
 Per `CLAUDE.md`: "Mom Test prompts rely on explicit skepticism framing + evidence requirement + counter-interpretation requirement to fight LLM agreeability bias. Don't remove these in 'simplification' refactors."
