@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
+import InfoTooltip from "@/components/InfoTooltip";
 import Pill from "@/components/Pill";
 import {
   requestOnboardingPermissions,
@@ -325,18 +326,24 @@ function AskDemo(): JSX.Element {
 function PermissionRow({
   name,
   blurb,
+  why,
   status,
   pending,
 }: {
   name: string;
   blurb: string;
+  /** "Why do we need this" — surfaced via an info tooltip next to the name. */
+  why: string;
   status: PermissionResult | null;
   pending: boolean;
 }): JSX.Element {
   return (
     <div className="flex items-start justify-between gap-4 py-2 first:pt-0 last:pb-0">
       <div className="min-w-0 flex-1">
-        <div className="text-sm text-text-primary">{name}</div>
+        <div className="flex items-center text-sm text-text-primary">
+          {name}
+          <InfoTooltip label={`Why ${name}?`} text={why} position="bottom" />
+        </div>
         <div className="mt-0.5 text-xs text-text-faint">{blurb}</div>
       </div>
       <PermissionPill status={status} pending={pending} />
@@ -756,18 +763,21 @@ export default function Onboarding(): JSX.Element {
               <PermissionRow
                 name="Microphone"
                 blurb="Your voice on the call."
+                why="Captures your side of the call so the coach can hear your questions and the report can grade how you asked them. Audio is transcribed live and never kept after the session."
                 status={permsStatus?.mic ?? null}
                 pending={permsRequesting}
               />
               <PermissionRow
                 name="Screen Recording"
                 blurb="Captures the other person's audio. macOS only."
+                why="On macOS, the other person's audio only reaches apps through the Screen Recording permission. Nugget uses it solely to capture their voice for transcription — it never records your screen or takes screenshots."
                 status={permsStatus?.screen_recording ?? null}
                 pending={permsRequesting}
               />
               <PermissionRow
                 name="Notifications"
                 blurb="Lets Nugget alert you when calls start or end."
+                why="Alerts you when a call is detected so you can start recording, and warns you before a call auto-stops — handy when you've switched to another window."
                 status={permsStatus?.notifications ?? null}
                 pending={permsRequesting}
               />
