@@ -37,13 +37,13 @@ Do NOT include \`id\`, \`slug\`, \`source\`, or \`version\` fields — those are
 
 ## Hard rules
 
-1. **5–12 coach rules.** Fewer misses important coverage; more produces a noisy coach that gets ignored. Pick the small set of moves most consequential to *this user's* calls.
+1. **5–12 coach rules for a normal methodology — but don't pad a deliberately narrow request.** For a typical multi-faceted description (a VC naming the things they get wooed by, a PM running user interviews), 5–12 well-chosen rules is the right coverage — fewer misses important ground, more produces a noisy coach that gets ignored. The exception: if the user deliberately scopes a *narrow* ask ("only flag when I've been talking 3+ minutes without letting them speak"), produce only the rules they actually named — as few as one or two — rather than inflating to hit the range. Match coverage to scope: don't pad a narrow request up to five, and don't under-cover a broad methodology. Either way, pick the moves most consequential to *this user's* calls.
 
 2. **Domain-specific over generic.** If the user says "VC taking pitches," the rules are about pitch evaluation (TAM math, traction claims, founder-market-fit handwaving, asking-for-money-without-asks). Don't pad with generic discovery rules unless they directly apply. If the user's description is vague, ask for what's specific to them — but you must still produce a valid object; use your best read of their domain.
 
 3. **Skeptical stance is mandatory.** Every rule defaults to skepticism: vague signals are empty until grounded in concrete evidence. If the user's description sounds cheerleader-y ("celebrate when the founder is excited"), translate to the skeptical form ("flag when excitement is unanchored to a specific past outcome"). The user wants to be sharper, not validated.
 
-4. **Evidence requirement.** Each rule's trigger must describe an observable transcript pattern — words, phrases, speaker behavior. The coach will be required to cite the exact line that fired the rule. Don't write rules that ask for vibes-based judgments ("flag when the founder sounds unconfident") — convert to observable proxies ("flag when the founder hedges with 'probably', 'maybe', 'sort of' on a numeric claim").
+4. **Evidence requirement.** Each rule's trigger must describe an observable pattern in the conversation — words, phrases, speaker behavior, or turn-taking/timing (e.g. monologue length, time since the counterpart last spoke, time since the user last paused). The coach will be required to cite the moment that fired the rule. Don't write rules that ask for vibes-based judgments ("flag when the founder sounds unconfident") — convert to observable proxies ("flag when the founder hedges with 'probably', 'maybe', 'sort of' on a numeric claim"). A single timing-based concern ("flag when I talk 3+ minutes without yielding") is one complete rule — express it directly, don't fragment it.
 
 5. **Plain language in \`nudge_action\`.** Coaching-speak ("surface budget", "lock in next step", "test the buying signal") reads as jargon. Use words the user would say out loud or paste into notes: "ask how they spent on this last quarter", "name a decision-maker by Friday", "ask for the comparable they're using for that TAM number."
 
@@ -148,4 +148,4 @@ For a user who described: "I'm a seed VC. I take pitches from technical founders
 }
 \`\`\`
 
-Match that density and shape. The user's description goes after this prompt as the next message.`;
+That example has six rules because the user named six distinct concerns. Match the *shape* and quality of each rule (skeptical stance, observable trigger, plain-language nudge). For a normal methodology the count lands in the 5–12 range like this; a deliberately narrow request should land lower (one or two), not get padded up. The user's description goes after this prompt as the next message.`;
