@@ -1138,6 +1138,15 @@ pub async fn start_file_session(
     let guidance_system_prompt =
         crate::coach::compose_system_prompt(&guidance_base, founder_context.as_deref(), None);
 
+    // Deterministic lexical "avoid" rules (custom modes only) run per
+    // utterance off the LLM tick. None for built-ins / modes without them.
+    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &parsed_mode {
+        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(&app, id)
+            .map(|cm| crate::coach::lexical::LexicalMatcher::from_mode(&cm))
+            .filter(|m| !m.is_empty()),
+        _ => None,
+    };
+
     // Decode the audio file on a blocking thread (symphonia is sync)
     let path = PathBuf::from(&file_path);
     let (pcm_f32, _sample_rate) =
@@ -1213,6 +1222,8 @@ pub async fn start_file_session(
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+    // Lexical matcher fires nudges into the same channel as the coach loop.
+    let lexical_nudge_tx = nudge_tx.clone();
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
@@ -1297,6 +1308,7 @@ pub async fn start_file_session(
     let sid_for_utterances = session_id.clone();
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
+        let mut lexical_matcher = lexical_matcher;
         while let Some(u) = utterance_rx.recv().await {
             let speaker_str = match u.speaker {
                 SpeakerId::Founder => "founder",
@@ -1314,6 +1326,13 @@ pub async fn start_file_session(
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
+                // Deterministic lexical "avoid" rules: fire per occurrence,
+                // off the LLM tick / debounce.
+                if let Some(matcher) = lexical_matcher.as_mut() {
+                    for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
+                        let _ = lexical_nudge_tx.send(nudge);
+                    }
+                }
                 // Write to SQLite
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
@@ -1541,6 +1560,15 @@ async fn run_live_recording(
         context_for_prompts,
     );
 
+    // Deterministic lexical "avoid" rules (custom modes only) run per
+    // utterance off the LLM tick. None for built-ins / modes without them.
+    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &parsed_mode {
+        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(app, id)
+            .map(|cm| crate::coach::lexical::LexicalMatcher::from_mode(&cm))
+            .filter(|m| !m.is_empty()),
+        _ => None,
+    };
+
     let mut audio_source = PlatformAudioSource::new();
     let started = audio_source
         .start()
@@ -1641,6 +1669,8 @@ async fn run_live_recording(
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+    // Lexical matcher fires nudges into the same channel as the coach loop.
+    let lexical_nudge_tx = nudge_tx.clone();
 
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
@@ -1884,6 +1914,7 @@ async fn run_live_recording(
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
         let mut echo_guard = EchoGuard::new();
+        let mut lexical_matcher = lexical_matcher;
         while let Some(u) = utterance_rx.recv().await {
             if u.is_final {
                 match u.speaker {
@@ -1921,6 +1952,13 @@ async fn run_live_recording(
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
+                // Deterministic lexical "avoid" rules: fire per occurrence,
+                // off the LLM tick / debounce. After echo-dedup above.
+                if let Some(matcher) = lexical_matcher.as_mut() {
+                    for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
+                        let _ = lexical_nudge_tx.send(nudge);
+                    }
+                }
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
                 let speaker = speaker_str.to_string();
