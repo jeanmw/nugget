@@ -156,14 +156,7 @@ export default function PillWindow(): JSX.Element {
 
   return (
     <div className="flex h-screen w-screen flex-col bg-transparent p-2">
-      <div
-        onDoubleClick={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
-          void expandToFull();
-        }}
-        title="Double-click to open the full window"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill"
-      >
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill">
         {/* The window is undecorated; the header is the drag handle.
             onMouseDown starts an OS window drag unless the press landed on
             a button (see startWindowDrag). */}
@@ -190,7 +183,7 @@ export default function PillWindow(): JSX.Element {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void expandToFull()}
+              onClick={() => void expandToFull(true)}
               className="rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-text-primary transition-colors hover:bg-surface-2/70"
             >
               Ask
@@ -214,8 +207,14 @@ export default function PillWindow(): JSX.Element {
 
         <div className="h-px bg-border-subtle" />
 
-        {/* Nudge stack, newest on top. */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        {/* Nudge stack, newest on top. Clicking anywhere here opens the
+            full app window (without focusing Ask). Drag stays on the
+            header above. */}
+        <div
+          onClick={() => void expandToFull(false)}
+          title="Click to open the full window"
+          className="min-h-0 flex-1 cursor-pointer overflow-y-auto px-2 py-2"
+        >
           {items.length === 0 ? (
             <div className="flex h-full items-center justify-center text-[12px] text-text-faint">
               Listening…

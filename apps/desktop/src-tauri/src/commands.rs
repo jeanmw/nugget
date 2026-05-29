@@ -4810,13 +4810,18 @@ pub async fn close_coaching_overlay(app: tauri::AppHandle) -> Result<(), String>
 /// window content-protected since the call is still live, and asks the
 /// full window to focus its ask input.
 #[tauri::command]
-pub async fn expand_to_full(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn expand_to_full(app: tauri::AppHandle, focus_ask: bool) -> Result<(), String> {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
         let _ = main.set_focus();
     }
-    let _ = app.emit("coaching:focus_ask", ());
+    // Only the overlay's "Ask" path asks the full window to focus its ask
+    // box; a plain expand (e.g. clicking the nudge area) just surfaces the
+    // app where the user left it.
+    if focus_ask {
+        let _ = app.emit("coaching:focus_ask", ());
+    }
     Ok(())
 }
 

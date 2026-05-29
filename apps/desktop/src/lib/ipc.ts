@@ -244,8 +244,8 @@ export async function closeCoachingOverlay(): Promise<void> {
   await invoke("close_coaching_overlay");
 }
 
-export async function expandToFull(): Promise<void> {
-  await invoke("expand_to_full");
+export async function expandToFull(focusAsk: boolean): Promise<void> {
+  await invoke("expand_to_full", { focusAsk });
 }
 
 export async function collapseToOverlay(): Promise<void> {
