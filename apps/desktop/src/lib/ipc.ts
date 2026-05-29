@@ -263,6 +263,16 @@ export async function setSessionPaused(
   await invoke("set_session_paused", { sessionId, paused });
 }
 
+/** macOS: false when Screen Recording permission is off (system audio /
+ *  the other person won't be captured). Always true on other platforms. */
+export async function screenRecordingPermitted(): Promise<boolean> {
+  return invoke<boolean>("screen_recording_permitted");
+}
+
+export async function openScreenRecordingSettings(): Promise<void> {
+  await invoke("open_screen_recording_settings");
+}
+
 export async function toggleMicMute(sessionId: string): Promise<boolean> {
   return invoke<boolean>("toggle_mic_mute", { sessionId });
 }

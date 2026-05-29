@@ -42,6 +42,14 @@ extern "C" {
 /// when meeting detection is enabled. Returns whether the current
 /// process can currently read `kCGWindowName` for other apps' windows
 /// — the signal we need for Google Meet detection.
+/// Non-prompting check: does this process currently have Screen
+/// Recording permission? Unlike `preflight_screen_recording_permission`,
+/// this never triggers the system prompt — used to decide whether to
+/// warn the user that a recording will be mic-only.
+pub fn screen_recording_permission_granted() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
 pub fn preflight_screen_recording_permission() -> bool {
     let granted_now = unsafe { CGPreflightScreenCaptureAccess() };
     if granted_now {

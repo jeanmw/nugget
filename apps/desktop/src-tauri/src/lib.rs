@@ -342,6 +342,8 @@ pub fn run() {
             commands::toggle_mic_mute,
             commands::get_mic_mute_state,
             commands::set_session_paused,
+            commands::screen_recording_permitted,
+            commands::open_screen_recording_settings,
             commands::suggest_call_plan,
             commands::draft_followup_email,
             commands::save_email_draft,

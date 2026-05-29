@@ -14,7 +14,7 @@ import {
   toggleMicMute,
   updateSessionTitle,
 } from "@/lib/ipc";
-import { Mic, MicOff, Pause, PictureInPicture2, Play, Square } from "lucide-react";
+import { AlertTriangle, Mic, MicOff, Pause, PictureInPicture2, Play, Square } from "lucide-react";
 import {
   isPermissionGranted,
   requestPermission,
@@ -44,6 +44,8 @@ import {
   closeCoachingOverlay,
   getSettings,
   openCoachingOverlay,
+  openScreenRecordingSettings,
+  screenRecordingPermitted,
   setCoachingOverlayVisible,
   setSessionPaused,
 } from "@/lib/ipc";
@@ -367,6 +369,9 @@ export default function LiveSession(): JSX.Element {
   // Soft pause: silences both channels (no transcription/coaching) while
   // keeping the session alive. Controllable from the header and overlay.
   const [paused, setPaused] = useState(false);
+  // Shown when macOS Screen Recording is off — system audio (the other
+  // person) isn't captured, so the call records mic-only.
+  const [screenRecMissing, setScreenRecMissing] = useState(false);
 
   const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -750,6 +755,27 @@ export default function LiveSession(): JSX.Element {
       cancelled = true;
     };
   }, []);
+
+  // Screen Recording check: if it's off, system audio (the other person)
+  // isn't captured — the call records mic-only. Surface a banner. Checked
+  // on mount and reinforced by the backend's audio:system_audio_unavailable
+  // event (which also fires a native notification for compact mode).
+  useEffect(() => {
+    if (isReview) return;
+    let cancelled = false;
+    screenRecordingPermitted()
+      .then((ok) => {
+        if (!cancelled && !ok) setScreenRecMissing(true);
+      })
+      .catch(() => {});
+    const un = listen("audio:system_audio_unavailable", () => {
+      setScreenRecMissing(true);
+    });
+    return () => {
+      cancelled = true;
+      void un.then((u) => u());
+    };
+  }, [isReview]);
 
   // Anchor + arm/disarm logic for auto-stop. Reuses the meeting:detected
   // events the meeting_detector already emits (cold_start + live), and
@@ -1355,6 +1381,38 @@ export default function LiveSession(): JSX.Element {
           handleStop();
         }}
       />
+
+      {screenRecMissing && (
+        <div className="mx-auto mt-3 flex max-w-2xl items-start gap-3 rounded-lg border border-signal-warn/40 bg-signal-warn/10 px-4 py-3">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-signal-warn" />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-text-primary">
+              Recording your side only
+            </div>
+            <div className="mt-0.5 text-xs leading-relaxed text-text-muted">
+              macOS Screen Recording is off, so the other person isn&rsquo;t
+              being captured. Enable Nugget under Screen Recording, then fully
+              quit and relaunch.
+            </div>
+            <div className="mt-2 flex items-center gap-3">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void openScreenRecordingSettings()}
+              >
+                Open System Settings
+              </Button>
+              <button
+                type="button"
+                onClick={() => setScreenRecMissing(false)}
+                className="text-xs text-text-faint underline-offset-2 transition-colors hover:text-text-muted hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <AnimatePresence>
         {showModeBanner && isLive && (

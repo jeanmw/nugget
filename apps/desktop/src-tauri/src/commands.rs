@@ -1577,6 +1577,22 @@ async fn run_live_recording(
     let mut audio_rx = started.rx;
     let audio_layout = started.layout;
 
+    // macOS: if Screen Recording is off, system audio (the other person)
+    // isn't captured and we're silently recording mic-only. Warn the user
+    // immediately — a native notification reaches them even in compact mode
+    // where the main window (and its in-app banner) is minimized.
+    #[cfg(target_os = "macos")]
+    if !crate::meeting_detector::window_scan_macos::screen_recording_permission_granted() {
+        tracing::warn!("screen recording not granted — recording mic-only (other side not captured)");
+        let _ = app
+            .notification()
+            .builder()
+            .title("Recording your side only")
+            .body("Screen Recording is off, so the other person isn't being captured. Enable Nugget in System Settings → Privacy & Security → Screen Recording, then fully quit and relaunch.")
+            .show();
+        let _ = app.emit("audio:system_audio_unavailable", ());
+    }
+
     let dg_layout = match audio_layout {
         AudioLayout::StereoMicSystem => ChannelLayout::Stereo,
         AudioLayout::Mono => ChannelLayout::Mono,
@@ -2232,6 +2248,40 @@ pub async fn set_session_paused(
     } else {
         Err(format!("session {session_id} not found"))
     }
+}
+
+// ── Screen Recording permission (system audio = the other person) ────
+//
+// System audio (the counterpart's voice) is captured via ScreenCaptureKit,
+// which is gated by macOS Screen Recording permission. Without it the
+// session silently degrades to mic-only — only the user's side. These let
+// the UI detect that and point the user at the fix.
+
+/// Non-prompting check. macOS only; other platforms have no equivalent
+/// gate for system audio and always return true.
+#[tauri::command]
+pub fn screen_recording_permitted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::meeting_detector::window_scan_macos::screen_recording_permission_granted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Open System Settings to the Screen Recording pane (macOS no-op elsewhere).
+#[tauri::command]
+pub fn open_screen_recording_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn()
+            .map_err(|e| format!("failed to open System Settings: {e}"))?;
+    }
+    Ok(())
 }
 
 // ── Planned session commands ─────────────────────────────────────────
