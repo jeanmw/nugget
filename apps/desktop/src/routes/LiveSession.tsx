@@ -1246,6 +1246,26 @@ export default function LiveSession(): JSX.Element {
                   ? customModeChip.label
                   : "Custom"}
             </button>
+            <span aria-hidden="true">·</span>
+            {/* Overlay toggle lives on the left subtitle row so the
+                right-side Ask panel (fixed right-0, 360px) can't cover it. */}
+            <button
+              type="button"
+              onClick={handleToggleOverlay}
+              title={
+                overlayVisible
+                  ? "Hide the floating nudge overlay"
+                  : "Show the floating nudge overlay"
+              }
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors ${
+                overlayVisible
+                  ? "bg-accent/15 text-accent hover:bg-accent/25"
+                  : "bg-surface-2 text-text-muted hover:opacity-80"
+              }`}
+            >
+              <PictureInPicture2 size={11} />
+              Overlay {overlayVisible ? "on" : "off"}
+            </button>
           </span>
         }
         actions={
@@ -1258,23 +1278,6 @@ export default function LiveSession(): JSX.Element {
             <span className="hidden text-xs text-text-faint sm:inline">
               {lines.filter((l) => l.is_final).length} utterances
             </span>
-            <button
-              type="button"
-              onClick={handleToggleOverlay}
-              title={
-                overlayVisible
-                  ? "Hide the floating nudge overlay"
-                  : "Show the floating nudge overlay"
-              }
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                overlayVisible
-                  ? "bg-accent/15 text-accent hover:bg-accent/25"
-                  : "text-text-muted hover:bg-surface-1 hover:text-text-primary"
-              }`}
-            >
-              <PictureInPicture2 size={14} />
-              Overlay {overlayVisible ? "on" : "off"}
-            </button>
             {isLive && (
               <button
                 type="button"

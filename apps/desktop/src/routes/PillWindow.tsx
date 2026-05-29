@@ -124,14 +124,17 @@ export default function PillWindow(): JSX.Element {
   return (
     <div className="flex h-screen w-screen flex-col bg-transparent p-2">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill">
-        {/* The window is undecorated, so the left cluster is the drag
-            handle (data-tauri-drag-region). The buttons sit outside it so
-            their clicks aren't swallowed by the drag. */}
-        <div className="flex items-center justify-between gap-2 px-3 py-2">
-          <div
-            data-tauri-drag-region
-            className="flex flex-1 cursor-grab select-none items-center gap-2 active:cursor-grabbing"
-          >
+        {/* The window is undecorated, so the whole header is the drag
+            handle. Tauri only starts a drag when the click target itself
+            carries data-tauri-drag-region, so the non-interactive children
+            (dot + timer) are pointer-events-none — clicks pass through to
+            this div and drag. The buttons keep pointer events, so they
+            click instead of dragging. */}
+        <div
+          data-tauri-drag-region
+          className="flex cursor-grab select-none items-center justify-between gap-2 px-3 py-2 active:cursor-grabbing"
+        >
+          <div className="pointer-events-none flex items-center gap-2">
             <span
               className="rec-dot h-2 w-2 rounded-full"
               style={{ backgroundColor: "var(--color-signal-critical)" }}
