@@ -5,15 +5,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { expandToFull } from "@/lib/ipc";
 import type { GuidanceCardEvent, NudgeEvent } from "@/lib/transcript";
 
-/** Start an OS window drag from a header mousedown, unless the press
- *  landed on an interactive control (the Ask/Stop buttons). Programmatic
- *  startDragging is more reliable than data-tauri-drag-region for a
- *  transparent, undecorated, always-on-top window. */
-function startWindowDrag(e: React.MouseEvent): void {
-  if (e.button !== 0) return;
-  if ((e.target as HTMLElement).closest("button")) return;
-  void getCurrentWindow().startDragging();
-}
 
 /** Window route `/pill` — the compact coaching overlay. A tiny,
  *  always-on-top, non-dismissible window that floats during a call in
@@ -58,6 +49,28 @@ export default function PillWindow(): JSX.Element {
   const [paused, setPaused] = useState(false);
   const startedAtRef = useRef<number | null>(null);
   const seqRef = useRef(0);
+  // Header drag uses a movement threshold so a plain click / double-click
+  // isn't swallowed by an OS window drag (which would block dblclick).
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  function onHeaderMouseDown(e: React.MouseEvent): void {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+    dragOriginRef.current = { x: e.clientX, y: e.clientY };
+  }
+
+  function onHeaderMouseMove(e: React.MouseEvent): void {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) {
+      dragOriginRef.current = null;
+      void getCurrentWindow().startDragging();
+    }
+  }
+
+  function clearDrag(): void {
+    dragOriginRef.current = null;
+  }
 
   useEffect(() => {
     document.body.classList.add("pill-window");
@@ -143,12 +156,22 @@ export default function PillWindow(): JSX.Element {
 
   return (
     <div className="flex h-screen w-screen flex-col bg-transparent p-2">
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill">
+      <div
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          void expandToFull();
+        }}
+        title="Double-click to open the full window"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-surface-1 shadow-pill"
+      >
         {/* The window is undecorated; the header is the drag handle.
             onMouseDown starts an OS window drag unless the press landed on
             a button (see startWindowDrag). */}
         <div
-          onMouseDown={startWindowDrag}
+          onMouseDown={onHeaderMouseDown}
+          onMouseMove={onHeaderMouseMove}
+          onMouseUp={clearDrag}
+          onMouseLeave={clearDrag}
           className="flex cursor-grab select-none items-center justify-between gap-2 px-3 py-2 active:cursor-grabbing"
         >
           <div className="flex items-center gap-2">

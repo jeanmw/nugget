@@ -4771,10 +4771,12 @@ pub async fn open_coaching_overlay(app: tauri::AppHandle, started_at_ms: i64) ->
     let _ = pill.set_always_on_top(true);
     set_capture_protection(&app, "pill", true);
 
-    // Protect + hide the main window for the duration of the call.
+    // Protect + tuck the main window away for the duration of the call.
+    // Minimize (not hide) so it stays in the dock / taskbar — the user
+    // always has a visible way back into the full app.
     set_capture_protection(&app, "main", true);
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
+        let _ = main.minimize();
     }
 
     let _ = app.emit(
@@ -4822,7 +4824,7 @@ pub async fn expand_to_full(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn collapse_to_overlay(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
+        let _ = main.minimize();
     }
     if let Some(pill) = app.get_webview_window("pill") {
         let _ = pill.show();

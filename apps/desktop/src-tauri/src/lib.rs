@@ -396,12 +396,15 @@ pub fn run() {
             // the dock icon while the (hidden) window exists is a
             // silent no-op.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
-                if !has_visible_windows {
-                    if let Some(w) = app_handle.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
+            if let tauri::RunEvent::Reopen { .. } = event {
+                // Dock-icon click: bring the main window back. Always
+                // unminimize/show — during a compact-mode call the main
+                // window is minimized while the overlay floats, so the
+                // has_visible_windows guard would otherwise skip it.
+                if let Some(w) = app_handle.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
                 }
             }
             #[cfg(not(target_os = "macos"))]
