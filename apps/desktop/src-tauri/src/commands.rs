@@ -1869,22 +1869,6 @@ async fn run_live_recording(
                                 last_gate_open = gate_open;
                             }
 
-                            // TEMP (fix/echo-gate-mic-drop): once-per-second gate
-                            // visibility so a dogfooding session can confirm the
-                            // mic stays live while the prospect talks. Remove
-                            // after the fix is verified on a real call.
-                            if tick_count % 10 == 0 {
-                                tracing::debug!(
-                                    event = "audio.echo_gate.sample",
-                                    gate_open,
-                                    system_active,
-                                    founder_speaking,
-                                    mic_rms,
-                                    sys_rms_ema,
-                                    "echo gate 1s sample"
-                                );
-                            }
-
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
                             let mic_out = if paused_now
                                 || gate_open
