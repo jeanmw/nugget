@@ -1785,14 +1785,21 @@ async fn run_live_recording(
                 const LOOPBACK_ACTIVE_RMS: f32 = 0.04;
                 // Acoustic echo is always *attenuated* relative to its loopback
                 // source (speaker → room → mic loses energy), so genuine echo
-                // has mic_rms well below sys_rms_ema. When the mic is at least
-                // this fraction of the smoothed system level the founder is
-                // actually talking — never gate that, even mid-remote-speech.
-                // This is the guard that keeps full-duplex (both talking) from
-                // dropping the founder; losing a little residual echo is fine
-                // (Deepgram multichannel + the text EchoGuard dedupe it), losing
-                // the founder's whole channel is not.
-                const FOUNDER_DOMINANCE: f32 = 0.5;
+                // has mic_rms well below sys_rms_ema. The founder is treated as
+                // "actually talking" (and never gated) only when the mic is
+                // LOUDER than the smoothed system level by this factor.
+                //
+                // 0.5 was far too permissive on macOS speakers: the prospect's
+                // bleed routinely reached ~40-60% of the system level (mic_rms
+                // ~0.04 vs sys ~0.08), clearing the 0.5 bar, so the gate stayed
+                // open and the prospect's words landed on the founder channel.
+                // 1.3 means the mic must clearly dominate (real founder speech)
+                // before we trust it as founder. Tradeoff: if the founder talks
+                // quietly *while* the prospect is loud, a few founder words may
+                // be gated — acceptable vs. mislabeling the prospect as founder.
+                // (Windows mics carry hardware AEC, so their mic_rms is genuinely
+                // low under echo-only — this stricter guard only helps there.)
+                const FOUNDER_DOMINANCE: f32 = 1.3;
                 // EMA smoothing factor for loopback RMS. A low alpha means the
                 // gate decays slowly — brief mid-sentence pauses (~1–4 ticks)
                 // don't open it, while a genuine turn change (~5+ quiet ticks,
