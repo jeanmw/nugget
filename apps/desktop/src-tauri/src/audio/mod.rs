@@ -40,6 +40,7 @@ pub trait AudioSource: Send + Sync {
     async fn stop(&mut self);
 }
 
+pub mod echo_gate;
 pub mod file_source;
 
 #[cfg(target_os = "macos")]

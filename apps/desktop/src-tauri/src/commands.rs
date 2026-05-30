@@ -1782,7 +1782,10 @@ async fn run_live_recording(
                 // below, stayed open for the rest of the call — silencing the
                 // founder's entire side. Raised so only real remote speech
                 // opens it.
-                const LOOPBACK_ACTIVE_RMS: f32 = 0.04;
+                // Echo-gate thresholds + decision now live in the pure,
+                // unit-tested `audio::echo_gate` module (the prior inline
+                // LOOPBACK_ACTIVE_RMS / FOUNDER_DOMINANCE consts moved there to
+                // avoid a duplicate, drift-prone source of truth).
                 // Acoustic echo is always *attenuated* relative to its loopback
                 // source (speaker → room → mic loses energy), so genuine echo
                 // has mic_rms well below sys_rms_ema. The founder is treated as
@@ -1799,7 +1802,7 @@ async fn run_live_recording(
                 // be gated — acceptable vs. mislabeling the prospect as founder.
                 // (Windows mics carry hardware AEC, so their mic_rms is genuinely
                 // low under echo-only — this stricter guard only helps there.)
-                const FOUNDER_DOMINANCE: f32 = 1.3;
+                // (FOUNDER_DOMINANCE moved to audio::echo_gate)
                 // EMA smoothing factor for loopback RMS. A low alpha means the
                 // gate decays slowly — brief mid-sentence pauses (~1–4 ticks)
                 // don't open it, while a genuine turn change (~5+ quiet ticks,
@@ -1861,9 +1864,10 @@ async fn run_live_recording(
                             sys_rms_ema = GATE_EMA_ALPHA * sys_rms
                                 + (1.0 - GATE_EMA_ALPHA) * sys_rms_ema;
 
-                            let system_active = sys_rms_ema > LOOPBACK_ACTIVE_RMS;
-                            let founder_speaking = mic_rms > sys_rms_ema * FOUNDER_DOMINANCE;
-                            let gate_open = system_active && !founder_speaking;
+                            // Pure, unit-tested decision (see audio::echo_gate).
+                            let gate = crate::audio::echo_gate::decide(mic_rms, sys_rms_ema);
+                            let gate_open = gate.gate_open;
+                            let founder_speaking = gate.founder_speaking;
                             if gate_open != last_gate_open {
                                 tracing::debug!(
                                     event = "audio.win.echo_gate.transition",
