@@ -1632,6 +1632,12 @@ async fn run_live_recording(
     } else {
         None
     };
+    // Subscribed here (before cancel_tx moves into the ActiveSession map) so the
+    // utterance forwarder can tell an intentional end (user stop / cap /
+    // auto-stop — all flip cancel_tx) apart from the Deepgram stream dying on
+    // its own mid-call. Both close utterance_rx; only the latter should keep
+    // the user on the live screen.
+    let cancel_rx_utterances = cancel_tx.subscribe();
 
     let mic_muted = Arc::new(AtomicBool::new(false));
     let mic_muted_for_audio = Arc::clone(&mic_muted);
@@ -2027,13 +2033,32 @@ async fn run_live_recording(
                 buf.push(u);
             }
         }
-        tracing::info!(
-            event = "audio.win.session.end_triggered",
-            session_id = %sid_for_utterances,
-            reason = "utterance_stream_exhausted",
-            "session:complete emitted — Deepgram stream closed; may indicate device disconnect"
-        );
-        let _ = app_for_utterances.emit("session:complete", &sid_for_utterances);
+        // The utterance stream closed. Distinguish an intentional end from a
+        // premature stream death: if cancel was flipped (user stop / 4h cap /
+        // meeting-end auto-stop), this is a clean finish — emit session:complete
+        // so the frontend navigates to the review. Otherwise the stream died
+        // under us mid-call; emit session:stream_lost instead so the frontend
+        // surfaces the soft-stop banner rather than yanking the user to a
+        // truncated review (the transcript so far is already persisted in
+        // SQLite — nothing is lost by staying put).
+        let user_ended = *cancel_rx_utterances.borrow();
+        if user_ended {
+            tracing::info!(
+                event = "audio.session.end_triggered",
+                session_id = %sid_for_utterances,
+                reason = "utterance_stream_exhausted",
+                "session:complete emitted — utterance stream closed after cancel"
+            );
+            let _ = app_for_utterances.emit("session:complete", &sid_for_utterances);
+        } else {
+            tracing::warn!(
+                event = "audio.session.stream_lost",
+                session_id = %sid_for_utterances,
+                reason = "utterance_stream_exhausted_uncancelled",
+                "session:stream_lost emitted — Deepgram stream closed mid-call without a stop request"
+            );
+            let _ = app_for_utterances.emit("session:stream_lost", &sid_for_utterances);
+        }
     });
 
     // Spawn nudge forwarding -> frontend events + SQLite
