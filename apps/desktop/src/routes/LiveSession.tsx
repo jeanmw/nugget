@@ -674,6 +674,19 @@ export default function LiveSession(): JSX.Element {
       if (sid) navigate(`/session/${sid}`);
     }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
+    // The transcription stream closed mid-call without a stop request
+    // (device hiccup, network blip, upstream close). Don't yank the user to
+    // a truncated review — everything captured so far is already persisted.
+    // Arm the soft-stop banner so they can finalize when ready (or it
+    // finalizes itself after the countdown). Always arm regardless of the
+    // meeting auto-stop setting: a dead stream isn't the meeting-detector path.
+    listen<string>("session:stream_lost", () => {
+      setAutoStopReason("Recording interrupted — connection lost");
+      setAutoStopSeconds(60);
+      setAutoStopArmed(true);
+      void notifyAutoStopArmed("Recording interrupted — connection lost", 60);
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
+
     return () => {
       cancelled = true;
       unlisteners.forEach((u) => u());
