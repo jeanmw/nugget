@@ -1769,7 +1769,24 @@ async fn run_live_recording(
                 // echo (speaker → room → mic) from appearing on channel 0 and
                 // being misattributed to the founder. The loopback still carries
                 // the remote party cleanly on channel 1.
-                const LOOPBACK_ACTIVE_RMS: f32 = 0.01;
+                //
+                // 0.01 sat on the system-channel noise floor: on macOS (no
+                // hardware AEC, gate runs on the SCKit stereo path) the gate
+                // tripped on ambient system audio and, with the sticky EMA
+                // below, stayed open for the rest of the call — silencing the
+                // founder's entire side. Raised so only real remote speech
+                // opens it.
+                const LOOPBACK_ACTIVE_RMS: f32 = 0.04;
+                // Acoustic echo is always *attenuated* relative to its loopback
+                // source (speaker → room → mic loses energy), so genuine echo
+                // has mic_rms well below sys_rms_ema. When the mic is at least
+                // this fraction of the smoothed system level the founder is
+                // actually talking — never gate that, even mid-remote-speech.
+                // This is the guard that keeps full-duplex (both talking) from
+                // dropping the founder; losing a little residual echo is fine
+                // (Deepgram multichannel + the text EchoGuard dedupe it), losing
+                // the founder's whole channel is not.
+                const FOUNDER_DOMINANCE: f32 = 0.5;
                 // EMA smoothing factor for loopback RMS. A low alpha means the
                 // gate decays slowly — brief mid-sentence pauses (~1–4 ticks)
                 // don't open it, while a genuine turn change (~5+ quiet ticks,
@@ -1831,16 +1848,35 @@ async fn run_live_recording(
                             sys_rms_ema = GATE_EMA_ALPHA * sys_rms
                                 + (1.0 - GATE_EMA_ALPHA) * sys_rms_ema;
 
-                            let gate_open = sys_rms_ema > LOOPBACK_ACTIVE_RMS;
+                            let system_active = sys_rms_ema > LOOPBACK_ACTIVE_RMS;
+                            let founder_speaking = mic_rms > sys_rms_ema * FOUNDER_DOMINANCE;
+                            let gate_open = system_active && !founder_speaking;
                             if gate_open != last_gate_open {
                                 tracing::debug!(
                                     event = "audio.win.echo_gate.transition",
                                     gate_open,
                                     sys_rms_ema,
                                     mic_rms,
+                                    founder_speaking,
                                     "echo gate state changed"
                                 );
                                 last_gate_open = gate_open;
+                            }
+
+                            // TEMP (fix/echo-gate-mic-drop): once-per-second gate
+                            // visibility so a dogfooding session can confirm the
+                            // mic stays live while the prospect talks. Remove
+                            // after the fix is verified on a real call.
+                            if tick_count % 10 == 0 {
+                                tracing::debug!(
+                                    event = "audio.echo_gate.sample",
+                                    gate_open,
+                                    system_active,
+                                    founder_speaking,
+                                    mic_rms,
+                                    sys_rms_ema,
+                                    "echo gate 1s sample"
+                                );
                             }
 
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
