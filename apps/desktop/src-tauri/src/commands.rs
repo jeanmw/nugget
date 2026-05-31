@@ -1596,7 +1596,9 @@ async fn run_live_recording(
     // where the main window (and its in-app banner) is minimized.
     #[cfg(target_os = "macos")]
     if !crate::meeting_detector::window_scan_macos::screen_recording_permission_granted() {
-        tracing::warn!("screen recording not granted — recording mic-only (other side not captured)");
+        tracing::warn!(
+            "screen recording not granted — recording mic-only (other side not captured)"
+        );
         let _ = app
             .notification()
             .builder()
@@ -1833,10 +1835,11 @@ async fn run_live_recording(
                 let mut last_dg_send = std::time::Instant::now();
                 let mut dg_bytes_last_sec: usize = 0;
 
-                // macOS: real software AEC3 (sonora) cancels the prospect's
-                // speaker-bleed from the mic. Replaces the RMS gate's mic-zeroing
-                // (the gate can't separate loud echo from the founder's voice).
-                // Windows is unaffected — its eCommunications mic has hardware AEC.
+                // macOS: software AEC3 (sonora) attenuates prospect speaker-bleed
+                // in the mic. We still keep the RMS gate as a post-AEC residual
+                // guard: imperfect or disabled AEC must not leak remote speech onto
+                // Deepgram channel 0, where it is labeled as the founder.
+                // Windows is unaffected -- its eCommunications mic has hardware AEC.
                 #[cfg(target_os = "macos")]
                 let mut aec = crate::audio::aec::EchoCanceller3::new(16_000);
 
@@ -1903,30 +1906,42 @@ async fn run_live_recording(
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
                             let muted_now = mic_muted_for_audio.load(Ordering::Relaxed);
 
-                            // macOS: run AEC3 on the mic (far-end = system),
-                            // skipping the RMS gate. `gate_open`/`founder_speaking`
-                            // are still computed + logged above for comparison.
+                            // macOS: run AEC3 on the mic (far-end = system), then
+                            // apply the same gate to the cleaned mic. The user log
+                            // that motivated this had residual prospect audio still
+                            // transcribed as FOUNDER after AEC, so AEC is a reducer,
+                            // not the only attribution barrier.
                             #[cfg(target_os = "macos")]
                             let mic_out = if paused_now || muted_now {
                                 vec![0.0f32; mic.len()]
                             } else {
                                 let cleaned = aec.process(&mic, &sys);
+                                let out_rms = (cleaned.iter().map(|s| s * s).sum::<f32>()
+                                    / cleaned.len().max(1) as f32)
+                                    .sqrt();
+                                let residual_gate =
+                                    crate::audio::echo_gate::decide(out_rms, sys_rms_ema);
+                                let residual_gate_open = residual_gate.gate_open;
                                 // TEMP (feat/macos-aec3): once/sec, input vs
                                 // AEC-output RMS so a real call shows whether echo
                                 // is being removed. Remove after verification.
                                 if tick_count % 10 == 0 {
-                                    let out_rms = (cleaned.iter().map(|s| s * s).sum::<f32>()
-                                        / cleaned.len().max(1) as f32)
-                                        .sqrt();
                                     tracing::debug!(
                                         event = "audio.aec.sample",
                                         mic_rms,
                                         sys_rms_ema,
                                         aec_out_rms = out_rms,
+                                        residual_gate_open,
+                                        residual_founder_speaking = residual_gate.founder_speaking,
+                                        aec_disabled = aec.is_disabled(),
                                         "aec 1s sample"
                                     );
                                 }
-                                cleaned
+                                if residual_gate_open {
+                                    vec![0.0f32; cleaned.len()]
+                                } else {
+                                    cleaned
+                                }
                             };
                             #[cfg(not(target_os = "macos"))]
                             let mic_out = if paused_now || gate_open || muted_now {
@@ -2375,12 +2390,16 @@ pub fn screen_recording_permitted() -> bool {
 /// Open System Settings to the Screen Recording pane (macOS no-op elsewhere).
 #[tauri::command]
 pub fn open_screen_recording_settings() -> Result<(), String> {
-    open_macos_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    open_macos_settings(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    )
 }
 
 #[tauri::command]
 pub fn open_microphone_settings() -> Result<(), String> {
-    open_macos_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+    open_macos_settings(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+    )
 }
 
 #[tauri::command]

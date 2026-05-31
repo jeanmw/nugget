@@ -493,13 +493,12 @@ pub fn ensure_os_prerequisites() {
     }
 }
 
-/// Request notification permission on macOS if we haven't already.
-/// Tauri's notification plugin does NOT auto-request — a bare `show()`
-/// silently no-ops on an unauthorized macOS bundle. Call this once at
-/// startup when meeting detection is enabled so the first detection
-/// actually surfaces a notification. No-op on Windows (toasts don't
-/// need runtime authorization, they need an AppUserModelID — see
-/// tauri-plugin-notification docs for bundling details).
+/// Best-effort notification permission check for call sites that need it.
+///
+/// Note: the current Tauri desktop notification plugin reports `Granted`
+/// unconditionally for permission APIs, and macOS dev notifications are
+/// attributed to Terminal by the plugin. Treat `.show()` success as "request
+/// accepted", not proof that a banner was displayed.
 pub fn ensure_notification_permission(app: &AppHandle) {
     let notif = app.notification();
     match notif.permission_state() {
@@ -544,6 +543,12 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
         Some(t) => format!("\u{201C}{}\u{201D} — open Nugget to record.", t),
         None => "Open Nugget to record this call.".to_string(),
     };
+
+    #[cfg(target_os = "macos")]
+    {
+        fire_native_notification_macos(app, &title_line, &body_line);
+    }
+    #[cfg(not(target_os = "macos"))]
     match app
         .notification()
         .builder()
@@ -551,7 +556,7 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
         .body(&body_line)
         .show()
     {
-        Ok(()) => tracing::debug!(title = %title_line, "native notification fired"),
+        Ok(()) => tracing::debug!(title = %title_line, "native notification request accepted"),
         Err(e) => tracing::warn!("meeting native notification failed: {e}"),
     }
 
@@ -560,6 +565,55 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fire_native_notification_macos(app: &AppHandle, title_line: &str, body_line: &str) {
+    let bundle_id = if tauri::is_dev() {
+        "com.apple.Terminal".to_string()
+    } else {
+        app.config().identifier.clone()
+    };
+
+    match mac_notification_sys::set_application(&bundle_id) {
+        Ok(()) => tracing::debug!(
+            title = %title_line,
+            bundle_id,
+            "macOS notification application set"
+        ),
+        Err(e) => tracing::debug!(
+            title = %title_line,
+            bundle_id,
+            error = %e,
+            "macOS notification application was already set or could not be set"
+        ),
+    }
+
+    let mut notification = mac_notification_sys::Notification::new();
+    notification.title(title_line).message(body_line);
+
+    match notification.send() {
+        Ok(_) => {
+            #[cfg(debug_assertions)]
+            tracing::debug!(
+                title = %title_line,
+                bundle_id,
+                "native notification delivered to macOS notification center; Tauri dev builds are attributed to Terminal"
+            );
+            #[cfg(not(debug_assertions))]
+            tracing::debug!(
+                title = %title_line,
+                bundle_id,
+                "native notification delivered to macOS notification center"
+            );
+        }
+        Err(e) => tracing::warn!(
+            title = %title_line,
+            bundle_id,
+            error = %e,
+            "meeting native notification failed at macOS delivery"
+        ),
     }
 }
 

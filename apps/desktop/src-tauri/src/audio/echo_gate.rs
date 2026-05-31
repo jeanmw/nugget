@@ -63,7 +63,10 @@ mod tests {
         let d = decide(0.04, 0.08); // mic is ~50% of system → echo, not founder
         assert!(d.system_active);
         assert!(!d.founder_speaking);
-        assert!(d.gate_open, "prospect speaker-bleed must be gated, not sent as founder");
+        assert!(
+            d.gate_open,
+            "prospect speaker-bleed must be gated, not sent as founder"
+        );
     }
 
     // Founder genuinely talking (even while the prospect is also audible): mic

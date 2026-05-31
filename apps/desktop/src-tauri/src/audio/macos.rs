@@ -55,7 +55,10 @@ impl MacOSAudioSource {
             .arg("--check-mic-permission")
             .output()
             .ok()?;
-        String::from_utf8_lossy(&output.stdout).trim().parse::<i32>().ok()
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<i32>()
+            .ok()
     }
 
     /// Spawn the Swift helper and pipe its PCM into `chunk_tx` tagged as SystemOutput.

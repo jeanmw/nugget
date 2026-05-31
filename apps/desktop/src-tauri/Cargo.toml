@@ -71,6 +71,7 @@ tempfile = "3"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.23"
 core-foundation = "0.9"
+mac-notification-sys = "0.6.12"
 # Pure-Rust WebRTC audio processing (AEC3) — software acoustic echo
 # cancellation for the no-headphones case where the prospect's speaker output
 # bleeds into the mic. macOS-only: Windows captures the mic through the
