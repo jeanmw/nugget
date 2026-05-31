@@ -161,9 +161,16 @@ impl DeepgramStream {
                 }
             }
 
-            // Signal end-of-stream to Deepgram
-            let _ = ws_sink.send(Message::Binary(vec![])).await;
-            let _ = ws_sink.close().await;
+            // Signal end-of-stream to Deepgram. Deepgram finalizes buffered
+            // audio on CloseStream; an empty binary frame followed by an
+            // immediate websocket close can leave started/interim audio without
+            // a final transcript.
+            if let Err(e) = ws_sink
+                .send(Message::Text(r#"{"type":"CloseStream"}"#.into()))
+                .await
+            {
+                tracing::warn!("deepgram CloseStream send failed: {e}");
+            }
             tracing::debug!("deepgram audio sender finished");
         });
 
