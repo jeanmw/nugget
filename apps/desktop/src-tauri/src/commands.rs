@@ -1833,6 +1833,13 @@ async fn run_live_recording(
                 let mut last_dg_send = std::time::Instant::now();
                 let mut dg_bytes_last_sec: usize = 0;
 
+                // macOS: real software AEC3 (sonora) cancels the prospect's
+                // speaker-bleed from the mic. Replaces the RMS gate's mic-zeroing
+                // (the gate can't separate loud echo from the founder's voice).
+                // Windows is unaffected — its eCommunications mic has hardware AEC.
+                #[cfg(target_os = "macos")]
+                let mut aec = crate::audio::aec::EchoCanceller3::new(16_000);
+
                 loop {
                     tokio::select! {
                         chunk = audio_rx.recv() => {
@@ -1894,10 +1901,35 @@ async fn run_live_recording(
                             }
 
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
-                            let mic_out = if paused_now
-                                || gate_open
-                                || mic_muted_for_audio.load(Ordering::Relaxed)
-                            {
+                            let muted_now = mic_muted_for_audio.load(Ordering::Relaxed);
+
+                            // macOS: run AEC3 on the mic (far-end = system),
+                            // skipping the RMS gate. `gate_open`/`founder_speaking`
+                            // are still computed + logged above for comparison.
+                            #[cfg(target_os = "macos")]
+                            let mic_out = if paused_now || muted_now {
+                                vec![0.0f32; mic.len()]
+                            } else {
+                                let cleaned = aec.process(&mic, &sys);
+                                // TEMP (feat/macos-aec3): once/sec, input vs
+                                // AEC-output RMS so a real call shows whether echo
+                                // is being removed. Remove after verification.
+                                if tick_count % 10 == 0 {
+                                    let out_rms = (cleaned.iter().map(|s| s * s).sum::<f32>()
+                                        / cleaned.len().max(1) as f32)
+                                        .sqrt();
+                                    tracing::debug!(
+                                        event = "audio.aec.sample",
+                                        mic_rms,
+                                        sys_rms_ema,
+                                        aec_out_rms = out_rms,
+                                        "aec 1s sample"
+                                    );
+                                }
+                                cleaned
+                            };
+                            #[cfg(not(target_os = "macos"))]
+                            let mic_out = if paused_now || gate_open || muted_now {
                                 vec![0.0f32; mic.len()]
                             } else {
                                 mic

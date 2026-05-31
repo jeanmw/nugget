@@ -44,6 +44,9 @@ pub mod echo_gate;
 pub mod file_source;
 
 #[cfg(target_os = "macos")]
+pub mod aec;
+
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacOSAudioSource as PlatformAudioSource;

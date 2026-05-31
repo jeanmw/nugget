@@ -71,6 +71,12 @@ tempfile = "3"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.23"
 core-foundation = "0.9"
+# Pure-Rust WebRTC audio processing (AEC3) — software acoustic echo
+# cancellation for the no-headphones case where the prospect's speaker output
+# bleeds into the mic. macOS-only: Windows captures the mic through the
+# eCommunications endpoint which already has hardware AEC. Pure Rust (no
+# C++/meson/bundled lib) so it adds no codesign/notarization risk.
+sonora = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
