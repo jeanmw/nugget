@@ -1940,14 +1940,6 @@ async fn run_live_recording(
                 let mut last_dg_send = std::time::Instant::now();
                 let mut dg_bytes_last_sec: usize = 0;
 
-                // macOS: software AEC3 (sonora) attenuates prospect speaker-bleed
-                // in the mic. We still keep the RMS gate as a post-AEC residual
-                // guard: imperfect or disabled AEC must not leak remote speech onto
-                // Deepgram channel 0, where it is labeled as the founder.
-                // Windows is unaffected -- its eCommunications mic has hardware AEC.
-                #[cfg(target_os = "macos")]
-                let mut aec = crate::audio::aec::EchoCanceller3::new(16_000);
-
                 loop {
                     tokio::select! {
                         chunk = audio_rx.recv() => {
@@ -2011,45 +2003,17 @@ async fn run_live_recording(
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
                             let muted_now = mic_muted_for_audio.load(Ordering::Relaxed);
 
-                            // macOS: run AEC3 on the mic (far-end = system).
-                            // Trust the cleaned mic while AEC is healthy; the
-                            // hard RMS gate clips real founder speech during
-                            // overlap/turn-taking. If AEC disables itself after
-                            // a DSP panic, fall back to the gate so raw speaker
-                            // bleed does not flood channel 0.
+                            // macOS: preserve the raw mic. AEC/gating caused
+                            // real founder speech to disappear during and after
+                            // overlap, both with headphones and on speakers.
+                            // Remote speaker bleed on laptop speakers is handled
+                            // later by one-way EchoGuard: keep the clean Prospect
+                            // channel, and drop matching duplicate Founder text.
                             #[cfg(target_os = "macos")]
                             let mic_out = if paused_now || muted_now {
                                 vec![0.0f32; mic.len()]
                             } else {
-                                let cleaned = aec.process(&mic, &sys);
-                                let aec_disabled = aec.is_disabled();
-                                let out_rms = (cleaned.iter().map(|s| s * s).sum::<f32>()
-                                    / cleaned.len().max(1) as f32)
-                                    .sqrt();
-                                let residual_gate =
-                                    crate::audio::echo_gate::decide_post_aec(out_rms, sys_rms_ema);
-                                let residual_gate_open = aec_disabled && residual_gate.gate_open;
-                                // TEMP (feat/macos-aec3): once/sec, input vs
-                                // AEC-output RMS so a real call shows whether echo
-                                // is being removed. Remove after verification.
-                                if tick_count % 10 == 0 {
-                                    tracing::debug!(
-                                        event = "audio.aec.sample",
-                                        mic_rms,
-                                        sys_rms_ema,
-                                        aec_out_rms = out_rms,
-                                        residual_gate_open,
-                                        residual_gate_would_open = residual_gate.gate_open,
-                                        residual_founder_speaking = residual_gate.founder_speaking,
-                                        aec_disabled,
-                                        "aec 1s sample"
-                                    );
-                                }
-                                if residual_gate_open {
-                                    vec![0.0f32; cleaned.len()]
-                                } else {
-                                    cleaned
-                                }
+                                mic
                             };
                             #[cfg(not(target_os = "macos"))]
                             let mic_out = if paused_now || gate_open || muted_now {
