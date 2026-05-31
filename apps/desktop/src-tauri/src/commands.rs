@@ -408,6 +408,7 @@ struct SpeakerStatsEvent {
 struct GuidanceCardEvent {
     id: i64,
     kind: String,
+    priority: String,
     emoji: String,
     text: String,
     #[serde(rename = "evidenceQuote")]
@@ -438,6 +439,7 @@ fn spawn_guidance_pipeline(
     db: Arc<Store>,
     coach_notify: bool,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
+    surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -454,12 +456,36 @@ fn spawn_guidance_pipeline(
     let app_for_cards = app.clone();
     tokio::spawn(async move {
         while let Some(card) = card_rx.recv().await {
+            // Cross-stream surface gate (see coach::gate). High-priority
+            // guidance clears a shorter floor; normal waits the per-mode
+            // interval. Dropped cards are logged so the silent drought is
+            // visible on replay, not just the flood.
+            let tier = if card.priority == "high" {
+                crate::coach::gate::SurfaceTier::HighGuidance
+            } else {
+                crate::coach::gate::SurfaceTier::Normal
+            };
+            let admitted = {
+                let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
+                gate.admit_at(tier, std::time::Instant::now())
+            };
+            if !admitted {
+                tracing::info!(
+                    kind = %card.kind,
+                    priority = %card.priority,
+                    ?tier,
+                    text = %card.text,
+                    "surface-gated: guidance card dropped (cadence)"
+                );
+                continue;
+            }
             let created_at = chrono::Utc::now().to_rfc3339();
             // Persist first so the emitted event can carry the real DB id
             // (the frontend needs it to dismiss the card later).
             let db_for_insert = Arc::clone(&db);
             let sid = session_id.clone();
             let kind = card.kind.clone();
+            let priority = card.priority.clone();
             let emoji = card.emoji.clone();
             let text = card.text.clone();
             let quote = card.evidence_quote.clone();
@@ -470,6 +496,7 @@ fn spawn_guidance_pipeline(
                 db_for_insert.insert_guidance_card(
                     &sid,
                     &kind,
+                    &priority,
                     &emoji,
                     &text,
                     &quote,
@@ -494,6 +521,7 @@ fn spawn_guidance_pipeline(
             let event = GuidanceCardEvent {
                 id: card_id,
                 kind: card.kind.clone(),
+                priority: card.priority.clone(),
                 emoji: card.emoji.clone(),
                 text: card.text.clone(),
                 evidence_quote: card.evidence_quote.clone(),
@@ -1340,6 +1368,14 @@ pub async fn start_file_session(
     // Lexical matcher fires nudges into the same channel as the coach loop.
     let lexical_nudge_tx = nudge_tx.clone();
 
+    // Cross-stream cadence gate shared by the nudge + guidance emit loops.
+    // Source-tiered floor (see coach::gate): critical nudges clear a short
+    // gap, high guidance the full floor, everything else the per-mode
+    // interval. Hardcoded Phase-1 values; Phase 3 drives them from the level.
+    let surface_gate = Arc::new(std::sync::Mutex::new(
+        crate::coach::gate::SurfaceGate::new(crate::coach::gate::GateConfig::for_mode(session_mode)),
+    ));
+
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
@@ -1364,6 +1400,7 @@ pub async fn start_file_session(
         Arc::clone(&db),
         coach_notifications_enabled,
         call_state.clone(),
+        Arc::clone(&surface_gate),
     );
 
     // Spawn state extraction loop for Sales/Fundraising modes
@@ -1475,8 +1512,32 @@ pub async fn start_file_session(
     let db_for_nudges = Arc::clone(&db);
     let sid_for_nudges = session_id.clone();
     let coach_notify_file = coach_notifications_enabled;
+    let surface_gate_nudges = Arc::clone(&surface_gate);
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
+            // Cross-stream surface gate: critical nudges clear a short floor;
+            // suggestions wait the per-mode interval. Drops are logged.
+            let tier = if nudge.severity == "critical" {
+                crate::coach::gate::SurfaceTier::CriticalNudge
+            } else {
+                crate::coach::gate::SurfaceTier::Normal
+            };
+            let admitted = {
+                let mut gate = surface_gate_nudges
+                    .lock()
+                    .expect("surface gate mutex poisoned");
+                gate.admit_at(tier, std::time::Instant::now())
+            };
+            if !admitted {
+                tracing::info!(
+                    rule = %nudge.rule,
+                    severity = %nudge.severity,
+                    ?tier,
+                    text = %nudge.text,
+                    "surface-gated: nudge dropped (cadence)"
+                );
+                continue;
+            }
             let event = NudgeEvent {
                 emoji: nudge.emoji.clone(),
                 label: nudge.label.clone(),
@@ -1811,6 +1872,12 @@ async fn run_live_recording(
     // Lexical matcher fires nudges into the same channel as the coach loop.
     let lexical_nudge_tx = nudge_tx.clone();
 
+    // Cross-stream cadence gate shared by the nudge + guidance emit loops
+    // (see coach::gate). Source-tiered floor; hardcoded Phase-1 values.
+    let surface_gate = Arc::new(std::sync::Mutex::new(
+        crate::coach::gate::SurfaceGate::new(crate::coach::gate::GateConfig::for_mode(mode)),
+    ));
+
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
         coach_model,
@@ -1833,6 +1900,7 @@ async fn run_live_recording(
         Arc::clone(&db),
         coach_notifications_enabled,
         call_state.clone(),
+        Arc::clone(&surface_gate),
     );
 
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
@@ -2225,8 +2293,32 @@ async fn run_live_recording(
     let db_for_nudges = Arc::clone(&db);
     let sid_for_nudges = session_id.clone();
     let coach_notify = coach_notifications_enabled;
+    let surface_gate_nudges = Arc::clone(&surface_gate);
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
+            // Cross-stream surface gate: critical nudges clear a short floor;
+            // suggestions wait the per-mode interval. Drops are logged.
+            let tier = if nudge.severity == "critical" {
+                crate::coach::gate::SurfaceTier::CriticalNudge
+            } else {
+                crate::coach::gate::SurfaceTier::Normal
+            };
+            let admitted = {
+                let mut gate = surface_gate_nudges
+                    .lock()
+                    .expect("surface gate mutex poisoned");
+                gate.admit_at(tier, std::time::Instant::now())
+            };
+            if !admitted {
+                tracing::info!(
+                    rule = %nudge.rule,
+                    severity = %nudge.severity,
+                    ?tier,
+                    text = %nudge.text,
+                    "surface-gated: nudge dropped (cadence)"
+                );
+                continue;
+            }
             let event = NudgeEvent {
                 emoji: nudge.emoji.clone(),
                 label: nudge.label.clone(),

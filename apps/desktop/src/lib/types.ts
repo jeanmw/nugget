@@ -266,6 +266,8 @@ export type GuidanceKind =
 export interface GuidanceCardRow {
   id: number;
   kind: GuidanceKind;
+  /** Model-assigned importance. "high" pins to the overlay/panel. */
+  priority: "high" | "normal";
   emoji: string;
   text: string;
   evidenceQuote: string;

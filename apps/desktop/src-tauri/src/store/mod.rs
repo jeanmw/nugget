@@ -207,10 +207,21 @@ pub struct NudgeRow {
     pub t_anchor: f64,
 }
 
+/// Serde default for `GuidanceCardRow::priority` — old rows (persisted
+/// before the column existed) and any payload omitting it read back as
+/// "normal", never "high". The DB column also defaults to 'normal'.
+fn default_normal_priority() -> String {
+    "normal".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuidanceCardRow {
     pub id: i64,
     pub kind: String,
+    /// "high" | "normal" — model-assigned importance. Drives overlay/panel
+    /// routing on the live + post-call surfaces.
+    #[serde(default = "default_normal_priority")]
+    pub priority: String,
     pub emoji: String,
     pub text: String,
     #[serde(rename = "evidenceQuote")]
@@ -379,6 +390,15 @@ impl Store {
             "TEXT NOT NULL DEFAULT 'discovery'",
         )?;
         add_column_if_missing(&conn, "sessions", "session_state_json", "TEXT")?;
+        // Model-assigned guidance importance ("high" | "normal"). Added for
+        // the surface gate + overlay routing; default 'normal' so older rows
+        // never read back as high. See SurfaceGate in commands.rs.
+        add_column_if_missing(
+            &conn,
+            "guidance_cards",
+            "priority",
+            "TEXT NOT NULL DEFAULT 'normal'",
+        )?;
         Ok(())
     }
 
@@ -630,7 +650,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
 
         let mut g_stmt = conn.prepare(
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority
              FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let guidance: Vec<GuidanceCardRow> = g_stmt
@@ -638,6 +658,7 @@ impl Store {
                 Ok(GuidanceCardRow {
                     id: row.get(0)?,
                     kind: row.get(1)?,
+                    priority: row.get(8)?,
                     emoji: row.get(2)?,
                     text: row.get(3)?,
                     evidence_quote: row.get(4)?,
@@ -733,6 +754,7 @@ impl Store {
         &self,
         session_id: &str,
         kind: &str,
+        priority: &str,
         emoji: &str,
         text: &str,
         evidence_quote: &str,
@@ -742,11 +764,12 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
             "INSERT INTO guidance_cards
-                (session_id, kind, emoji, text, evidence_quote, t_anchor, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (session_id, kind, priority, emoji, text, evidence_quote, t_anchor, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 session_id,
                 kind,
+                priority,
                 emoji,
                 text,
                 evidence_quote,
@@ -764,10 +787,10 @@ impl Store {
     ) -> Result<Vec<GuidanceCardRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let sql = if include_dismissed {
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority
              FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC"
         } else {
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority
              FROM guidance_cards WHERE session_id = ?1 AND dismissed = 0 ORDER BY id ASC"
         };
         let mut stmt = conn.prepare(sql)?;
@@ -776,6 +799,7 @@ impl Store {
                 Ok(GuidanceCardRow {
                     id: row.get(0)?,
                     kind: row.get(1)?,
+                    priority: row.get(8)?,
                     emoji: row.get(2)?,
                     text: row.get(3)?,
                     evidence_quote: row.get(4)?,

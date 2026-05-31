@@ -161,7 +161,8 @@ export default function PillWindow(): JSX.Element {
           key: `g-${seqRef.current}`,
           emoji: g.emoji,
           text: g.text,
-          severity: "info",
+          // High-priority guidance stands out from normal "info" cards.
+          severity: g.priority === "high" ? "warn" : "info",
           quote: quoteSnippet(g.evidenceQuote),
         };
         setItems((prev) => [item, ...prev].slice(0, MAX_ITEMS));

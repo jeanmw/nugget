@@ -1,0 +1,152 @@
+//! Cross-stream surface gate.
+//!
+//! The live coach runs two independent loops — fast Haiku nudges
+//! ([`crate::coach::coach_loop`]) and slower Sonnet guidance cards
+//! ([`crate::coach::guidance`]) — that each emit on their own tick. Without
+//! coordination they flood the founder: the guidance loop alone has produced
+//! 12–15 cards in five minutes. This gate sits on the shared egress (the emit
+//! loops in `commands.rs`) and rations how often *any* item reaches the
+//! founder.
+//!
+//! The floor is tiered by SOURCE TRUST, not by the high/normal label, because
+//! inflation lives in only one stream. A critical coach nudge is already
+//! capped upstream by the 90s per-rule debounce (~1/min in practice), so it
+//! gets a short floor and can never be starved by a marginal item that just
+//! surfaced. A `high` guidance card is a self-assessed label from the chatty
+//! guidance model — the actual inflation surface — so it clears the full
+//! floor. Everything else waits the longer per-mode interval.
+
+use std::time::{Duration, Instant};
+
+/// Which rate-limit tier an item falls into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceTier {
+    /// Coach nudge with `severity == "critical"`.
+    CriticalNudge,
+    /// Guidance card with `priority == "high"`.
+    HighGuidance,
+    /// Suggestion nudge or normal-priority guidance card.
+    Normal,
+}
+
+/// Per-mode floors. Hardcoded aggressive Phase-1 values; Phase 3 will derive
+/// these from the persisted nudge-volume level instead.
+#[derive(Debug, Clone, Copy)]
+pub struct GateConfig {
+    critical_floor: Duration,
+    high_floor: Duration,
+    normal_interval: Duration,
+}
+
+impl GateConfig {
+    /// Resolve floors from the wire mode string ("discovery" | "sales" |
+    /// "fundraising" | "custom:<id>"). Fundraising is tightest — a wrong
+    /// nudge mid-pitch costs the most.
+    pub fn for_mode(mode_wire: &str) -> Self {
+        if mode_wire == "fundraising" {
+            Self {
+                critical_floor: Duration::from_secs(5),
+                high_floor: Duration::from_secs(20),
+                normal_interval: Duration::from_secs(150),
+            }
+        } else {
+            // discovery, sales, custom:<id>
+            Self {
+                critical_floor: Duration::from_secs(4),
+                high_floor: Duration::from_secs(13),
+                normal_interval: Duration::from_secs(75),
+            }
+        }
+    }
+
+    fn floor(&self, tier: SurfaceTier) -> Duration {
+        match tier {
+            SurfaceTier::CriticalNudge => self.critical_floor,
+            SurfaceTier::HighGuidance => self.high_floor,
+            SurfaceTier::Normal => self.normal_interval,
+        }
+    }
+}
+
+/// Shared (behind a `Mutex`) by the nudge and guidance emit loops so the
+/// floor is enforced ACROSS streams, not per-stream.
+pub struct SurfaceGate {
+    config: GateConfig,
+    last_surfaced: Option<Instant>,
+}
+
+impl SurfaceGate {
+    pub fn new(config: GateConfig) -> Self {
+        Self {
+            config,
+            last_surfaced: None,
+        }
+    }
+
+    /// Whether an item of `tier` may surface at `now`. On allow, records `now`
+    /// as the new last-surfaced time. The clock is passed in so the policy is
+    /// unit-testable. A surfaced item of any tier resets the shared clock, so
+    /// a marginal item that just went out delays the next *normal* item — but
+    /// a critical nudge only ever waits the short critical floor.
+    pub fn admit_at(&mut self, tier: SurfaceTier, now: Instant) -> bool {
+        let ok = match self.last_surfaced {
+            None => true,
+            Some(prev) => now.saturating_duration_since(prev) >= self.config.floor(tier),
+        };
+        if ok {
+            self.last_surfaced = Some(now);
+        }
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn discovery() -> GateConfig {
+        GateConfig::for_mode("discovery") // 4 / 13 / 75
+    }
+
+    #[test]
+    fn first_item_is_always_admitted() {
+        let mut g = SurfaceGate::new(discovery());
+        assert!(g.admit_at(SurfaceTier::Normal, Instant::now()));
+    }
+
+    #[test]
+    fn critical_clears_short_floor_even_right_after_a_normal_item() {
+        // The key guarantee: a marginal normal item that just surfaced must
+        // NOT make a closing-moment critical nudge wait out the 75s interval.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(g.admit_at(SurfaceTier::Normal, t0));
+        assert!(g.admit_at(SurfaceTier::CriticalNudge, t0 + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn second_high_guidance_within_floor_is_blocked() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(g.admit_at(SurfaceTier::HighGuidance, t0));
+        assert!(!g.admit_at(SurfaceTier::HighGuidance, t0 + Duration::from_secs(5)));
+        assert!(g.admit_at(SurfaceTier::HighGuidance, t0 + Duration::from_secs(13)));
+    }
+
+    #[test]
+    fn normal_waits_the_long_interval() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(g.admit_at(SurfaceTier::Normal, t0));
+        assert!(!g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(40)));
+        assert!(g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
+    }
+
+    #[test]
+    fn fundraising_is_tighter_than_discovery() {
+        let f = GateConfig::for_mode("fundraising");
+        let d = GateConfig::for_mode("discovery");
+        assert!(f.normal_interval > d.normal_interval);
+        assert!(f.high_floor > d.high_floor);
+    }
+}

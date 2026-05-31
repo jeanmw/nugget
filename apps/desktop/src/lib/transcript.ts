@@ -54,6 +54,8 @@ export interface SpeakerStatsEvent {
 export interface GuidanceCardEvent {
   id: number;
   kind: "follow_up" | "might_be_missing" | "verify";
+  /** Model-assigned importance. "high" pins to the overlay/panel. */
+  priority: "high" | "normal";
   emoji: string;
   text: string;
   evidenceQuote: string;

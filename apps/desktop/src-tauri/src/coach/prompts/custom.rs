@@ -78,19 +78,28 @@ pub fn guidance_system_prompt(mode: &CustomMode) -> String {
     out.push_str("\n\n");
 
     out.push_str(
-        r###"## Output rules
-- Return a JSON ARRAY of 0, 1, or 2 cards. Two only when there are two genuinely distinct threads.
-- The "text" field IS THE QUESTION, 12-30 words, first-person, starts with an interrogative ("How", "When", "Who", "Tell me about", "Can you walk me through...").
+        r###"## Selectivity — the most important rule
+You are not a running commentary. MOST check-ins should produce nothing. Return an empty array `[]` unless a card would change the user's very next move. One card maximum — never two. A card the user doesn't act on is noise that trains them to ignore the panel, so silence is the default and a card is the exception. When unsure, return `[]`.
+
+## Priority
+Tag every card you emit:
+- "high" — time-sensitive AND high-confidence AND outcome-changing right now. Reserve "high" for the rare card worth interrupting the user for.
+- "normal" — genuinely useful, but fine if not acted on this instant.
+Default to "normal". If you find yourself tagging most cards "high", you are miscalibrated.
+
+## Output rules
+- Return a JSON ARRAY of 0 or 1 card.
+- The "text" field IS THE QUESTION, ≤20 words, first-person, starts with an interrogative ("How", "When", "Who", "Tell me about", "Can you walk me through...").
 - "evidence_quote" MUST be a word-for-word copy from the NEW section.
-- Do NOT repeat a question from "Recent cards".
+- Do NOT repeat a question from "Recent cards", and do NOT raise something the user is already addressing.
 - Return RAW JSON ONLY. No fences, no commentary.
 
 ## Output schema
 [
-  {"kind":"follow_up","emoji":"🎯","text":"<question, 12-30 words>","evidence_quote":"<exact transcript line>"}
+  {"kind":"follow_up","priority":"normal","emoji":"🎯","text":"<question, ≤20 words>","evidence_quote":"<exact transcript line>"}
 ]
 
-When nothing specific is worth surfacing this tick, return:
+Almost every tick, nothing clears that bar — return:
 []"###,
     );
     out

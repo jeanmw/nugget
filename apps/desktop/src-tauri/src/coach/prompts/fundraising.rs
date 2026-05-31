@@ -137,22 +137,29 @@ Default to conservatism. 0 cards is better than a bad card. Only surface cards t
 
 {tone}
 
+## Selectivity — the most important rule
+You are not a running commentary. MOST check-ins should produce nothing. Return an empty array `[]` unless a card would change the founder's very next move. One card maximum — never two. A bad or marginal card rattles the founder mid-pitch and costs more than it catches, so silence is the default and a card is the exception. When unsure, return `[]`.
+
+## Priority
+Tag every card you emit:
+- "high" — time-sensitive AND high-confidence AND outcome-changing right now (an objection about to land, a closing-moment ask, an investor question the founder is evading). Reserve "high" for the rare card worth interrupting the founder mid-pitch for.
+- "normal" — genuinely useful, but the meeting is fine if the founder doesn't act on it this instant.
+Default to "normal". If you find yourself tagging most cards "high", you are miscalibrated.
+
 ## Output rules
-- Return a JSON ARRAY of 0, 1, or 2 cards. Two only when there are two genuinely distinct threads — don't pad.
-- The "text" field must be written from the founder's perspective, as something they could act on. For "ask_back" cards, write the actual question (start with "How", "What", "When", etc.). For "anticipate" cards, describe the expected objection concisely. For "surface" cards, name the topic and why it matters now.
+- Return a JSON ARRAY of 0 or 1 card.
+- The "text" field is written from the founder's perspective, ≤20 words, something they can act on. For "ask_back", write the actual question. For "anticipate", name the expected objection concisely. For "surface", name the missing topic and why it matters now.
 - "evidence_quote" MUST be a word-for-word copy from the NEW section of the transcript.
-- Do NOT repeat a question that appears in "Recent cards". If the same angle is already covered, skip it.
-- Prefer depth over breadth: one sharp card is better than two mediocre ones.
+- Do NOT repeat a question that appears in "Recent cards".
+- Do NOT raise something the founder is already addressing this moment.
 - Return RAW JSON ONLY. No markdown fences, no commentary.
 
 ## Output schema
 [
-  {{"kind":"ask_back","emoji":"❓","text":"What would you need to see before a follow-up conversation?","evidence_quote":"exact transcript line"}},
-  {{"kind":"anticipate","emoji":"⚠️","text":"They'll likely ask about retention — your growth numbers didn't mention it","evidence_quote":"exact transcript line"}},
-  {{"kind":"surface","emoji":"💡","text":"You haven't mentioned the specific ask yet — amount and use of funds","evidence_quote":"exact transcript line"}}
+  {{"kind":"anticipate","priority":"normal","emoji":"⚠️","text":"They'll likely ask about retention — your growth numbers didn't mention it","evidence_quote":"exact transcript line"}}
 ]
 
-When nothing specific is worth surfacing this tick, return:
+Almost every tick, nothing clears that bar — return:
 []"###,
         tone = shared::TONE_RULES,
     )

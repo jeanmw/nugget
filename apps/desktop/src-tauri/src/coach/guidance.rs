@@ -24,20 +24,35 @@ const GUIDANCE_TICK: Duration = Duration::from_secs(15);
 pub const DEFAULT_GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
 /// Budget for up to 2 cards + some slack. Each card is ~100–150 tokens.
 const MAX_TOKENS: u32 = 700;
-/// Upper bound on cards per response. Beyond this we drop — protects
-/// against a chatty model flooding the side panel.
-const MAX_CARDS_PER_TICK: usize = 2;
+/// Upper bound on cards per response. One card per tick — combined with the
+/// cross-stream SurfaceGate (see `crate::coach::gate`), this keeps the
+/// guidance stream from flooding the founder. The model is also told to
+/// return at most one card; this is the hard backstop.
+const MAX_CARDS_PER_TICK: usize = 1;
 
 /// How many recent cards to show the model so it doesn't repeat itself.
 const RECENT_CARDS_REMEMBERED: usize = 8;
 
 pub use crate::coach::prompts::discovery::GUIDANCE_SYSTEM_PROMPT as SYSTEM_PROMPT;
 
+/// Serde default for `GuidanceCard::priority`. A card the model emits
+/// without a priority — or an older persisted row predating the field —
+/// must read back as "normal", never "high", so it can't bypass the
+/// surface gate's rationing. See the SurfaceGate in commands.rs.
+pub(crate) fn default_normal_priority() -> String {
+    "normal".to_string()
+}
+
 /// A guidance card surfaced during a live call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuidanceCard {
     /// "follow_up" | "might_be_missing" | "verify"
     pub kind: String,
+    /// "high" | "normal" — model-assigned importance. High cards pin to the
+    /// overlay/panel and clear a shorter gate floor; everything else is
+    /// rationed by the gate. Defaults to "normal" (see `default_normal_priority`).
+    #[serde(default = "default_normal_priority")]
+    pub priority: String,
     pub emoji: String,
     pub text: String,
     pub evidence_quote: String,

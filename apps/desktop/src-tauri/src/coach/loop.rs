@@ -8,6 +8,17 @@ use crate::backend;
 use crate::transcribe::{SpeakerId, Utterance};
 
 pub(crate) const COACH_TICK: Duration = Duration::from_secs(12);
+/// Until the first nudge of the session fires, poll at this faster cadence so
+/// an important opening moment (a pitch, an accepted compliment, a buried
+/// answer) surfaces promptly instead of waiting a full 12s tick. Selectivity
+/// is enforced by the prompt + the SurfaceGate — which always admits the very
+/// first item — so early polls stay quiet during rapport and only a genuinely
+/// flag-worthy opening produces a nudge. Once the first nudge fires we settle
+/// to COACH_TICK.
+const FIRST_NUDGE_TICK: Duration = Duration::from_secs(5);
+/// Cap the fast cadence to roughly the opening minute (12 × 5s) so a call that
+/// never earns a nudge doesn't poll fast for its whole duration.
+const MAX_FIRST_NUDGE_FAST_POLLS: u32 = 12;
 const ROLLING_WINDOW_SECS: f64 = 90.0;
 /// Fallback when no model is provided by the caller. In practice the
 /// orchestrator passes a user-configured model from settings.json, so
@@ -445,10 +456,23 @@ pub async fn run_coach_loop(
 ) {
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
+    // Poll faster until the first nudge surfaces (or the opening window closes),
+    // so the first nudge isn't held back by the full tick. See FIRST_NUDGE_TICK.
+    let mut first_nudge_fired = false;
+    let mut fast_polls: u32 = 0;
 
     loop {
+        let use_fast_cadence = !first_nudge_fired && fast_polls < MAX_FIRST_NUDGE_FAST_POLLS;
+        if use_fast_cadence {
+            fast_polls += 1;
+        }
+        let tick = if use_fast_cadence {
+            FIRST_NUDGE_TICK
+        } else {
+            COACH_TICK
+        };
         tokio::select! {
-            _ = tokio::time::sleep(COACH_TICK) => {}
+            _ = tokio::time::sleep(tick) => {}
             _ = cancel_rx.changed() => {
                 if *cancel_rx.borrow() {
                     tracing::debug!("coach loop cancelled");
@@ -529,6 +553,7 @@ pub async fn run_coach_loop(
                         timestamp: std::time::Instant::now(),
                     });
                     let _ = nudge_tx.send(nudge);
+                    first_nudge_fired = true;
                 } else {
                     tracing::debug!(rule = %nudge.rule, "coach: debounced (same rule fired recently)");
                 }

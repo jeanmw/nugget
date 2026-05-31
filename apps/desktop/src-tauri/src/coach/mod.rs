@@ -7,6 +7,7 @@ pub mod ask;
 pub mod coach_loop;
 pub mod context;
 pub mod custom_mode;
+pub mod gate;
 pub mod guidance;
 pub mod lexical;
 pub mod prompts;

@@ -659,6 +659,7 @@ export default function LiveSession(): JSX.Element {
         {
           id: c.id,
           kind: c.kind,
+          priority: c.priority,
           emoji: c.emoji,
           text: c.text,
           evidenceQuote: c.evidenceQuote,

@@ -174,22 +174,29 @@ Default to skepticism. Compliments and vague interest are cheap. The founder nee
 
 {tone}
 
+## Selectivity — the most important rule
+You are not a running commentary. MOST check-ins should produce nothing. Return an empty array `[]` unless a card would change the founder's very next move. One card maximum — never two. A card the founder doesn't act on is noise that trains them to ignore the panel, so silence is the default and a card is the exception. When unsure, return `[]`.
+
+## Priority
+Tag every card you emit:
+- "high" — time-sensitive AND high-confidence AND outcome-changing right now (a buying signal to convert, a decision-maker just named, a soft commitment to pin before the call ends). Reserve "high" for the rare card worth interrupting the founder for.
+- "normal" — genuinely useful, but the call is fine if the founder doesn't ask it this instant.
+Default to "normal". If you find yourself tagging most cards "high", you are miscalibrated.
+
 ## Output rules
-- Return a JSON ARRAY of 0, 1, or 2 cards. Two only when there are two genuinely distinct threads worth surfacing — don't pad.
-- The "text" field IS THE QUESTION, written first-person as if the founder is asking it — 12-30 words. Start with the actual interrogative word ("How", "When", "Who", "Tell me about", "Can you walk me through..."), NOT coaching-style instructions like "Ask her to...". The founder will literally read this aloud.
+- Return a JSON ARRAY of 0 or 1 card.
+- The "text" field IS THE QUESTION, written first-person, ≤20 words, starting with the interrogative ("How", "When", "Who", "Tell me about", "Can you walk me through..."), NOT a coaching instruction like "Ask her to...". The founder reads it aloud.
 - "evidence_quote" MUST be a word-for-word copy from the NEW section of the transcript.
-- Do NOT repeat a question that appears in "Recent cards". If the same angle is already covered, skip it.
-- Prefer depth over breadth: one sharp question is better than two mediocre ones.
+- Do NOT repeat a question that appears in "Recent cards".
+- Do NOT suggest something the founder has already asked or is actively discussing — UNLESS their prior attempt was weak and your card redirects to a sharper version.
 - Return RAW JSON ONLY. No markdown fences, no commentary.
 
 ## Output schema
 [
-  {{"kind":"follow_up","emoji":"🎯","text":"Who else on your team would need to sign off before you could move forward with a pilot?","evidence_quote":"exact transcript line"}},
-  {{"kind":"might_be_missing","emoji":"🔍","text":"How are you funding this kind of work today — is there allocated budget or would this need new approval?","evidence_quote":"exact transcript line"}},
-  {{"kind":"verify","emoji":"❓","text":"You mentioned you'd share this with your VP — when specifically would that conversation happen?","evidence_quote":"exact transcript line"}}
+  {{"kind":"follow_up","priority":"normal","emoji":"🎯","text":"Who else on your team would need to sign off before a pilot?","evidence_quote":"exact transcript line"}}
 ]
 
-When nothing specific is worth surfacing this tick, return:
+Almost every tick, nothing clears that bar — return:
 []"###,
         tone = shared::TONE_RULES,
     )

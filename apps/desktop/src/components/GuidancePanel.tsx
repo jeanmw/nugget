@@ -128,7 +128,13 @@ export default function GuidancePanel({
   overlayVisible,
   onToggleOverlay,
 }: GuidancePanelProps): JSX.Element {
-  const visibleCards = cards.filter((c) => !c.dismissed);
+  // During a live call the panel is the high-value pin board: show only
+  // high-priority guidance so normal cards (which still appear inline in the
+  // transcript) don't reclutter it. In read-only review we show everything so
+  // the full session is available.
+  const visibleCards = cards.filter(
+    (c) => !c.dismissed && (readOnly || c.priority === "high"),
+  );
 
   const [question, setQuestion] = useState("");
   const [isAsking, setIsAsking] = useState(false);
@@ -269,7 +275,7 @@ export default function GuidancePanel({
                   <p className="mt-6 text-center text-xs text-text-faint">
                     {readOnly
                       ? "No guidance was surfaced during this session."
-                      : "Guidance will appear here as the call unfolds."}
+                      : "Key guidance will surface here — most moments stay quiet."}
                   </p>
                 ) : (
                   <ul className="flex flex-col gap-3">
