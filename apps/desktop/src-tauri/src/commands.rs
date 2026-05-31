@@ -1448,18 +1448,21 @@ pub async fn start_file_session(
                         let _ = lexical_nudge_tx.send(nudge);
                     }
                 }
-                // Write to SQLite
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
                 let speaker = speaker_str.to_string();
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
-                tokio::task::spawn_blocking(move || {
+                if let Err(e) = tokio::task::spawn_blocking(move || {
                     if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
                         tracing::error!("failed to persist utterance: {e}");
                     }
-                });
+                })
+                .await
+                {
+                    tracing::error!("utterance persistence task failed: {e}");
+                }
 
                 let mut buf = buffer_for_utterances.lock().await;
                 buf.push(u);
@@ -2182,11 +2185,15 @@ async fn run_live_recording(
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
-                tokio::task::spawn_blocking(move || {
+                if let Err(e) = tokio::task::spawn_blocking(move || {
                     if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
                         tracing::error!("failed to persist utterance: {e}");
                     }
-                });
+                })
+                .await
+                {
+                    tracing::error!("utterance persistence task failed: {e}");
+                }
 
                 let mut buf = buffer_for_utterances.lock().await;
                 buf.push(u);
