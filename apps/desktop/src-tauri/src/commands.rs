@@ -152,12 +152,18 @@ const ECHO_WINDOW_SECS: f64 = 14.0;
 // fragments ("the math", "defense tech") that the 3-word floor let through.
 // 2 still avoids matching on single filler words.
 const ECHO_MIN_WORDS: usize = 2;
+// Single-word / two-word repeats are risky to drop globally, but the macOS
+// speaker-bleed failures are usually tiny fragments landing immediately after
+// the clean opposite-channel utterance ("Love" / "Love", "Them off" / "time
+// off"). Keep this window tight so normal later turns still pass.
+const ECHO_SHORT_FRAGMENT_WINDOW_SECS: f64 = 2.5;
 // Fraction of the shorter utterance's words that must be shared to call it an
 // echo. Lowered 0.7 -> 0.6: speaker-bleed re-transcribed on the mic channel is
 // often ASR-mangled vs the clean source ("Monica"/"monetize", "ham"/"TAM"), so
 // an exact-ish match threshold missed paraphrased echoes. 0.6 is still well
 // above the ~0.2-0.3 overlap of two genuinely different conversational turns.
 const ECHO_OVERLAP_THRESHOLD: f64 = 0.6;
+const ECHO_SHORT_OVERLAP_THRESHOLD: f64 = 0.5;
 
 impl EchoGuard {
     fn new() -> Self {
@@ -191,32 +197,133 @@ impl EchoGuard {
     }
 
     /// Is this text an echo of a recent Prospect utterance? (drop as Founder)
-    fn is_prospect_echo(&self, text: &str) -> bool {
-        Self::overlaps(text, &self.recent_prospect)
+    fn is_prospect_echo(&self, t_end: f64, text: &str) -> bool {
+        Self::overlaps(t_end, text, &self.recent_prospect)
     }
 
     /// Is this text an echo of a recent Founder utterance? (drop as Prospect)
-    fn is_founder_echo(&self, text: &str) -> bool {
-        Self::overlaps(text, &self.recent_founder)
+    fn is_founder_echo(&self, t_end: f64, text: &str) -> bool {
+        Self::overlaps(t_end, text, &self.recent_founder)
     }
 
-    fn overlaps(text: &str, buf: &std::collections::VecDeque<(f64, String)>) -> bool {
+    fn overlaps(t_end: f64, text: &str, buf: &std::collections::VecDeque<(f64, String)>) -> bool {
         let words_a = Self::word_set(text);
-        if words_a.len() < ECHO_MIN_WORDS {
+        if words_a.is_empty() {
             return false;
         }
+
+        if words_a.len() < ECHO_MIN_WORDS {
+            return Self::overlaps_short_fragment(t_end, &words_a, buf);
+        }
+
+        if words_a.len() <= 2 && Self::overlaps_short_fragment(t_end, &words_a, buf) {
+            return true;
+        }
+
+        let threshold = if words_a.len() <= 2 {
+            ECHO_SHORT_OVERLAP_THRESHOLD
+        } else {
+            ECHO_OVERLAP_THRESHOLD
+        };
         for (_, other) in buf {
             let words_b = Self::word_set(other);
             if words_b.len() < ECHO_MIN_WORDS {
                 continue;
             }
-            let shared = words_a.intersection(&words_b).count() as f64;
+            let shared = Self::fuzzy_shared_word_count(&words_a, &words_b) as f64;
             let min_len = words_a.len().min(words_b.len()) as f64;
-            if min_len > 0.0 && shared / min_len >= ECHO_OVERLAP_THRESHOLD {
+            if min_len > 0.0 && shared / min_len >= threshold {
                 return true;
             }
         }
         false
+    }
+
+    fn overlaps_short_fragment(
+        t_end: f64,
+        words_a: &std::collections::HashSet<String>,
+        buf: &std::collections::VecDeque<(f64, String)>,
+    ) -> bool {
+        if words_a.len() == 1 && words_a.iter().any(|w| Self::is_short_acknowledgement(w)) {
+            return false;
+        }
+
+        for (other_t_end, other) in buf.iter().rev() {
+            if (t_end - *other_t_end).abs() > ECHO_SHORT_FRAGMENT_WINDOW_SECS {
+                continue;
+            }
+            let words_b = Self::word_set(other);
+            if words_b.is_empty() {
+                continue;
+            }
+
+            let shared = Self::fuzzy_shared_word_count(words_a, &words_b) as f64;
+            let min_len = words_a.len().min(words_b.len()) as f64;
+            if min_len > 0.0 && shared / min_len >= ECHO_SHORT_OVERLAP_THRESHOLD {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_short_acknowledgement(word: &str) -> bool {
+        matches!(
+            word,
+            "yeah" | "yes" | "yep" | "no" | "nope" | "ok" | "okay" | "hi" | "hello"
+        )
+    }
+
+    fn fuzzy_shared_word_count(
+        a: &std::collections::HashSet<String>,
+        b: &std::collections::HashSet<String>,
+    ) -> usize {
+        a.iter()
+            .filter(|wa| b.iter().any(|wb| Self::words_similar(wa, wb)))
+            .count()
+    }
+
+    fn words_similar(a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        let max_len = a.chars().count().max(b.chars().count());
+        if max_len < 4 {
+            return false;
+        }
+        let allowed_distance = if max_len >= 5 { 2 } else { 1 };
+        Self::edit_distance_at_most(a, b, allowed_distance)
+            || (max_len <= 6 && Self::suffix_edit_distance_at_most(a, b, 2))
+    }
+
+    fn edit_distance_at_most(a: &str, b: &str, max_distance: usize) -> bool {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        if a.len().abs_diff(b.len()) > max_distance {
+            return false;
+        }
+
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        let mut curr = vec![0; b.len() + 1];
+        for (i, ca) in a.iter().enumerate() {
+            curr[0] = i + 1;
+            let mut row_min = curr[0];
+            for (j, cb) in b.iter().enumerate() {
+                let cost = usize::from(ca != cb);
+                curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+                row_min = row_min.min(curr[j + 1]);
+            }
+            if row_min > max_distance {
+                return false;
+            }
+            std::mem::swap(&mut prev, &mut curr);
+        }
+        prev[b.len()] <= max_distance
+    }
+
+    fn suffix_edit_distance_at_most(a: &str, b: &str, max_distance: usize) -> bool {
+        let a_suffix: String = a.chars().skip(1).collect();
+        let b_suffix: String = b.chars().skip(1).collect();
+        Self::edit_distance_at_most(&a_suffix, &b_suffix, max_distance)
     }
 
     fn word_set(text: &str) -> std::collections::HashSet<String> {
@@ -2032,14 +2139,14 @@ async fn run_live_recording(
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
-                        if echo_guard.is_founder_echo(&u.text) {
+                        if echo_guard.is_founder_echo(u.t_end, &u.text) {
                             tracing::debug!(text = %u.text, "echo dedup: dropping prospect utterance that matches recent founder");
                             continue;
                         }
                         echo_guard.remember_prospect(u.t_end, &u.text);
                     }
                     SpeakerId::Founder => {
-                        if echo_guard.is_prospect_echo(&u.text) {
+                        if echo_guard.is_prospect_echo(u.t_end, &u.text) {
                             tracing::debug!(text = %u.text, "echo dedup: dropping founder utterance that matches recent prospect");
                             continue;
                         }
@@ -5283,14 +5390,42 @@ mod custom_mode_tests {
         let mut g = EchoGuard::new();
         g.remember_prospect(10.0, "get to that number");
         // Founder channel re-transcribes the prospect's bleed.
-        assert!(g.is_prospect_echo("get to that number"));
+        assert!(g.is_prospect_echo(10.5, "get to that number"));
     }
 
     #[test]
     fn echoguard_catches_two_word_echo() {
         let mut g = EchoGuard::new();
         g.remember_prospect(5.0, "defense tech");
-        assert!(g.is_prospect_echo("defense tech"));
+        assert!(g.is_prospect_echo(5.5, "defense tech"));
+    }
+
+    #[test]
+    fn echoguard_catches_single_word_immediate_echo() {
+        let mut g = EchoGuard::new();
+        g.remember_prospect(17.0, "love");
+        assert!(g.is_prospect_echo(17.2, "love"));
+    }
+
+    #[test]
+    fn echoguard_catches_short_partial_echo() {
+        let mut g = EchoGuard::new();
+        g.remember_prospect(66.0, "I can take time off");
+        assert!(g.is_prospect_echo(66.5, "Them off"));
+    }
+
+    #[test]
+    fn echoguard_catches_short_fuzzy_echo() {
+        let mut g = EchoGuard::new();
+        g.remember_prospect(59.0, "I need to go to Turkey Jean");
+        assert!(g.is_prospect_echo(59.5, "Jerky gene"));
+    }
+
+    #[test]
+    fn echoguard_short_fragment_window_is_tight() {
+        let mut g = EchoGuard::new();
+        g.remember_prospect(10.0, "love");
+        assert!(!g.is_prospect_echo(14.0, "love"));
     }
 
     #[test]
@@ -5298,7 +5433,7 @@ mod custom_mode_tests {
         // ASR-mangled echo: 3 of 4 words shared (0.75 >= 0.6) → matched.
         let mut g = EchoGuard::new();
         g.remember_founder(3.0, "billion dollar plus businesses");
-        assert!(g.is_founder_echo("billion dollar plus")); // 3/3 of shorter side
+        assert!(g.is_founder_echo(3.5, "billion dollar plus")); // 3/3 of shorter side
     }
 
     #[test]
@@ -5306,15 +5441,17 @@ mod custom_mode_tests {
         // Two real, different conversational turns share little → NOT an echo.
         let mut g = EchoGuard::new();
         g.remember_prospect(8.0, "tell me about your go to market strategy");
-        assert!(!g.is_prospect_echo("we raised a seed round last year"));
+        assert!(!g.is_prospect_echo(8.5, "we raised a seed round last year"));
     }
 
     #[test]
-    fn echoguard_single_word_never_matches() {
-        // Below ECHO_MIN_WORDS (2): a lone filler word must not trigger.
+    fn echoguard_single_word_acknowledgement_never_matches() {
+        // Common one-word acknowledgements are valid quick replies too often to
+        // drop as echo, even when they appear immediately on both channels.
         let mut g = EchoGuard::new();
         g.remember_prospect(2.0, "yeah");
-        assert!(!g.is_prospect_echo("yeah"));
+        assert!(!g.is_prospect_echo(2.5, "yeah"));
+        assert!(!g.is_prospect_echo(6.0, "yeah"));
     }
 
     #[test]
@@ -5325,6 +5462,6 @@ mod custom_mode_tests {
         g.remember_prospect(1.0, "premier sponsors of the event");
         // A later remember advances the buffer's expiry clock past 14s.
         g.remember_prospect(20.0, "unrelated later utterance here");
-        assert!(!g.is_prospect_echo("premier sponsors of the event"));
+        assert!(!g.is_prospect_echo(20.5, "premier sponsors of the event"));
     }
 }
