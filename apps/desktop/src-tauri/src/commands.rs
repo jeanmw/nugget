@@ -202,6 +202,7 @@ impl EchoGuard {
     }
 
     /// Is this text an echo of a recent Founder utterance? (drop as Prospect)
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     fn is_founder_echo(&self, t_end: f64, text: &str) -> bool {
         Self::overlaps(t_end, text, &self.recent_founder)
     }
@@ -2139,6 +2140,12 @@ async fn run_live_recording(
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
+                        // Windows can leak founder mic audio into WASAPI loopback,
+                        // so Prospect text may be duplicated Founder speech there.
+                        // macOS system capture is native loopback; especially with
+                        // headphones, dropping Prospect text here can delete real
+                        // remote speech at turn starts.
+                        #[cfg(not(target_os = "macos"))]
                         if echo_guard.is_founder_echo(u.t_end, &u.text) {
                             tracing::debug!(text = %u.text, "echo dedup: dropping prospect utterance that matches recent founder");
                             continue;
