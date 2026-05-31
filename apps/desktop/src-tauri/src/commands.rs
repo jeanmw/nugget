@@ -4565,6 +4565,7 @@ pub async fn save_custom_mode(
         coach_rules: compiled.coach_rules,
         guidance_focus: compiled.guidance_focus,
         shared_triggers: compiled.shared_triggers,
+        nudge_level: compiled.nudge_level,
         source: ModeSource {
             free_form_description: description,
             ingested_urls: Vec::new(),

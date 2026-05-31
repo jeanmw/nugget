@@ -27,6 +27,14 @@ interface ModeEditorProps {
   onSaved: (saved: CustomMode) => void;
 }
 
+const NUDGE_LEVEL_LABELS = [
+  "Minimal — only flag clear, high-confidence issues",
+  "Low — lean toward silence on borderline cases",
+  "Balanced — flag when evidence is solid",
+  "Active — surface patterns early before they become habits",
+  "Maximum — flag any plausible issue, coach often",
+];
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -60,6 +68,7 @@ interface EditableMode {
   coach_rules: EditableRule[];
   guidance_focus: string[];
   shared_triggers: SharedTrigger[];
+  nudge_level: number;
 }
 
 function fromCustomMode(m: CustomMode): EditableMode {
@@ -72,6 +81,7 @@ function fromCustomMode(m: CustomMode): EditableMode {
     coach_rules: m.coach_rules.map((r) => ({ ...r })),
     guidance_focus: [...m.guidance_focus],
     shared_triggers: [...m.shared_triggers],
+    nudge_level: m.nudge_level ?? 3,
   };
 }
 
@@ -85,6 +95,7 @@ function fromCompiled(c: CompiledMode): EditableMode {
     coach_rules: c.coach_rules.map((r) => ({ ...r })),
     guidance_focus: [...c.guidance_focus],
     shared_triggers: [...c.shared_triggers],
+    nudge_level: c.nudge_level ?? 3,
   };
 }
 
@@ -103,6 +114,7 @@ function toCompiled(e: EditableMode): CompiledMode {
     }),
     guidance_focus: e.guidance_focus,
     shared_triggers: e.shared_triggers,
+    nudge_level: e.nudge_level,
   };
 }
 
@@ -147,6 +159,7 @@ function mergeCompile(
     coach_rules: mergedRules,
     guidance_focus: next.guidance_focus,
     shared_triggers: next.shared_triggers,
+    nudge_level: prev.nudge_level,
   };
 }
 
@@ -208,6 +221,9 @@ export default function ModeEditor({
   const [urls, setUrls] = useState<IngestedUrl[]>(
     mode?.source.ingested_urls ?? [],
   );
+  const [nudgeLevel, setNudgeLevel] = useState<number>(
+    mode?.nudge_level ?? 3,
+  );
 
   // Editor pane state — null until the user compiles for the first time
   // (or, for edits, seeded from the existing CustomMode).
@@ -263,7 +279,11 @@ export default function ModeEditor({
         persona: working?.persona,
       });
       pendingRevealRef.current = true;
-      setWorking((prev) => mergeCompile(prev, result));
+      setWorking((prev) => {
+        const merged = mergeCompile(prev, result);
+        merged.nudge_level = nudgeLevel;
+        return merged;
+      });
     } catch (e) {
       setError(
         `Compile failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -332,7 +352,7 @@ export default function ModeEditor({
     setError(null);
     setSaving(true);
     try {
-      const compiled = toCompiled(working);
+      const compiled = toCompiled({ ...working, nudge_level: nudgeLevel });
       let saved: CustomMode;
       if (mode) {
         // Build a full CustomMode payload. Source.compiled_at + version
@@ -456,6 +476,33 @@ export default function ModeEditor({
               onChange={setUrls}
               disabled={compiling || saving}
             />
+          </div>
+
+          <div className="mt-5">
+            <label className="text-xs text-text-faint">
+              Coaching intensity
+            </label>
+            <div className="mt-2 flex items-center gap-3">
+              <span className="shrink-0 text-[11px] text-text-faint">
+                Fewer nudges
+              </span>
+              <input
+                type="range"
+                min={1}
+                max={5}
+                step={1}
+                value={nudgeLevel}
+                onChange={(e) => setNudgeLevel(Number(e.target.value))}
+                disabled={compiling || saving}
+                className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-surface-2 accent-accent disabled:opacity-60"
+              />
+              <span className="shrink-0 text-[11px] text-text-faint">
+                More nudges
+              </span>
+            </div>
+            <p className="mt-1 text-center text-[10px] text-text-faint">
+              {NUDGE_LEVEL_LABELS[nudgeLevel - 1]}
+            </p>
           </div>
 
           <div className="mt-4 flex items-center justify-between gap-3 border-t border-border-subtle pt-4">

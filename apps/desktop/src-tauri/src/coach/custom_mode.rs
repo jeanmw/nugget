@@ -16,6 +16,8 @@ pub struct CompiledMode {
     pub guidance_focus: Vec<String>,
     #[serde(default)]
     pub shared_triggers: Vec<SharedTrigger>,
+    #[serde(default = "default_nudge_level")]
+    pub nudge_level: u8,
 }
 
 /// Model identifier reported in `ModeSource.compiler_model` when the
@@ -39,8 +41,14 @@ pub struct CustomMode {
     pub guidance_focus: Vec<String>,
     #[serde(default)]
     pub shared_triggers: Vec<SharedTrigger>,
+    #[serde(default = "default_nudge_level")]
+    pub nudge_level: u8,
     pub source: ModeSource,
     pub version: u32,
+}
+
+fn default_nudge_level() -> u8 {
+    3
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -180,6 +188,7 @@ mod tests {
                 lexical_match: None,            }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
+            nudge_level: 3,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![],
@@ -221,6 +230,7 @@ mod tests {
             coach_rules: vec![],
             guidance_focus: vec!["traction".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
+            nudge_level: 3,
         };
         let json = serde_json::to_string(&m).unwrap();
         let back: CompiledMode = serde_json::from_str(&json).unwrap();

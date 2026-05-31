@@ -377,6 +377,7 @@ mod tests {
             ],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
+            nudge_level: 3,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![],

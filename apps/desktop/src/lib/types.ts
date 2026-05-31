@@ -159,6 +159,8 @@ export interface CustomMode {
   coach_rules: MethodologyRule[];
   guidance_focus: string[];
   shared_triggers: SharedTrigger[];
+  /** 1 (fewest nudges) – 5 (most nudges). Default 3. */
+  nudge_level: number;
   source: ModeSource;
   version: number;
   /** Set only on subscriber rows. Authors and detached rows omit. */
@@ -177,6 +179,8 @@ export interface CompiledMode {
   coach_rules: MethodologyRule[];
   guidance_focus: string[];
   shared_triggers: SharedTrigger[];
+  /** 1 (fewest nudges) – 5 (most nudges). Default 3. */
+  nudge_level: number;
 }
 
 /** Returned by `shareCustomMode`. `share_url` is the canonical link the
