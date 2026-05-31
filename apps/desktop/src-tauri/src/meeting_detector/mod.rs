@@ -440,34 +440,34 @@ impl MeetingDetectedEvent {
     }
 }
 
-/// Fire `meeting:detected` events in the fixed `EMIT_ORDER` priority
-/// list. Native OS notifications fire **only for `source == "live"`**
-/// — i.e., a meeting app that started after Nugget launched. Cold-start
-/// detections (apps that were already running when Nugget opened) emit
-/// the in-app event so the React UI knows about them, but suppress the
-/// native toast: if the user already has Zoom / Teams / Meet open at
-/// launch time we'd otherwise fire 1-3 toasts back-to-back, all about
-/// state the user already knows.
+/// Fire `meeting:detected` events in the fixed `EMIT_ORDER` priority list, and
+/// a native OS notification for each detection.
+///
+/// Native notifications fire for **both** `live` and `cold_start` sources: the
+/// user wants the OS banner whenever a meeting is detected, regardless of
+/// whether the meeting app was already open when Nugget launched. The per-app
+/// `fired` dedup map in the detector loop already prevents re-notifying the same
+/// meeting, so the old "1-3 back-to-back toasts" concern is bounded to the
+/// distinct apps actually in a call at launch (in practice one). macOS still
+/// suppresses banners while Nugget itself is frontmost, but at meeting-start the
+/// user is in the meeting app, not Nugget, so the banner shows.
 fn emit_in_priority_order(
     app: &AppHandle,
     observations: &HashMap<MeetingApp, Observation>,
     source: &'static str,
 ) {
-    let notify = source == "live";
     for app_kind in EMIT_ORDER {
         let Some(obs) = observations.get(app_kind) else {
             continue;
         };
         let event = MeetingDetectedEvent::new(obs, source);
         let _ = app.emit("meeting:detected", &event);
-        if notify {
-            fire_native_notification(app, obs);
-        }
+        fire_native_notification(app, obs);
         tracing::info!(
             app = ?obs.app,
             title = ?obs.title,
             source,
-            notified = notify,
+            notified = true,
             "meeting detected"
         );
     }
