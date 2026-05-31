@@ -406,6 +406,7 @@ export default function Modes(): JSX.Element {
 
           {editor.kind !== "closed" && (
             <ModeEditor
+              key={editor.kind === "edit" ? editor.mode.id : "create"}
               mode={editor.kind === "edit" ? editor.mode : null}
               onClose={closeEditor}
               onSaved={(saved) => {

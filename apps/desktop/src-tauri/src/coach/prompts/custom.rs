@@ -106,7 +106,7 @@ Flag violations when you have strong confidence, but lean toward silence on bord
 "###,
         // 3 is the default — balanced
         3 => r###"## Nudge sensitivity: balanced
-Flag clear violations with confidence. Apply the counter-interpretation honestly: if the line could reasonably be a summarizing move, a steering transition, or a clarifying question, return null. When the evidence is solid, flag it. When it's ambiguous, stay silent.
+Flag clear violations with high confidence, but keep the default posture conservative. Apply the counter-interpretation honestly: if the line could reasonably be a summarizing move, a steering transition, a clarifying question, or normal conversational setup, return null. Prefer fewer, higher-signal nudges over frequent marginal coaching. When the evidence is solid and useful in the moment, flag it. When it's ambiguous, stay silent.
 "###,
         4 => r###"## Nudge sensitivity: active
 Flag violations with moderate confidence — you don't need to be certain to nudge, but you still need evidence in the transcript. Apply the counter-interpretation, but don't stretch for excuses: if the dominant reading looks like a violation, flag it even if a charitable interpretation exists. Surface patterns early before they become habits.

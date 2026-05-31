@@ -238,6 +238,31 @@ mod tests {
     }
 
     #[test]
+    fn missing_nudge_level_defaults_to_balanced_for_legacy_modes() {
+        let json = r##"{
+            "id": "01HK000000000000000000000",
+            "slug": "vc-pitch-coach",
+            "label": "VC Pitch Coach",
+            "emoji": "M",
+            "accent_color": "#7c3aed",
+            "persona": "VC",
+            "one_liner": "Catch hype",
+            "coach_rules": [],
+            "guidance_focus": [],
+            "shared_triggers": [],
+            "source": {
+                "free_form_description": "legacy mode",
+                "ingested_urls": [],
+                "compiled_at": 1700000000000,
+                "compiler_model": "claude-sonnet-4-6"
+            },
+            "version": 1
+        }"##;
+        let mode: CustomMode = serde_json::from_str(json).unwrap();
+        assert_eq!(mode.nudge_level, 3);
+    }
+
+    #[test]
     fn family_default_emoji_covers_all_variants() {
         for f in [
             RuleFamily::StopAndRedirect,

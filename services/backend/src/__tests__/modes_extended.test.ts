@@ -126,6 +126,7 @@ function samplePayload(overrides: Record<string, unknown> = {}): Record<string, 
     ],
     guidance_focus: ['traction'],
     shared_triggers: [],
+    nudge_level: 3,
     source: {
       free_form_description: 'Coach me on VC-side pitch meetings.',
       ingested_urls: [

@@ -76,6 +76,7 @@ function samplePayload(overrides: Record<string, unknown> = {}): Record<string, 
     coach_rules: [],
     guidance_focus: [],
     shared_triggers: [],
+    nudge_level: 3,
     source: {
       free_form_description: 'Coach me on VC-side pitch meetings.',
       ingested_urls: [],
@@ -318,7 +319,7 @@ describe('/v1/modes routes', () => {
     expect(cross.status).toBe(404);
   });
 
-  it('PUT bumps version and reflects updated label', async () => {
+  it('PUT bumps version and preserves updated payload fields', async () => {
     const { db, app } = makeApp();
     const { headers } = seedActivatedInstall(db);
 
@@ -333,13 +334,14 @@ describe('/v1/modes routes', () => {
       method: 'PUT',
       headers,
       body: JSON.stringify({
-        payload: samplePayload({ label: 'Renamed', version: 2 }),
+        payload: samplePayload({ label: 'Renamed', version: 2, nudge_level: 1 }),
         label: 'Renamed',
       }),
     });
     expect(put.status).toBe(200);
-    const updated = (await put.json()) as { label: string };
+    const updated = (await put.json()) as { label: string; nudge_level: number };
     expect(updated.label).toBe('Renamed');
+    expect(updated.nudge_level).toBe(1);
 
     const row = db
       .prepare<[string], { version: number }>(

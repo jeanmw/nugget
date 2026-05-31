@@ -30,10 +30,12 @@ interface ModeEditorProps {
 const NUDGE_LEVEL_LABELS = [
   "Minimal — only flag clear, high-confidence issues",
   "Low — lean toward silence on borderline cases",
-  "Balanced — flag when evidence is solid",
+  "Balanced — flag clear issues, skip borderline cases",
   "Active — surface patterns early before they become habits",
   "Maximum — flag any plausible issue, coach often",
 ];
+
+const DEFAULT_NUDGE_LEVEL = 3;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -81,7 +83,7 @@ function fromCustomMode(m: CustomMode): EditableMode {
     coach_rules: m.coach_rules.map((r) => ({ ...r })),
     guidance_focus: [...m.guidance_focus],
     shared_triggers: [...m.shared_triggers],
-    nudge_level: m.nudge_level ?? 3,
+    nudge_level: m.nudge_level ?? DEFAULT_NUDGE_LEVEL,
   };
 }
 
@@ -95,7 +97,7 @@ function fromCompiled(c: CompiledMode): EditableMode {
     coach_rules: c.coach_rules.map((r) => ({ ...r })),
     guidance_focus: [...c.guidance_focus],
     shared_triggers: [...c.shared_triggers],
-    nudge_level: c.nudge_level ?? 3,
+    nudge_level: c.nudge_level ?? DEFAULT_NUDGE_LEVEL,
   };
 }
 
@@ -222,7 +224,7 @@ export default function ModeEditor({
     mode?.source.ingested_urls ?? [],
   );
   const [nudgeLevel, setNudgeLevel] = useState<number>(
-    mode?.nudge_level ?? 3,
+    mode?.nudge_level ?? DEFAULT_NUDGE_LEVEL,
   );
 
   // Editor pane state — null until the user compiles for the first time
@@ -243,6 +245,17 @@ export default function ModeEditor({
   // consumed by the layout effect below so we only scroll on the explicit
   // compile transition, never on every keystroke / re-render.
   const pendingRevealRef = useRef(false);
+
+  useEffect(() => {
+    setDescription(mode?.source.free_form_description ?? "");
+    setUrls(mode?.source.ingested_urls ?? []);
+    setNudgeLevel(mode?.nudge_level ?? DEFAULT_NUDGE_LEVEL);
+    setWorking(mode ? fromCustomMode(mode) : null);
+    setError(null);
+    setCompiling(false);
+    setSaving(false);
+    pendingRevealRef.current = false;
+  }, [mode]);
 
   // Reveal the editor as soon as it mounts (Create or Edit) so the user
   // sees that clicking the button did something, even when it renders far
