@@ -577,8 +577,13 @@ pub fn fire_test_event(app: &AppHandle, which: MeetingApp) {
     emit_in_priority_order(app, &map, "live");
 }
 
-const POLL_INTERVAL: Duration = Duration::from_secs(3);
-const STABILITY_WINDOW: Duration = Duration::from_secs(15);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+// ~2 confirming poll ticks (2s poll x 4s window): enough to reject a
+// single-scan flicker, but lands live "joined a call" detection in ~4-6s
+// instead of the old ~15-21s that read as "detects way too late" vs other
+// apps. ABSENCE_RESET / END_THRESHOLD below stay at 60s (they govern
+// auto-stop, where a wrong trigger truncates a live call — do not shorten).
+const STABILITY_WINDOW: Duration = Duration::from_secs(4);
 /// How long an app must be continuously absent from scans before we
 /// reset its per-app dedup state and allow another notification. A
 /// single missing tick isn't enough: on Windows the Zoom/Teams in-call
