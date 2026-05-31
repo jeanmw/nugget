@@ -4,8 +4,6 @@ use futures::{SinkExt, StreamExt};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use std::collections::VecDeque;
-use std::io::{Seek, SeekFrom, Write};
-use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, http::Request, Message};
 
@@ -27,112 +25,6 @@ pub enum ChannelLayout {
     /// (prospect). Deepgram returns per-channel results that map directly
     /// to speaker with no voice clustering.
     Stereo,
-}
-
-impl ChannelLayout {
-    fn channel_count(self) -> u16 {
-        match self {
-            ChannelLayout::Mono => 1,
-            ChannelLayout::Stereo => 2,
-        }
-    }
-}
-
-struct DebugWavDump {
-    file: std::fs::File,
-    data_len: u32,
-}
-
-impl DebugWavDump {
-    fn create(path: PathBuf, channels: u16) -> Result<Self> {
-        let mut file =
-            std::fs::File::create(&path).with_context(|| format!("create {}", path.display()))?;
-        write_wav_header(&mut file, channels, 0)?;
-        Ok(Self { file, data_len: 0 })
-    }
-
-    fn write_i16(&mut self, samples: &[i16]) -> Result<()> {
-        let bytes_len = samples.len().saturating_mul(2);
-        if self.data_len as usize + bytes_len > u32::MAX as usize {
-            return Ok(());
-        }
-        for sample in samples {
-            self.file.write_all(&sample.to_le_bytes())?;
-        }
-        self.data_len += bytes_len as u32;
-        Ok(())
-    }
-
-    fn finish(mut self, channels: u16) -> Result<()> {
-        self.file.seek(SeekFrom::Start(0))?;
-        write_wav_header(&mut self.file, channels, self.data_len)?;
-        self.file.flush()?;
-        Ok(())
-    }
-}
-
-fn write_wav_header(mut w: impl Write, channels: u16, data_len: u32) -> Result<()> {
-    let sample_rate = 16_000u32;
-    let bits_per_sample = 16u16;
-    let block_align = channels * (bits_per_sample / 8);
-    let byte_rate = sample_rate * block_align as u32;
-    w.write_all(b"RIFF")?;
-    w.write_all(&(36u32.saturating_add(data_len)).to_le_bytes())?;
-    w.write_all(b"WAVEfmt ")?;
-    w.write_all(&16u32.to_le_bytes())?;
-    w.write_all(&1u16.to_le_bytes())?;
-    w.write_all(&channels.to_le_bytes())?;
-    w.write_all(&sample_rate.to_le_bytes())?;
-    w.write_all(&byte_rate.to_le_bytes())?;
-    w.write_all(&block_align.to_le_bytes())?;
-    w.write_all(&bits_per_sample.to_le_bytes())?;
-    w.write_all(b"data")?;
-    w.write_all(&data_len.to_le_bytes())?;
-    Ok(())
-}
-
-fn init_debug_dumps(layout: ChannelLayout) -> (Option<DebugWavDump>, Option<std::fs::File>) {
-    let Ok(dir) = std::env::var("NUGGET_TRANSCRIBE_DEBUG_DIR") else {
-        return (None, None);
-    };
-    let dir = PathBuf::from(dir);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::warn!(error = %e, path = %dir.display(), "failed to create transcript debug dir");
-        return (None, None);
-    }
-
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let layout_label = match layout {
-        ChannelLayout::Mono => "mono",
-        ChannelLayout::Stereo => "stereo",
-    };
-    let prefix = format!("deepgram-{now_ms}-{layout_label}");
-    let wav_path = dir.join(format!("{prefix}.wav"));
-    let jsonl_path = dir.join(format!("{prefix}.jsonl"));
-
-    let wav = match DebugWavDump::create(wav_path.clone(), layout.channel_count()) {
-        Ok(w) => {
-            tracing::info!(path = %wav_path.display(), "writing Deepgram PCM debug WAV");
-            Some(w)
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, path = %wav_path.display(), "failed to open Deepgram PCM debug WAV");
-            None
-        }
-    };
-
-    let jsonl = match std::fs::File::create(&jsonl_path) {
-        Ok(f) => {
-            tracing::info!(path = %jsonl_path.display(), "writing Deepgram raw event debug JSONL");
-            Some(f)
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, path = %jsonl_path.display(), "failed to open Deepgram raw event debug JSONL");
-            None
-        }
-    };
-
-    (wav, jsonl)
 }
 
 // ── Deepgram JSON response types ──────────────────────────────────────
@@ -226,8 +118,6 @@ impl DeepgramStream {
 
         // Channel for parsed utterances going to the session view
         let (utterance_tx, utterance_rx) = mpsc::unbounded_channel::<Utterance>();
-        let (mut debug_wav, mut debug_jsonl) = init_debug_dumps(layout);
-        let debug_channels = layout.channel_count();
 
         // Sender task: forward audio chunks as binary WebSocket frames
         tokio::spawn(async move {
@@ -249,13 +139,6 @@ impl DeepgramStream {
                 last_send = send_now;
 
                 let bytes: Vec<u8> = pcm_i16.iter().flat_map(|s| s.to_le_bytes()).collect();
-                if let Some(wav) = debug_wav.as_mut() {
-                    if let Err(e) = wav.write_i16(&pcm_i16) {
-                        tracing::warn!("failed to write Deepgram PCM debug WAV: {e}");
-                        debug_wav = None;
-                    }
-                }
-
                 frames_sent += pcm_i16.len() as u64;
                 bytes_sent += bytes.len();
 
@@ -287,11 +170,6 @@ impl DeepgramStream {
             {
                 tracing::warn!("deepgram CloseStream send failed: {e}");
             }
-            if let Some(wav) = debug_wav {
-                if let Err(e) = wav.finish(debug_channels) {
-                    tracing::warn!("failed to finalize Deepgram PCM debug WAV: {e}");
-                }
-            }
             tracing::debug!("deepgram audio sender finished");
         });
 
@@ -314,11 +192,6 @@ impl DeepgramStream {
                     Message::Close(_) => break,
                     _ => continue,
                 };
-                if let Some(file) = debug_jsonl.as_mut() {
-                    if writeln!(file, "{text}").is_err() {
-                        debug_jsonl = None;
-                    }
-                }
 
                 let resp: DgResponse = match serde_json::from_str(&text) {
                     Ok(r) => r,
