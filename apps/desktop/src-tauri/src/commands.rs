@@ -201,12 +201,6 @@ impl EchoGuard {
         Self::overlaps(t_end, text, &self.recent_prospect)
     }
 
-    /// Is this text an echo of a recent Founder utterance? (drop as Prospect)
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    fn is_founder_echo(&self, t_end: f64, text: &str) -> bool {
-        Self::overlaps(t_end, text, &self.recent_founder)
-    }
-
     fn overlaps(t_end: f64, text: &str, buf: &std::collections::VecDeque<(f64, String)>) -> bool {
         let words_a = Self::word_set(text);
         if words_a.is_empty() {
@@ -2140,16 +2134,12 @@ async fn run_live_recording(
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
-                        // Windows can leak founder mic audio into WASAPI loopback,
-                        // so Prospect text may be duplicated Founder speech there.
-                        // macOS system capture is native loopback; especially with
-                        // headphones, dropping Prospect text here can delete real
-                        // remote speech at turn starts.
-                        #[cfg(not(target_os = "macos"))]
-                        if echo_guard.is_founder_echo(u.t_end, &u.text) {
-                            tracing::debug!(text = %u.text, "echo dedup: dropping prospect utterance that matches recent founder");
-                            continue;
-                        }
+                        // Preserve the remote/system channel. We used to dedupe
+                        // both directions, but a false positive here deletes
+                        // real THEM/PROSPECT text before it reaches the UI or DB.
+                        // The high-impact failure mode is the opposite direction:
+                        // remote audio bleeding into the mic and appearing as
+                        // YOU/FOUNDER, which is still handled below.
                         echo_guard.remember_prospect(u.t_end, &u.text);
                     }
                     SpeakerId::Founder => {
@@ -5434,14 +5424,6 @@ mod custom_mode_tests {
         let mut g = EchoGuard::new();
         g.remember_prospect(10.0, "love");
         assert!(!g.is_prospect_echo(14.0, "love"));
-    }
-
-    #[test]
-    fn echoguard_matches_partial_overlap_at_60pct() {
-        // ASR-mangled echo: 3 of 4 words shared (0.75 >= 0.6) → matched.
-        let mut g = EchoGuard::new();
-        g.remember_founder(3.0, "billion dollar plus businesses");
-        assert!(g.is_founder_echo(3.5, "billion dollar plus")); // 3/3 of shorter side
     }
 
     #[test]
