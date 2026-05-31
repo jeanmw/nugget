@@ -183,7 +183,9 @@ struct AudioDebugMetrics {
     founder_speaking: bool,
     paused: bool,
     muted: bool,
+    input_device_name: Option<String>,
     output_device_name: Option<String>,
+    audio_route_changed: bool,
     mic_samples_buffered: usize,
     sys_samples_buffered: usize,
     mic_starved: bool,
@@ -395,6 +397,17 @@ fn delayed_sys_frame(
     }
 
     Some((start..end).map(|i| sys_history[i]).collect())
+}
+
+fn current_default_audio_device_names() -> (Option<String>, Option<String>) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::audio::PlatformAudioSource::current_default_device_names()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (None, None)
+    }
 }
 
 impl EchoGuard {
@@ -1979,7 +1992,8 @@ async fn run_live_recording(
         .map_err(|e| format!("audio capture failed: {e}"))?;
     let mut audio_rx = started.rx;
     let audio_layout = started.layout;
-    let output_device_name = started.output_device_name.clone();
+    let mut input_device_name = started.input_device_name.clone();
+    let mut output_device_name = started.output_device_name.clone();
 
     // macOS: if Screen Recording is off, system audio (the other person)
     // isn't captured and we're silently recording mic-only. Warn the user
@@ -2252,6 +2266,40 @@ async fn run_live_recording(
                                 continue;
                             }
                             tick_count += 1;
+                            let mut audio_route_changed = false;
+                            if tick_count % 10 == 0 {
+                                let (current_input, current_output) =
+                                    current_default_audio_device_names();
+                                if current_input != input_device_name
+                                    || current_output != output_device_name
+                                {
+                                    tracing::info!(
+                                        event = "audio.mac.route.changed",
+                                        previous_input = input_device_name.as_deref().unwrap_or("unknown"),
+                                        current_input = current_input.as_deref().unwrap_or("unknown"),
+                                        previous_output = output_device_name.as_deref().unwrap_or("unknown"),
+                                        current_output = current_output.as_deref().unwrap_or("unknown"),
+                                        "default audio route changed; resetting speaker cleanup state"
+                                    );
+                                    input_device_name = current_input;
+                                    output_device_name = current_output;
+                                    mic_buf.clear();
+                                    sys_buf.clear();
+                                    sys_history.clear();
+                                    recent_bleed.clear();
+                                    recent_bleed_delays.clear();
+                                    sys_rms_ema = 0.0;
+                                    last_gate_open = false;
+                                    cleanup_active = false;
+                                    cleanup_delay_ms = 0;
+                                    session_bleed_frames = 0;
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        aec = crate::audio::aec::EchoCanceller3::new(16_000);
+                                    }
+                                    audio_route_changed = true;
+                                }
+                            }
 
                             // Log buffer fill / starvation once per second (every 10 ticks).
                             if tick_count % 10 == 0 {
@@ -2393,7 +2441,9 @@ async fn run_live_recording(
                                     founder_speaking,
                                     paused: paused_now,
                                     muted: muted_now,
+                                    input_device_name: input_device_name.clone(),
                                     output_device_name: output_device_name.clone(),
+                                    audio_route_changed,
                                     mic_samples_buffered: mic_buf.len(),
                                     sys_samples_buffered: sys_buf.len(),
                                     mic_starved: mic_buf.len() < FRAME_SAMPLES,

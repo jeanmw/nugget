@@ -798,6 +798,7 @@ impl AudioSource for WindowsAudioSource {
         Ok(StartedAudio {
             rx: chunk_rx,
             layout,
+            input_device_name: None,
             output_device_name: None,
         })
     }
