@@ -11,6 +11,7 @@ use std::fmt::Write;
 // coach/guidance prompts for a stored `CustomMode`.
 
 pub fn coach_system_prompt(mode: &CustomMode) -> String {
+    let level = mode.nudge_level.clamp(1, 5);
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -21,6 +22,9 @@ pub fn coach_system_prompt(mode: &CustomMode) -> String {
     out.push('\n');
 
     out.push_str(SKEPTICAL_STANCE);
+    out.push('\n');
+
+    out.push_str(nudge_sensitivity_block(level));
     out.push('\n');
 
     out.push_str(shared::NOT_A_VIOLATION);
@@ -92,6 +96,27 @@ When nothing specific is worth surfacing this tick, return:
     out
 }
 
+fn nudge_sensitivity_block(level: u8) -> &'static str {
+    match level {
+        1 => r###"## Nudge sensitivity: minimal
+Only flag clear, high-confidence violations where the evidence is unambiguous. When in doubt, stay silent — one well-placed nudge is worth more than several uncertain ones. Apply the counter-interpretation generously: if there is any reasonable non-violating reading of the line, return null. Reserve nudges for moments that genuinely risk derailing the conversation.
+"###,
+        2 => r###"## Nudge sensitivity: low
+Flag violations when you have strong confidence, but lean toward silence on borderline cases. Apply the counter-interpretation fairly: if a reasonable alternative reading exists, return null. Better to miss a minor issue than to interrupt with a marginal nudge.
+"###,
+        // 3 is the default — balanced
+        3 => r###"## Nudge sensitivity: balanced
+Flag clear violations with confidence. Apply the counter-interpretation honestly: if the line could reasonably be a summarizing move, a steering transition, or a clarifying question, return null. When the evidence is solid, flag it. When it's ambiguous, stay silent.
+"###,
+        4 => r###"## Nudge sensitivity: active
+Flag violations with moderate confidence — you don't need to be certain to nudge, but you still need evidence in the transcript. Apply the counter-interpretation, but don't stretch for excuses: if the dominant reading looks like a violation, flag it even if a charitable interpretation exists. Surface patterns early before they become habits.
+"###,
+        _ => r###"## Nudge sensitivity: maximum
+Flag any plausible violation — surface issues early and often so the user can course-correct in real time. Still apply the rules as written and still require an evidence_quote from the transcript, but lower your threshold for what counts as a clear violation. When a line could go either way, flag it. The user prefers more coaching over more silence.
+"###,
+    }
+}
+
 fn write_rule(out: &mut String, rule: &MethodologyRule) {
     let _ = writeln!(out, "### {id} — {name}", id = rule.id, name = rule.name);
     out.push_str(rule.trigger.trim());
@@ -154,7 +179,8 @@ Before flagging, apply the counter-interpretation: could this line be a summariz
 mod tests {
     use super::*;
     use crate::coach::custom_mode::{
-        IngestedUrl, MethodologyRule, ModeSource, RuleExample, RuleFamily, SharedTrigger,
+        IngestedUrl, LexicalMatch, LexicalSpeaker, MethodologyRule, ModeSource, RuleExample,
+        RuleFamily, SharedTrigger,
     };
 
     fn vc_mode() -> CustomMode {
@@ -203,6 +229,7 @@ mod tests {
             ],
             guidance_focus: vec!["traction".into(), "team".into(), "moat".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
+            nudge_level: 3,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![IngestedUrl {
@@ -352,5 +379,374 @@ mod tests {
     fn guidance_prompt_has_tone_rules() {
         let prompt = guidance_system_prompt(&vc_mode());
         assert!(prompt.contains("Tone of voice"), "missing tone rules");
+    }
+
+    // ── Nudge-level test fixtures ──
+
+    fn no_synergy_mode(level: u8) -> CustomMode {
+        CustomMode {
+            id: "01SYNERGY0000000000000000".into(),
+            slug: "no-synergy".into(),
+            label: "No Synergy".into(),
+            emoji: "🚫".into(),
+            accent_color: "#ef4444".into(),
+            persona: "Business meeting participant".into(),
+            one_liner: "Flag any use of the word synergy".into(),
+            coach_rules: vec![MethodologyRule {
+                id: "NS-01".into(),
+                name: "Synergy banned".into(),
+                family: RuleFamily::StopAndRedirect,
+                trigger: "FOUNDER uses the word synergy or any inflection (synergies, synergistic).".into(),
+                examples: vec![
+                    RuleExample {
+                        utterance: "there's a lot of synergy between our teams".into(),
+                        why_flagged: "Used the banned word synergy.".into(),
+                    },
+                    RuleExample {
+                        utterance: "we see synergistic opportunities here".into(),
+                        why_flagged: "Synergistic is an inflection of synergy.".into(),
+                    },
+                ],
+                nudge_action: "Rephrase without the word synergy.".into(),
+                emoji_default: "🚫".into(),
+                lexical_match: Some(LexicalMatch {
+                    patterns: vec![
+                        "synergy".into(),
+                        "synergies".into(),
+                        "synergistic".into(),
+                    ],
+                    speaker: LexicalSpeaker::User,
+                }),
+            }],
+            guidance_focus: vec![],
+            shared_triggers: vec![],
+            nudge_level: level,
+            source: ModeSource {
+                free_form_description: "Don't say synergy.".into(),
+                ingested_urls: vec![],
+                compiled_at: 1_700_000_000_000,
+                compiler_model: "claude-sonnet-4-6".into(),
+            },
+            version: 1,
+        }
+    }
+
+    fn product_interview_mode(level: u8) -> CustomMode {
+        CustomMode {
+            id: "01PRODINT0000000000000000".into(),
+            slug: "product-interview-guide".into(),
+            label: "Product Interview Guide".into(),
+            emoji: "📋".into(),
+            accent_color: "#3b82f6".into(),
+            persona: "Product manager running a user research interview".into(),
+            one_liner: "Keep the conversation on real past behavior, not hypotheticals".into(),
+            coach_rules: vec![
+                MethodologyRule {
+                    id: "PI-01".into(),
+                    name: "Hypothetical question".into(),
+                    family: RuleFamily::TestTheSignal,
+                    trigger: "FOUNDER asks a would-you / could-you / hypothetical question instead of grounding in past behavior.".into(),
+                    examples: vec![RuleExample {
+                        utterance: "would you use a tool that does X?".into(),
+                        why_flagged: "Hypothetical — ask about the last time they actually needed X.".into(),
+                    }],
+                    nudge_action: "Reframe as a past-behavior question.".into(),
+                    emoji_default: "🔔".into(),
+                    lexical_match: None,
+                },
+                MethodologyRule {
+                    id: "PI-02".into(),
+                    name: "Leading question".into(),
+                    family: RuleFamily::StopAndRedirect,
+                    trigger: "FOUNDER frames the question in a way that telegraphs the desired answer.".into(),
+                    examples: vec![RuleExample {
+                        utterance: "don't you think it would be better if...".into(),
+                        why_flagged: "Leading — let the interviewee describe their own experience.".into(),
+                    }],
+                    nudge_action: "Ask an open-ended question instead.".into(),
+                    emoji_default: "🛑".into(),
+                    lexical_match: None,
+                },
+                MethodologyRule {
+                    id: "PI-03".into(),
+                    name: "Pitching solution".into(),
+                    family: RuleFamily::StopAndRedirect,
+                    trigger: "FOUNDER describes their product or solution instead of asking about the user's world.".into(),
+                    examples: vec![],
+                    nudge_action: "Stop pitching — ask about their current workflow.".into(),
+                    emoji_default: "🛑".into(),
+                    lexical_match: None,
+                },
+            ],
+            guidance_focus: vec![
+                "workflow and process".into(),
+                "pain points and workarounds".into(),
+                "frequency and recency of the problem".into(),
+            ],
+            shared_triggers: vec![
+                SharedTrigger::PitchingWhenProbing,
+                SharedTrigger::LeadingByFraming,
+            ],
+            nudge_level: level,
+            source: ModeSource {
+                free_form_description: "Product manager user interview — stay on real behavior.".into(),
+                ingested_urls: vec![],
+                compiled_at: 1_700_000_000_000,
+                compiler_model: "claude-sonnet-4-6".into(),
+            },
+            version: 1,
+        }
+    }
+
+    fn combined_mode(level: u8) -> CustomMode {
+        let mut m = product_interview_mode(level);
+        m.id = "01COMBINED000000000000000".into();
+        m.slug = "combined-no-synergy-interview".into();
+        m.label = "Interview (no synergy)".into();
+        m.emoji = "📋".into();
+        m.one_liner = "Product interview guide that also bans the word synergy".into();
+        let synergy_rule = no_synergy_mode(level).coach_rules.into_iter().next().unwrap();
+        m.coach_rules.push(synergy_rule);
+        m
+    }
+
+    // ── Nudge-level: sensitivity block present and correct ──
+
+    #[test]
+    fn nudge_level_default_is_balanced() {
+        let prompt = coach_system_prompt(&vc_mode());
+        assert!(
+            prompt.contains("Nudge sensitivity: balanced"),
+            "default nudge_level=3 should produce 'balanced'"
+        );
+    }
+
+    #[test]
+    fn nudge_level_1_is_minimal() {
+        let mut m = vc_mode();
+        m.nudge_level = 1;
+        let prompt = coach_system_prompt(&m);
+        assert!(
+            prompt.contains("Nudge sensitivity: minimal"),
+            "level 1 should produce 'minimal'"
+        );
+        assert!(
+            prompt.contains("high-confidence violations"),
+            "level 1 should instruct for high-confidence only"
+        );
+    }
+
+    #[test]
+    fn nudge_level_5_is_maximum() {
+        let mut m = vc_mode();
+        m.nudge_level = 5;
+        let prompt = coach_system_prompt(&m);
+        assert!(
+            prompt.contains("Nudge sensitivity: maximum"),
+            "level 5 should produce 'maximum'"
+        );
+        assert!(
+            prompt.contains("lower your threshold"),
+            "level 5 should instruct to lower threshold"
+        );
+    }
+
+    #[test]
+    fn nudge_level_clamped_above_5() {
+        let mut m = vc_mode();
+        m.nudge_level = 255;
+        let prompt = coach_system_prompt(&m);
+        assert!(
+            prompt.contains("Nudge sensitivity: maximum"),
+            "out-of-range level should clamp to 5/maximum"
+        );
+    }
+
+    #[test]
+    fn nudge_level_clamped_below_1() {
+        let mut m = vc_mode();
+        m.nudge_level = 0;
+        let prompt = coach_system_prompt(&m);
+        assert!(
+            prompt.contains("Nudge sensitivity: minimal"),
+            "zero should clamp to 1/minimal"
+        );
+    }
+
+    // ── No-synergy mode: nudge level respects the lexical rule ──
+
+    #[test]
+    fn no_synergy_mode_has_lexical_rule_at_all_levels() {
+        for level in 1..=5 {
+            let prompt = coach_system_prompt(&no_synergy_mode(level));
+            assert!(
+                prompt.contains("NS-01"),
+                "level {level}: no-synergy mode must include rule NS-01"
+            );
+            assert!(
+                prompt.contains("synergy"),
+                "level {level}: prompt must mention 'synergy'"
+            );
+        }
+    }
+
+    #[test]
+    fn no_synergy_mode_sensitivity_varies_by_level() {
+        let p1 = coach_system_prompt(&no_synergy_mode(1));
+        let p5 = coach_system_prompt(&no_synergy_mode(5));
+        assert!(p1.contains("minimal"), "level 1 should be minimal");
+        assert!(p5.contains("maximum"), "level 5 should be maximum");
+    }
+
+    #[test]
+    fn no_synergy_mode_preserves_core_guardrails() {
+        let prompt = coach_system_prompt(&no_synergy_mode(5));
+        assert!(
+            prompt.contains("counter-interpretation"),
+            "even at max level, counter-interpretation gate must be present"
+        );
+        assert!(
+            prompt.contains("What is NOT a violation"),
+            "even at max level, not-a-violation section must be present"
+        );
+        assert!(
+            prompt.contains("Skeptical stance"),
+            "even at max level, skeptical stance must be present"
+        );
+    }
+
+    // ── Product interview guide: nudge level with shared triggers ──
+
+    #[test]
+    fn product_interview_has_all_rules_at_all_levels() {
+        for level in 1..=5 {
+            let prompt = coach_system_prompt(&product_interview_mode(level));
+            for id in ["PI-01", "PI-02", "PI-03"] {
+                assert!(
+                    prompt.contains(id),
+                    "level {level}: product interview mode must include rule {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product_interview_has_shared_triggers() {
+        let prompt = coach_system_prompt(&product_interview_mode(3));
+        assert!(
+            prompt.contains("pitching_when_probing"),
+            "should include pitching_when_probing shared trigger"
+        );
+        assert!(
+            prompt.contains("leading_by_framing"),
+            "should include leading_by_framing shared trigger"
+        );
+    }
+
+    #[test]
+    fn product_interview_preserves_guardrails_at_max() {
+        let prompt = coach_system_prompt(&product_interview_mode(5));
+        assert!(
+            prompt.contains("What is NOT a violation"),
+            "not-a-violation section must survive at max nudge level"
+        );
+        assert!(
+            prompt.contains("counter-interpretation"),
+            "counter-interpretation gate must survive at max nudge level"
+        );
+    }
+
+    #[test]
+    fn product_interview_guidance_unaffected_by_nudge_level() {
+        let g1 = guidance_system_prompt(&product_interview_mode(1));
+        let g5 = guidance_system_prompt(&product_interview_mode(5));
+        assert_eq!(
+            g1, g5,
+            "guidance prompt should be identical regardless of nudge level"
+        );
+    }
+
+    // ── Combined mode: both rule sets + nudge level ──
+
+    #[test]
+    fn combined_mode_has_all_rules() {
+        let prompt = coach_system_prompt(&combined_mode(3));
+        for id in ["PI-01", "PI-02", "PI-03", "NS-01"] {
+            assert!(
+                prompt.contains(id),
+                "combined mode must include rule {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn combined_mode_sensitivity_varies() {
+        let p1 = coach_system_prompt(&combined_mode(1));
+        let p3 = coach_system_prompt(&combined_mode(3));
+        let p5 = coach_system_prompt(&combined_mode(5));
+        assert!(p1.contains("minimal"));
+        assert!(p3.contains("balanced"));
+        assert!(p5.contains("maximum"));
+    }
+
+    #[test]
+    fn combined_mode_preserves_shared_triggers() {
+        let prompt = coach_system_prompt(&combined_mode(3));
+        assert!(
+            prompt.contains("pitching_when_probing"),
+            "combined mode should carry pitching_when_probing from interview rules"
+        );
+    }
+
+    #[test]
+    fn combined_mode_preserves_synergy_ban_at_min() {
+        let prompt = coach_system_prompt(&combined_mode(1));
+        assert!(
+            prompt.contains("synergy"),
+            "synergy ban must be present even at minimal nudge level"
+        );
+        assert!(
+            prompt.contains("NS-01"),
+            "NS-01 rule must be present at minimal nudge level"
+        );
+    }
+
+    #[test]
+    fn combined_mode_preserves_all_guardrails() {
+        for level in [1, 3, 5] {
+            let prompt = coach_system_prompt(&combined_mode(level));
+            assert!(
+                prompt.contains("Skeptical stance"),
+                "level {level}: skeptical stance must be present"
+            );
+            assert!(
+                prompt.contains("counter-interpretation"),
+                "level {level}: counter-interpretation must be present"
+            );
+            assert!(
+                prompt.contains("What is NOT a violation"),
+                "level {level}: not-a-violation must be present"
+            );
+            assert!(
+                prompt.contains("Tone of voice"),
+                "level {level}: tone rules must be present"
+            );
+            assert!(
+                prompt.contains("Return ONLY valid JSON"),
+                "level {level}: output format must be present"
+            );
+        }
+    }
+
+    #[test]
+    fn combined_mode_not_suspiciously_short_at_any_level() {
+        for level in 1..=5 {
+            let prompt = coach_system_prompt(&combined_mode(level));
+            assert!(
+                prompt.len() > 2000,
+                "level {level}: combined prompt suspiciously short ({} bytes)",
+                prompt.len()
+            );
+        }
     }
 }
