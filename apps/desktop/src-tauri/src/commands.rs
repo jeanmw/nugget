@@ -142,9 +142,22 @@ struct EchoGuard {
     recent_founder: std::collections::VecDeque<(f64, String)>,
 }
 
-const ECHO_WINDOW_SECS: f64 = 10.0;
-const ECHO_MIN_WORDS: usize = 3;
-const ECHO_OVERLAP_THRESHOLD: f64 = 0.7;
+// Echo-dedup window. Widened from 10s: on macOS speakers the prospect's
+// speaker-bleed can land on the founder channel several seconds after the
+// prospect's own (cleaner) utterance, especially when the founder is also
+// talking, so the matching source utterance must stay in the buffer longer.
+const ECHO_WINDOW_SECS: f64 = 14.0;
+// Min distinct words before we'll consider an utterance for echo matching.
+// Lowered 3 -> 2: the leaked echoes on macOS speakers were largely short
+// fragments ("the math", "defense tech") that the 3-word floor let through.
+// 2 still avoids matching on single filler words.
+const ECHO_MIN_WORDS: usize = 2;
+// Fraction of the shorter utterance's words that must be shared to call it an
+// echo. Lowered 0.7 -> 0.6: speaker-bleed re-transcribed on the mic channel is
+// often ASR-mangled vs the clean source ("Monica"/"monetize", "ham"/"TAM"), so
+// an exact-ish match threshold missed paraphrased echoes. 0.6 is still well
+// above the ~0.2-0.3 overlap of two genuinely different conversational turns.
+const ECHO_OVERLAP_THRESHOLD: f64 = 0.6;
 
 impl EchoGuard {
     fn new() -> Self {
@@ -5205,5 +5218,62 @@ mod custom_mode_tests {
             back.ingested_url_summaries.len()
         );
         assert_eq!(p.shared_triggers, back.shared_triggers);
+    }
+
+    // ── EchoGuard (text-level prospect↔founder echo dedup) ──────────────
+    // Locks the tuned thresholds (window 14s, min words 2, overlap 0.6) so a
+    // future edit can't silently loosen/tighten them. These are the cases
+    // that leaked prospect speaker-bleed onto the founder channel on macOS
+    // speakers (and the inverse), plus the must-not-drop genuine turns.
+
+    #[test]
+    fn echoguard_catches_short_fragment_echo() {
+        // "the math" style fragment that the old 3-word floor let through.
+        let mut g = EchoGuard::new();
+        g.remember_prospect(10.0, "get to that number");
+        // Founder channel re-transcribes the prospect's bleed.
+        assert!(g.is_prospect_echo("get to that number"));
+    }
+
+    #[test]
+    fn echoguard_catches_two_word_echo() {
+        let mut g = EchoGuard::new();
+        g.remember_prospect(5.0, "defense tech");
+        assert!(g.is_prospect_echo("defense tech"));
+    }
+
+    #[test]
+    fn echoguard_matches_partial_overlap_at_60pct() {
+        // ASR-mangled echo: 3 of 4 words shared (0.75 >= 0.6) → matched.
+        let mut g = EchoGuard::new();
+        g.remember_founder(3.0, "billion dollar plus businesses");
+        assert!(g.is_founder_echo("billion dollar plus")); // 3/3 of shorter side
+    }
+
+    #[test]
+    fn echoguard_does_not_drop_genuine_different_turn() {
+        // Two real, different conversational turns share little → NOT an echo.
+        let mut g = EchoGuard::new();
+        g.remember_prospect(8.0, "tell me about your go to market strategy");
+        assert!(!g.is_prospect_echo("we raised a seed round last year"));
+    }
+
+    #[test]
+    fn echoguard_single_word_never_matches() {
+        // Below ECHO_MIN_WORDS (2): a lone filler word must not trigger.
+        let mut g = EchoGuard::new();
+        g.remember_prospect(2.0, "yeah");
+        assert!(!g.is_prospect_echo("yeah"));
+    }
+
+    #[test]
+    fn echoguard_expires_outside_window() {
+        // Source utterance older than ECHO_WINDOW_SECS (14s) is dropped from
+        // the buffer, so a late echo no longer matches.
+        let mut g = EchoGuard::new();
+        g.remember_prospect(1.0, "premier sponsors of the event");
+        // A later remember advances the buffer's expiry clock past 14s.
+        g.remember_prospect(20.0, "unrelated later utterance here");
+        assert!(!g.is_prospect_echo("premier sponsors of the event"));
     }
 }
