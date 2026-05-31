@@ -25,6 +25,13 @@ pub struct EchoCanceller3 {
     /// Scratch buffers (the APM requires a dest slice for both streams).
     render_out: Vec<f32>,
     cap_out: Vec<f32>,
+    /// Once the underlying APM panics (sonora 0.1.0 has off-by-one bugs in its
+    /// adaptive filter that fire on certain signals), its internal state is
+    /// unsound — so we permanently disable AEC for the rest of the session and
+    /// pass the mic through untouched, rather than risk a corrupt object or a
+    /// repeat panic. A crash in a third-party DSP crate must never take down
+    /// audio capture.
+    disabled: bool,
 }
 
 impl EchoCanceller3 {
@@ -45,6 +52,7 @@ impl EchoCanceller3 {
             sub,
             render_out: vec![0.0; sub],
             cap_out: vec![0.0; sub],
+            disabled: false,
         }
     }
 
@@ -54,38 +62,61 @@ impl EchoCanceller3 {
     /// mic unmodified (fail-open -- never drop the founder's audio).
     pub fn process(&mut self, mic: &[f32], sys: &[f32]) -> Vec<f32> {
         let n = mic.len();
-        if n == 0 || n != sys.len() || n % self.sub != 0 {
+        // Disabled (after a prior panic) or unusable frame -> raw mic.
+        if self.disabled || n == 0 || n != sys.len() || n % self.sub != 0 {
             return mic.to_vec();
         }
-        let mut out = vec![0.0f32; n];
         let sub = self.sub;
-        let mut i = 0;
-        while i + sub <= n {
-            let sys_chunk = &sys[i..i + sub];
-            let mic_chunk = &mic[i..i + sub];
 
-            // Far-end first so the canceller has the reference for this chunk.
-            if self
-                .apm
-                .process_render_f32(&[sys_chunk], &mut [self.render_out.as_mut_slice()])
-                .is_err()
-            {
-                out[i..i + sub].copy_from_slice(mic_chunk);
+        // sonora 0.1.0's AEC3 can panic (e.g. `slice index starts at 13 but
+        // ends at 12` in adaptive_fir_filter) on certain signals. A panic in
+        // this forwarder task would tear down the whole audio pipeline (kills
+        // the Deepgram stream mid-call), so run the per-chunk processing inside
+        // catch_unwind. On any panic we fail open: return the raw mic for this
+        // frame and disable AEC for the rest of the session (the APM's internal
+        // state is unsound after a panic).
+        let apm = &mut self.apm;
+        let render_out = &mut self.render_out;
+        let cap_out = &mut self.cap_out;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut out = vec![0.0f32; n];
+            let mut i = 0;
+            while i + sub <= n {
+                let sys_chunk = &sys[i..i + sub];
+                let mic_chunk = &mic[i..i + sub];
+
+                // Far-end first so the canceller has the reference for this chunk.
+                if apm
+                    .process_render_f32(&[sys_chunk], &mut [render_out.as_mut_slice()])
+                    .is_err()
+                    || apm
+                        .process_capture_f32(&[mic_chunk], &mut [cap_out.as_mut_slice()])
+                        .is_err()
+                {
+                    out[i..i + sub].copy_from_slice(mic_chunk);
+                    i += sub;
+                    continue;
+                }
+                out[i..i + sub].copy_from_slice(cap_out);
                 i += sub;
-                continue;
             }
-            if self
-                .apm
-                .process_capture_f32(&[mic_chunk], &mut [self.cap_out.as_mut_slice()])
-                .is_err()
-            {
-                out[i..i + sub].copy_from_slice(mic_chunk);
-                i += sub;
-                continue;
+            out
+        }));
+
+        match result {
+            Ok(out) => out,
+            Err(_) => {
+                tracing::error!(
+                    "AEC3 panicked; disabling echo cancellation for this session (raw mic passthrough)"
+                );
+                self.disabled = true;
+                mic.to_vec()
             }
-            out[i..i + sub].copy_from_slice(&self.cap_out);
-            i += sub;
         }
-        out
+    }
+
+    /// True once AEC has been disabled by a panic (diagnostics).
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
     }
 }
