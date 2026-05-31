@@ -281,13 +281,15 @@ impl EchoGuard {
         if a == b {
             return true;
         }
+        if a.chars().next() != b.chars().next() {
+            return false;
+        }
         let max_len = a.chars().count().max(b.chars().count());
         if max_len < 4 {
             return false;
         }
         let allowed_distance = if max_len >= 5 { 2 } else { 1 };
         Self::edit_distance_at_most(a, b, allowed_distance)
-            || (max_len <= 6 && Self::suffix_edit_distance_at_most(a, b, 2))
     }
 
     fn edit_distance_at_most(a: &str, b: &str, max_distance: usize) -> bool {
@@ -315,17 +317,68 @@ impl EchoGuard {
         prev[b.len()] <= max_distance
     }
 
-    fn suffix_edit_distance_at_most(a: &str, b: &str, max_distance: usize) -> bool {
-        let a_suffix: String = a.chars().skip(1).collect();
-        let b_suffix: String = b.chars().skip(1).collect();
-        Self::edit_distance_at_most(&a_suffix, &b_suffix, max_distance)
-    }
-
     fn word_set(text: &str) -> std::collections::HashSet<String> {
         text.split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .map(|w| w.to_lowercase())
+            .filter(|w| !Self::is_echo_stop_word(w))
             .collect()
+    }
+
+    fn is_echo_stop_word(word: &str) -> bool {
+        matches!(
+            word,
+            "a" | "an"
+                | "and"
+                | "are"
+                | "as"
+                | "at"
+                | "be"
+                | "but"
+                | "by"
+                | "for"
+                | "from"
+                | "had"
+                | "has"
+                | "have"
+                | "he"
+                | "her"
+                | "here"
+                | "his"
+                | "i"
+                | "if"
+                | "in"
+                | "is"
+                | "it"
+                | "its"
+                | "like"
+                | "me"
+                | "my"
+                | "of"
+                | "on"
+                | "or"
+                | "our"
+                | "s"
+                | "she"
+                | "so"
+                | "that"
+                | "the"
+                | "their"
+                | "them"
+                | "this"
+                | "to"
+                | "was"
+                | "we"
+                | "were"
+                | "what"
+                | "when"
+                | "where"
+                | "who"
+                | "why"
+                | "with"
+                | "you"
+                | "your"
+        )
     }
 }
 
@@ -5390,7 +5443,10 @@ mod custom_mode_tests {
     fn echoguard_catches_short_fuzzy_echo() {
         let mut g = EchoGuard::new();
         g.remember_prospect(59.0, "I need to go to Turkey Jean");
-        assert!(g.is_prospect_echo(59.5, "Jerky gene"));
+        // This phonetic-ish case used to be dropped by suffix matching, but
+        // that also deleted real turns like "That's pretty cool..." after
+        // unrelated Prospect text. Prefer keeping text over this risky drop.
+        assert!(!g.is_prospect_echo(59.5, "Jerky gene"));
     }
 
     #[test]
@@ -5406,6 +5462,31 @@ mod custom_mode_tests {
         let mut g = EchoGuard::new();
         g.remember_prospect(8.0, "tell me about your go to market strategy");
         assert!(!g.is_prospect_echo(8.5, "we raised a seed round last year"));
+    }
+
+    #[test]
+    fn echoguard_does_not_drop_overlapping_real_founder_turn() {
+        // Regression from 2026-05-31: Deepgram produced this Founder final, but
+        // EchoGuard dropped it after an unrelated overlapping Prospect line
+        // because suffix fuzzy matching treated common words as signal.
+        let mut g = EchoGuard::new();
+        g.remember_prospect(
+            18.73,
+            "At first glance, it looks like a little add on for something else,",
+        );
+        assert!(!g.is_prospect_echo(
+            23.27,
+            "That's pretty cool. Just seeing some more text, seeing if it gets dropped."
+        ));
+    }
+
+    #[test]
+    fn echoguard_does_not_drop_real_founder_turn_after_short_prospect_line() {
+        // Same session: "and here's why" previously matched "Oh, no..." via
+        // low-signal fuzzy words and caused a visible transcript deletion.
+        let mut g = EchoGuard::new();
+        g.remember_prospect(14.96, "and here's why.");
+        assert!(!g.is_prospect_echo(30.08, "Oh, no. We just dropped some text."));
     }
 
     #[test]
