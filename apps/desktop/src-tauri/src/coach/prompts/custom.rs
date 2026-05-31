@@ -107,22 +107,32 @@ Almost every tick, nothing clears that bar — return:
 
 fn nudge_sensitivity_block(level: u8) -> &'static str {
     match level {
-        1 => r###"## Nudge sensitivity: minimal
+        1 => {
+            r###"## Nudge sensitivity: minimal
 Only flag clear, high-confidence violations where the evidence is unambiguous. When in doubt, stay silent — one well-placed nudge is worth more than several uncertain ones. Apply the counter-interpretation generously: if there is any reasonable non-violating reading of the line, return null. Reserve nudges for moments that genuinely risk derailing the conversation.
-"###,
-        2 => r###"## Nudge sensitivity: low
+"###
+        }
+        2 => {
+            r###"## Nudge sensitivity: low
 Flag violations when you have strong confidence, but lean toward silence on borderline cases. Apply the counter-interpretation fairly: if a reasonable alternative reading exists, return null. Better to miss a minor issue than to interrupt with a marginal nudge.
-"###,
+"###
+        }
         // 3 is the default — balanced
-        3 => r###"## Nudge sensitivity: balanced
+        3 => {
+            r###"## Nudge sensitivity: balanced
 Flag clear violations with high confidence, but keep the default posture conservative. Apply the counter-interpretation honestly: if the line could reasonably be a summarizing move, a steering transition, a clarifying question, or normal conversational setup, return null. Prefer fewer, higher-signal nudges over frequent marginal coaching. When the evidence is solid and useful in the moment, flag it. When it's ambiguous, stay silent.
-"###,
-        4 => r###"## Nudge sensitivity: active
+"###
+        }
+        4 => {
+            r###"## Nudge sensitivity: active
 Flag violations with moderate confidence — you don't need to be certain to nudge, but you still need evidence in the transcript. Apply the counter-interpretation, but don't stretch for excuses: if the dominant reading looks like a violation, flag it even if a charitable interpretation exists. Surface patterns early before they become habits.
-"###,
-        _ => r###"## Nudge sensitivity: maximum
+"###
+        }
+        _ => {
+            r###"## Nudge sensitivity: maximum
 Flag any plausible violation — surface issues early and often so the user can course-correct in real time. Still apply the rules as written and still require an evidence_quote from the transcript, but lower your threshold for what counts as a clear violation. When a line could go either way, flag it. The user prefers more coaching over more silence.
-"###,
+"###
+        }
     }
 }
 
@@ -405,7 +415,9 @@ mod tests {
                 id: "NS-01".into(),
                 name: "Synergy banned".into(),
                 family: RuleFamily::StopAndRedirect,
-                trigger: "FOUNDER uses the word synergy or any inflection (synergies, synergistic).".into(),
+                trigger:
+                    "FOUNDER uses the word synergy or any inflection (synergies, synergistic)."
+                        .into(),
                 examples: vec![
                     RuleExample {
                         utterance: "there's a lot of synergy between our teams".into(),
@@ -419,11 +431,7 @@ mod tests {
                 nudge_action: "Rephrase without the word synergy.".into(),
                 emoji_default: "🚫".into(),
                 lexical_match: Some(LexicalMatch {
-                    patterns: vec![
-                        "synergy".into(),
-                        "synergies".into(),
-                        "synergistic".into(),
-                    ],
+                    patterns: vec!["synergy".into(), "synergies".into(), "synergistic".into()],
                     speaker: LexicalSpeaker::User,
                 }),
             }],
@@ -514,7 +522,11 @@ mod tests {
         m.label = "Interview (no synergy)".into();
         m.emoji = "📋".into();
         m.one_liner = "Product interview guide that also bans the word synergy".into();
-        let synergy_rule = no_synergy_mode(level).coach_rules.into_iter().next().unwrap();
+        let synergy_rule = no_synergy_mode(level)
+            .coach_rules
+            .into_iter()
+            .next()
+            .unwrap();
         m.coach_rules.push(synergy_rule);
         m
     }
@@ -681,10 +693,7 @@ mod tests {
     fn combined_mode_has_all_rules() {
         let prompt = coach_system_prompt(&combined_mode(3));
         for id in ["PI-01", "PI-02", "PI-03", "NS-01"] {
-            assert!(
-                prompt.contains(id),
-                "combined mode must include rule {id}"
-            );
+            assert!(prompt.contains(id), "combined mode must include rule {id}");
         }
     }
 

@@ -270,6 +270,19 @@ impl MacOSAudioSource {
         self.mic_stop_tx = Some(stop_tx);
         Ok(())
     }
+
+    pub(crate) fn current_default_device_names() -> (Option<String>, Option<String>) {
+        use cpal::traits::{DeviceTrait, HostTrait};
+
+        let host = cpal::default_host();
+        let input = host
+            .default_input_device()
+            .and_then(|device| device.name().ok());
+        let output = host
+            .default_output_device()
+            .and_then(|device| device.name().ok());
+        (input, output)
+    }
 }
 
 /// Linear interpolation resampling from source rate to target rate.
@@ -342,9 +355,18 @@ impl AudioSource for MacOSAudioSource {
             }
         };
 
+        let (input_device_name, output_device_name) = Self::current_default_device_names();
+        tracing::info!(
+            input_device_name = input_device_name.as_deref().unwrap_or("unknown"),
+            output_device_name = output_device_name.as_deref().unwrap_or("unknown"),
+            "default audio devices"
+        );
+
         Ok(StartedAudio {
             rx: chunk_rx,
             layout,
+            input_device_name,
+            output_device_name,
         })
     }
 
