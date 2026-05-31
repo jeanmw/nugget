@@ -32,6 +32,7 @@ pub enum AudioLayout {
 pub struct StartedAudio {
     pub rx: Receiver<AudioChunk>,
     pub layout: AudioLayout,
+    pub output_device_name: Option<String>,
 }
 
 #[async_trait]

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -164,6 +165,237 @@ const ECHO_SHORT_FRAGMENT_WINDOW_SECS: f64 = 2.5;
 // above the ~0.2-0.3 overlap of two genuinely different conversational turns.
 const ECHO_OVERLAP_THRESHOLD: f64 = 0.6;
 const ECHO_SHORT_OVERLAP_THRESHOLD: f64 = 0.5;
+
+struct AudioDebugCapture {
+    wav: std::fs::File,
+    jsonl: std::fs::File,
+    wav_data_len: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AudioDebugMetrics {
+    tick: u32,
+    t_sec: f64,
+    mic_rms: f32,
+    sys_rms: f32,
+    sys_rms_ema: f32,
+    gate_open: bool,
+    founder_speaking: bool,
+    paused: bool,
+    muted: bool,
+    output_device_name: Option<String>,
+    mic_samples_buffered: usize,
+    sys_samples_buffered: usize,
+    mic_starved: bool,
+    sys_starved: bool,
+    best_echo_corr: f32,
+    best_echo_delay_ms: u32,
+    mic_to_sys_rms: f32,
+    signal_bleed_likely: bool,
+    sustained_bleed_frames: usize,
+    session_bleed_frames: usize,
+    stable_delay: bool,
+    cleanup_would_enable: bool,
+    cleanup_active: bool,
+    cleanup_delay_ms: u32,
+    aec_mic_rms: Option<f32>,
+}
+
+impl AudioDebugCapture {
+    fn from_env() -> Option<Self> {
+        let dir = std::env::var("NUGGET_AUDIO_DEBUG_DIR").ok()?;
+        let dir = PathBuf::from(dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, path = %dir.display(), "failed to create audio debug dir");
+            return None;
+        }
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let prefix = format!("live-audio-{now_ms}");
+        let wav_path = dir.join(format!("{prefix}-deepgram-stereo.wav"));
+        let jsonl_path = dir.join(format!("{prefix}-metrics.jsonl"));
+
+        let mut wav = match std::fs::File::create(&wav_path) {
+            Ok(file) => file,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %wav_path.display(), "failed to create audio debug WAV");
+                return None;
+            }
+        };
+        if let Err(e) = write_wav_header(&mut wav, 2, 0) {
+            tracing::warn!(error = %e, path = %wav_path.display(), "failed to write audio debug WAV header");
+            return None;
+        }
+
+        let jsonl = match std::fs::File::create(&jsonl_path) {
+            Ok(file) => file,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %jsonl_path.display(), "failed to create audio debug JSONL");
+                return None;
+            }
+        };
+
+        tracing::info!(
+            wav = %wav_path.display(),
+            jsonl = %jsonl_path.display(),
+            "audio debug capture enabled"
+        );
+
+        Some(Self {
+            wav,
+            jsonl,
+            wav_data_len: 0,
+        })
+    }
+
+    fn write_audio(&mut self, samples: &[i16]) {
+        let bytes_len = samples.len().saturating_mul(2);
+        if self.wav_data_len as usize + bytes_len > u32::MAX as usize {
+            return;
+        }
+        for sample in samples {
+            if self.wav.write_all(&sample.to_le_bytes()).is_err() {
+                return;
+            }
+        }
+        self.wav_data_len += bytes_len as u32;
+    }
+
+    fn write_metrics(&mut self, metrics: &AudioDebugMetrics) {
+        if serde_json::to_writer(&mut self.jsonl, metrics).is_ok() {
+            let _ = self.jsonl.write_all(b"\n");
+        }
+    }
+
+    fn finish(mut self) {
+        if self.wav.seek(SeekFrom::Start(0)).is_ok() {
+            let _ = write_wav_header(&mut self.wav, 2, self.wav_data_len);
+        }
+        let _ = self.wav.flush();
+        let _ = self.jsonl.flush();
+    }
+}
+
+fn write_wav_header(mut w: impl Write, channels: u16, data_len: u32) -> std::io::Result<()> {
+    let sample_rate = 16_000u32;
+    let bits_per_sample = 16u16;
+    let block_align = channels * (bits_per_sample / 8);
+    let byte_rate = sample_rate * block_align as u32;
+    w.write_all(b"RIFF")?;
+    w.write_all(&(36u32.saturating_add(data_len)).to_le_bytes())?;
+    w.write_all(b"WAVEfmt ")?;
+    w.write_all(&16u32.to_le_bytes())?;
+    w.write_all(&1u16.to_le_bytes())?;
+    w.write_all(&channels.to_le_bytes())?;
+    w.write_all(&sample_rate.to_le_bytes())?;
+    w.write_all(&byte_rate.to_le_bytes())?;
+    w.write_all(&block_align.to_le_bytes())?;
+    w.write_all(&bits_per_sample.to_le_bytes())?;
+    w.write_all(b"data")?;
+    w.write_all(&data_len.to_le_bytes())?;
+    Ok(())
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+fn echo_leak_estimate(mic: &[f32], sys_history: &VecDeque<f32>, frame_len: usize) -> (f32, u32) {
+    const MIN_DELAY_MS: usize = 0;
+    const MAX_DELAY_MS: usize = 250;
+    const STEP_MS: usize = 10;
+    const SAMPLES_PER_MS: usize = 16;
+
+    if mic.len() != frame_len || sys_history.len() < frame_len {
+        return (0.0, 0);
+    }
+
+    let mut best_corr = 0.0f32;
+    let mut best_delay_ms = 0u32;
+    for delay_ms in (MIN_DELAY_MS..=MAX_DELAY_MS).step_by(STEP_MS) {
+        let delay_samples = delay_ms * SAMPLES_PER_MS;
+        let Some(start) = sys_history
+            .len()
+            .checked_sub(frame_len.saturating_add(delay_samples))
+        else {
+            continue;
+        };
+        let corr = normalized_corr(mic, sys_history, start);
+        if corr > best_corr {
+            best_corr = corr;
+            best_delay_ms = delay_ms as u32;
+        }
+    }
+
+    (best_corr, best_delay_ms)
+}
+
+fn normalized_corr(a: &[f32], b: &VecDeque<f32>, b_start: usize) -> f32 {
+    let mut dot = 0.0f32;
+    let mut a_energy = 0.0f32;
+    let mut b_energy = 0.0f32;
+    for (i, &av) in a.iter().enumerate() {
+        let bv = b.get(b_start + i).copied().unwrap_or(0.0);
+        dot += av * bv;
+        a_energy += av * av;
+        b_energy += bv * bv;
+    }
+    if a_energy <= f32::EPSILON || b_energy <= f32::EPSILON {
+        return 0.0;
+    }
+    (dot / (a_energy.sqrt() * b_energy.sqrt())).abs()
+}
+
+fn signal_bleed_likely(
+    sys_rms_ema: f32,
+    mic_rms: f32,
+    sys_rms: f32,
+    best_echo_corr: f32,
+    mic_to_sys_rms: f32,
+    founder_speaking: bool,
+) -> bool {
+    if founder_speaking || sys_rms_ema <= 0.04 || sys_rms <= 0.01 || mic_rms <= 0.002 {
+        return false;
+    }
+
+    best_echo_corr >= 0.50 && (0.02..=0.80).contains(&mic_to_sys_rms)
+}
+
+fn stable_echo_delay(recent_delays: &VecDeque<u32>) -> bool {
+    if recent_delays.len() < 8 {
+        return false;
+    }
+
+    let mut counts = std::collections::HashMap::<u32, usize>::new();
+    for &delay in recent_delays {
+        // Bucket to 20ms so a real path at 220-250ms counts as stable.
+        let bucket = (delay / 20) * 20;
+        *counts.entry(bucket).or_default() += 1;
+    }
+    counts.values().copied().max().unwrap_or(0) >= 5
+}
+
+fn delayed_sys_frame(
+    sys_history: &VecDeque<f32>,
+    frame_len: usize,
+    delay_ms: u32,
+) -> Option<Vec<f32>> {
+    const SAMPLES_PER_MS: usize = 16;
+
+    let delay_samples = delay_ms as usize * SAMPLES_PER_MS;
+    let start = sys_history
+        .len()
+        .checked_sub(frame_len.saturating_add(delay_samples))?;
+    let end = start + frame_len;
+    if end > sys_history.len() {
+        return None;
+    }
+
+    Some((start..end).map(|i| sys_history[i]).collect())
+}
 
 impl EchoGuard {
     fn new() -> Self {
@@ -1747,6 +1979,7 @@ async fn run_live_recording(
         .map_err(|e| format!("audio capture failed: {e}"))?;
     let mut audio_rx = started.rx;
     let audio_layout = started.layout;
+    let output_device_name = started.output_device_name.clone();
 
     // macOS: if Screen Recording is off, system audio (the other person)
     // isn't captured and we're silently recording mic-only. Warn the user
@@ -1936,6 +2169,10 @@ async fn run_live_recording(
 
                 let mut mic_buf: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
                 let mut sys_buf: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
+                let mut sys_history: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 40);
+                let mut recent_bleed: VecDeque<bool> = VecDeque::with_capacity(30);
+                let mut recent_bleed_delays: VecDeque<u32> = VecDeque::with_capacity(30);
+                let mut debug_capture = AudioDebugCapture::from_env();
 
                 let mut tick = tokio::time::interval(Duration::from_millis(EMIT_MS));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1992,6 +2229,12 @@ async fn run_live_recording(
                 let mut tick_count: u32 = 0;
                 let mut last_dg_send = std::time::Instant::now();
                 let mut dg_bytes_last_sec: usize = 0;
+                let mut cleanup_active = false;
+                let mut cleanup_delay_ms = 0u32;
+                let mut session_bleed_frames = 0usize;
+
+                #[cfg(target_os = "macos")]
+                let mut aec = crate::audio::aec::EchoCanceller3::new(16_000);
 
                 loop {
                     tokio::select! {
@@ -2024,16 +2267,16 @@ async fn run_live_recording(
 
                             let mic = deepgram::pop_frame(&mut mic_buf, FRAME_SAMPLES);
                             let sys = deepgram::pop_frame(&mut sys_buf, FRAME_SAMPLES);
+                            sys_history.extend(sys.iter().copied());
+                            while sys_history.len() > FRAME_SAMPLES * 40 {
+                                sys_history.pop_front();
+                            }
 
                             // Compute mic RMS before mic is consumed by the gate branch.
-                            let mic_rms = (mic.iter().map(|&s| s * s).sum::<f32>()
-                                / FRAME_SAMPLES as f32)
-                                .sqrt();
+                            let mic_rms = rms(&mic);
 
                             // Echo gate: suppress mic when loopback is active.
-                            let sys_rms = (sys.iter().map(|s| s * s).sum::<f32>()
-                                / sys.len() as f32)
-                                .sqrt();
+                            let sys_rms = rms(&sys);
                             sys_rms_ema = GATE_EMA_ALPHA * sys_rms
                                 + (1.0 - GATE_EMA_ALPHA) * sys_rms_ema;
 
@@ -2055,6 +2298,56 @@ async fn run_live_recording(
 
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
                             let muted_now = mic_muted_for_audio.load(Ordering::Relaxed);
+                            let (best_echo_corr, best_echo_delay_ms) =
+                                echo_leak_estimate(&mic, &sys_history, FRAME_SAMPLES);
+                            let mic_to_sys_rms = if sys_rms > 0.000_001 {
+                                mic_rms / sys_rms
+                            } else {
+                                0.0
+                            };
+                            let signal_bleed_likely = signal_bleed_likely(
+                                sys_rms_ema,
+                                mic_rms,
+                                sys_rms,
+                                best_echo_corr,
+                                mic_to_sys_rms,
+                                founder_speaking,
+                            );
+                            recent_bleed.push_back(signal_bleed_likely);
+                            if recent_bleed.len() > 30 {
+                                recent_bleed.pop_front();
+                            }
+                            if signal_bleed_likely {
+                                session_bleed_frames += 1;
+                                recent_bleed_delays.push_back(best_echo_delay_ms);
+                                if recent_bleed_delays.len() > 30 {
+                                    recent_bleed_delays.pop_front();
+                                }
+                            }
+                            let sustained_bleed_frames =
+                                recent_bleed.iter().filter(|&&likely| likely).count();
+                            let stable_delay = stable_echo_delay(&recent_bleed_delays);
+                            let required_frames = 10;
+                            let cleanup_would_enable =
+                                session_bleed_frames >= required_frames && stable_delay;
+                            if cleanup_would_enable && !cleanup_active {
+                                cleanup_active = true;
+                                cleanup_delay_ms = best_echo_delay_ms;
+                                tracing::info!(
+                                    event = "audio.mac.speaker_cleanup.enabled",
+                                    cleanup_delay_ms,
+                                    sustained_bleed_frames,
+                                    session_bleed_frames,
+                                    best_echo_corr,
+                                    mic_to_sys_rms,
+                                    "speaker-bleed cleanup enabled"
+                                );
+                            } else if cleanup_active && stable_delay {
+                                cleanup_delay_ms = best_echo_delay_ms;
+                            }
+                            let sys_for_cleanup =
+                                delayed_sys_frame(&sys_history, FRAME_SAMPLES, cleanup_delay_ms)
+                                    .unwrap_or_else(|| sys.clone());
 
                             // macOS: preserve the raw mic. AEC/gating caused
                             // real founder speech to disappear during and after
@@ -2065,6 +2358,8 @@ async fn run_live_recording(
                             #[cfg(target_os = "macos")]
                             let mic_out = if paused_now || muted_now {
                                 vec![0.0f32; mic.len()]
+                            } else if cleanup_active {
+                                aec.process(&mic, &sys_for_cleanup)
                             } else {
                                 mic
                             };
@@ -2078,6 +2373,44 @@ async fn run_live_recording(
 
                             let interleaved = deepgram::interleave_lr(&mic_out, &sys_out);
                             let pcm_i16 = deepgram::f32_to_i16(&interleaved);
+                            #[cfg(target_os = "macos")]
+                            let aec_mic_rms = if cleanup_active {
+                                Some(rms(&mic_out))
+                            } else {
+                                None
+                            };
+                            #[cfg(not(target_os = "macos"))]
+                            let aec_mic_rms = None;
+                            if let Some(debug) = debug_capture.as_mut() {
+                                debug.write_audio(&pcm_i16);
+                                debug.write_metrics(&AudioDebugMetrics {
+                                    tick: tick_count,
+                                    t_sec: tick_count as f64 * (EMIT_MS as f64 / 1000.0),
+                                    mic_rms,
+                                    sys_rms,
+                                    sys_rms_ema,
+                                    gate_open,
+                                    founder_speaking,
+                                    paused: paused_now,
+                                    muted: muted_now,
+                                    output_device_name: output_device_name.clone(),
+                                    mic_samples_buffered: mic_buf.len(),
+                                    sys_samples_buffered: sys_buf.len(),
+                                    mic_starved: mic_buf.len() < FRAME_SAMPLES,
+                                    sys_starved: sys_buf.len() < FRAME_SAMPLES,
+                                    best_echo_corr,
+                                    best_echo_delay_ms,
+                                    mic_to_sys_rms,
+                                    signal_bleed_likely,
+                                    sustained_bleed_frames,
+                                    session_bleed_frames,
+                                    stable_delay,
+                                    cleanup_would_enable,
+                                    cleanup_active,
+                                    cleanup_delay_ms,
+                                    aec_mic_rms,
+                                });
+                            }
 
                             // Deepgram send gap and per-second byte aggregate.
                             let send_now = std::time::Instant::now();
@@ -2110,6 +2443,9 @@ async fn run_live_recording(
                             }
                         }
                     }
+                }
+                if let Some(debug) = debug_capture {
+                    debug.finish();
                 }
             }
             AudioLayout::Mono => loop {
