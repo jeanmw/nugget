@@ -347,6 +347,30 @@ export default function ReviewSession(): JSX.Element {
     [findLineForNudge, scrollToLine],
   );
 
+  const handleGuidanceJump = useCallback(
+    (card: GuidanceCardRow) => {
+      const idx = findLineForNudge(card.tAnchor, card.evidenceQuote);
+      scrollToLine(idx);
+    },
+    [findLineForNudge, scrollToLine],
+  );
+
+  const coachingHistory = useMemo(() => {
+    const nudges = reviewNudges.map((nudge, i) => ({
+      kind: "nudge" as const,
+      key: `nudge-${i}-${nudge.tAnchor}`,
+      tAnchor: nudge.tAnchor,
+      nudge,
+    }));
+    const guidance = guidanceCards.map((card) => ({
+      kind: "guidance" as const,
+      key: `guidance-${card.id}`,
+      tAnchor: card.tAnchor,
+      card,
+    }));
+    return [...nudges, ...guidance].sort((a, b) => a.tAnchor - b.tAnchor);
+  }, [guidanceCards, reviewNudges]);
+
   const handleAsk = useCallback(
     async (question: string) => {
       if (!sessionId) throw new Error("no active session");
@@ -551,50 +575,84 @@ export default function ReviewSession(): JSX.Element {
         <div className="px-8 py-8">
           <div className="mx-auto max-w-4xl">
             {transcriptContent}
-            {reviewNudges.length > 0 && (
+            {coachingHistory.length > 0 && (
               <div className="mt-10">
                 <CollapsibleSection
-                  title="Nudge history"
-                  preview={`${reviewNudges.length} nudges`}
+                  title="Coaching history"
+                  preview={`${coachingHistory.length} cards`}
                 >
                   <div className="space-y-3">
-                    {reviewNudges.map((nudge, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => handleNudgeJump(nudge)}
-                        className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
-                          nudge.severity === "suggestion" || nudge.severity === "info"
-                            ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
-                            : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
-                        }`}
-                        title="Jump to the moment in the transcript"
-                      >
-                        <span className="text-2xl leading-none">{nudge.emoji}</span>
-                        <div className="flex-1">
-                          {nudge.label && (
-                            <span className="mb-0.5 block text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                              {nudge.label}
-                            </span>
-                          )}
-                          <div
-                            className={`text-sm font-medium ${
-                              nudge.severity === "suggestion" || nudge.severity === "info"
-                                ? "text-accent"
-                                : "text-signal-warn"
-                            }`}
+                    {coachingHistory.map((item) => {
+                      if (item.kind === "guidance") {
+                        const card = item.card;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => handleGuidanceJump(card)}
+                            className="flex w-full items-start gap-3 rounded-xl border border-accent/20 bg-accent/5 px-5 py-4 text-left transition-colors hover:bg-accent/10"
+                            title="Jump to the moment in the transcript"
                           >
-                            {nudge.text}
-                          </div>
-                          {nudge.evidenceQuote && (
-                            <p className="mt-1 text-xs italic text-text-muted">
-                              &ldquo;{nudge.evidenceQuote}&rdquo;
+                            <span className="text-2xl leading-none">{card.emoji}</span>
+                            <div className="flex-1">
+                              <span className="mb-0.5 block text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                                Guidance
+                              </span>
+                              <div className="text-sm font-medium text-accent">
+                                {card.text}
+                              </div>
+                              {card.evidenceQuote && (
+                                <p className="mt-1 text-xs italic text-text-muted">
+                                  &ldquo;{card.evidenceQuote}&rdquo;
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      }
+
+                      const nudge = item.nudge;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => handleNudgeJump(nudge)}
+                          className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
+                            nudge.severity === "suggestion" || nudge.severity === "info"
+                              ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
+                              : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
+                          }`}
+                          title="Jump to the moment in the transcript"
+                        >
+                          <span className="text-2xl leading-none">{nudge.emoji}</span>
+                          <div className="flex-1">
+                            {nudge.label && (
+                              <span className="mb-0.5 block text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                                {nudge.label}
+                              </span>
+                            )}
+                            <div
+                              className={`text-sm font-medium ${
+                                nudge.severity === "suggestion" ||
+                                nudge.severity === "info"
+                                  ? "text-accent"
+                                  : "text-signal-warn"
+                              }`}
+                            >
+                              {nudge.text}
+                            </div>
+                            {nudge.evidenceQuote && (
+                              <p className="mt-1 text-xs italic text-text-muted">
+                                &ldquo;{nudge.evidenceQuote}&rdquo;
+                              </p>
+                            )}
+                            <p className="mt-1 text-[10px] text-text-faint">
+                              {nudge.rule}
                             </p>
-                          )}
-                          <p className="mt-1 text-[10px] text-text-faint">{nudge.rule}</p>
-                        </div>
-                      </button>
-                    ))}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </CollapsibleSection>
               </div>

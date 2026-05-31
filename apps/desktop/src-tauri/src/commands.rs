@@ -2027,7 +2027,7 @@ async fn run_live_recording(
                                     / cleaned.len().max(1) as f32)
                                     .sqrt();
                                 let residual_gate =
-                                    crate::audio::echo_gate::decide(out_rms, sys_rms_ema);
+                                    crate::audio::echo_gate::decide_post_aec(out_rms, sys_rms_ema);
                                 let residual_gate_open = residual_gate.gate_open;
                                 // TEMP (feat/macos-aec3): once/sec, input vs
                                 // AEC-output RMS so a real call shows whether echo

@@ -1,4 +1,3 @@
-import ScoreChip from "@/components/ScoreChip";
 import QuoteBlock from "@/components/QuoteBlock";
 import SummaryBullets from "@/components/SummaryBullets";
 import type { CustomAudit, RuleHandling } from "@/lib/types";
@@ -54,29 +53,6 @@ export default function CustomReport({ audit }: CustomReportProps): JSX.Element 
         {audit.headline}
       </h1>
       <SummaryBullets summary={audit.summary} />
-
-      {/* Vitals — universal across modes, no Mom Test scorecard */}
-      <section className="mt-16">
-        <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-          Vitals
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <ScoreChip
-            label="Your Talk Time"
-            value={audit.vitals.founderTalkRatio}
-            format="percent"
-            tone="good"
-            hint="Your share of the conversation."
-          />
-          <ScoreChip
-            label="Questions Asked"
-            value={audit.vitals.questionCount}
-            format="raw"
-            tone="default"
-            hint="Questions you asked across the call."
-          />
-        </div>
-      </section>
 
       {/* Per-rule assessments — the rubric is the mode's own rules */}
       {audit.ruleAssessments.length > 0 && (

@@ -26,6 +26,11 @@ pub const LOOPBACK_ACTIVE_RMS: f32 = 0.04;
 /// is the louder case. >1.0 means the mic must clearly dominate.
 pub const FOUNDER_DOMINANCE: f32 = 1.3;
 
+/// After macOS AEC has already reduced far-end audio, the remaining mic signal
+/// is lower overall. Reusing the raw gate's >1.0 dominance rule here can clip
+/// real founder speech during overlap, especially on laptop speakers.
+pub const POST_AEC_FOUNDER_DOMINANCE: f32 = 0.65;
+
 /// Outcome of the echo-gate decision for one frame. `gate_open == true` means
 /// the mic frame should be zeroed (suppressed) for echo. The other two fields
 /// are exposed for diagnostic logging.
@@ -40,8 +45,24 @@ pub struct EchoGateDecision {
 /// is the smoothed (EMA) system-audio RMS. Gate opens (mic suppressed) when the
 /// system is active AND the mic doesn't clearly dominate it.
 pub fn decide(mic_rms: f32, sys_rms_ema: f32) -> EchoGateDecision {
+    decide_with_dominance(mic_rms, sys_rms_ema, FOUNDER_DOMINANCE)
+}
+
+/// Echo-gate decision for the already-cleaned macOS mic path. AEC has done the
+/// heavy attenuation step, so this gate only catches low-level residual far-end
+/// bleed instead of demanding that the cleaned local speaker dominate the
+/// uncleaned system channel.
+pub fn decide_post_aec(mic_rms: f32, sys_rms_ema: f32) -> EchoGateDecision {
+    decide_with_dominance(mic_rms, sys_rms_ema, POST_AEC_FOUNDER_DOMINANCE)
+}
+
+fn decide_with_dominance(
+    mic_rms: f32,
+    sys_rms_ema: f32,
+    founder_dominance: f32,
+) -> EchoGateDecision {
     let system_active = sys_rms_ema > LOOPBACK_ACTIVE_RMS;
-    let founder_speaking = mic_rms > sys_rms_ema * FOUNDER_DOMINANCE;
+    let founder_speaking = mic_rms > sys_rms_ema * founder_dominance;
     EchoGateDecision {
         gate_open: system_active && !founder_speaking,
         system_active,
@@ -110,5 +131,29 @@ mod tests {
         let d = decide(at_threshold, sys);
         assert!(!d.founder_speaking);
         assert!(d.gate_open);
+    }
+
+    #[test]
+    fn post_aec_residual_echo_only_still_gates() {
+        let d = decide_post_aec(0.02, 0.08);
+        assert!(d.system_active);
+        assert!(!d.founder_speaking);
+        assert!(d.gate_open, "quiet post-AEC residual echo should be gated");
+    }
+
+    #[test]
+    fn post_aec_local_speaker_does_not_need_raw_dominance() {
+        let d = decide_post_aec(0.06, 0.08);
+        assert!(d.system_active);
+        assert!(d.founder_speaking);
+        assert!(
+            !d.gate_open,
+            "cleaned local speech should pass even when it no longer dominates raw system audio"
+        );
+
+        assert!(
+            decide(0.06, 0.08).gate_open,
+            "raw echo gate remains strict before AEC"
+        );
     }
 }
