@@ -6,6 +6,15 @@
 //! upstream, and streams the response back. The desktop never sees
 //! provider API keys.
 //!
+//! The post-call audit surface sends `"stream": true` and consumes the
+//! upstream SSE response incrementally (see `audit::generate_audit` and
+//! the provider stream accumulators). This keeps the proxy's
+//! time-to-first-byte guard (`UPSTREAM_TTFB_TIMEOUT_MS`, 60s) satisfied
+//! on long transcripts: the first byte arrives in seconds, so the audit
+//! no longer 504s on big calls. The proxy relays the streamed body
+//! verbatim and stops the TTFB clock the instant headers land — total
+//! generation time is uncapped.
+//!
 //! `NUGGET_TELEMETRY_URL` is reused as the backend URL since both
 //! channels live on the same Fly app — keeping a single env var avoids
 //! divergence in distributable builds. An empty string disables both;
