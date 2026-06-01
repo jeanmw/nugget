@@ -379,7 +379,8 @@ pub async fn generate_audit(
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt).await?
+            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
+                .await?
         }
         "deepseek" => {
             deepseek::complete_audit_text(
@@ -397,7 +398,8 @@ pub async fn generate_audit(
                 provider = other,
                 "audit provider not wired yet, falling back to anthropic"
             );
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt).await?
+            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
+                .await?
         }
     };
 
@@ -457,16 +459,17 @@ pub async fn generate_audit(
 /// Prompt caching is preserved: the system block keeps its
 /// `cache_control: ephemeral` marker and the proxy forwards the body
 /// verbatim.
-async fn call_anthropic_audit(
+pub(crate) async fn call_anthropic_audit(
     _client: &reqwest::Client,
     install_id: &str,
     model: &str,
     system: &str,
     user: &str,
+    max_tokens: u32,
 ) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": AUDIT_MAX_TOKENS,
+        "max_tokens": max_tokens,
         "stream": true,
         "system": [
             {
