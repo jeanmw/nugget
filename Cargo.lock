@@ -2981,6 +2981,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "block2",
  "chrono",
  "core-foundation 0.9.4",
  "core-graphics 0.23.2",
@@ -2990,6 +2991,9 @@ dependencies = [
  "hmac",
  "keyring",
  "mac-notification-sys",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "printpdf",
  "rand 0.8.5",
  "reqwest 0.12.28",
@@ -3177,6 +3181,18 @@ dependencies = [
  "bitflags 2.11.1",
  "objc2",
  "objc2-core-foundation",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags 2.11.1",
+ "block2",
+ "objc2",
  "objc2-foundation",
 ]
 

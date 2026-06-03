@@ -1426,6 +1426,11 @@ pub async fn request_onboarding_permissions(
     // report "Granted" before the prompt has actually fired. Calling
     // request_permission is idempotent for already-determined apps —
     // safe to invoke every time.
+    // Drive the modern macOS authorization prompt (UNUserNotificationCenter)
+    // in addition to the plugin's request — meeting banners are delivered
+    // through the modern center, so it must be the one that's authorized.
+    crate::meeting_detector::request_notification_authorization(&app);
+
     let notifications = match app.notification().request_permission() {
         Ok(tauri_plugin_notification::PermissionState::Granted) => "granted".to_string(),
         Ok(tauri_plugin_notification::PermissionState::Denied) => "denied".to_string(),
@@ -1435,16 +1440,15 @@ pub async fn request_onboarding_permissions(
     // macOS only adds an app to System Settings → Notifications after at
     // least one notification has actually been delivered — requestAuthorization
     // alone is not enough. Send a one-time "Nugget is ready" notification
-    // on grant so the app shows up in the user's notification preferences
-    // and the user can verify the channel works end-to-end.
-    if notifications == "granted" {
-        if let Err(e) = app
-            .notification()
-            .builder()
-            .title("Nugget is ready")
-            .body("Notifications enabled. You'll see meeting alerts and coach nudges here.")
-            .show()
-        {
+    // so the app shows up in the user's notification preferences and the
+    // user can verify the channel works end-to-end. Prefer the modern
+    // delivery path (matches how meeting banners are sent); fall back to
+    // the plugin when it's unavailable (dev / non-macOS).
+    let title = "Nugget is ready";
+    let body = "Notifications enabled. You'll see meeting alerts and coach nudges here.";
+    if !crate::meeting_detector::deliver_app_notification(&app, title, body, "nugget.registration")
+    {
+        if let Err(e) = app.notification().builder().title(title).body(body).show() {
             tracing::warn!("registration notification failed: {e}");
         }
     }
@@ -3014,6 +3018,24 @@ pub fn open_microphone_settings() -> Result<(), String> {
 #[tauri::command]
 pub fn open_notification_settings() -> Result<(), String> {
     open_macos_settings("x-apple.systempreferences:com.apple.preference.notifications")
+}
+
+/// Mark a detected meeting as handled (the user clicked "Not now" or
+/// started a session from the prompt). The detector then suppresses
+/// further `meeting:detected` events and native banners for that app
+/// until the meeting ends, so one dismissal sticks for the whole call.
+#[tauri::command]
+pub fn acknowledge_meeting(
+    app_slug: String,
+    ack: tauri::State<'_, crate::meeting_detector::MeetingAckState>,
+) -> Result<(), String> {
+    match crate::meeting_detector::MeetingApp::from_slug(&app_slug) {
+        Some(app) => {
+            ack.acknowledge(app);
+            Ok(())
+        }
+        None => Err(format!("unknown meeting app slug: {app_slug}")),
+    }
 }
 
 #[allow(unused_variables)]

@@ -8,19 +8,18 @@
 //!   the prompt. The window-title scan runs once per tick and is
 //!   cross-referenced with the sysinfo process snapshot.
 //!
-//! Emits `meeting:detected` once the signal has been present for ≥15
-//! seconds (stability gate) or immediately on `cold_start_scan` if the
-//! app is already up when Nugget launches. Per-app dedup prevents
-//! re-firing every tick; the flag resets when the app disappears so
-//! quitting + rejoining a call fires again.
+//! Emits `meeting:detected` once the signal has been present across two
+//! consecutive scans (stability gate, ~1-2s) or immediately on
+//! `cold_start_scan` if the app is already up when Nugget launches.
+//! Per-app dedup prevents re-firing every tick; the flag resets when the
+//! app disappears so quitting + rejoining a call fires again.
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
-#[cfg(target_os = "windows")]
 use tauri::Manager;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
@@ -32,6 +31,8 @@ use tauri_plugin_notification::{NotificationExt, PermissionState};
 /// user just did, while Zoom might have been running all day.
 const EMIT_ORDER: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
+#[cfg(target_os = "macos")]
+mod notification_macos;
 #[cfg(target_os = "macos")]
 pub(crate) mod window_scan_macos;
 #[cfg(target_os = "windows")]
@@ -51,6 +52,61 @@ impl MeetingApp {
             MeetingApp::Zoom => "Zoom",
             MeetingApp::Teams => "Microsoft Teams",
             MeetingApp::Meet => "Google Meet",
+        }
+    }
+
+    /// Stable lowercase slug, matching the `serde(rename_all =
+    /// "snake_case")` wire form the frontend sends back.
+    pub fn slug(self) -> &'static str {
+        match self {
+            MeetingApp::Zoom => "zoom",
+            MeetingApp::Teams => "teams",
+            MeetingApp::Meet => "meet",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        match s {
+            "zoom" => Some(MeetingApp::Zoom),
+            "teams" => Some(MeetingApp::Teams),
+            "meet" => Some(MeetingApp::Meet),
+            _ => None,
+        }
+    }
+}
+
+/// Per-app "the user already responded to this meeting" set, shared
+/// between the detector loop and the `acknowledge_meeting` command.
+///
+/// When the user dismisses ("Not now") or starts a session from the
+/// meeting prompt, the frontend acknowledges that app. The detector
+/// then suppresses both the `meeting:detected` event AND the native
+/// banner for that app until the meeting actually ends (`meeting:ended`
+/// clears the ack), so a single "no thanks" sticks for the rest of the
+/// call instead of re-nagging on every re-detection. Managed as Tauri
+/// state in `lib.rs`.
+#[derive(Default)]
+pub struct MeetingAckState {
+    acked: Mutex<HashSet<MeetingApp>>,
+}
+
+impl MeetingAckState {
+    pub fn acknowledge(&self, app: MeetingApp) {
+        if let Ok(mut set) = self.acked.lock() {
+            set.insert(app);
+        }
+    }
+
+    fn is_acked(&self, app: &MeetingApp) -> bool {
+        self.acked
+            .lock()
+            .map(|s| s.contains(app))
+            .unwrap_or(false)
+    }
+
+    fn clear(&self, app: &MeetingApp) {
+        if let Ok(mut set) = self.acked.lock() {
+            set.remove(app);
         }
     }
 }
@@ -456,10 +512,17 @@ fn emit_in_priority_order(
     observations: &HashMap<MeetingApp, Observation>,
     source: &'static str,
 ) {
+    let ack = app.try_state::<MeetingAckState>();
     for app_kind in EMIT_ORDER {
         let Some(obs) = observations.get(app_kind) else {
             continue;
         };
+        // The user already said "not now" / started a session for this
+        // meeting — stay quiet until it ends (see `MeetingAckState`).
+        if ack.as_ref().is_some_and(|a| a.is_acked(app_kind)) {
+            tracing::debug!(app = ?obs.app, source, "meeting detected but acknowledged — suppressed");
+            continue;
+        }
         let event = MeetingDetectedEvent::new(obs, source);
         let _ = app.emit("meeting:detected", &event);
         fire_native_notification(app, obs);
@@ -490,6 +553,42 @@ pub fn ensure_os_prerequisites() {
                  detection will be inert until you grant access and relaunch"
             );
         }
+    }
+}
+
+/// Request OS notification authorization through the modern delivery
+/// path. On macOS this drives UNUserNotificationCenter's
+/// `requestAuthorization` so the modern center (the one we actually
+/// deliver through) is authorized — `tauri-plugin-notification`'s
+/// request maps to the deprecated API and doesn't reliably authorize the
+/// modern center. No-op on other platforms / unbundled dev builds.
+pub fn request_notification_authorization(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    notification_macos::request_authorization(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Deliver a one-off app notification through the reliable path (macOS
+/// UNUserNotificationCenter). Returns `true` if it was dispatched there.
+/// Used for the onboarding "Nugget is ready" registration ping so it
+/// surfaces on modern macOS the same way meeting banners do. Returns
+/// `false` when the modern path is unavailable (dev / non-macOS) so the
+/// caller can fall back to `tauri-plugin-notification`.
+pub fn deliver_app_notification(app: &AppHandle, title: &str, body: &str, identifier: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        notification_macos::deliver(
+            app,
+            title.to_string(),
+            body.to_string(),
+            identifier.to_string(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, title, body, identifier);
+        false
     }
 }
 
@@ -546,7 +645,7 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
 
     #[cfg(target_os = "macos")]
     {
-        fire_native_notification_macos(app, &title_line, &body_line);
+        fire_native_notification_macos(app, &title_line, &body_line, obs.app);
     }
     #[cfg(not(target_os = "macos"))]
     match app
@@ -568,49 +667,43 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     }
 }
 
+/// macOS delivery prefers the modern UNUserNotificationCenter (reliable,
+/// ephemeral, non-blocking — see `notification_macos`). When there's no
+/// app bundle (`pnpm dev`), UN center is unusable, so we fall back to
+/// the legacy `mac-notification-sys` path attributed to Terminal. A
+/// stable per-app identifier dedups at the OS level: a second banner for
+/// the same app replaces the pending one rather than stacking.
 #[cfg(target_os = "macos")]
-fn fire_native_notification_macos(app: &AppHandle, title_line: &str, body_line: &str) {
-    let bundle_id = if tauri::is_dev() {
-        "com.apple.Terminal".to_string()
-    } else {
-        app.config().identifier.clone()
-    };
-
-    match mac_notification_sys::set_application(&bundle_id) {
-        Ok(()) => tracing::debug!(
-            title = %title_line,
-            bundle_id,
-            "macOS notification application set"
-        ),
-        Err(e) => tracing::debug!(
-            title = %title_line,
-            bundle_id,
-            error = %e,
-            "macOS notification application was already set or could not be set"
-        ),
+fn fire_native_notification_macos(
+    app: &AppHandle,
+    title_line: &str,
+    body_line: &str,
+    which: MeetingApp,
+) {
+    let identifier = format!("nugget.meeting.{}", which.slug());
+    if notification_macos::deliver(
+        app,
+        title_line.to_string(),
+        body_line.to_string(),
+        identifier,
+    ) {
+        tracing::debug!(title = %title_line, "meeting notification dispatched via UNUserNotificationCenter");
+        return;
     }
 
+    // Dev / unsigned fallback: legacy NSUserNotification via
+    // mac-notification-sys, attributed to Terminal in dev.
+    let bundle_id = "com.apple.Terminal".to_string();
+    let _ = mac_notification_sys::set_application(&bundle_id);
     let mut notification = mac_notification_sys::Notification::new();
     notification.title(title_line).message(body_line);
-
     match notification.send() {
-        Ok(_) => {
-            #[cfg(debug_assertions)]
-            tracing::debug!(
-                title = %title_line,
-                bundle_id,
-                "native notification delivered to macOS notification center; Tauri dev builds are attributed to Terminal"
-            );
-            #[cfg(not(debug_assertions))]
-            tracing::debug!(
-                title = %title_line,
-                bundle_id,
-                "native notification delivered to macOS notification center"
-            );
-        }
+        Ok(_) => tracing::debug!(
+            title = %title_line,
+            "meeting notification delivered via legacy mac-notification-sys (dev fallback)"
+        ),
         Err(e) => tracing::warn!(
             title = %title_line,
-            bundle_id,
             error = %e,
             "meeting native notification failed at macOS delivery"
         ),
@@ -631,13 +724,15 @@ pub fn fire_test_event(app: &AppHandle, which: MeetingApp) {
     emit_in_priority_order(app, &map, "live");
 }
 
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-// ~2 confirming poll ticks (2s poll x 4s window): enough to reject a
-// single-scan flicker, but lands live "joined a call" detection in ~4-6s
-// instead of the old ~15-21s that read as "detects way too late" vs other
-// apps. ABSENCE_RESET / END_THRESHOLD below stay at 60s (they govern
-// auto-stop, where a wrong trigger truncates a live call — do not shorten).
-const STABILITY_WINDOW: Duration = Duration::from_secs(4);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+// Near-immediate live detection. With a 1s poll and a 1s stability
+// window, a join must be present across two consecutive scans before we
+// fire — enough to reject a single-scan title flicker, but lands "joined
+// a call" detection in ~1-2s (was ~4-6s). The `has_active_meeting_window`
+// gate is already a strong signal, so we don't need a longer confirm.
+// ABSENCE_RESET / END_THRESHOLD below stay at 60s (they govern auto-stop,
+// where a wrong trigger truncates a live call — do not shorten).
+const STABILITY_WINDOW: Duration = Duration::from_secs(1);
 /// How long an app must be continuously absent from scans before we
 /// reset its per-app dedup state and allow another notification. A
 /// single missing tick isn't enough: on Windows the Zoom/Teams in-call
@@ -655,11 +750,12 @@ const END_THRESHOLD: Duration = ABSENCE_RESET;
 const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
 /// Long-running detector loop. Emits cold-start immediately for any
-/// app already present (covers "opened Nugget mid-call"), then
-/// polls every 3 seconds; live detections only fire once a signal has
-/// been observed continuously for `STABILITY_WINDOW` (15s). Cold-start
-/// seeds the shared `fired` map so the poll loop doesn't re-fire the
-/// same app after the stability gate elapses.
+/// app already present (covers "opened Nugget mid-call"), then polls
+/// every `POLL_INTERVAL`; live detections fire once a signal has been
+/// observed continuously for `STABILITY_WINDOW` (~1-2s end to end).
+/// Cold-start seeds the shared `fired` map so the poll loop doesn't
+/// re-fire the same app after the stability gate elapses. Apps the user
+/// has acknowledged (see `MeetingAckState`) are suppressed at emit time.
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut sys =
         System::new_with_specifics(RefreshKind::new().with_processes(ProcessRefreshKind::new()));
@@ -718,6 +814,12 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
                 };
                 let _ = app.emit("meeting:ended", &event);
                 tracing::info!(app = ?app_kind, "meeting ended");
+                // The call is over — re-arm notifications so the next
+                // meeting (or a rejoin) prompts again even if the user
+                // dismissed this one.
+                if let Some(ack) = app.try_state::<MeetingAckState>() {
+                    ack.clear(app_kind);
+                }
                 ended.insert(*app_kind, now);
             }
         }
