@@ -43,15 +43,15 @@ use objc2_user_notifications::{
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
     UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
-/// Category that carries the "Open Nugget" action button. Set on every
+/// Category that carries the "Start call" action button. Set on every
 /// meeting banner via `setCategoryIdentifier` and registered once at
 /// startup.
 const CATEGORY_ID: &str = "nugget.meeting";
-/// Action identifier for the explicit "Open Nugget" button. The delegate
-/// surfaces the window for any response, so we don't branch on it, but a
-/// stable id is required by the API.
+/// Action identifier for the explicit "Start call" button. The delegate
+/// surfaces the start-call prompt for any response, so we don't branch on
+/// it, but a stable id is required by the API.
 const OPEN_ACTION_ID: &str = "nugget.open";
 
 const UN_UNKNOWN: u8 = 0;
@@ -89,7 +89,10 @@ define_class!(
             handler.call((opts,));
         }
 
-        // The user clicked the banner — bring Nugget to the front.
+        // The user clicked the banner (or its "Start call" button) — open
+        // the same start-call prompt (toast → mode picker) the in-app
+        // notification shows, not just focus the window. The detector owns
+        // the last-meeting payload and the window-raise.
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn did_receive(
             &self,
@@ -98,11 +101,7 @@ define_class!(
             handler: &block2::DynBlock<dyn Fn()>,
         ) {
             if let Some(app) = APP.get() {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                crate::meeting_detector::request_start_from_notification(app);
             }
             handler.call(());
         }
@@ -147,13 +146,13 @@ pub fn request_authorization(app: &AppHandle) {
             center.setDelegate(Some(proto));
             std::mem::forget(delegate);
 
-            // Register the "Open Nugget" action button. .Foreground makes
-            // tapping it activate the app; the delegate also surfaces the
-            // main window. Body clicks (the default action) hit the same
-            // delegate path, so both open Nugget.
+            // Register the "Start call" action button. .Foreground makes
+            // tapping it activate the app; the delegate then opens the
+            // start-call prompt. Body clicks (the default action) hit the
+            // same delegate path, so both surface the prompt.
             let action = UNNotificationAction::actionWithIdentifier_title_options(
                 &NSString::from_str(OPEN_ACTION_ID),
-                &NSString::from_str("Open Nugget"),
+                &NSString::from_str("Start call"),
                 UNNotificationActionOptions::Foreground,
             );
             let actions = NSArray::from_retained_slice(&[action]);

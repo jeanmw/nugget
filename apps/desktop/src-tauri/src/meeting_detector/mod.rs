@@ -480,6 +480,13 @@ pub struct MeetingDetectedEvent {
     pub source: &'static str,
 }
 
+/// The most recent meeting we surfaced, retained so a click on the
+/// native banner can re-open the start-call prompt (mode picker). The OS
+/// notification only hands the delegate an identifier, not the payload
+/// the toast needs, so we stash the last-emitted event here. Last-write
+/// wins — the highest-priority meeting from the most recent emit cycle.
+static LAST_MEETING: Mutex<Option<MeetingDetectedEvent>> = Mutex::new(None);
+
 /// Emitted exactly once per detected→ended cycle for a given meeting
 /// app, after the app's window has been continuously absent from scans
 /// for `END_THRESHOLD`. Frontend uses this to drive the auto-stop
@@ -530,6 +537,11 @@ fn emit_in_priority_order(
             continue;
         }
         let event = MeetingDetectedEvent::new(obs, source);
+        // Stash for the native-banner click handler (see
+        // `request_start_from_notification`) before emitting.
+        if let Ok(mut last) = LAST_MEETING.lock() {
+            *last = Some(event.clone());
+        }
         let _ = app.emit("meeting:detected", &event);
         fire_native_notification(app, obs);
         tracing::info!(
@@ -645,8 +657,8 @@ pub fn ensure_notification_permission(app: &AppHandle) {
 fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     let title_line = format!("{} is running", obs.app.display_name());
     let body_line = match &obs.title {
-        Some(t) => format!("\u{201C}{}\u{201D} — open Nugget to record.", t),
-        None => "Open Nugget to record this call.".to_string(),
+        Some(t) => format!("\u{201C}{}\u{201D} — click to start recording.", t),
+        None => "Click to start recording this call.".to_string(),
     };
 
     #[cfg(target_os = "macos")]
@@ -713,6 +725,39 @@ fn fire_native_notification_macos(
             error = %e,
             "meeting native notification failed at macOS delivery"
         ),
+    }
+}
+
+/// Surface the start-call prompt in response to a click on a native
+/// meeting banner. Brings the main window forward and re-emits
+/// `meeting:detected` for the most recent meeting, so the frontend shows
+/// the same toast → mode-picker flow it shows on live detection — rather
+/// than only focusing the window. The click is an explicit "start now",
+/// so it clears any prior "Not now" ack for that app (otherwise the
+/// re-emit would be a no-op the toast never sees). If no meeting is on
+/// record yet, it just focuses the window.
+///
+/// Called from the macOS `UNUserNotificationCenter` delegate
+/// (`notification_macos::did_receive`).
+#[cfg(target_os = "macos")]
+pub fn request_start_from_notification(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let last = LAST_MEETING.lock().ok().and_then(|g| g.clone());
+    match last {
+        Some(event) => {
+            if let Some(ack) = app.try_state::<MeetingAckState>() {
+                ack.clear(&event.app);
+            }
+            let _ = app.emit("meeting:detected", &event);
+            tracing::info!(app = ?event.app, "start-call prompt surfaced from native banner click");
+        }
+        None => {
+            tracing::debug!("native banner clicked with no meeting on record — focused window only");
+        }
     }
 }
 
