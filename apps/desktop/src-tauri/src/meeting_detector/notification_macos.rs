@@ -36,13 +36,23 @@ use std::sync::OnceLock;
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, exception, extern_methods};
-use objc2_foundation::{NSBundle, NSError, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSSet, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
+    UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
     UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use tauri::{AppHandle, Manager};
+
+/// Category that carries the "Open Nugget" action button. Set on every
+/// meeting banner via `setCategoryIdentifier` and registered once at
+/// startup.
+const CATEGORY_ID: &str = "nugget.meeting";
+/// Action identifier for the explicit "Open Nugget" button. The delegate
+/// surfaces the window for any response, so we don't branch on it, but a
+/// stable id is required by the API.
+const OPEN_ACTION_ID: &str = "nugget.open";
 
 const UN_UNKNOWN: u8 = 0;
 const UN_AVAILABLE: u8 = 1;
@@ -137,6 +147,26 @@ pub fn request_authorization(app: &AppHandle) {
             center.setDelegate(Some(proto));
             std::mem::forget(delegate);
 
+            // Register the "Open Nugget" action button. .Foreground makes
+            // tapping it activate the app; the delegate also surfaces the
+            // main window. Body clicks (the default action) hit the same
+            // delegate path, so both open Nugget.
+            let action = UNNotificationAction::actionWithIdentifier_title_options(
+                &NSString::from_str(OPEN_ACTION_ID),
+                &NSString::from_str("Open Nugget"),
+                UNNotificationActionOptions::Foreground,
+            );
+            let actions = NSArray::from_retained_slice(&[action]);
+            let intents: Retained<NSArray<NSString>> = NSArray::new();
+            let category = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                &NSString::from_str(CATEGORY_ID),
+                &actions,
+                &intents,
+                UNNotificationCategoryOptions::empty(),
+            );
+            let categories = NSSet::from_retained_slice(&[category]);
+            center.setNotificationCategories(&categories);
+
             let options = UNAuthorizationOptions::Alert
                 | UNAuthorizationOptions::Sound
                 | UNAuthorizationOptions::Badge;
@@ -187,6 +217,8 @@ pub fn deliver(app: &AppHandle, title: String, body: String, identifier: String)
             content.setTitle(&NSString::from_str(&title));
             content.setBody(&NSString::from_str(&body));
             content.setSound(Some(&UNNotificationSound::defaultSound()));
+            // Attaches the "Open Nugget" action button registered above.
+            content.setCategoryIdentifier(&NSString::from_str(CATEGORY_ID));
             // trigger: None → deliver immediately.
             let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
                 &NSString::from_str(&identifier),

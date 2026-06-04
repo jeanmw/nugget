@@ -87,6 +87,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSString",
     "NSBundle",
     "NSError",
+    "NSArray",
+    "NSSet",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std",
@@ -96,6 +98,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNNotificationRequest",
     "UNNotificationResponse",
     "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
     "UNNotificationSound",
     "UNNotificationTrigger",
     "UNError",
