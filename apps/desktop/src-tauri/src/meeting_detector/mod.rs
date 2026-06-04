@@ -420,11 +420,17 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
     }
 
     // Reject bare app-name placeholders like "Zoom Meeting" or "Google Meet".
+    // "joining meeting" / "waiting for host" are Zoom *pre-join* status
+    // strings, not real meeting titles — treating them as no-title keeps a
+    // single call's join sequence (pre-join → named in-call) from looking
+    // like two different meetings to the title-change re-detection.
     let t_lower = title.to_lowercase();
     const GENERICS: &[&str] = &[
         "zoom",
         "zoom meeting",
         "zoom - free account",
+        "joining meeting",
+        "waiting for host",
         "google meet",
         "meet",
         "microsoft teams",
@@ -749,6 +755,21 @@ const ABSENCE_RESET: Duration = Duration::from_secs(60);
 const END_THRESHOLD: Duration = ABSENCE_RESET;
 const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
+/// True when an already-notified app is now showing a *different* real
+/// meeting title than the one we last notified — i.e. the user ended one
+/// meeting and started another in the same app inside the 60s dedup
+/// window, which the per-app `fired` map alone would swallow.
+///
+/// Both titles must be present and differ. `None` on either side
+/// (unnamed meetings, Meet room codes, Zoom pre-join placeholders) is
+/// deliberately treated as "same meeting" so that a single call's join
+/// sequence or a transient title blip never double-notifies. The
+/// consequence — accepted — is that two back-to-back *unnamed* or
+/// *identically-named* meetings won't re-fire.
+fn is_new_titled_meeting(current: Option<&str>, last_fired: Option<&str>) -> bool {
+    matches!((current, last_fired), (Some(c), Some(l)) if c != l)
+}
+
 /// Long-running detector loop. Emits cold-start immediately for any
 /// app already present (covers "opened Nugget mid-call"), then polls
 /// every `POLL_INTERVAL`; live detections fire once a signal has been
@@ -759,8 +780,14 @@ const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingAp
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut sys =
         System::new_with_specifics(RefreshKind::new().with_processes(ProcessRefreshKind::new()));
-    let mut first_seen: HashMap<MeetingApp, Instant> = HashMap::new();
+    // Per-app title currently being confirmed for (re)notification, and
+    // since when — the stability anchor. Title-aware so a title *change*
+    // restarts the confirm window.
+    let mut confirming: HashMap<MeetingApp, (Option<String>, Instant)> = HashMap::new();
     let mut fired: HashMap<MeetingApp, Instant> = HashMap::new();
+    // Title we last notified per app, so a different real title in the
+    // same app re-fires (a new meeting) — see `is_new_titled_meeting`.
+    let mut last_fired_title: HashMap<MeetingApp, Option<String>> = HashMap::new();
     let mut missing_since: HashMap<MeetingApp, Instant> = HashMap::new();
     // Apps for which we've already fired `meeting:ended` this cycle.
     // Cleared when the app reappears, so a Zoom→ended→Zoom-rejoin path
@@ -771,8 +798,9 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     if !initial.is_empty() {
         emit_in_priority_order(&app, &initial, "cold_start");
         let now = Instant::now();
-        for app_kind in initial.keys() {
+        for (app_kind, obs) in &initial {
             fired.insert(*app_kind, now);
+            last_fired_title.insert(*app_kind, obs.title.clone());
         }
     }
 
@@ -829,18 +857,48 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
                 .get(app_kind)
                 .is_some_and(|t| now.duration_since(*t) >= ABSENCE_RESET)
         };
-        first_seen.retain(|a, _| !reset(a));
+        confirming.retain(|a, _| !reset(a));
         fired.retain(|a, _| !reset(a));
+        last_fired_title.retain(|a, _| !reset(a));
 
         let mut newly_fired: HashMap<MeetingApp, Observation> = HashMap::new();
         for (app_kind, obs) in &current {
-            if fired.contains_key(app_kind) {
+            let last = last_fired_title.get(app_kind).and_then(|t| t.as_deref());
+            let new_meeting = is_new_titled_meeting(obs.title.as_deref(), last);
+
+            // Already notified this exact meeting (same or no title) —
+            // stay quiet. Only a different *named* meeting breaks through.
+            if fired.contains_key(app_kind) && !new_meeting {
+                confirming.remove(app_kind);
                 continue;
             }
-            let seen = first_seen.entry(*app_kind).or_insert(now);
-            if now.duration_since(*seen) >= STABILITY_WINDOW {
+
+            // First sighting, or a new differently-named meeting in the
+            // same app. Require the title to be stable across the window
+            // (copy the comparison out so we don't hold a borrow across
+            // the insert below).
+            let candidate = confirming
+                .get(app_kind)
+                .map(|(t, since)| (t.as_deref() == obs.title.as_deref(), now.duration_since(*since)));
+            let stable = match candidate {
+                Some((true, elapsed)) => elapsed >= STABILITY_WINDOW,
+                _ => {
+                    confirming.insert(*app_kind, (obs.title.clone(), now));
+                    false
+                }
+            };
+            if stable {
                 newly_fired.insert(*app_kind, obs.clone());
                 fired.insert(*app_kind, now);
+                last_fired_title.insert(*app_kind, obs.title.clone());
+                confirming.remove(app_kind);
+                // A re-detected (newly-titled) meeting must re-arm the
+                // prompt even if the user dismissed the previous one.
+                if new_meeting {
+                    if let Some(ack) = app.try_state::<MeetingAckState>() {
+                        ack.clear(app_kind);
+                    }
+                }
             }
         }
         if !newly_fired.is_empty() {
@@ -852,6 +910,27 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_titled_meeting_only_when_both_present_and_differ() {
+        // Two different named meetings → re-fire.
+        assert!(is_new_titled_meeting(Some("Planning"), Some("Standup")));
+        // Same name (recurring) → no re-fire.
+        assert!(!is_new_titled_meeting(Some("Standup"), Some("Standup")));
+        // Unnamed on either side → treated as same meeting (no re-fire):
+        // covers the join sequence (None → named) and named → unnamed.
+        assert!(!is_new_titled_meeting(None, Some("Standup")));
+        assert!(!is_new_titled_meeting(Some("Standup"), None));
+        assert!(!is_new_titled_meeting(None, None));
+    }
+
+    #[test]
+    fn normalize_rejects_zoom_prejoin_placeholders() {
+        // Pre-join status strings are not real titles — they must
+        // normalize away so join → in-call doesn't read as a new meeting.
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Joining Meeting"), None);
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Waiting for host"), None);
+    }
 
     #[test]
     fn normalize_strips_browser_suffix() {
