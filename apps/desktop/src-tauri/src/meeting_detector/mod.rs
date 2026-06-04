@@ -280,6 +280,14 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
 /// Windows, or a browser extension). Tracked in `docs/ROADMAP.md`.
 fn title_looks_like_meet(title: &str) -> bool {
     let t = title.to_lowercase();
+    // A web search *for* Google Meet titles the tab "<query> - Google
+    // Search" (e.g. "google meet - Google Search - Google Chrome") — a
+    // results page, not a call. Reject it so it can't masquerade as an
+    // in-call Meet tab and fire a phantom banner. Real in-call tabs are
+    // "meet.google.com/…", "Meet - <event>", or "<topic> - Google Meet".
+    if t.contains("google search") {
+        return false;
+    }
     if t.contains("google meet") {
         return true;
     }
@@ -960,7 +968,16 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
         let mut newly_fired: HashMap<MeetingApp, Observation> = HashMap::new();
         for (app_kind, obs) in &current {
             let last = last_fired_title.get(app_kind).and_then(|t| t.as_deref());
-            let new_meeting = is_new_titled_meeting(obs.title.as_deref(), last);
+            // Meet's "title" is the browser's foreground-tab title, which
+            // changes as the user switches tabs — it is NOT a stable meeting
+            // identity. Re-notifying Meet on a title change would fire a
+            // banner per tab switch, so Meet fires once per session and only
+            // re-arms after `meeting:ended` (window absent for END_THRESHOLD,
+            // which clears `fired` below). The re-notify-on-name-change
+            // behavior is meaningful only for Zoom/Teams, whose in-call
+            // window title names the real meeting.
+            let new_meeting = !matches!(app_kind, MeetingApp::Meet)
+                && is_new_titled_meeting(obs.title.as_deref(), last);
 
             // Already notified this exact meeting (same or no title) —
             // stay quiet. Only a different *named* meeting breaks through.
@@ -1102,6 +1119,21 @@ mod tests {
         // "meet - " specifically.
         assert!(!title_looks_like_meet("Sprint planning meeting - Notion"));
         assert!(!title_looks_like_meet("meetup - Safari"));
+    }
+
+    #[test]
+    fn meet_rejects_search_results_page() {
+        // Searching the web for "google meet" titles the tab "<query> -
+        // Google Search" — a results page, not a call. Must not match,
+        // even with the browser-name suffix the window scan sees.
+        assert!(!title_looks_like_meet("google meet - Google Search"));
+        assert!(!title_looks_like_meet(
+            "google meet - Google Search - Google Chrome"
+        ));
+        // A genuine in-call tab still matches.
+        assert!(title_looks_like_meet(
+            "Q2 Planning - Google Meet - Google Chrome"
+        ));
     }
 
     fn window(pid: u32, title: &str) -> VisibleWindow {
