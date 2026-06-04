@@ -50,6 +50,14 @@ const RATE_REFILL_PER_SEC = 2;
 /// large context can take 20-30s before first byte. Once headers land
 /// we stop the clock; the streaming body has no cap. Only a genuinely
 /// hung connection trips this.
+///
+/// This is why every long-running surface sends `"stream": true`. The
+/// post-call audit in particular is one big completion that, unstreamed,
+/// could take >60s to produce a full body on a long transcript and 504
+/// here. Streamed, its first byte (the first SSE delta) arrives within
+/// seconds, the TTFB timer clears, and the body relays incrementally with
+/// no total-duration cap. The desktop reassembles the SSE deltas back into
+/// the final JSON (see the Rust audit provider stream accumulators).
 const UPSTREAM_TTFB_TIMEOUT_MS = 60_000;
 
 interface Bucket {

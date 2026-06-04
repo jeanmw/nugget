@@ -560,3 +560,37 @@ into two keys is a one-migration job when stakes go up.
 the backend, telemetry events strictly numeric/enum/short-code. Pino
 request logger captures method/path/status/ms only — no bodies. See
 `docs/BACKEND.md` for the full data-flow audit.
+
+## Why activation decoupled the email from the code (2026-06-03, dogfooding-phase)
+
+Originally `/v1/activate` required the submitted email to *match* the
+email the invite code was issued to (`activation_codes.email`), acting as
+a second factor. During dogfooding this caused avoidable friction:
+testers mistype the issued address, sign up with a different work email
+than the one we invited, or forward a code — all of which bounced with an
+opaque `invalid_activation` 401.
+
+**Decision:** the **code alone is the credential.** `redeem()` no longer
+checks email equality; it admits any valid `{email, code}` where the code
+is known, unredeemed, and unexpired. The email the user types is *still
+recorded* — written to both `install_allowlist.email` (the new install
+row) and back onto `activation_codes.email` (overwriting the issued
+address) — so admin views reflect who actually activated.
+
+**Why it's safe enough for now:** codes are 24 chars of crypto-random
+(Crockford alphabet) + one-time (`redeemed_at`) + 14-day TTL. The real
+access credential was never the email anyway — it's the 32-byte
+`auth_token` (SHA-256 hashed in `install_allowlist`), bound to
+`install_id`. The email was only a redeem-time gate.
+
+**Backend-only, no app release:** the desktop already sends `{email,
+code}` and stores only `install_id` + `auth_token`; it never re-checks
+the email. So this shipped as a pure backend change. The activation
+screen still asks for an email (it just no longer has to match) — fully
+removing that field would require a desktop release.
+
+**Trade-off accepted:** a leaked code now activates without also knowing
+the invited email, and the per-code `attempts` brute-force counter
+(previously incremented on wrong-email guesses) is now largely vestigial.
+Revisit and re-introduce a binding factor before any broader/public
+distribution. See `feedback_distribution_gate` in the roadmap.

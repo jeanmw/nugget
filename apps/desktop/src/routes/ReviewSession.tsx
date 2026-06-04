@@ -556,6 +556,7 @@ export default function ReviewSession(): JSX.Element {
               if (a) {
                 setAudit(a);
                 setHasAudit(true);
+                setSummaryLoading(false);
               }
             }}
           />

@@ -3,6 +3,7 @@ pub mod fundraising;
 pub mod sales;
 
 use anyhow::{Context, Result};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::backend;
@@ -378,7 +379,8 @@ pub async fn generate_audit(
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt).await?
+            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
+                .await?
         }
         "deepseek" => {
             deepseek::complete_audit_text(
@@ -396,7 +398,8 @@ pub async fn generate_audit(
                 provider = other,
                 "audit provider not wired yet, falling back to anthropic"
             );
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt).await?
+            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
+                .await?
         }
     };
 
@@ -441,16 +444,33 @@ pub async fn generate_audit(
     ))
 }
 
-async fn call_anthropic_audit(
-    client: &reqwest::Client,
+/// Issue the audit request to Anthropic over the backend proxy with
+/// `"stream": true` and reassemble the SSE deltas into the same flat
+/// JSON string the non-streaming path produced.
+///
+/// WHY streaming: the audit is one large completion. On long transcripts
+/// the upstream takes >60s to produce a full body, which trips the
+/// proxy's `UPSTREAM_TTFB_TIMEOUT_MS` (time-to-first-byte) guard and
+/// 504s. Streaming makes the first byte arrive in seconds, so the TTFB
+/// timer never fires, and total generation time is no longer bounded.
+/// The reassembled text is byte-identical to the non-streaming content,
+/// so `generate_audit`'s fence-strip + `serde_json` parse is unchanged.
+///
+/// Prompt caching is preserved: the system block keeps its
+/// `cache_control: ephemeral` marker and the proxy forwards the body
+/// verbatim.
+pub(crate) async fn call_anthropic_audit(
+    _client: &reqwest::Client,
     install_id: &str,
     model: &str,
     system: &str,
     user: &str,
+    max_tokens: u32,
 ) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": AUDIT_MAX_TOKENS,
+        "max_tokens": max_tokens,
+        "stream": true,
         "system": [
             {
                 "type": "text",
@@ -463,7 +483,16 @@ async fn call_anthropic_audit(
         ]
     });
 
-    let resp = backend::proxy_post(client, "anthropic", install_id)?
+    // reqwest::Client::new() carries no timeout; give the streaming call a
+    // generous total budget so a stalled upstream can't hang the audit task
+    // forever. 180s comfortably covers a long flagship completion while the
+    // TTFB-driven proxy guard is satisfied by the first delta.
+    let stream_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .context("build anthropic streaming client")?;
+
+    let resp = backend::proxy_post(&stream_client, "anthropic", install_id)?
         .json(&body)
         .send()
         .await
@@ -476,40 +505,175 @@ async fn call_anthropic_audit(
         anyhow::bail!("anthropic API error {status}: {text}");
     }
 
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .context("failed to parse anthropic response")?;
+    let mut stream = resp.bytes_stream();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut acc = AnthropicStreamAccumulator::default();
 
-    let content_text = resp_json
-        .get("content")
-        .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|block| block.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("{}")
-        .to_string();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("anthropic stream read failed")?;
+        buffer.extend_from_slice(&chunk);
 
-    // Anthropic usage shape: input_tokens, output_tokens,
-    // cache_creation_input_tokens (uncached this call but written into
-    // cache for next call), cache_read_input_tokens (the savings line).
-    // We treat cache_read as "cached_tokens" because that's what we
-    // pay 10% rate on. cache_creation is the warmup cost.
-    let usage = resp_json.get("usage");
-    let usage = crate::telemetry::events::ModelUsage {
-        prompt_tokens: usage
-            .and_then(|u| u.get("input_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-        completion_tokens: usage
-            .and_then(|u| u.get("output_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-        cached_tokens: usage
-            .and_then(|u| u.get("cache_read_input_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-    };
+        // SSE frames are newline-delimited. Decode only complete lines so a
+        // multibyte UTF-8 char split across TCP chunks isn't corrupted.
+        while let Some(pos) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line);
+            acc.ingest_line(line.trim_end_matches(['\r', '\n']))?;
+        }
+    }
 
-    Ok((content_text, usage))
+    if !buffer.is_empty() {
+        let line = String::from_utf8_lossy(&buffer);
+        acc.ingest_line(line.trim_end_matches(['\r', '\n']))?;
+    }
+
+    if let Some(err) = acc.error {
+        anyhow::bail!("anthropic stream error: {err}");
+    }
+
+    if !acc.saw_text {
+        anyhow::bail!("anthropic stream produced no text");
+    }
+
+    Ok((acc.text, acc.usage))
+}
+
+/// Reassembles an Anthropic streaming (SSE) response into the final text
+/// plus token usage. The relevant events:
+/// - `message_start` carries `message.usage` (input/cache_read tokens).
+/// - `content_block_delta` carries `delta.text` (text_delta) — the body.
+/// - `message_delta` carries `usage.output_tokens` (cumulative output).
+/// - `error` carries `error.message`.
+/// `event:` lines and blank separators are ignored; the JSON `type`
+/// field is authoritative.
+#[derive(Default)]
+struct AnthropicStreamAccumulator {
+    text: String,
+    saw_text: bool,
+    usage: crate::telemetry::events::ModelUsage,
+    error: Option<String>,
+}
+
+impl AnthropicStreamAccumulator {
+    fn ingest_line(&mut self, line: &str) -> Result<()> {
+        let Some(data) = line.strip_prefix("data:") else {
+            return Ok(());
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            return Ok(());
+        }
+
+        let event: serde_json::Value =
+            serde_json::from_str(data).context("parse anthropic SSE data line")?;
+
+        match event.get("type").and_then(|t| t.as_str()) {
+            Some("content_block_delta") => {
+                if let Some(text) = event
+                    .get("delta")
+                    .and_then(|d| d.get("text"))
+                    .and_then(|t| t.as_str())
+                {
+                    self.text.push_str(text);
+                    self.saw_text = true;
+                }
+            }
+            // input_tokens / cache_read_input_tokens arrive once, at start.
+            Some("message_start") => {
+                if let Some(u) = event.get("message").and_then(|m| m.get("usage")) {
+                    if let Some(v) = u.get("input_tokens").and_then(|v| v.as_u64()) {
+                        self.usage.prompt_tokens = v as u32;
+                    }
+                    if let Some(v) = u.get("cache_read_input_tokens").and_then(|v| v.as_u64()) {
+                        self.usage.cached_tokens = v as u32;
+                    }
+                    if let Some(v) = u.get("output_tokens").and_then(|v| v.as_u64()) {
+                        self.usage.completion_tokens = v as u32;
+                    }
+                }
+            }
+            // output_tokens are reported cumulatively on message_delta.
+            Some("message_delta") => {
+                if let Some(v) = event
+                    .get("usage")
+                    .and_then(|u| u.get("output_tokens"))
+                    .and_then(|v| v.as_u64())
+                {
+                    self.usage.completion_tokens = v as u32;
+                }
+            }
+            Some("error") => {
+                let message = event
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("unknown error");
+                self.error = Some(message.to_string());
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::AnthropicStreamAccumulator;
+
+    fn run(lines: &[&str]) -> AnthropicStreamAccumulator {
+        let mut acc = AnthropicStreamAccumulator::default();
+        for line in lines {
+            acc.ingest_line(line).expect("line should parse");
+        }
+        acc
+    }
+
+    #[test]
+    fn accumulates_text_deltas_in_order() {
+        let acc = run(&[
+            "event: message_start",
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":1000,"output_tokens":1}}}"#,
+            "",
+            "event: content_block_delta",
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"call"}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Summary\":\"hi\"}"}}"#,
+            r#"data: {"type":"message_delta","usage":{"output_tokens":42}}"#,
+            "event: message_stop",
+            r#"data: {"type":"message_stop"}"#,
+        ]);
+        assert!(acc.saw_text);
+        assert!(acc.error.is_none());
+        assert_eq!(acc.text, "{\"callSummary\":\"hi\"}");
+        assert_eq!(acc.usage.prompt_tokens, 1200);
+        assert_eq!(acc.usage.cached_tokens, 1000);
+        assert_eq!(acc.usage.completion_tokens, 42);
+    }
+
+    #[test]
+    fn ignores_non_data_done_and_blank_lines() {
+        let acc = run(&[
+            "event: ping",
+            ": this is a comment",
+            "",
+            "data: [DONE]",
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}"#,
+        ]);
+        assert_eq!(acc.text, "a");
+    }
+
+    #[test]
+    fn surfaces_stream_error_events() {
+        let acc = run(&[
+            r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        ]);
+        assert_eq!(acc.error.as_deref(), Some("Overloaded"));
+        assert!(!acc.saw_text);
+    }
+
+    #[test]
+    fn malformed_data_line_errors() {
+        let mut acc = AnthropicStreamAccumulator::default();
+        assert!(acc.ingest_line("data: {not json").is_err());
+    }
 }

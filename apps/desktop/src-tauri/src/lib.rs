@@ -293,6 +293,11 @@ pub fn run() {
             // only adds an app to that pane after a notification is
             // actually delivered). Keep the ask gated behind onboarding so
             // it's framed with the rest of the permission grants.
+            // Shared "user already responded to this meeting" set,
+            // written by the acknowledge_meeting command and read by the
+            // detector so one "Not now" suppresses re-nags for the call.
+            app.manage(meeting_detector::MeetingAckState::default());
+
             if settings.meeting_detection.enabled {
                 let app_handle = handle.clone();
                 // Screen Recording (macOS) — required to read window
@@ -300,6 +305,10 @@ pub fn run() {
                 // since macOS 15. Without it, Google Meet detection
                 // silently no-ops because kCGWindowName comes back empty.
                 meeting_detector::ensure_os_prerequisites();
+                // Authorize the modern notification center (macOS) so the
+                // first detected meeting actually surfaces a banner even
+                // if the user reaches a call before opening onboarding.
+                meeting_detector::request_notification_authorization(&app_handle);
                 // Long-running detector: cold-start scan runs inline at
                 // loop entry, then polls for joins after launch.
                 let app_for_loop = Arc::new(app_handle);
@@ -346,6 +355,7 @@ pub fn run() {
             commands::open_screen_recording_settings,
             commands::open_microphone_settings,
             commands::open_notification_settings,
+            commands::acknowledge_meeting,
             commands::get_permission_status,
             commands::suggest_call_plan,
             commands::draft_followup_email,

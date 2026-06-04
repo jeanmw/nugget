@@ -1,9 +1,8 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 use crate::audit::{AuditHighlight, CallSummary};
-use crate::backend;
 use crate::coach::custom_mode::CustomMode;
 use crate::coach::providers::deepseek;
 use crate::store::{NudgeRow, UtteranceRow};
@@ -201,7 +200,15 @@ pub async fn generate_custom_audit(
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
-            call_anthropic_audit(client, install_id, model, &system_prompt, &user_prompt).await?
+            super::call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                &system_prompt,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
         }
         "deepseek" => {
             deepseek::complete_audit_text(
@@ -219,7 +226,15 @@ pub async fn generate_custom_audit(
                 provider = other,
                 "custom audit provider not wired yet, falling back to anthropic"
             );
-            call_anthropic_audit(client, install_id, model, &system_prompt, &user_prompt).await?
+            super::call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                &system_prompt,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
         }
     };
 
@@ -264,74 +279,6 @@ pub async fn generate_custom_audit(
         },
         usage,
     ))
-}
-
-async fn call_anthropic_audit(
-    client: &reqwest::Client,
-    install_id: &str,
-    model: &str,
-    system: &str,
-    user: &str,
-) -> Result<(String, crate::telemetry::events::ModelUsage)> {
-    let body = serde_json::json!({
-        "model": model,
-        "max_tokens": AUDIT_MAX_TOKENS,
-        "system": [
-            {
-                "type": "text",
-                "text": system,
-                "cache_control": { "type": "ephemeral" }
-            }
-        ],
-        "messages": [
-            { "role": "user", "content": user }
-        ]
-    });
-
-    let resp = backend::proxy_post(client, "anthropic", install_id)?
-        .json(&body)
-        .send()
-        .await
-        .context("anthropic request failed")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        backend::clear_auth_on_unauthorized(status);
-        let text = resp.text().await.unwrap_or_default();
-        anyhow::bail!("anthropic API error {status}: {text}");
-    }
-
-    let resp_json: serde_json::Value = resp
-        .json()
-        .await
-        .context("failed to parse anthropic response")?;
-
-    let content_text = resp_json
-        .get("content")
-        .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|block| block.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("{}")
-        .to_string();
-
-    let usage = resp_json.get("usage");
-    let usage = crate::telemetry::events::ModelUsage {
-        prompt_tokens: usage
-            .and_then(|u| u.get("input_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-        completion_tokens: usage
-            .and_then(|u| u.get("output_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-        cached_tokens: usage
-            .and_then(|u| u.get("cache_read_input_tokens"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-    };
-
-    Ok((content_text, usage))
 }
 
 #[cfg(test)]

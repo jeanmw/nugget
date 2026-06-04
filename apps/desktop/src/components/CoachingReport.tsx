@@ -168,8 +168,8 @@ export default function CoachingReport({
             Generating Methodology Audit
           </h2>
           <p className="mt-2 text-sm text-text-muted">
-            Claude is analyzing the full transcript. This typically takes
-            10–20 seconds.
+            Claude is analyzing the full transcript. This usually takes
+            20–45 seconds.
           </p>
         </div>
       </div>

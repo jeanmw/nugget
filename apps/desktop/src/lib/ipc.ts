@@ -60,6 +60,13 @@ export async function dismissGuidanceCard(cardId: number): Promise<void> {
   await invoke("dismiss_guidance_card", { cardId });
 }
 
+/** Tell the backend the user handled this detected meeting ("Not now" or
+ *  started a session) so it stops re-prompting (event + native banner)
+ *  until the meeting ends. `app` is the meeting slug: "zoom"|"teams"|"meet". */
+export async function acknowledgeMeeting(app: string): Promise<void> {
+  await invoke("acknowledge_meeting", { appSlug: app });
+}
+
 export async function askSession(params: {
   sessionId: SessionId;
   question: string;

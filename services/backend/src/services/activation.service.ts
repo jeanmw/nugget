@@ -39,7 +39,6 @@ export interface ActivationResult {
 
 export type RedeemError =
   | 'unknown_code'
-  | 'wrong_email'
   | 'already_redeemed'
   | 'expired'
   | 'too_many_attempts';
@@ -145,14 +144,14 @@ export function createActivationService(db: DB): ActivationService {
         return { ok: false, reason: 'too_many_attempts' };
       }
 
-      // Increment attempts on every wrong-email or expired check so we
-      // can rate-limit brute-force guesses against a leaked email.
-      if (row.email !== normEmail) {
-        db.prepare(
-          'UPDATE activation_codes SET attempts = attempts + 1 WHERE code = ?',
-        ).run(normCode);
-        return { ok: false, reason: 'wrong_email' };
-      }
+      // Email/code decoupling (dogfooding phase): the code is the sole
+      // credential — we no longer require the submitted email to match
+      // the one the invite was issued to. The code is 24 chars of
+      // crypto-random + one-time + 14-day TTL, so it stands on its own.
+      // We still record whatever email the user typed (both on the code
+      // and the resulting install) so admin views reflect who actually
+      // activated, even if they entered a different address. See
+      // docs/DECISIONS.md.
       if (row.redeemed_at !== null) {
         return { ok: false, reason: 'already_redeemed' };
       }
@@ -175,9 +174,10 @@ export function createActivationService(db: DB): ActivationService {
           `UPDATE activation_codes
               SET redeemed_at = ?,
                   redeemed_install_id = ?,
+                  email = ?,
                   attempts = attempts + 1
             WHERE code = ?`,
-        ).run(now, installId, normCode);
+        ).run(now, installId, normEmail, normCode);
       });
       tx();
 

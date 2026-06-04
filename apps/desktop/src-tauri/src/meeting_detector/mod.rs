@@ -8,19 +8,18 @@
 //!   the prompt. The window-title scan runs once per tick and is
 //!   cross-referenced with the sysinfo process snapshot.
 //!
-//! Emits `meeting:detected` once the signal has been present for ≥15
-//! seconds (stability gate) or immediately on `cold_start_scan` if the
-//! app is already up when Nugget launches. Per-app dedup prevents
-//! re-firing every tick; the flag resets when the app disappears so
-//! quitting + rejoining a call fires again.
+//! Emits `meeting:detected` once the signal has been present across two
+//! consecutive scans (stability gate, ~1-2s) or immediately on
+//! `cold_start_scan` if the app is already up when Nugget launches.
+//! Per-app dedup prevents re-firing every tick; the flag resets when the
+//! app disappears so quitting + rejoining a call fires again.
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
-#[cfg(target_os = "windows")]
 use tauri::Manager;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
@@ -32,6 +31,8 @@ use tauri_plugin_notification::{NotificationExt, PermissionState};
 /// user just did, while Zoom might have been running all day.
 const EMIT_ORDER: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
+#[cfg(target_os = "macos")]
+mod notification_macos;
 #[cfg(target_os = "macos")]
 pub(crate) mod window_scan_macos;
 #[cfg(target_os = "windows")]
@@ -51,6 +52,61 @@ impl MeetingApp {
             MeetingApp::Zoom => "Zoom",
             MeetingApp::Teams => "Microsoft Teams",
             MeetingApp::Meet => "Google Meet",
+        }
+    }
+
+    /// Stable lowercase slug, matching the `serde(rename_all =
+    /// "snake_case")` wire form the frontend sends back.
+    pub fn slug(self) -> &'static str {
+        match self {
+            MeetingApp::Zoom => "zoom",
+            MeetingApp::Teams => "teams",
+            MeetingApp::Meet => "meet",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        match s {
+            "zoom" => Some(MeetingApp::Zoom),
+            "teams" => Some(MeetingApp::Teams),
+            "meet" => Some(MeetingApp::Meet),
+            _ => None,
+        }
+    }
+}
+
+/// Per-app "the user already responded to this meeting" set, shared
+/// between the detector loop and the `acknowledge_meeting` command.
+///
+/// When the user dismisses ("Not now") or starts a session from the
+/// meeting prompt, the frontend acknowledges that app. The detector
+/// then suppresses both the `meeting:detected` event AND the native
+/// banner for that app until the meeting actually ends (`meeting:ended`
+/// clears the ack), so a single "no thanks" sticks for the rest of the
+/// call instead of re-nagging on every re-detection. Managed as Tauri
+/// state in `lib.rs`.
+#[derive(Default)]
+pub struct MeetingAckState {
+    acked: Mutex<HashSet<MeetingApp>>,
+}
+
+impl MeetingAckState {
+    pub fn acknowledge(&self, app: MeetingApp) {
+        if let Ok(mut set) = self.acked.lock() {
+            set.insert(app);
+        }
+    }
+
+    fn is_acked(&self, app: &MeetingApp) -> bool {
+        self.acked
+            .lock()
+            .map(|s| s.contains(app))
+            .unwrap_or(false)
+    }
+
+    fn clear(&self, app: &MeetingApp) {
+        if let Ok(mut set) = self.acked.lock() {
+            set.remove(app);
         }
     }
 }
@@ -224,6 +280,14 @@ fn scan_signals(sys: &mut System) -> HashMap<MeetingApp, Observation> {
 /// Windows, or a browser extension). Tracked in `docs/ROADMAP.md`.
 fn title_looks_like_meet(title: &str) -> bool {
     let t = title.to_lowercase();
+    // A web search *for* Google Meet titles the tab "<query> - Google
+    // Search" (e.g. "google meet - Google Search - Google Chrome") — a
+    // results page, not a call. Reject it so it can't masquerade as an
+    // in-call Meet tab and fire a phantom banner. Real in-call tabs are
+    // "meet.google.com/…", "Meet - <event>", or "<topic> - Google Meet".
+    if t.contains("google search") {
+        return false;
+    }
     if t.contains("google meet") {
         return true;
     }
@@ -266,26 +330,31 @@ fn title_looks_like_meet(title: &str) -> bool {
 ///   Teams"`, `"Calendar | Microsoft Teams"`) do not.
 /// - **Meet:** handled separately via browser-PID window scan, so this
 ///   function returns `false` for `Meet`.
+/// Per-window predicate: does this title indicate an *in-call* (or
+/// joining) window for the app? Pulled out of `has_active_meeting_window`
+/// so `best_title_for` can apply the same gate and ignore the app's
+/// chrome/utility windows (Zoom's HUD toast, "Zoom Workplace") when
+/// choosing the meeting title. `title_lower` must already be lowercased.
+fn is_meeting_window(app: MeetingApp, title_lower: &str) -> bool {
+    match app {
+        MeetingApp::Zoom => {
+            title_lower.contains("zoom meeting")
+                || title_lower.contains("joining meeting")
+                || title_lower.contains("waiting for host")
+        }
+        MeetingApp::Teams => title_lower.contains("meeting"),
+        MeetingApp::Meet => false,
+    }
+}
+
 fn has_active_meeting_window(
     windows: &[VisibleWindow],
     pids: &HashSet<u32>,
     app: MeetingApp,
 ) -> bool {
-    windows.iter().any(|w| {
-        if !pids.contains(&w.pid) {
-            return false;
-        }
-        let t = w.title.to_lowercase();
-        match app {
-            MeetingApp::Zoom => {
-                t.contains("zoom meeting")
-                    || t.contains("joining meeting")
-                    || t.contains("waiting for host")
-            }
-            MeetingApp::Teams => t.contains("meeting"),
-            MeetingApp::Meet => false,
-        }
-    })
+    windows
+        .iter()
+        .any(|w| pids.contains(&w.pid) && is_meeting_window(app, &w.title.to_lowercase()))
 }
 
 /// Pick the first non-generic normalized title from the windows owned
@@ -299,6 +368,15 @@ fn best_title_for(
 ) -> Option<String> {
     for w in windows {
         if !pids.contains(&w.pid) {
+            continue;
+        }
+        // Only take a title from an actual in-call window. Zoom keeps
+        // chrome windows (the HUD toast, "Zoom Workplace") alive during a
+        // call; they flap to the front in z-order and would otherwise
+        // supply a bogus, changing title that re-fires a banner every
+        // tick. Meet's title comes from the browser scan (its gate is
+        // always false), so skip the gate for Meet to leave it unchanged.
+        if !matches!(app, MeetingApp::Meet) && !is_meeting_window(app, &w.title.to_lowercase()) {
             continue;
         }
         if let Some(t) = normalize_title(app, &w.title) {
@@ -364,11 +442,17 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
     }
 
     // Reject bare app-name placeholders like "Zoom Meeting" or "Google Meet".
+    // "joining meeting" / "waiting for host" are Zoom *pre-join* status
+    // strings, not real meeting titles — treating them as no-title keeps a
+    // single call's join sequence (pre-join → named in-call) from looking
+    // like two different meetings to the title-change re-detection.
     let t_lower = title.to_lowercase();
     const GENERICS: &[&str] = &[
         "zoom",
         "zoom meeting",
         "zoom - free account",
+        "joining meeting",
+        "waiting for host",
         "google meet",
         "meet",
         "microsoft teams",
@@ -376,6 +460,16 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
         "new tab",
     ];
     if GENERICS.iter().any(|g| *g == t_lower) {
+        return None;
+    }
+
+    // Zoom's non-meeting windows — the HUD toast and other `ZM_*` internal
+    // class names, plus "Zoom Workplace" — aren't meeting titles. They flap
+    // to the front in z-order during a call and would each look like a new
+    // meeting, firing a fresh banner per tick. Scoped to Zoom so a real
+    // meeting topic that happens to start "zm_" elsewhere is unaffected.
+    if matches!(app, MeetingApp::Zoom) && (t_lower.starts_with("zm_") || t_lower == "zoom workplace")
+    {
         return None;
     }
 
@@ -418,6 +512,13 @@ pub struct MeetingDetectedEvent {
     pub source: &'static str,
 }
 
+/// The most recent meeting we surfaced, retained so a click on the
+/// native banner can re-open the start-call prompt (mode picker). The OS
+/// notification only hands the delegate an identifier, not the payload
+/// the toast needs, so we stash the last-emitted event here. Last-write
+/// wins — the highest-priority meeting from the most recent emit cycle.
+static LAST_MEETING: Mutex<Option<MeetingDetectedEvent>> = Mutex::new(None);
+
 /// Emitted exactly once per detected→ended cycle for a given meeting
 /// app, after the app's window has been continuously absent from scans
 /// for `END_THRESHOLD`. Frontend uses this to drive the auto-stop
@@ -456,11 +557,23 @@ fn emit_in_priority_order(
     observations: &HashMap<MeetingApp, Observation>,
     source: &'static str,
 ) {
+    let ack = app.try_state::<MeetingAckState>();
     for app_kind in EMIT_ORDER {
         let Some(obs) = observations.get(app_kind) else {
             continue;
         };
+        // The user already said "not now" / started a session for this
+        // meeting — stay quiet until it ends (see `MeetingAckState`).
+        if ack.as_ref().is_some_and(|a| a.is_acked(app_kind)) {
+            tracing::debug!(app = ?obs.app, source, "meeting detected but acknowledged — suppressed");
+            continue;
+        }
         let event = MeetingDetectedEvent::new(obs, source);
+        // Stash for the native-banner click handler (see
+        // `request_start_from_notification`) before emitting.
+        if let Ok(mut last) = LAST_MEETING.lock() {
+            *last = Some(event.clone());
+        }
         let _ = app.emit("meeting:detected", &event);
         fire_native_notification(app, obs);
         tracing::info!(
@@ -490,6 +603,42 @@ pub fn ensure_os_prerequisites() {
                  detection will be inert until you grant access and relaunch"
             );
         }
+    }
+}
+
+/// Request OS notification authorization through the modern delivery
+/// path. On macOS this drives UNUserNotificationCenter's
+/// `requestAuthorization` so the modern center (the one we actually
+/// deliver through) is authorized — `tauri-plugin-notification`'s
+/// request maps to the deprecated API and doesn't reliably authorize the
+/// modern center. No-op on other platforms / unbundled dev builds.
+pub fn request_notification_authorization(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    notification_macos::request_authorization(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Deliver a one-off app notification through the reliable path (macOS
+/// UNUserNotificationCenter). Returns `true` if it was dispatched there.
+/// Used for the onboarding "Nugget is ready" registration ping so it
+/// surfaces on modern macOS the same way meeting banners do. Returns
+/// `false` when the modern path is unavailable (dev / non-macOS) so the
+/// caller can fall back to `tauri-plugin-notification`.
+pub fn deliver_app_notification(app: &AppHandle, title: &str, body: &str, identifier: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        notification_macos::deliver(
+            app,
+            title.to_string(),
+            body.to_string(),
+            identifier.to_string(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, title, body, identifier);
+        false
     }
 }
 
@@ -540,13 +689,13 @@ pub fn ensure_notification_permission(app: &AppHandle) {
 fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     let title_line = format!("{} is running", obs.app.display_name());
     let body_line = match &obs.title {
-        Some(t) => format!("\u{201C}{}\u{201D} — open Nugget to record.", t),
-        None => "Open Nugget to record this call.".to_string(),
+        Some(t) => format!("\u{201C}{}\u{201D} — click to start recording.", t),
+        None => "Click to start recording this call.".to_string(),
     };
 
     #[cfg(target_os = "macos")]
     {
-        fire_native_notification_macos(app, &title_line, &body_line);
+        fire_native_notification_macos(app, &title_line, &body_line, obs.app);
     }
     #[cfg(not(target_os = "macos"))]
     match app
@@ -568,52 +717,82 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
     }
 }
 
+/// macOS delivery prefers the modern UNUserNotificationCenter (reliable,
+/// ephemeral, non-blocking — see `notification_macos`). When there's no
+/// app bundle (`pnpm dev`), UN center is unusable, so we fall back to
+/// the legacy `mac-notification-sys` path attributed to Terminal. A
+/// stable per-app identifier dedups at the OS level: a second banner for
+/// the same app replaces the pending one rather than stacking.
 #[cfg(target_os = "macos")]
-fn fire_native_notification_macos(app: &AppHandle, title_line: &str, body_line: &str) {
-    let bundle_id = if tauri::is_dev() {
-        "com.apple.Terminal".to_string()
-    } else {
-        app.config().identifier.clone()
-    };
-
-    match mac_notification_sys::set_application(&bundle_id) {
-        Ok(()) => tracing::debug!(
-            title = %title_line,
-            bundle_id,
-            "macOS notification application set"
-        ),
-        Err(e) => tracing::debug!(
-            title = %title_line,
-            bundle_id,
-            error = %e,
-            "macOS notification application was already set or could not be set"
-        ),
+fn fire_native_notification_macos(
+    app: &AppHandle,
+    title_line: &str,
+    body_line: &str,
+    which: MeetingApp,
+) {
+    let identifier = format!("nugget.meeting.{}", which.slug());
+    if notification_macos::deliver(
+        app,
+        title_line.to_string(),
+        body_line.to_string(),
+        identifier,
+    ) {
+        tracing::debug!(title = %title_line, "meeting notification dispatched via UNUserNotificationCenter");
+        return;
     }
 
+    // Dev / unsigned fallback: legacy NSUserNotification via
+    // mac-notification-sys, attributed to Terminal in dev.
+    let bundle_id = "com.apple.Terminal".to_string();
+    let _ = mac_notification_sys::set_application(&bundle_id);
     let mut notification = mac_notification_sys::Notification::new();
     notification.title(title_line).message(body_line);
-
     match notification.send() {
-        Ok(_) => {
-            #[cfg(debug_assertions)]
-            tracing::debug!(
-                title = %title_line,
-                bundle_id,
-                "native notification delivered to macOS notification center; Tauri dev builds are attributed to Terminal"
-            );
-            #[cfg(not(debug_assertions))]
-            tracing::debug!(
-                title = %title_line,
-                bundle_id,
-                "native notification delivered to macOS notification center"
-            );
-        }
+        Ok(_) => tracing::debug!(
+            title = %title_line,
+            "meeting notification delivered via legacy mac-notification-sys (dev fallback)"
+        ),
         Err(e) => tracing::warn!(
             title = %title_line,
-            bundle_id,
             error = %e,
             "meeting native notification failed at macOS delivery"
         ),
+    }
+}
+
+/// Surface the start-call prompt in response to a click on a native
+/// meeting banner. Brings the main window forward and emits
+/// `meeting:start_requested` for the most recent meeting. The frontend
+/// opens the mode-picker modal *directly* on this event (vs the gentler
+/// bottom-left toast it shows for passive `meeting:detected`), because a
+/// banner click is an explicit "start now". That intent also clears any
+/// prior "Not now" ack for the app. If no meeting is on record yet, it
+/// just focuses the window.
+///
+/// A distinct event (not `meeting:detected`) keeps the passive-detection
+/// UX a soft toast and avoids the live-session auto-stop listener.
+///
+/// Called from the macOS `UNUserNotificationCenter` delegate
+/// (`notification_macos::did_receive`).
+#[cfg(target_os = "macos")]
+pub fn request_start_from_notification(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let last = LAST_MEETING.lock().ok().and_then(|g| g.clone());
+    match last {
+        Some(event) => {
+            if let Some(ack) = app.try_state::<MeetingAckState>() {
+                ack.clear(&event.app);
+            }
+            let _ = app.emit("meeting:start_requested", &event);
+            tracing::info!(app = ?event.app, "start-call prompt surfaced from native banner click");
+        }
+        None => {
+            tracing::debug!("native banner clicked with no meeting on record — focused window only");
+        }
     }
 }
 
@@ -631,13 +810,15 @@ pub fn fire_test_event(app: &AppHandle, which: MeetingApp) {
     emit_in_priority_order(app, &map, "live");
 }
 
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-// ~2 confirming poll ticks (2s poll x 4s window): enough to reject a
-// single-scan flicker, but lands live "joined a call" detection in ~4-6s
-// instead of the old ~15-21s that read as "detects way too late" vs other
-// apps. ABSENCE_RESET / END_THRESHOLD below stay at 60s (they govern
-// auto-stop, where a wrong trigger truncates a live call — do not shorten).
-const STABILITY_WINDOW: Duration = Duration::from_secs(4);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+// Near-immediate live detection. With a 1s poll and a 1s stability
+// window, a join must be present across two consecutive scans before we
+// fire — enough to reject a single-scan title flicker, but lands "joined
+// a call" detection in ~1-2s (was ~4-6s). The `has_active_meeting_window`
+// gate is already a strong signal, so we don't need a longer confirm.
+// ABSENCE_RESET / END_THRESHOLD below stay at 60s (they govern auto-stop,
+// where a wrong trigger truncates a live call — do not shorten).
+const STABILITY_WINDOW: Duration = Duration::from_secs(1);
 /// How long an app must be continuously absent from scans before we
 /// reset its per-app dedup state and allow another notification. A
 /// single missing tick isn't enough: on Windows the Zoom/Teams in-call
@@ -654,17 +835,56 @@ const ABSENCE_RESET: Duration = Duration::from_secs(60);
 const END_THRESHOLD: Duration = ABSENCE_RESET;
 const ALL_APPS: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, MeetingApp::Meet];
 
+/// True when an already-notified app is now showing a *different* real
+/// meeting title than the one we last notified — i.e. the user ended one
+/// meeting and started another in the same app inside the 60s dedup
+/// window, which the per-app `fired` map alone would swallow.
+///
+/// Both titles must be present and differ. `None` on either side
+/// (unnamed meetings, Meet room codes, Zoom pre-join placeholders) is
+/// deliberately treated as "same meeting" so that a single call's join
+/// sequence or a transient title blip never double-notifies. The
+/// consequence — accepted — is that two back-to-back *unnamed* or
+/// *identically-named* meetings won't re-fire.
+fn is_new_titled_meeting(current: Option<&str>, last_fired: Option<&str>) -> bool {
+    matches!((current, last_fired), (Some(c), Some(l)) if c != l)
+}
+
+/// Wait (bounded) for the macOS notification center's startup probe to
+/// settle, so the first cold-start banner takes the modern path with the
+/// "Start call" action button rather than the legacy button-less
+/// fallback. No-op off macOS. Times out after ~3s so a wedged main
+/// thread can never block detection.
+#[cfg(target_os = "macos")]
+async fn await_notification_center_ready() {
+    for _ in 0..60 {
+        if notification_macos::authorization_settled() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+#[cfg(not(target_os = "macos"))]
+async fn await_notification_center_ready() {}
+
 /// Long-running detector loop. Emits cold-start immediately for any
-/// app already present (covers "opened Nugget mid-call"), then
-/// polls every 3 seconds; live detections only fire once a signal has
-/// been observed continuously for `STABILITY_WINDOW` (15s). Cold-start
-/// seeds the shared `fired` map so the poll loop doesn't re-fire the
-/// same app after the stability gate elapses.
+/// app already present (covers "opened Nugget mid-call"), then polls
+/// every `POLL_INTERVAL`; live detections fire once a signal has been
+/// observed continuously for `STABILITY_WINDOW` (~1-2s end to end).
+/// Cold-start seeds the shared `fired` map so the poll loop doesn't
+/// re-fire the same app after the stability gate elapses. Apps the user
+/// has acknowledged (see `MeetingAckState`) are suppressed at emit time.
 pub async fn run_meeting_detector(app: Arc<AppHandle>) {
     let mut sys =
         System::new_with_specifics(RefreshKind::new().with_processes(ProcessRefreshKind::new()));
-    let mut first_seen: HashMap<MeetingApp, Instant> = HashMap::new();
+    // Per-app title currently being confirmed for (re)notification, and
+    // since when — the stability anchor. Title-aware so a title *change*
+    // restarts the confirm window.
+    let mut confirming: HashMap<MeetingApp, (Option<String>, Instant)> = HashMap::new();
     let mut fired: HashMap<MeetingApp, Instant> = HashMap::new();
+    // Title we last notified per app, so a different real title in the
+    // same app re-fires (a new meeting) — see `is_new_titled_meeting`.
+    let mut last_fired_title: HashMap<MeetingApp, Option<String>> = HashMap::new();
     let mut missing_since: HashMap<MeetingApp, Instant> = HashMap::new();
     // Apps for which we've already fired `meeting:ended` this cycle.
     // Cleared when the app reappears, so a Zoom→ended→Zoom-rejoin path
@@ -673,10 +893,18 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
 
     let initial = scan_signals(&mut sys);
     if !initial.is_empty() {
+        // The detector can scan before the notification center has
+        // registered the "Start call" action category (it's set on the
+        // main thread by request_notification_authorization, which only
+        // runs once the event loop starts). Without this wait, the first
+        // cold-start banner can beat registration and fall back to the
+        // legacy button-less path. Bounded so a wedged setup never blocks.
+        await_notification_center_ready().await;
         emit_in_priority_order(&app, &initial, "cold_start");
         let now = Instant::now();
-        for app_kind in initial.keys() {
+        for (app_kind, obs) in &initial {
             fired.insert(*app_kind, now);
+            last_fired_title.insert(*app_kind, obs.title.clone());
         }
     }
 
@@ -718,6 +946,12 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
                 };
                 let _ = app.emit("meeting:ended", &event);
                 tracing::info!(app = ?app_kind, "meeting ended");
+                // The call is over — re-arm notifications so the next
+                // meeting (or a rejoin) prompts again even if the user
+                // dismissed this one.
+                if let Some(ack) = app.try_state::<MeetingAckState>() {
+                    ack.clear(app_kind);
+                }
                 ended.insert(*app_kind, now);
             }
         }
@@ -727,18 +961,57 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
                 .get(app_kind)
                 .is_some_and(|t| now.duration_since(*t) >= ABSENCE_RESET)
         };
-        first_seen.retain(|a, _| !reset(a));
+        confirming.retain(|a, _| !reset(a));
         fired.retain(|a, _| !reset(a));
+        last_fired_title.retain(|a, _| !reset(a));
 
         let mut newly_fired: HashMap<MeetingApp, Observation> = HashMap::new();
         for (app_kind, obs) in &current {
-            if fired.contains_key(app_kind) {
+            let last = last_fired_title.get(app_kind).and_then(|t| t.as_deref());
+            // Meet's "title" is the browser's foreground-tab title, which
+            // changes as the user switches tabs — it is NOT a stable meeting
+            // identity. Re-notifying Meet on a title change would fire a
+            // banner per tab switch, so Meet fires once per session and only
+            // re-arms after `meeting:ended` (window absent for END_THRESHOLD,
+            // which clears `fired` below). The re-notify-on-name-change
+            // behavior is meaningful only for Zoom/Teams, whose in-call
+            // window title names the real meeting.
+            let new_meeting = !matches!(app_kind, MeetingApp::Meet)
+                && is_new_titled_meeting(obs.title.as_deref(), last);
+
+            // Already notified this exact meeting (same or no title) —
+            // stay quiet. Only a different *named* meeting breaks through.
+            if fired.contains_key(app_kind) && !new_meeting {
+                confirming.remove(app_kind);
                 continue;
             }
-            let seen = first_seen.entry(*app_kind).or_insert(now);
-            if now.duration_since(*seen) >= STABILITY_WINDOW {
+
+            // First sighting, or a new differently-named meeting in the
+            // same app. Require the title to be stable across the window
+            // (copy the comparison out so we don't hold a borrow across
+            // the insert below).
+            let candidate = confirming
+                .get(app_kind)
+                .map(|(t, since)| (t.as_deref() == obs.title.as_deref(), now.duration_since(*since)));
+            let stable = match candidate {
+                Some((true, elapsed)) => elapsed >= STABILITY_WINDOW,
+                _ => {
+                    confirming.insert(*app_kind, (obs.title.clone(), now));
+                    false
+                }
+            };
+            if stable {
                 newly_fired.insert(*app_kind, obs.clone());
                 fired.insert(*app_kind, now);
+                last_fired_title.insert(*app_kind, obs.title.clone());
+                confirming.remove(app_kind);
+                // A re-detected (newly-titled) meeting must re-arm the
+                // prompt even if the user dismissed the previous one.
+                if new_meeting {
+                    if let Some(ack) = app.try_state::<MeetingAckState>() {
+                        ack.clear(app_kind);
+                    }
+                }
             }
         }
         if !newly_fired.is_empty() {
@@ -750,6 +1023,27 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_titled_meeting_only_when_both_present_and_differ() {
+        // Two different named meetings → re-fire.
+        assert!(is_new_titled_meeting(Some("Planning"), Some("Standup")));
+        // Same name (recurring) → no re-fire.
+        assert!(!is_new_titled_meeting(Some("Standup"), Some("Standup")));
+        // Unnamed on either side → treated as same meeting (no re-fire):
+        // covers the join sequence (None → named) and named → unnamed.
+        assert!(!is_new_titled_meeting(None, Some("Standup")));
+        assert!(!is_new_titled_meeting(Some("Standup"), None));
+        assert!(!is_new_titled_meeting(None, None));
+    }
+
+    #[test]
+    fn normalize_rejects_zoom_prejoin_placeholders() {
+        // Pre-join status strings are not real titles — they must
+        // normalize away so join → in-call doesn't read as a new meeting.
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Joining Meeting"), None);
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Waiting for host"), None);
+    }
 
     #[test]
     fn normalize_strips_browser_suffix() {
@@ -827,6 +1121,21 @@ mod tests {
         assert!(!title_looks_like_meet("meetup - Safari"));
     }
 
+    #[test]
+    fn meet_rejects_search_results_page() {
+        // Searching the web for "google meet" titles the tab "<query> -
+        // Google Search" — a results page, not a call. Must not match,
+        // even with the browser-name suffix the window scan sees.
+        assert!(!title_looks_like_meet("google meet - Google Search"));
+        assert!(!title_looks_like_meet(
+            "google meet - Google Search - Google Chrome"
+        ));
+        // A genuine in-call tab still matches.
+        assert!(title_looks_like_meet(
+            "Q2 Planning - Google Meet - Google Chrome"
+        ));
+    }
+
     fn window(pid: u32, title: &str) -> VisibleWindow {
         VisibleWindow {
             pid,
@@ -857,6 +1166,47 @@ mod tests {
             &pids,
             MeetingApp::Zoom,
         ));
+    }
+
+    #[test]
+    fn normalize_rejects_zoom_chrome_windows() {
+        // Zoom's internal HUD / utility windows and the "Zoom Workplace"
+        // home window flap to the front during a call; they are not
+        // meeting titles and must not look like new meetings.
+        assert_eq!(normalize_title(MeetingApp::Zoom, "ZM_HUD_TOAST_WINDOW"), None);
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Zoom Workplace"), None);
+    }
+
+    #[test]
+    fn best_title_for_ignores_zoom_chrome() {
+        let pids: HashSet<u32> = [100].into_iter().collect();
+        // A chrome window in front of the real in-call window must not win
+        // the title — otherwise the title flaps and re-fires a banner per
+        // tick. Order matters: chrome first, meeting window second.
+        assert_eq!(
+            best_title_for(
+                &[
+                    window(100, "ZM_HUD_TOAST_WINDOW"),
+                    window(100, "Team Standup - Zoom Meeting"),
+                ],
+                &pids,
+                MeetingApp::Zoom,
+            )
+            .as_deref(),
+            Some("Team Standup"),
+        );
+        assert_eq!(
+            best_title_for(
+                &[
+                    window(100, "Zoom Workplace"),
+                    window(100, "Team Standup - Zoom Meeting"),
+                ],
+                &pids,
+                MeetingApp::Zoom,
+            )
+            .as_deref(),
+            Some("Team Standup"),
+        );
     }
 
     #[test]

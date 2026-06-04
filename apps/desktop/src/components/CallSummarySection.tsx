@@ -57,7 +57,7 @@ export default function CallSummarySection({
       ) : loading ? (
         <div className="flex items-center gap-3 py-4 text-sm text-text-muted">
           <div className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-          Summary in progress… (typically takes about 30 seconds)
+          Summary in progress… (usually 20–45 seconds)
         </div>
       ) : auditError ? (
         <div className="py-2">

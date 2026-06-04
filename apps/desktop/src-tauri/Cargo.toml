@@ -71,7 +71,40 @@ tempfile = "3"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.23"
 core-foundation = "0.9"
+# mac-notification-sys is the dev/unsigned fallback only. Real builds
+# deliver via UNUserNotificationCenter (objc2-user-notifications) so
+# banners are reliable + ephemeral on modern macOS — the legacy
+# NSUserNotification API this wraps is deprecated and flaky on
+# Sonoma/Sequoia. See meeting_detector/notification_macos.rs.
 mac-notification-sys = "0.6.12"
+# "exception" lets us catch the ObjC NSException that
+# +[UNUserNotificationCenter currentNotificationCenter] raises on bundles
+# the notification system can't resolve (unsigned/ad-hoc local builds),
+# instead of letting it unwind into a SIGABRT. See notification_macos.rs.
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSString",
+    "NSBundle",
+    "NSError",
+    "NSArray",
+    "NSSet",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "UNUserNotificationCenter",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNError",
+] }
+block2 = "0.6"
 # Pure-Rust WebRTC audio processing (AEC3) — software acoustic echo
 # cancellation for the no-headphones case where the prospect's speaker output
 # bleeds into the mic. macOS-only: Windows captures the mic through the

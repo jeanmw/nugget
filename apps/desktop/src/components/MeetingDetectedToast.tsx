@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { startLiveSession } from "@/lib/ipc";
+import { startLiveSession, acknowledgeMeeting } from "@/lib/ipc";
 import type { SessionMode } from "@/lib/types";
 import ModePickerModal from "@/components/ModePickerModal";
 
@@ -44,36 +44,17 @@ function composeTitle(meetingTitle: string | null): string | undefined {
   return `${trimmed} · ${dateStamp()}`;
 }
 
-const COOLDOWN_MIN = 15;
-const COOLDOWN_STORAGE_PREFIX = "nugget.meeting-detected.dismissed.";
-
-/** ms epoch of the last dismiss for this app, or 0. */
-function lastDismissed(app: MeetingApp): number {
-  try {
-    const raw = localStorage.getItem(COOLDOWN_STORAGE_PREFIX + app);
-    return raw ? parseInt(raw, 10) || 0 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function markDismissed(app: MeetingApp): void {
-  try {
-    localStorage.setItem(COOLDOWN_STORAGE_PREFIX + app, String(Date.now()));
-  } catch {
-    // ignore
-  }
-}
-
 /** Root-level listener for the backend's `meeting:detected` event.
  *  Shows a dismissable toast inviting the user to start recording.
  *  Consent-first: never auto-starts; always requires a click.
- *  Per-app 15-minute cooldown after a dismiss so we don't re-nag during
- *  the same meeting when the user actively said "no thanks". The Rust
- *  side raises + focuses the main window when the native notification
- *  fires, so the toast appears in front without a separate click
- *  handler on the notification itself (tauri-plugin-notification v2
- *  doesn't expose one cross-platform on desktop). */
+ *  Dismissing ("Not now") or starting a session acknowledges the
+ *  meeting to the backend (`acknowledgeMeeting`), which suppresses both
+ *  the `meeting:detected` event and the native banner for that app until
+ *  the call ends — so one "no thanks" sticks for the whole call without
+ *  an arbitrary time-based cooldown. The Rust side raises + focuses the
+ *  main window when the native notification fires, so the toast appears
+ *  in front without a separate click handler on the notification itself
+ *  (tauri-plugin-notification v2 doesn't expose one cross-platform). */
 export default function MeetingDetectedToast(): JSX.Element {
   const navigate = useNavigate();
   const [visible, setVisible] = useState<MeetingDetectedEvent | null>(null);
@@ -81,21 +62,27 @@ export default function MeetingDetectedToast(): JSX.Element {
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
+    const unlisteners: UnlistenFn[] = [];
+    // Passive live detection → gentle bottom-left toast (consent-first).
+    // The backend already suppresses acknowledged meetings, so any event
+    // that reaches us is one we should surface.
     listen<MeetingDetectedEvent>("meeting:detected", (event) => {
-      const payload = event.payload;
-      const cooldownElapsedMs = Date.now() - lastDismissed(payload.app);
-      if (cooldownElapsedMs < COOLDOWN_MIN * 60 * 1000) {
-        return;
-      }
-      setVisible(payload);
+      setVisible(event.payload);
     })
-      .then((u) => {
-        unlisten = u;
-      })
+      .then((u) => unlisteners.push(u))
+      .catch(() => {});
+    // Explicit "Start call" click on the native OS banner → jump straight
+    // to the mode picker (Rust emits this from
+    // request_start_from_notification). A click is an explicit start
+    // intent, so we skip the intermediate toast.
+    listen<MeetingDetectedEvent>("meeting:start_requested", (event) => {
+      setVisible(event.payload);
+      setPickerOpen(true);
+    })
+      .then((u) => unlisteners.push(u))
       .catch(() => {});
     return () => {
-      unlisten?.();
+      unlisteners.forEach((u) => u());
     };
   }, []);
 
@@ -107,6 +94,8 @@ export default function MeetingDetectedToast(): JSX.Element {
         title: composeTitle(visible.meeting_title),
         mode,
       });
+      // Don't re-prompt for this call once we're recording it.
+      void acknowledgeMeeting(visible.app);
       setPickerOpen(false);
       setVisible(null);
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
@@ -119,7 +108,7 @@ export default function MeetingDetectedToast(): JSX.Element {
 
   function handleDismiss(): void {
     if (!visible) return;
-    markDismissed(visible.app);
+    void acknowledgeMeeting(visible.app);
     setVisible(null);
   }
 
