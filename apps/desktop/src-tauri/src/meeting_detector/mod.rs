@@ -322,26 +322,31 @@ fn title_looks_like_meet(title: &str) -> bool {
 ///   Teams"`, `"Calendar | Microsoft Teams"`) do not.
 /// - **Meet:** handled separately via browser-PID window scan, so this
 ///   function returns `false` for `Meet`.
+/// Per-window predicate: does this title indicate an *in-call* (or
+/// joining) window for the app? Pulled out of `has_active_meeting_window`
+/// so `best_title_for` can apply the same gate and ignore the app's
+/// chrome/utility windows (Zoom's HUD toast, "Zoom Workplace") when
+/// choosing the meeting title. `title_lower` must already be lowercased.
+fn is_meeting_window(app: MeetingApp, title_lower: &str) -> bool {
+    match app {
+        MeetingApp::Zoom => {
+            title_lower.contains("zoom meeting")
+                || title_lower.contains("joining meeting")
+                || title_lower.contains("waiting for host")
+        }
+        MeetingApp::Teams => title_lower.contains("meeting"),
+        MeetingApp::Meet => false,
+    }
+}
+
 fn has_active_meeting_window(
     windows: &[VisibleWindow],
     pids: &HashSet<u32>,
     app: MeetingApp,
 ) -> bool {
-    windows.iter().any(|w| {
-        if !pids.contains(&w.pid) {
-            return false;
-        }
-        let t = w.title.to_lowercase();
-        match app {
-            MeetingApp::Zoom => {
-                t.contains("zoom meeting")
-                    || t.contains("joining meeting")
-                    || t.contains("waiting for host")
-            }
-            MeetingApp::Teams => t.contains("meeting"),
-            MeetingApp::Meet => false,
-        }
-    })
+    windows
+        .iter()
+        .any(|w| pids.contains(&w.pid) && is_meeting_window(app, &w.title.to_lowercase()))
 }
 
 /// Pick the first non-generic normalized title from the windows owned
@@ -355,6 +360,15 @@ fn best_title_for(
 ) -> Option<String> {
     for w in windows {
         if !pids.contains(&w.pid) {
+            continue;
+        }
+        // Only take a title from an actual in-call window. Zoom keeps
+        // chrome windows (the HUD toast, "Zoom Workplace") alive during a
+        // call; they flap to the front in z-order and would otherwise
+        // supply a bogus, changing title that re-fires a banner every
+        // tick. Meet's title comes from the browser scan (its gate is
+        // always false), so skip the gate for Meet to leave it unchanged.
+        if !matches!(app, MeetingApp::Meet) && !is_meeting_window(app, &w.title.to_lowercase()) {
             continue;
         }
         if let Some(t) = normalize_title(app, &w.title) {
@@ -438,6 +452,16 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
         "new tab",
     ];
     if GENERICS.iter().any(|g| *g == t_lower) {
+        return None;
+    }
+
+    // Zoom's non-meeting windows — the HUD toast and other `ZM_*` internal
+    // class names, plus "Zoom Workplace" — aren't meeting titles. They flap
+    // to the front in z-order during a call and would each look like a new
+    // meeting, firing a fresh banner per tick. Scoped to Zoom so a real
+    // meeting topic that happens to start "zm_" elsewhere is unaffected.
+    if matches!(app, MeetingApp::Zoom) && (t_lower.starts_with("zm_") || t_lower == "zoom workplace")
+    {
         return None;
     }
 
@@ -729,13 +753,16 @@ fn fire_native_notification_macos(
 }
 
 /// Surface the start-call prompt in response to a click on a native
-/// meeting banner. Brings the main window forward and re-emits
-/// `meeting:detected` for the most recent meeting, so the frontend shows
-/// the same toast → mode-picker flow it shows on live detection — rather
-/// than only focusing the window. The click is an explicit "start now",
-/// so it clears any prior "Not now" ack for that app (otherwise the
-/// re-emit would be a no-op the toast never sees). If no meeting is on
-/// record yet, it just focuses the window.
+/// meeting banner. Brings the main window forward and emits
+/// `meeting:start_requested` for the most recent meeting. The frontend
+/// opens the mode-picker modal *directly* on this event (vs the gentler
+/// bottom-left toast it shows for passive `meeting:detected`), because a
+/// banner click is an explicit "start now". That intent also clears any
+/// prior "Not now" ack for the app. If no meeting is on record yet, it
+/// just focuses the window.
+///
+/// A distinct event (not `meeting:detected`) keeps the passive-detection
+/// UX a soft toast and avoids the live-session auto-stop listener.
 ///
 /// Called from the macOS `UNUserNotificationCenter` delegate
 /// (`notification_macos::did_receive`).
@@ -752,7 +779,7 @@ pub fn request_start_from_notification(app: &AppHandle) {
             if let Some(ack) = app.try_state::<MeetingAckState>() {
                 ack.clear(&event.app);
             }
-            let _ = app.emit("meeting:detected", &event);
+            let _ = app.emit("meeting:start_requested", &event);
             tracing::info!(app = ?event.app, "start-call prompt surfaced from native banner click");
         }
         None => {
@@ -815,6 +842,23 @@ fn is_new_titled_meeting(current: Option<&str>, last_fired: Option<&str>) -> boo
     matches!((current, last_fired), (Some(c), Some(l)) if c != l)
 }
 
+/// Wait (bounded) for the macOS notification center's startup probe to
+/// settle, so the first cold-start banner takes the modern path with the
+/// "Start call" action button rather than the legacy button-less
+/// fallback. No-op off macOS. Times out after ~3s so a wedged main
+/// thread can never block detection.
+#[cfg(target_os = "macos")]
+async fn await_notification_center_ready() {
+    for _ in 0..60 {
+        if notification_macos::authorization_settled() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+#[cfg(not(target_os = "macos"))]
+async fn await_notification_center_ready() {}
+
 /// Long-running detector loop. Emits cold-start immediately for any
 /// app already present (covers "opened Nugget mid-call"), then polls
 /// every `POLL_INTERVAL`; live detections fire once a signal has been
@@ -841,6 +885,13 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
 
     let initial = scan_signals(&mut sys);
     if !initial.is_empty() {
+        // The detector can scan before the notification center has
+        // registered the "Start call" action category (it's set on the
+        // main thread by request_notification_authorization, which only
+        // runs once the event loop starts). Without this wait, the first
+        // cold-start banner can beat registration and fall back to the
+        // legacy button-less path. Bounded so a wedged setup never blocks.
+        await_notification_center_ready().await;
         emit_in_priority_order(&app, &initial, "cold_start");
         let now = Instant::now();
         for (app_kind, obs) in &initial {
@@ -1083,6 +1134,47 @@ mod tests {
             &pids,
             MeetingApp::Zoom,
         ));
+    }
+
+    #[test]
+    fn normalize_rejects_zoom_chrome_windows() {
+        // Zoom's internal HUD / utility windows and the "Zoom Workplace"
+        // home window flap to the front during a call; they are not
+        // meeting titles and must not look like new meetings.
+        assert_eq!(normalize_title(MeetingApp::Zoom, "ZM_HUD_TOAST_WINDOW"), None);
+        assert_eq!(normalize_title(MeetingApp::Zoom, "Zoom Workplace"), None);
+    }
+
+    #[test]
+    fn best_title_for_ignores_zoom_chrome() {
+        let pids: HashSet<u32> = [100].into_iter().collect();
+        // A chrome window in front of the real in-call window must not win
+        // the title — otherwise the title flaps and re-fires a banner per
+        // tick. Order matters: chrome first, meeting window second.
+        assert_eq!(
+            best_title_for(
+                &[
+                    window(100, "ZM_HUD_TOAST_WINDOW"),
+                    window(100, "Team Standup - Zoom Meeting"),
+                ],
+                &pids,
+                MeetingApp::Zoom,
+            )
+            .as_deref(),
+            Some("Team Standup"),
+        );
+        assert_eq!(
+            best_title_for(
+                &[
+                    window(100, "Zoom Workplace"),
+                    window(100, "Team Standup - Zoom Meeting"),
+                ],
+                &pids,
+                MeetingApp::Zoom,
+            )
+            .as_deref(),
+            Some("Team Standup"),
+        );
     }
 
     #[test]

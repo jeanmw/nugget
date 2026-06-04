@@ -63,6 +63,15 @@ const UN_UNAVAILABLE: u8 = 2;
 /// crashing call) on the hot path.
 static UN_STATE: AtomicU8 = AtomicU8::new(UN_UNKNOWN);
 
+/// True once the startup probe in `request_authorization` has settled the
+/// availability state (ready *or* unavailable) — i.e. the "Start call"
+/// action category has been registered, or we've committed to the legacy
+/// fallback. The cold-start emit waits on this so the first banner isn't
+/// delivered before its action button exists.
+pub fn authorization_settled() -> bool {
+    UN_STATE.load(Ordering::SeqCst) != UN_UNKNOWN
+}
+
 /// App handle the click handler uses to surface the main window. Set
 /// before the delegate is installed.
 static APP: OnceLock<AppHandle> = OnceLock::new();

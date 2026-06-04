@@ -62,18 +62,27 @@ export default function MeetingDetectedToast(): JSX.Element {
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
+    const unlisteners: UnlistenFn[] = [];
+    // Passive live detection → gentle bottom-left toast (consent-first).
+    // The backend already suppresses acknowledged meetings, so any event
+    // that reaches us is one we should surface.
     listen<MeetingDetectedEvent>("meeting:detected", (event) => {
-      // The backend already suppresses acknowledged meetings, so any
-      // event that reaches us is one we should surface.
       setVisible(event.payload);
     })
-      .then((u) => {
-        unlisten = u;
-      })
+      .then((u) => unlisteners.push(u))
+      .catch(() => {});
+    // Explicit "Start call" click on the native OS banner → jump straight
+    // to the mode picker (Rust emits this from
+    // request_start_from_notification). A click is an explicit start
+    // intent, so we skip the intermediate toast.
+    listen<MeetingDetectedEvent>("meeting:start_requested", (event) => {
+      setVisible(event.payload);
+      setPickerOpen(true);
+    })
+      .then((u) => unlisteners.push(u))
       .catch(() => {});
     return () => {
-      unlisten?.();
+      unlisteners.forEach((u) => u());
     };
   }, []);
 
