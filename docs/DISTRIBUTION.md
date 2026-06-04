@@ -53,6 +53,21 @@ CI setup:
 - `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD` stored as GitHub Actions secrets (app-specific password, not the main Apple account password).
 - Tauri's `tauri build` has built-in notarization support via the `APPLE_*` env vars — see [Tauri 2 macOS signing docs](https://v2.tauri.app/distribute/sign/macos/).
 
+### Signing identity stability — the keychain ACL hazard
+
+**The signing identity must stay constant across every release, or every user gets a keychain prompt on update.**
+
+Nugget reads two secrets from the macOS keychain under service `com.nugget.app` in **release builds**: the per-user activation token (`auth-token`, `store/auth_token.rs`) and the AES-GCM DB master key (`db-encryption-key`, `store/crypto.rs`). macOS grants silent access to a keychain item based on the reading app's **designated requirement** (signing cert + Team ID + bundle id) — *not* the exact binary. As long as version N+1 satisfies the same designated requirement as version N, the OS treats them as the same app and the update reads the existing items silently (the normal Slack/1Password update experience).
+
+Two — and only two — things break that continuity and force the **"Nugget wants to use your confidential information stored in 'com.nugget.app' in your keychain"** prompt on *every* installed user, once each:
+
+1. **Changing the signing identity between releases** — rotating to a different Developer ID Application certificate or a different Team ID. The designated requirement changes, so the old keychain ACL no longer matches and macOS re-prompts. Our current identity is `Developer ID Application: Jean Weatherwax (9DXUQ2JYV6)`, Team ID `9DXUQ2JYV6`. Do not rotate it casually; if you must, expect (and warn testers about) a one-time prompt.
+2. **Shipping an unsigned or ad-hoc-signed build** — e.g. a CI run where `APPLE_CERTIFICATE` / `APPLE_SIGNING_IDENTITY` was missing, or a locally-built (`pnpm build`) artifact handed to a tester. An ad-hoc signature has no stable designated requirement, so it matches nothing — same one-time prompt, plus it taints the ACL for the *next* properly-signed build too.
+
+This is enforced in CI: the `Verify signing identity` gate in `build-macos` (`.github/workflows/release.yml`) fails the release if the built `.app` is not Developer-ID-signed with the expected Team ID, lacks hardened runtime, or is not notarized/stapled. A mis-signed build therefore can never reach R2. The Windows job has an equivalent Authenticode check.
+
+**Developer note:** running a *locally-built release* binary (`pnpm build`) on the same Mac you use to dogfood the distributed DMG will collide on these keychain items, because the local build's signature differs from the CI Developer-ID one — each rewrite flips ACL ownership and the *other* build then prompts. `pnpm dev` is safe: debug builds keep both secrets on disk (`#[cfg(debug_assertions)]` in `auth_token.rs` / `crypto.rs`), never touching the keychain. For local testing, prefer `pnpm dev`; avoid running a local `pnpm build` alongside the installed release.
+
 ### Packaging
 
 - **Format:** DMG (default Tauri bundle target for macOS). We ship a single universal binary (arm64 + x86_64) via `cargo build --target universal-apple-darwin` if Tauri supports it; otherwise two DMGs.

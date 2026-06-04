@@ -106,6 +106,40 @@ jobs:
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 
+      # Hard gate: never publish a build whose signing identity drifted.
+      # A different Developer ID / Team ID, an ad-hoc/unsigned binary, a
+      # missing hardened-runtime flag, or a missing notarization ticket
+      # all change the app's *designated requirement*, which forces a
+      # one-time macOS keychain prompt on EVERY installed user's next
+      # update (Nugget reads auth-token + db-encryption-key from the
+      # keychain). See docs/DISTRIBUTION.md → "Signing identity stability".
+      - name: Verify signing identity (Developer ID + notarization)
+        run: |
+          set -euo pipefail
+          APP="$(find apps/desktop/src-tauri/target -type d -name 'Nugget.app' | head -1)"
+          DMG="$(find apps/desktop/src-tauri/target -type f -name '*.dmg' | head -1)"
+          if [ -z "$APP" ]; then echo "::error::no Nugget.app found to verify"; exit 1; fi
+          echo "Verifying signature of $APP"
+          # 1. Signature is structurally valid (deep + strict).
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          # 2. Signed by our Developer ID Team — not ad-hoc, not unsigned.
+          DESC="$(codesign -dvv "$APP" 2>&1)"; echo "$DESC"
+          echo "$DESC" | grep -q "Authority=Developer ID Application" \
+            || { echo "::error::not Developer ID signed (ad-hoc or unsigned)"; exit 1; }
+          echo "$DESC" | grep -q "TeamIdentifier=${APPLE_TEAM_ID}" \
+            || { echo "::error::TeamIdentifier mismatch — expected ${APPLE_TEAM_ID}"; exit 1; }
+          # 3. Hardened runtime present (required for notarization + a
+          #    stable designated requirement).
+          echo "$DESC" | grep -qiE "flags=.*runtime" \
+            || { echo "::error::hardened runtime flag missing"; exit 1; }
+          # 4. Notarized + Gatekeeper-accepted (online assessment).
+          ASSESS="$(spctl --assess -vvv --type exec "$APP" 2>&1)"; echo "$ASSESS"
+          echo "$ASSESS" | grep -q "source=Notarized Developer ID" \
+            || { echo "::error::not notarized (Gatekeeper did not accept as Notarized Developer ID)"; exit 1; }
+          # 5. Ticket stapled into the distributed DMG (offline verify).
+          if [ -n "$DMG" ]; then xcrun stapler validate "$DMG"; fi
+          echo "✅ Developer ID + Team ${APPLE_TEAM_ID} + hardened runtime + notarized"
+
   # ── Windows MSI ────────────────────────────────────────────────
   build-windows:
     name: Build Windows (x64)
@@ -154,6 +188,21 @@ jobs:
           releaseName: ${{ github.ref_name }}
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+      # Hard gate: never publish an unsigned MSI. An unsigned/untrusted
+      # Windows installer trips SmartScreen for every user and breaks the
+      # cross-build trust story; fail the release instead of shipping it.
+      - name: Verify Authenticode signature
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem -Path apps/desktop/src-tauri/target -Recurse -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { Write-Error "no MSI found to verify"; exit 1 }
+          Write-Host "Verifying $($msi.FullName)"
+          $sig = Get-AuthenticodeSignature $msi.FullName
+          Write-Host "Status: $($sig.Status)"
+          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { Write-Error "MSI signature not Valid: $($sig.Status)"; exit 1 }
+          Write-Host "OK Authenticode signature valid"
 
   # ── Publish to R2 + GitHub Release ─────────────────────────────
   publish:
