@@ -1280,12 +1280,36 @@ pub struct ActivationStatus {
 
 /// True when the keychain holds a (install_id, token) pair. The
 /// frontend gates access to the rest of the app on this flag.
+///
+/// The keychain read can block on a macOS system prompt — e.g. after a
+/// signing-identity change, or when a differently-signed local dev build
+/// touched the same `com.nugget.app` item, leaving the ACL mismatched. A
+/// synchronous read on the async executor would then hang this gate
+/// forever, leaving the UI stuck on its blank loading state (the gate
+/// renders nothing until `activated` resolves). So we run it off the
+/// executor and time-bound it: if the read hasn't returned in a few
+/// seconds (a prompt is pending), we degrade to "not activated" so the
+/// Activation screen appears instead of a blank window. The user can then
+/// re-activate, which rewrites the token under the current signature and
+/// clears the prompt. See docs/DISTRIBUTION.md → "Signing identity
+/// stability".
 #[tauri::command]
 pub async fn get_activation_status() -> Result<ActivationStatus, String> {
-    let stored = crate::store::auth_token::read().map_err(|e| format!("keychain read: {e}"))?;
-    Ok(ActivationStatus {
-        activated: stored.is_some(),
-    })
+    let read = tokio::task::spawn_blocking(crate::store::auth_token::read);
+    match tokio::time::timeout(std::time::Duration::from_secs(4), read).await {
+        Ok(Ok(Ok(stored))) => Ok(ActivationStatus {
+            activated: stored.is_some(),
+        }),
+        Ok(Ok(Err(e))) => Err(format!("keychain read: {e}")),
+        Ok(Err(join_err)) => Err(format!("keychain read task failed: {join_err}")),
+        Err(_elapsed) => {
+            tracing::warn!(
+                "activation status: keychain read timed out (a system prompt is \
+                 likely pending) — treating as not activated so the UI can recover"
+            );
+            Ok(ActivationStatus { activated: false })
+        }
+    }
 }
 
 /// Redeem an activation code. On success, persists the returned

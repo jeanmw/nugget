@@ -116,9 +116,12 @@ jobs:
       - name: Verify signing identity (Developer ID + notarization)
         run: |
           set -euo pipefail
-          APP="$(find apps/desktop/src-tauri/target -type d -name 'Nugget.app' | head -1)"
-          DMG="$(find apps/desktop/src-tauri/target -type f -name '*.dmg' | head -1)"
-          if [ -z "$APP" ]; then echo "::error::no Nugget.app found to verify"; exit 1; fi
+          # Cargo workspace: build output is under the repo-root target/,
+          # NOT apps/desktop/src-tauri/target/. `|| true` keeps an empty
+          # result from tripping pipefail before the friendly check below.
+          APP="$(find target -type d -name 'Nugget.app' 2>/dev/null | head -1 || true)"
+          DMG="$(find target -type f -name '*.dmg' 2>/dev/null | head -1 || true)"
+          if [ -z "$APP" ]; then echo "::error::no Nugget.app found to verify under target/"; exit 1; fi
           echo "Verifying signature of $APP"
           # 1. Signature is structurally valid (deep + strict).
           codesign --verify --deep --strict --verbose=2 "$APP"
@@ -195,8 +198,10 @@ jobs:
       - name: Verify Authenticode signature
         shell: pwsh
         run: |
-          $msi = Get-ChildItem -Path apps/desktop/src-tauri/target -Recurse -Filter *.msi | Select-Object -First 1
-          if (-not $msi) { Write-Error "no MSI found to verify"; exit 1 }
+          # Cargo workspace: MSI is under the repo-root target/, not
+          # apps/desktop/src-tauri/target/.
+          $msi = Get-ChildItem -Path target -Recurse -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { Write-Error "no MSI found to verify under target/"; exit 1 }
           Write-Host "Verifying $($msi.FullName)"
           $sig = Get-AuthenticodeSignature $msi.FullName
           Write-Host "Status: $($sig.Status)"
