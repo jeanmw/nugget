@@ -1331,6 +1331,7 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
   app.get('/versions-live', (c) => {
     type LiveRow = {
       install_id: string;
+      email: string | null;
       app_version: string | null;
       os: string | null;
       last_seen: number | null;
@@ -1348,6 +1349,7 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
              FROM telemetry_events
          )
          SELECT a.install_id   AS install_id,
+                a.email        AS email,
                 l.app_version  AS app_version,
                 l.os           AS os,
                 l.server_ts    AS last_seen,
@@ -1635,6 +1637,7 @@ ${flashLine}
 function renderLiveVersions(
   rows: ReadonlyArray<{
     install_id: string;
+    email: string | null;
     app_version: string | null;
     os: string | null;
     last_seen: number | null;
@@ -1674,8 +1677,11 @@ function renderLiveVersions(
         r.status === 'active' ? '<span style="color:#0a7c2f">active</span>'
         : r.status === 'revoked' ? '<span style="color:#b00">revoked</span>'
         : `<span style="color:#999">${escapeHtml(r.status ?? '?')}</span>`;
+      const user = r.email
+        ? escapeHtml(r.email)
+        : `<code>${escapeHtml(r.install_id.slice(0, 8))}…</code>`;
       return `<tr>
-        <td><code>${escapeHtml(r.install_id.slice(0, 8))}…</code></td>
+        <td>${user}</td>
         <td>${noteCell}</td>
         <td>${statusBadge}</td>
         <td>${version}</td>
@@ -1722,7 +1728,7 @@ ${renderAdminTopbar('versions-live', 'Live desktop versions')}
 <h2>Per-install detail</h2>
 <table>
   <tr>
-    <th>install</th>
+    <th>user</th>
     <th>note</th>
     <th>status</th>
     <th>version</th>
