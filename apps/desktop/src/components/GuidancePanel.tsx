@@ -212,7 +212,7 @@ export default function GuidancePanel({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", stiffness: 280, damping: 32 }}
-            className="fixed right-0 top-0 z-50 flex h-screen w-[360px] max-w-[90vw] flex-col border-l border-border-subtle bg-surface-0 shadow-2xl shadow-black/30"
+            className="fixed right-0 top-0 z-50 flex h-screen w-full flex-col border-l border-border-subtle bg-surface-0 shadow-2xl shadow-black/30 sm:w-[360px] sm:max-w-[90vw]"
           >
             <header className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
               <div className="flex items-center gap-2">
