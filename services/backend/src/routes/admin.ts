@@ -1393,8 +1393,20 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.json({ modes: rows });
   });
 
-  app.get('/retention', (c) => c.html(renderRetentionPage(buildRetention(db))));
-  app.get('/retention.json', (c) => c.json(buildRetention(db)));
+  app.get('/retention', (c) => {
+    const opts: RetentionOpts = {
+      maxWeeks: Number(c.req.query('weeks')) || RETENTION_DEFAULT_WEEKS,
+      maxCohorts: Number(c.req.query('cohorts')) || RETENTION_DEFAULT_COHORTS,
+    };
+    return c.html(renderRetentionPage(buildRetention(db, opts)));
+  });
+  app.get('/retention.json', (c) => {
+    const opts: RetentionOpts = {
+      maxWeeks: Number(c.req.query('weeks')) || RETENTION_DEFAULT_WEEKS,
+      maxCohorts: Number(c.req.query('cohorts')) || RETENTION_DEFAULT_COHORTS,
+    };
+    return c.json(buildRetention(db, opts));
+  });
 
   // HTML form for /admin/models — same login as the metrics page,
   // posts back to itself, no JS needed.
@@ -1673,7 +1685,16 @@ ${flashLine}
 // event types needed — purely derived from server_ts + event_type.
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-const RETENTION_MAX_WEEKS = 8;
+// Defaults + hard caps for the retention grid. `weeks`/`cohorts` query
+// params override the defaults within these bounds so the window can be
+// widened over time without a code change. The grid only renders columns
+// some cohort has actually aged into (see `displayedWeeks`), so early on
+// it stays small and grows naturally.
+const RETENTION_DEFAULT_WEEKS = 12;
+const RETENTION_MIN_DISPLAY_WEEKS = 4;
+const RETENTION_HARD_MAX_WEEKS = 52;
+const RETENTION_DEFAULT_COHORTS = 26;
+const RETENTION_HARD_MAX_COHORTS = 200;
 
 // Internal / founder accounts excluded from retention so the team's own
 // dogfooding doesn't inflate the numbers. Lowercased to match the
@@ -1697,16 +1718,26 @@ function weekStartMs(ms: number): number {
 
 interface RetentionData {
   generatedAt: number;
-  maxWeeks: number;
+  maxWeeks: number; // window requested (columns computed up to here)
+  displayedWeeks: number; // furthest offset any cohort has aged into
   totalInstalls: number;
-  cohorts: Array<{ cohort: string; size: number; cells: Array<number | null> }>;
+  totalCohorts: number;
+  shownCohorts: number;
+  cohorts: Array<{ cohort: string; startMs: number; size: number; cells: Array<number | null> }>;
   headline: Array<{ week: number; retained: number; eligible: number }>;
   stickiness: { dau: number; wau: number; mau: number };
   excluded: { emails: readonly string[]; installCount: number };
 }
 
-function buildRetention(db: DB): RetentionData {
+interface RetentionOpts {
+  maxWeeks: number;
+  maxCohorts: number;
+}
+
+function buildRetention(db: DB, opts: RetentionOpts): RetentionData {
   const now = Date.now();
+  const maxWeeks = Math.min(RETENTION_HARD_MAX_WEEKS, Math.max(1, opts.maxWeeks));
+  const maxCohorts = Math.min(RETENTION_HARD_MAX_COHORTS, Math.max(1, opts.maxCohorts));
 
   // Resolve the internal-accounts list to install_ids and drop them from
   // every part of the calculation below.
@@ -1751,7 +1782,7 @@ function buildRetention(db: DB): RetentionData {
     const f = firstSeen.get(s.id);
     if (f == null) continue;
     const off = Math.floor((s.ts - f) / WEEK_MS);
-    if (off < 0 || off > RETENTION_MAX_WEEKS) continue;
+    if (off < 0 || off > maxWeeks) continue;
     let set = activeWeeks.get(s.id);
     if (!set) {
       set = new Set();
@@ -1773,21 +1804,31 @@ function buildRetention(db: DB): RetentionData {
     c.ids.push(id);
   }
 
-  const cohorts = [...cohortMap.entries()]
-    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
-    .map(([cohort, c]) => {
-      const maturedWeeks = Math.floor((now - c.startMs) / WEEK_MS);
-      const cells: Array<number | null> = [];
-      for (let w = 0; w <= RETENTION_MAX_WEEKS; w++) {
-        if (w > maturedWeeks) {
-          cells.push(null); // window hasn't elapsed yet
-          continue;
-        }
-        const retained = c.ids.filter((id) => activeWeeks.get(id)?.has(w)).length;
-        cells.push(c.ids.length > 0 ? retained / c.ids.length : 0);
+  // Only render columns some cohort has actually aged into — keeps the
+  // grid compact early on and lets it widen as cohorts mature, capped at
+  // the requested window.
+  let displayedWeeks = RETENTION_MIN_DISPLAY_WEEKS;
+  for (const c of cohortMap.values()) {
+    const matured = Math.min(maxWeeks, Math.floor((now - c.startMs) / WEEK_MS));
+    if (matured > displayedWeeks) displayedWeeks = matured;
+  }
+  displayedWeeks = Math.min(displayedWeeks, maxWeeks);
+
+  const allCohorts = [...cohortMap.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  const totalCohorts = allCohorts.length;
+  const cohorts = allCohorts.slice(0, maxCohorts).map(([cohort, c]) => {
+    const maturedWeeks = Math.floor((now - c.startMs) / WEEK_MS);
+    const cells: Array<number | null> = [];
+    for (let w = 0; w <= displayedWeeks; w++) {
+      if (w > maturedWeeks) {
+        cells.push(null); // window hasn't elapsed yet
+        continue;
       }
-      return { cohort, size: c.ids.length, cells };
-    });
+      const retained = c.ids.filter((id) => activeWeeks.get(id)?.has(w)).length;
+      cells.push(c.ids.length > 0 ? retained / c.ids.length : 0);
+    }
+    return { cohort, startMs: c.startMs, size: c.ids.length, cells };
+  });
 
   // Aggregate headline retention at W1 / W2 / W4 across cohorts old
   // enough to be eligible for that week.
@@ -1813,8 +1854,11 @@ function buildRetention(db: DB): RetentionData {
 
   return {
     generatedAt: now,
-    maxWeeks: RETENTION_MAX_WEEKS,
+    maxWeeks,
+    displayedWeeks,
     totalInstalls: firsts.length,
+    totalCohorts,
+    shownCohorts: cohorts.length,
     cohorts,
     headline,
     stickiness: {
@@ -1830,20 +1874,34 @@ function renderRetentionPage(r: RetentionData): string {
   const ts = (ms: number): string => new Date(ms).toISOString();
   const pct = (a: number, b: number): string => (b > 0 ? `${((a / b) * 100).toFixed(0)}%` : '—');
 
-  // Heat shade for a retention fraction (0..1). Light → strong green.
-  const cellHtml = (v: number | null): string => {
-    if (v === null) return `<td style="color:#ccc">·</td>`;
+  const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+  // Heat shade for a retention fraction (0..1). Light → strong green. The
+  // title gives the absolute calendar window for that cohort+offset, since
+  // the Wn columns themselves are relative to each cohort's own start.
+  const cellHtml = (v: number | null, startMs: number, w: number): string => {
+    const winStart = startMs + w * WEEK_MS;
+    const title = `${day(winStart)} – ${day(winStart + WEEK_MS - 1)}`;
+    if (v === null) return `<td title="${title}" style="color:#ccc">·</td>`;
     const alpha = (0.08 + 0.62 * v).toFixed(2);
-    return `<td style="background:rgba(16,124,47,${alpha})">${(v * 100).toFixed(0)}%</td>`;
+    return `<td title="${title}" style="background:rgba(16,124,47,${alpha})">${(v * 100).toFixed(0)}%</td>`;
   };
 
-  const headCols = Array.from({ length: r.maxWeeks + 1 }, (_, w) => `<th>W${w}</th>`).join('');
+  const headCols = Array.from({ length: r.displayedWeeks + 1 }, (_, w) => `<th>W${w}</th>`).join('');
   const cohortRows = r.cohorts
     .map(
       (c) =>
-        `<tr><td>${escapeHtml(c.cohort)}</td><td>${c.size}</td>${c.cells.map(cellHtml).join('')}</tr>`,
+        `<tr><td>${escapeHtml(c.cohort)}</td><td>${c.size}</td>${c.cells
+          .map((v, w) => cellHtml(v, c.startMs, w))
+          .join('')}</tr>`,
     )
     .join('');
+
+  const truncated = r.totalCohorts - r.shownCohorts;
+  const truncNote =
+    truncated > 0
+      ? ` Showing the ${r.shownCohorts} most recent of ${r.totalCohorts} cohorts — <a href="/admin/retention?cohorts=${r.totalCohorts}&weeks=${r.maxWeeks}">show all</a>.`
+      : '';
 
   const stick = r.stickiness;
   const stickPct = stick.mau > 0 ? `${((stick.dau / stick.mau) * 100).toFixed(0)}%` : '—';
@@ -1855,9 +1913,14 @@ function renderRetentionPage(r: RetentionData): string {
   h1 { margin: 0 0 4px; }
   h2 { margin: 28px 0 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
   .desc { color: #666; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .scroll { overflow-x: auto; border: 1px solid #eee; border-radius: 6px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  th, td { text-align: center; padding: 6px 8px; border-bottom: 1px solid #eee; }
-  th:first-child, td:first-child { text-align: left; }
+  th, td { text-align: center; padding: 6px 8px; border-bottom: 1px solid #eee; white-space: nowrap; }
+  /* Pin the cohort + size columns so they stay visible when the week
+     columns scroll horizontally. */
+  th:first-child, td:first-child { text-align: left; position: sticky; left: 0; background: #fff; z-index: 2; }
+  th:nth-child(2), td:nth-child(2) { position: sticky; left: 96px; background: #fff; z-index: 2; }
+  th:first-child { min-width: 96px; }
   th { color: #666; font-weight: 500; }
   .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 8px 0 16px; }
   .cards div { padding: 12px; border: 1px solid #eee; border-radius: 6px; }
@@ -1867,6 +1930,11 @@ function renderRetentionPage(r: RetentionData): string {
   .meta { color: #888; font-size: 12px; }
   .excluded { background: #fff8e6; border: 1px solid #f0e2bd; border-radius: 6px; padding: 10px 12px; font-size: 12px; color: #6b5b1f; margin: 10px 0 4px; line-height: 1.5; }
   .excluded code { background: #fff; border: 1px solid #eadfbf; border-radius: 3px; padding: 0 4px; }
+  details { margin-top: 32px; padding: 12px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
+  details summary { cursor: pointer; font-weight: 500; font-size: 13px; }
+  details dl { font-size: 12px; line-height: 1.5; }
+  details dt { font-weight: 500; margin-top: 8px; color: #111; }
+  details dd { margin: 0; color: #555; }
   .topbar { display: flex; align-items: baseline; justify-content: space-between; }
   .topbar a { font-size: 12px; color: #666; text-decoration: none; }
   .topbar a:hover { color: #111; text-decoration: underline; }
@@ -1890,11 +1958,32 @@ ${
 </div>
 
 <h2>Cohort retention (session-based)</h2>
-<p class="desc">Each row is the cohort of installs whose first event landed in that week (Monday-anchored, UTC). Cells are the % of the cohort that ran a <code>session_started</code> in that week-offset. W0 &lt; 100% means some installs opened the app but never ran a session that first week. <code>·</code> = the window hasn't elapsed yet. <strong>Small-N warning:</strong> at this scale a single install swings a cohort by a lot — read the <em>size</em> column before trusting a row.</p>
+<p class="desc">Each row is the cohort of installs whose first launch landed in that week (Monday-anchored, UTC). Cells are the % of the cohort that ran a <code>session_started</code> in that week-offset (hover a cell for its absolute date window). W0 &lt; 100% means some installs launched but never ran a session that first week. <code>·</code> = the window hasn't elapsed yet. Columns auto-grow as cohorts age (currently W0–W${r.displayedWeeks}); widen with <code>?weeks=${Math.min(RETENTION_HARD_MAX_WEEKS, r.maxWeeks + 12)}</code>.${truncNote} <strong>Small-N warning:</strong> at this scale a single install swings a cohort by a lot — read the <em>size</em> column before trusting a row.</p>
+<div class="scroll">
 <table>
 <tr><th>cohort (wk of)</th><th>size</th>${headCols}</tr>
-${cohortRows || `<tr><td colspan="${r.maxWeeks + 3}">no data</td></tr>`}
+${cohortRows || `<tr><td colspan="${r.displayedWeeks + 3}">no data</td></tr>`}
 </table>
+</div>
+
+<details>
+  <summary>Definitions</summary>
+  <dl>
+    <dt>universe</dt><dd>Who's counted: installs that <strong>redeemed an invite</strong> (which is what mints an <code>install_id</code>) <strong>and launched an official release build</strong> with metrics on. Never-redeemed invitees emit no telemetry (no install_id) and are absent; dev/local builds don't emit; installs whose only event is <code>metrics_opt_out</code> are excluded so they don't read as permanent non-retainers.</dd>
+    <dt>cohort</dt><dd>The set of installs whose first <code>app_launched</code>/<code>session_started</code> fell in the same week, anchored to that week's Monday (UTC). The row label is that Monday's date.</dd>
+    <dt>W0 … Wn (week offset)</dt><dd>Weeks since the cohort's first launch. W0 = days 0–7, W1 = days 7–14, and so on. Relative to each cohort's own start, <em>not</em> calendar weeks — that's what makes cohorts comparable, so the columns can't be absolute dates. Hover any cell for its absolute date window.</dd>
+    <dt>growth &amp; controls</dt><dd>The grid only renders columns some cohort has actually aged into, so it stays compact early and widens over time (capped at <code>weeks</code>, default ${RETENTION_DEFAULT_WEEKS}, max ${RETENTION_HARD_MAX_WEEKS}). Week columns scroll horizontally with the cohort + size columns pinned. Rows are capped at the most recent <code>cohorts</code> (default ${RETENTION_DEFAULT_COHORTS}, max ${RETENTION_HARD_MAX_COHORTS}); a "show all" link appears when truncated. Both are query params, e.g. <code>?weeks=26&amp;cohorts=52</code>.</dd>
+    <dt>retention cell</dt><dd>Of the cohort, the % that ran ≥1 <code>session_started</code> (a live call or file replay — actually using it, not just opening it) during that week offset. Heat-shaded: darker green = higher.</dd>
+    <dt>W0 &lt; 100%</dt><dd>Some installs launched the app but never ran a session in their first 7 days.</dd>
+    <dt><code>·</code> cell</dt><dd>That week offset hasn't fully elapsed yet for that cohort, so it's left blank rather than counted as 0%.</dd>
+    <dt>headline W1 / W2 / W4</dt><dd>Aggregate retention at that week across <em>all</em> cohorts old enough to be eligible (a cohort must be ≥ N weeks old to count toward WN). "Eligible" is the denominator shown under each number.</dd>
+    <dt>stickiness (DAU/MAU)</dt><dd>Distinct installs active in the last 24h ÷ distinct installs active in the last 30 days. The standard "what fraction of monthly users show up on a given day" engagement ratio. "Active" here = any event, not just a session.</dd>
+    <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days (internal accounts excluded, same as everything else on this page).</dd>
+    <dt>session-based</dt><dd>Retention here counts <code>session_started</code> — running a call or replay — deliberately, not <code>app_launched</code>. Opening the app is a weaker signal than doing discovery.</dd>
+    <dt>excluded internal accounts</dt><dd>Founder/team emails (listed in the banner up top) are resolved to install_ids via the allowlist and filtered from every number on this page, so team dogfooding doesn't inflate retention.</dd>
+    <dt>small-N caveat</dt><dd>At this scale one install can swing a cohort double-digit percentage points. Always read the <em>size</em> column before trusting a row; thin cohorts are anecdote, not trend.</dd>
+  </dl>
+</details>
 </body></html>`;
 }
 

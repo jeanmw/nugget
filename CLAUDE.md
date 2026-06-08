@@ -23,7 +23,7 @@ discovery/
 │           ├── store/         # SQLite + field-level encryption
 │           ├── telemetry/     # Anonymous metrics-only client → backend
 │           └── share/         # Backend client for sharing artifacts
-├── services/backend/          # Hono backend (telemetry + admin metrics + provider keys; deploy via docs/BACKEND.md). Live at https://api.nugget.rocks. Telemetry dashboard at https://api.nugget.rocks/admin/metrics (admin login at /admin/login).
+├── services/backend/          # Hono backend (telemetry + admin metrics + provider keys; deploy via docs/BACKEND.md). Live at https://api.nugget.rocks. Admin dashboard at /admin (login at /admin/login): Metrics, Retention (cohort grid), Custom modes, Errors, Live versions, Installs, etc. Metric definitions (esp. Retention's universe / cohorts / exclusions) are documented both in-page ("Definitions" disclosure) and in docs/BACKEND.md → "Retention metrics" — keep all three in sync when changing a metric.
 ├── site/                      # Static marketing site (single index.html + assets/). Cloudflare Pages, live at https://nugget.rocks. "Request beta access" modal posts to /v1/beta-request on the Hono backend. See docs/DISTRIBUTION.md → "Marketing site".
 └── docs/
     ├── BACKEND.md             # Backend env vars, Fly stand-up, admin endpoints, key rotation

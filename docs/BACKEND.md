@@ -122,6 +122,29 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
   https://api.nugget.rocks/admin/metrics.json
 ```
 
+The dashboard also has a **Custom modes** page (`/admin/custom-modes`, `.json`) — authored modes + imported subscriptions with owner email, rule count, and share links — and a **Retention** page (below).
+
+### Retention metrics
+
+`/admin/retention` (HTML) / `/admin/retention.json` is a cohort-retention view derived **entirely from existing telemetry** — no new event types. Definitions (also shown in the page's "Definitions" disclosure):
+
+- **Universe** — who's counted: installs that **redeemed an invite** (which is what mints an `install_id`) **and launched an official release build** with metrics on. Never-redeemed invitees emit no telemetry (no install_id) so they're absent; dev/local builds don't emit; installs whose only event is `metrics_opt_out` are excluded (they'd otherwise read as permanent non-retainers). Cohorts are anchored on the first `app_launched` / `session_started` per install.
+- **Cohort** — installs whose first launch fell in the same week, anchored to that week's Monday (UTC).
+- **Wn (week offset)** — weeks since the cohort's *own* first launch (W0 = days 0–7, W1 = 7–14, …), not calendar weeks.
+- **Retention cell** — % of the cohort that ran ≥1 `session_started` (a live call or file replay — actual use, not just opening the app) in that week offset. `·` = the window hasn't elapsed yet for that cohort.
+- **Headline W1 / W2 / W4** — aggregate retention at that week across all cohorts old enough to be eligible (a cohort must be ≥ N weeks old to count toward WN); the "eligible" count is the denominator.
+- **Stickiness (DAU/MAU)** — distinct installs active (any event) in the last 24h ÷ last 30 days.
+- **Excluded internal accounts** — founder/team emails, hardcoded in `INTERNAL_EMAILS` in `services/backend/src/routes/admin.ts`, resolved to install_ids via `install_allowlist` and filtered from **every** number on the page. The page banner lists exactly which emails are excluded and how many installs matched. To change the list, edit that constant (or promote it to an admin-managed list when it grows).
+- **Small-N caveat** — at dogfooding scale one install swings a cohort by double digits; always read the `size` column. Cohort sizes are shown for this reason.
+
+**How the grid scales over time (design decisions):**
+
+- **Columns auto-grow, never pre-allocated.** The grid only renders week-offset columns that some cohort has actually aged into (min 4), so it stays compact early and widens as cohorts mature — capped at the `weeks` window.
+- **Offsets are relative, not calendar dates — on purpose.** `Wn` is "weeks since *that* cohort's first launch", which is what makes cohorts comparable; a single column can't be one absolute date. The absolute window is available per cell on hover (`title`).
+- **Horizontal scroll with pinned columns.** The week columns scroll inside an `overflow-x` container while the cohort + size columns stay stuck to the left, so the grid never blows out the page width.
+- **Query-param window, no redeploy.** `?weeks=N` widens the column window (default `12`, max `52`); `?cohorts=N` caps rows newest-first (default `26`, max `200`). Defaults/caps are the `RETENTION_*` constants in `admin.ts`. A "show all" link appears when cohorts are truncated.
+- **Future, if it gets long:** roll older weekly cohorts up into monthly buckets (`?period=month`). Not built yet — weekly is fine until there are many months of cohorts.
+
 ### Set or rotate a provider key
 
 ```bash
