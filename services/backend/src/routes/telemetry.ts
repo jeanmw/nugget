@@ -36,6 +36,12 @@ const eventSchema = z.discriminatedUnion('type', [
       source: z.enum(['live', 'file']),
       audio_layout: z.enum(['stereo_mic_system', 'mono']),
       platform_audio_fallback: z.boolean(),
+      // Added later — optional so clients predating mode tagging still
+      // validate. mode_kind buckets the session by coaching mode;
+      // custom_mode_id is the opaque per-install/shared mode identifier
+      // (never the user-authored mode name or description).
+      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'custom']).optional(),
+      custom_mode_id: z.string().min(1).max(64).optional(),
     }),
   }),
   baseEvent.extend({
@@ -81,6 +87,40 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('metrics_opt_out'),
     attrs: z.object({}),
+  }),
+  // ── Custom-mode lifecycle ──────────────────────────────────────
+  // None of these carry the mode name or description — only the action
+  // and a few numeric/boolean signals.
+  baseEvent.extend({
+    type: z.literal('custom_mode_compiled'),
+    attrs: z.object({
+      success: z.boolean(),
+      latency_ms: z.number().int().nonnegative().max(600_000),
+      source_count: z.number().int().nonnegative().max(100),
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('custom_mode_saved'),
+    // created=true on first save, false on an update to an existing mode.
+    attrs: z.object({ created: z.boolean() }),
+  }),
+  baseEvent.extend({
+    type: z.literal('custom_mode_shared'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('custom_mode_imported'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('onboarding_completed'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('audit_exported'),
+    // format is a short slug we choose (e.g. transcript_md, audit_md,
+    // audit_pdf). Loose-bounded like other client-chosen codes.
+    attrs: z.object({ format: shortCode }),
   }),
 ]);
 

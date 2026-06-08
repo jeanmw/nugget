@@ -73,6 +73,32 @@ interface RawEventRow {
   client_ts: number;
   server_ts: number;
   attrs_json: string;
+  // Joined from install_allowlist at query time. NULL for pre-activation
+  // dogfood installs that were never bound to an email. The telemetry
+  // event itself never carries an email — it's resolved server-side here
+  // and only on the admin-authed dashboard.
+  email: string | null;
+}
+
+interface RecentProviderErrorRow {
+  server_ts: number;
+  install_id: string;
+  email: string | null;
+  app_version: string;
+  surface: string | null;
+  code: string | null;
+}
+
+interface ActivationRow {
+  install_id: string;
+  email: string | null;
+  activated_at: number;
+  status: string;
+}
+
+interface LabelCountRow {
+  label: string;
+  n: number;
 }
 
 function bearerEquals(provided: string | null, expected: string): boolean {
@@ -117,6 +143,24 @@ function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
   return sorted[idx] ?? 0;
+}
+
+/// Resolve a set of install_ids to their activation emails in one query.
+/// Used where rows come from a service that doesn't itself join the
+/// allowlist (e.g. backend errors). Installs with no bound email are
+/// simply absent from the map.
+function resolveEmails(db: DB, installIds: Array<string | null | undefined>): Map<string, string> {
+  const ids = [...new Set(installIds.filter((x): x is string => !!x))];
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare<string[], { install_id: string; email: string | null }>(
+      `SELECT install_id, email FROM install_allowlist WHERE install_id IN (${placeholders})`,
+    )
+    .all(...ids);
+  for (const r of rows) if (r.email) map.set(r.install_id, r.email);
+  return map;
 }
 
 function escapeHtml(s: string): string {
@@ -232,6 +276,23 @@ interface MetricsSummary {
     };
   };
   providerErrors: ProviderErrorRow[];
+  /// Per-occurrence provider errors (newest first), joined to the
+  /// activation email so an admin can see *which* user is hitting upstream
+  /// failures — not just the aggregate counts above.
+  recentProviderErrors: RecentProviderErrorRow[];
+  /// Installs bound to an email via /v1/activate, newest first. Sourced
+  /// from install_allowlist (not telemetry), so it's present even for
+  /// users who opted out of metrics.
+  recentActivations: ActivationRow[];
+  /// session_started counts grouped by the coaching mode the session ran
+  /// in. Events from clients predating the `mode_kind` attr bucket as
+  /// 'unknown'.
+  sessionsByMode: LabelCountRow[];
+  /// Custom-mode lifecycle counts (compiled / saved / shared / imported).
+  customModeActions: LabelCountRow[];
+  /// Post-call export/copy actions grouped by format.
+  auditExports: LabelCountRow[];
+  onboardingCompleted: number;
   topSettingsChanged: Array<{ key: string; n: number }>;
   recentEvents: RawEventRow[];
 }
@@ -511,12 +572,79 @@ function buildSummary(db: DB): MetricsSummary {
 
   const recentEvents = db
     .prepare<[], RawEventRow>(
-      `SELECT id, install_id, event_type, app_version, os, os_version, client_ts, server_ts, attrs_json
-       FROM telemetry_events
-       ORDER BY server_ts DESC
+      `SELECT te.id, te.install_id, te.event_type, te.app_version, te.os, te.os_version,
+              te.client_ts, te.server_ts, te.attrs_json, ia.email AS email
+       FROM telemetry_events te
+       LEFT JOIN install_allowlist ia ON ia.install_id = te.install_id
+       ORDER BY te.server_ts DESC
        LIMIT 200`,
     )
     .all();
+
+  const recentProviderErrors = db
+    .prepare<[], RecentProviderErrorRow>(
+      `SELECT te.server_ts AS server_ts,
+              te.install_id AS install_id,
+              ia.email AS email,
+              te.app_version AS app_version,
+              json_extract(te.attrs_json, '$.surface') AS surface,
+              json_extract(te.attrs_json, '$.code') AS code
+       FROM telemetry_events te
+       LEFT JOIN install_allowlist ia ON ia.install_id = te.install_id
+       WHERE te.event_type = 'provider_error'
+       ORDER BY te.server_ts DESC
+       LIMIT 100`,
+    )
+    .all();
+
+  const recentActivations = db
+    .prepare<[], ActivationRow>(
+      `SELECT install_id, email, activated_at, status
+       FROM install_allowlist
+       WHERE activated_at IS NOT NULL
+       ORDER BY activated_at DESC
+       LIMIT 50`,
+    )
+    .all();
+
+  const sessionsByMode = db
+    .prepare<[], LabelCountRow>(
+      `SELECT COALESCE(json_extract(attrs_json, '$.mode_kind'), 'unknown') AS label,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_started'
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
+  const customModeActions = db
+    .prepare<[], LabelCountRow>(
+      `SELECT event_type AS label, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type IN
+         ('custom_mode_compiled', 'custom_mode_saved', 'custom_mode_shared', 'custom_mode_imported')
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
+  const auditExports = db
+    .prepare<[], LabelCountRow>(
+      `SELECT COALESCE(json_extract(attrs_json, '$.format'), 'unknown') AS label,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'audit_exported'
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
+  const onboardingCompleted = db
+    .prepare<[], CountRow>(
+      "SELECT COUNT(*) AS n FROM telemetry_events WHERE event_type = 'onboarding_completed'",
+    )
+    .get()?.n ?? 0;
 
   return {
     generatedAt: now,
@@ -555,6 +683,12 @@ function buildSummary(db: DB): MetricsSummary {
     callsPerWeek,
     tokenUsage,
     providerErrors,
+    recentProviderErrors,
+    recentActivations,
+    sessionsByMode,
+    customModeActions,
+    auditExports,
+    onboardingCompleted,
     topSettingsChanged,
     recentEvents,
   };
@@ -587,6 +721,33 @@ function renderHtml(s: MetricsSummary): string {
     )
     .join('');
 
+  // Email when the install is bound to one; otherwise the anonymous
+  // install-id prefix. Used everywhere a per-occurrence row identifies a user.
+  const who = (email: string | null, installId: string): string =>
+    email
+      ? escapeHtml(email)
+      : `<code>${escapeHtml(installId.slice(0, 8))}</code>`;
+
+  const rowsRecentErrors = s.recentProviderErrors
+    .map(
+      (r) =>
+        `<tr><td>${ts(r.server_ts)}</td><td>${who(r.email, r.install_id)}</td><td>${escapeHtml(r.surface ?? '')}</td><td>${escapeHtml(r.code ?? '')}</td><td>${escapeHtml(r.app_version)}</td></tr>`,
+    )
+    .join('');
+
+  const rowsActivations = s.recentActivations
+    .map(
+      (r) =>
+        `<tr><td>${ts(r.activated_at)}</td><td>${r.email ? escapeHtml(r.email) : '<em>—</em>'}</td><td>${escapeHtml(r.status)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td></tr>`,
+    )
+    .join('');
+
+  const labelRows = (rows: LabelCountRow[]): string =>
+    rows.map((r) => `<tr><td>${escapeHtml(r.label)}</td><td>${r.n}</td></tr>`).join('');
+  const rowsByMode = labelRows(s.sessionsByMode);
+  const rowsCustomModes = labelRows(s.customModeActions);
+  const rowsAuditExports = labelRows(s.auditExports);
+
   const rowsSessions = s.sessionsPerDay
     .map((r) => `<tr><td>${escapeHtml(r.day)}</td><td>${r.n}</td></tr>`)
     .join('');
@@ -594,7 +755,7 @@ function renderHtml(s: MetricsSummary): string {
   const rowsRecent = s.recentEvents
     .map(
       (r) =>
-        `<tr><td>${ts(r.server_ts)}</td><td>${escapeHtml(r.event_type)}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.app_version)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td><td><code>${escapeHtml(r.attrs_json)}</code></td></tr>`,
+        `<tr><td>${ts(r.server_ts)}</td><td>${escapeHtml(r.event_type)}</td><td>${r.email ? escapeHtml(r.email) : '<em>—</em>'}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.app_version)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td><td><code>${escapeHtml(r.attrs_json)}</code></td></tr>`,
     )
     .join('');
 
@@ -650,8 +811,9 @@ ${renderAdminTopbar('metrics', 'Nugget telemetry')}
 <div class="meta">generated ${ts(s.generatedAt)}</div>
 
 <div class="intro">
-  <strong>What this is.</strong> Anonymous, opt-in usage metrics from the Nugget desktop app — counts, durations, and short error codes only.
-  Each install is keyed by a stable anonymous UUID; nothing identifies a user (no email, no IP retained, no device fingerprint).
+  <strong>What this is.</strong> Opt-in usage metrics from the Nugget desktop app — counts, durations, and short error codes only.
+  Events are keyed by a stable anonymous install UUID; the desktop never transmits an email. <strong>This admin view</strong> resolves that UUID to the
+  activation email server-side (joined from the install allowlist) so you can tell <em>who</em> a row belongs to — that join happens here, behind admin auth, never in the telemetry stream.
   <strong>What's never sent:</strong> transcripts, audit text, nudge content, prompts, model output, meeting titles, participant names.
   See the Glossary at the bottom for what each section means.
 </div>
@@ -750,13 +912,33 @@ ${
 <p class="desc">Failures from upstream providers (Anthropic / Deepgram / OpenAI / DeepSeek / Google), classified into a fixed allow-list. <em>surface</em> is which feature was calling — transcribe, live coach, guidance panel, or audit.</p>
 <table><tr><th>surface</th><th>code</th><th>n</th></tr>${rowsErrors || '<tr><td colspan="3">no data</td></tr>'}</table>
 
+<h2>Recent provider errors (last 100)</h2>
+<p class="desc">Per-occurrence stream so you can see <em>who</em> is hitting upstream failures, not just totals. <em>user</em> is the activation email when the install is bound to one, otherwise the anonymous install prefix.</p>
+<table><tr><th>when (UTC)</th><th>user</th><th>surface</th><th>code</th><th>version</th></tr>${rowsRecentErrors || '<tr><td colspan="5">no data</td></tr>'}</table>
+
+<h2>Sessions by mode</h2>
+<p class="desc">Which coaching mode sessions ran in. <code>discovery</code> / <code>sales</code> / <code>fundraising</code> are the built-ins; <code>custom</code> is any user-authored mode. <code>unknown</code> = sessions from clients that predate mode tagging.</p>
+<table><tr><th>mode</th><th>sessions</th></tr>${rowsByMode || '<tr><td colspan="2">no data</td></tr>'}</table>
+
+<h2>Custom modes</h2>
+<p class="desc">Custom-mode lifecycle. <code>compiled</code> = a rulebook was generated from a description (preview); <code>saved</code> = persisted (new or updated); <code>shared</code> = a share link was minted; <code>imported</code> = a shared mode was subscribed to via a link. Mode names/descriptions are never sent — only the action.</p>
+<table><tr><th>action</th><th>n</th></tr>${rowsCustomModes || '<tr><td colspan="2">no data</td></tr>'}</table>
+
+<h2>Audit exports</h2>
+<p class="desc">Post-call export/copy actions, grouped by format. Signals whether founders actually take the audit out of the app.</p>
+<table><tr><th>format</th><th>n</th></tr>${rowsAuditExports || '<tr><td colspan="2">no data</td></tr>'}</table>
+
+<h2>Recent activations</h2>
+<p class="desc">Installs bound to an email via <code>/v1/activate</code>, newest first. Sourced from the install allowlist (not telemetry), so it's present even for users who opted out of metrics. ${s.onboardingCompleted} onboarding completions recorded.</p>
+<table><tr><th>activated (UTC)</th><th>email</th><th>status</th><th>install</th></tr>${rowsActivations || '<tr><td colspan="4">no data</td></tr>'}</table>
+
 <h2>Settings flipped (top 20)</h2>
 <p class="desc">Which toggles users actually touch. Dotted-path key only — the value is never sent. <em>has_value</em> presence tells us whether a textarea got filled in, not what was typed.</p>
 <table><tr><th>key</th><th>flips</th></tr>${rowsSettings || '<tr><td colspan="2">no data</td></tr>'}</table>
 
 <h2>Recent events (last 200)</h2>
-<p class="desc">Raw stream for spot-checking. Install IDs are truncated to 8 chars.</p>
-<table><tr><th>server ts</th><th>type</th><th>os</th><th>version</th><th>install</th><th>attrs</th></tr>${rowsRecent || '<tr><td colspan="6">no data</td></tr>'}</table>
+<p class="desc">Raw stream for spot-checking. <em>user</em> is the activation email when known; install IDs are truncated to 8 chars.</p>
+<table><tr><th>server ts</th><th>type</th><th>user</th><th>os</th><th>version</th><th>install</th><th>attrs</th></tr>${rowsRecent || '<tr><td colspan="7">no data</td></tr>'}</table>
 
 <details>
   <summary>Glossary</summary>
@@ -1220,13 +1402,14 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     const limitRaw = c.req.query('limit');
     const limit = Math.min(500, Math.max(10, Number(limitRaw) || 100));
     const rows = backendErrors.recent(limit);
+    const emails = resolveEmails(db, rows.map((r) => r.installId));
     const dayMs = 24 * 60 * 60 * 1000;
     const counts = {
       lastHour: backendErrors.countSince(Date.now() - 60 * 60 * 1000),
       last24h: backendErrors.countSince(Date.now() - dayMs),
       last7d: backendErrors.countSince(Date.now() - 7 * dayMs),
     };
-    return c.html(renderBackendErrorsPage(rows, counts, limit));
+    return c.html(renderBackendErrorsPage(rows, counts, limit, emails));
   });
 
   app.get('/errors.json', (c) => {
@@ -1674,12 +1857,18 @@ function renderBackendErrorsPage(
   rows: ReturnType<BackendErrorService['recent']>,
   counts: { lastHour: number; last24h: number; last7d: number },
   limit: number,
+  emails: Map<string, string>,
 ): string {
   const ts = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
   const rowHtml = rows
     .map((r) => {
       const stack = r.errStack ? `<details><summary>stack</summary><pre>${escapeHtml(r.errStack)}</pre></details>` : '';
-      const install = r.installId ? `<code>${escapeHtml(r.installId.slice(0, 8))}</code>` : '<span class="muted">—</span>';
+      const email = r.installId ? emails.get(r.installId) : undefined;
+      const user = email
+        ? escapeHtml(email)
+        : r.installId
+          ? `<code>${escapeHtml(r.installId.slice(0, 8))}</code>`
+          : '<span class="muted">—</span>';
       return `
       <tr>
         <td class="ts">${ts(r.serverTs)}</td>
@@ -1688,7 +1877,7 @@ function renderBackendErrorsPage(
         <td>${r.status}</td>
         <td><code>${escapeHtml(r.errClass)}</code></td>
         <td class="msg">${escapeHtml(r.errMessage)}${stack}</td>
-        <td>${install}</td>
+        <td>${user}</td>
       </tr>`;
     })
     .join('');
@@ -1732,7 +1921,7 @@ ${renderAdminTopbar('errors', 'Backend errors')}
   <div><span>last 7d</span><strong>${counts.last7d.toLocaleString()}</strong></div>
 </div>
 <table>
-  <tr><th>when (UTC)</th><th>method</th><th>path</th><th>status</th><th>class</th><th>message</th><th>install</th></tr>
+  <tr><th>when (UTC)</th><th>method</th><th>path</th><th>status</th><th>class</th><th>message</th><th>user</th></tr>
   ${rowHtml || '<tr><td colspan="7" class="muted">no errors recorded yet</td></tr>'}
 </table>
 <p class="pageinfo">Showing the ${rows.length} most recent of up to ${limit}. <a href="/admin/errors-ui?limit=500">load 500</a> · <a href="/admin/errors.json">JSON</a></p>
