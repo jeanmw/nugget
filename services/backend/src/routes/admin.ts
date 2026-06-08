@@ -197,6 +197,7 @@ function escapeHtml(s: string): string {
 
 type AdminSection =
   | 'metrics'
+  | 'retention'
   | 'errors'
   | 'models'
   | 'custom-modes'
@@ -208,6 +209,7 @@ type AdminSection =
 
 const ADMIN_NAV: ReadonlyArray<{ id: AdminSection; label: string; href: string }> = [
   { id: 'metrics', label: 'Metrics', href: '/admin/metrics' },
+  { id: 'retention', label: 'Retention', href: '/admin/retention' },
   { id: 'errors', label: 'Errors', href: '/admin/errors-ui' },
   { id: 'models', label: 'Models', href: '/admin/models-ui' },
   { id: 'custom-modes', label: 'Custom modes', href: '/admin/custom-modes' },
@@ -1391,6 +1393,9 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.json({ modes: rows });
   });
 
+  app.get('/retention', (c) => c.html(renderRetentionPage(buildRetention(db))));
+  app.get('/retention.json', (c) => c.json(buildRetention(db)));
+
   // HTML form for /admin/models — same login as the metrics page,
   // posts back to itself, no JS needed.
   app.get('/models-ui', (c) => {
@@ -1657,6 +1662,190 @@ ${flashLine}
 <table>
   <tr><th>install_id</th><th>status</th><th>note</th><th>added</th><th>revoked</th><th>actions</th></tr>
   ${rowHtml || '<tr><td colspan="6">no installs yet</td></tr>'}
+</table>
+</body></html>`;
+}
+
+// ── Retention ──────────────────────────────────────────────────────
+// Cohort retention from telemetry alone: each install's first-seen
+// timestamp anchors a weekly cohort, and a session_started in week N
+// after that anchor counts the install as retained in week N. No new
+// event types needed — purely derived from server_ts + event_type.
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const RETENTION_MAX_WEEKS = 8;
+
+function weekStartMs(ms: number): number {
+  const d = new Date(ms);
+  const mondayOffset = (d.getUTCDay() + 6) % 7; // 0 = Monday
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - mondayOffset);
+}
+
+interface RetentionData {
+  generatedAt: number;
+  maxWeeks: number;
+  totalInstalls: number;
+  cohorts: Array<{ cohort: string; size: number; cells: Array<number | null> }>;
+  headline: Array<{ week: number; retained: number; eligible: number }>;
+  stickiness: { dau: number; wau: number; mau: number };
+}
+
+function buildRetention(db: DB): RetentionData {
+  const now = Date.now();
+
+  const firsts = db
+    .prepare<[], { id: string; first: number }>(
+      `SELECT install_id AS id, MIN(server_ts) AS first FROM telemetry_events GROUP BY install_id`,
+    )
+    .all();
+  const firstSeen = new Map(firsts.map((r) => [r.id, r.first]));
+
+  const sessions = db
+    .prepare<[], { id: string; ts: number }>(
+      `SELECT install_id AS id, server_ts AS ts
+         FROM telemetry_events WHERE event_type = 'session_started'`,
+    )
+    .all();
+
+  // install_id -> set of week-offsets in which it ran a session
+  const activeWeeks = new Map<string, Set<number>>();
+  for (const s of sessions) {
+    const f = firstSeen.get(s.id);
+    if (f == null) continue;
+    const off = Math.floor((s.ts - f) / WEEK_MS);
+    if (off < 0 || off > RETENTION_MAX_WEEKS) continue;
+    let set = activeWeeks.get(s.id);
+    if (!set) {
+      set = new Set();
+      activeWeeks.set(s.id, set);
+    }
+    set.add(off);
+  }
+
+  // Group installs into cohorts by the Monday of their first-seen week.
+  const cohortMap = new Map<string, { startMs: number; ids: string[] }>();
+  for (const [id, f] of firstSeen) {
+    const startMs = weekStartMs(f);
+    const key = new Date(startMs).toISOString().slice(0, 10);
+    let c = cohortMap.get(key);
+    if (!c) {
+      c = { startMs, ids: [] };
+      cohortMap.set(key, c);
+    }
+    c.ids.push(id);
+  }
+
+  const cohorts = [...cohortMap.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([cohort, c]) => {
+      const maturedWeeks = Math.floor((now - c.startMs) / WEEK_MS);
+      const cells: Array<number | null> = [];
+      for (let w = 0; w <= RETENTION_MAX_WEEKS; w++) {
+        if (w > maturedWeeks) {
+          cells.push(null); // window hasn't elapsed yet
+          continue;
+        }
+        const retained = c.ids.filter((id) => activeWeeks.get(id)?.has(w)).length;
+        cells.push(c.ids.length > 0 ? retained / c.ids.length : 0);
+      }
+      return { cohort, size: c.ids.length, cells };
+    });
+
+  // Aggregate headline retention at W1 / W2 / W4 across cohorts old
+  // enough to be eligible for that week.
+  const headline = [1, 2, 4].map((week) => {
+    let retained = 0;
+    let eligible = 0;
+    for (const c of cohortMap.values()) {
+      if (Math.floor((now - c.startMs) / WEEK_MS) < week) continue;
+      eligible += c.ids.length;
+      retained += c.ids.filter((id) => activeWeeks.get(id)?.has(week)).length;
+    }
+    return { week, retained, eligible };
+  });
+
+  const activeSince = (since: number): number =>
+    db
+      .prepare<[number], { n: number }>(
+        `SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE server_ts >= ?`,
+      )
+      .get(since)?.n ?? 0;
+
+  return {
+    generatedAt: now,
+    maxWeeks: RETENTION_MAX_WEEKS,
+    totalInstalls: firsts.length,
+    cohorts,
+    headline,
+    stickiness: {
+      dau: activeSince(now - 24 * 60 * 60 * 1000),
+      wau: activeSince(now - 7 * 24 * 60 * 60 * 1000),
+      mau: activeSince(now - 30 * 24 * 60 * 60 * 1000),
+    },
+  };
+}
+
+function renderRetentionPage(r: RetentionData): string {
+  const ts = (ms: number): string => new Date(ms).toISOString();
+  const pct = (a: number, b: number): string => (b > 0 ? `${((a / b) * 100).toFixed(0)}%` : '—');
+
+  // Heat shade for a retention fraction (0..1). Light → strong green.
+  const cellHtml = (v: number | null): string => {
+    if (v === null) return `<td style="color:#ccc">·</td>`;
+    const alpha = (0.08 + 0.62 * v).toFixed(2);
+    return `<td style="background:rgba(16,124,47,${alpha})">${(v * 100).toFixed(0)}%</td>`;
+  };
+
+  const headCols = Array.from({ length: r.maxWeeks + 1 }, (_, w) => `<th>W${w}</th>`).join('');
+  const cohortRows = r.cohorts
+    .map(
+      (c) =>
+        `<tr><td>${escapeHtml(c.cohort)}</td><td>${c.size}</td>${c.cells.map(cellHtml).join('')}</tr>`,
+    )
+    .join('');
+
+  const stick = r.stickiness;
+  const stickPct = stick.mau > 0 ? `${((stick.dau / stick.mau) * 100).toFixed(0)}%` : '—';
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Retention — Nugget admin</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
+  h1 { margin: 0 0 4px; }
+  h2 { margin: 28px 0 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
+  .desc { color: #666; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: center; padding: 6px 8px; border-bottom: 1px solid #eee; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: #666; font-weight: 500; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 8px 0 16px; }
+  .cards div { padding: 12px; border: 1px solid #eee; border-radius: 6px; }
+  .cards span { display: block; font-size: 11px; color: #666; text-transform: uppercase; }
+  .cards strong { font-size: 22px; }
+  .cards em { display: block; font-style: normal; color: #888; font-size: 11px; margin-top: 4px; }
+  .meta { color: #888; font-size: 12px; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .topbar a { font-size: 12px; color: #666; text-decoration: none; }
+  .topbar a:hover { color: #111; text-decoration: underline; }
+</style></head>
+<body>
+${renderAdminTopbar('retention', 'Retention')}
+<div class="meta">generated ${ts(r.generatedAt)} · ${r.totalInstalls} installs</div>
+
+<h2>Headline retention</h2>
+<p class="desc">Share of installs that ran a session in week N after first launch, across all cohorts old enough to qualify. <em>Stickiness</em> = DAU/MAU — how many of the last 30 days' installs showed up in the last 24h.</p>
+<div class="cards">
+  <div><span>W1 retention</span><strong>${pct(r.headline[0]?.retained ?? 0, r.headline[0]?.eligible ?? 0)}</strong><em>${r.headline[0]?.retained ?? 0} of ${r.headline[0]?.eligible ?? 0} eligible</em></div>
+  <div><span>W2 retention</span><strong>${pct(r.headline[1]?.retained ?? 0, r.headline[1]?.eligible ?? 0)}</strong><em>${r.headline[1]?.retained ?? 0} of ${r.headline[1]?.eligible ?? 0} eligible</em></div>
+  <div><span>W4 retention</span><strong>${pct(r.headline[2]?.retained ?? 0, r.headline[2]?.eligible ?? 0)}</strong><em>${r.headline[2]?.retained ?? 0} of ${r.headline[2]?.eligible ?? 0} eligible</em></div>
+  <div><span>stickiness</span><strong>${stickPct}</strong><em>DAU ${stick.dau} · WAU ${stick.wau} · MAU ${stick.mau}</em></div>
+</div>
+
+<h2>Cohort retention (session-based)</h2>
+<p class="desc">Each row is the cohort of installs whose first event landed in that week (Monday-anchored, UTC). Cells are the % of the cohort that ran a <code>session_started</code> in that week-offset. W0 &lt; 100% means some installs opened the app but never ran a session that first week. <code>·</code> = the window hasn't elapsed yet. <strong>Small-N warning:</strong> at this scale a single install swings a cohort by a lot — read the <em>size</em> column before trusting a row.</p>
+<table>
+<tr><th>cohort (wk of)</th><th>size</th>${headCols}</tr>
+${cohortRows || `<tr><td colspan="${r.maxWeeks + 3}">no data</td></tr>`}
 </table>
 </body></html>`;
 }
