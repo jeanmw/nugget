@@ -59,6 +59,9 @@ const eventSchema = z.discriminatedUnion('type', [
       duration_ms: z.number().int().nonnegative().max(600_000),
       model: shortCode,
       success: z.boolean(),
+      // Optional for back-compat with clients predating manual
+      // regeneration tracking. true = user re-ran the audit by hand.
+      regenerated: z.boolean().optional(),
     }),
   }),
   baseEvent.extend({
@@ -121,6 +124,23 @@ const eventSchema = z.discriminatedUnion('type', [
     // format is a short slug we choose (e.g. transcript_md, audit_md,
     // audit_pdf). Loose-bounded like other client-chosen codes.
     attrs: z.object({ format: shortCode }),
+  }),
+  baseEvent.extend({
+    type: z.literal('followup_email_drafted'),
+    // kind is a category we choose; the email body / custom intent text
+    // is never sent — only whether a custom intent was supplied.
+    attrs: z.object({ kind: shortCode, has_custom_intent: z.boolean() }),
+  }),
+  baseEvent.extend({
+    type: z.literal('update_accepted'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('session_mode_switched'),
+    attrs: z.object({
+      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'custom']),
+      custom_mode_id: z.string().min(1).max(64).optional(),
+    }),
   }),
 ]);
 

@@ -71,6 +71,8 @@ export default function UpdateBanner(): JSX.Element | null {
     }
     setOpening(true);
     setError(null);
+    // Fire-and-forget — record the accept before we hand off to the browser.
+    void invoke("record_update_accepted").catch(() => {});
     try {
       await open(downloadUrlForVersion(status.min_required));
     } catch (e) {

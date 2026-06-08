@@ -344,6 +344,7 @@ pub fn run() {
             commands::activate_with_code,
             commands::clear_activation,
             commands::mark_onboarding_complete,
+            commands::record_update_accepted,
             commands::request_onboarding_permissions,
             commands::start_file_session,
             commands::stop_file_session,

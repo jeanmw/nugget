@@ -73,6 +73,10 @@ pub struct AuditGeneratedAttrs {
     /// `deepseek-v4`). Provider-side; never the prompt or response.
     pub model: String,
     pub success: bool,
+    /// `false` for the automatic post-call audit, `true` when the user
+    /// manually re-ran it via `regenerate_audit`. Lets us measure how
+    /// often the first audit didn't land.
+    pub regenerated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +146,25 @@ pub struct AuditExportedAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct FollowupEmailDraftedAttrs {
+    /// The follow-up category the user picked — a fixed set we choose
+    /// (e.g. `thank_you`, `send_materials`, `custom`). Never the email
+    /// body or the user's free-text intent.
+    pub kind: String,
+    /// Whether the user supplied a free-text custom intent. The text
+    /// itself is never sent — only that it was present.
+    pub has_custom_intent: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionModeSwitchedAttrs {
+    pub mode_kind: SessionModeKind,
+    /// Opaque `cm_…` id when switching to a custom mode; never the name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_mode_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "attrs", rename_all = "snake_case")]
 pub enum Event {
     AppLaunched(AppLaunchedAttrs),
@@ -179,6 +202,14 @@ pub enum Event {
     /// A post-call artifact was exported to a file or copied to the
     /// clipboard. `format` is a short slug, never the content.
     AuditExported(AuditExportedAttrs),
+    /// The user generated a follow-up email draft for a session.
+    FollowupEmailDrafted(FollowupEmailDraftedAttrs),
+    /// The user clicked through to install an offered app update (opens
+    /// the download URL — we ship manual reinstall, not an in-app
+    /// updater). Measures update-adoption lag.
+    UpdateAccepted {},
+    /// The coaching mode was changed mid-session.
+    SessionModeSwitched(SessionModeSwitchedAttrs),
 }
 
 #[cfg(test)]
@@ -281,9 +312,11 @@ mod tests {
             duration_ms: 4321,
             model: "deepseek-v4".into(),
             success: true,
+            regenerated: false,
         });
         let v = json_of(&ev);
         assert_eq!(v["attrs"]["duration_ms"], 4321);
         assert_eq!(v["attrs"]["model"], "deepseek-v4");
+        assert_eq!(v["attrs"]["regenerated"], false);
     }
 }

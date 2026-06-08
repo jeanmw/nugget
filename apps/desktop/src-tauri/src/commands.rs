@@ -1086,6 +1086,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                         duration_ms: audit_elapsed_ms,
                         model: audit_model.clone(),
                         success: true,
+                        regenerated: false,
                     }));
                     t.emit(telemetry::Event::ModelCallCompleted(
                         tel::ModelCallCompletedAttrs {
@@ -1124,6 +1125,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                         duration_ms: audit_elapsed_ms,
                         model: audit_model.clone(),
                         success: false,
+                        regenerated: false,
                     }));
                     t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
                         surface: tel::ProviderSurface::Audit,
@@ -3713,12 +3715,24 @@ pub async fn switch_session_mode(
     mode: String,
 ) -> Result<(), String> {
     let canonical = validate_mode(&app, &mode)?;
+    let canonical_for_tel = canonical.clone();
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &canonical))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("db error: {e}"))
+        .map_err(|e| format!("db error: {e}"))?;
+    if let Some(t) = telemetry_client(&app) {
+        let (mode_kind, custom_mode_id) =
+            mode_telemetry(&crate::coach::SessionMode::from_wire(&canonical_for_tel));
+        t.emit(telemetry::Event::SessionModeSwitched(
+            tel::SessionModeSwitchedAttrs {
+                mode_kind,
+                custom_mode_id,
+            },
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4217,6 +4231,7 @@ pub async fn regenerate_audit(
     let audit_assignment = backend::assignment_for(&snapshot, "audit");
     let audit_provider = audit_assignment.provider;
     let audit_model = audit_assignment.model;
+    let regen_started = std::time::Instant::now();
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
@@ -4332,6 +4347,14 @@ pub async fn regenerate_audit(
         serde_json::from_str(&audit_json).map_err(|e| format!("parse audit: {e}"))?;
     if val.get("mode").is_none() {
         val["mode"] = serde_json::Value::String("discovery".to_string());
+    }
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::AuditGenerated(tel::AuditGeneratedAttrs {
+            duration_ms: regen_started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+            model: audit_model.clone(),
+            success: true,
+            regenerated: true,
+        }));
     }
     Ok(val)
 }
@@ -4466,6 +4489,17 @@ pub async fn get_update_status(app: tauri::AppHandle) -> Result<UpdateStatus, St
             update_required: false,
         }),
     }
+}
+
+/// Record that the user clicked through to install an offered update.
+/// Invoked from `UpdateBanner` when it opens the download URL — telemetry
+/// is Rust-only so the webview routes it here. Best-effort.
+#[tauri::command]
+pub async fn record_update_accepted(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::UpdateAccepted {});
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4910,6 +4944,10 @@ pub async fn draft_followup_email(
     custom_intent: Option<String>,
 ) -> Result<FollowupEmailDraft, String> {
     let intent_block = followup_intent_for(&kind, custom_intent.as_deref())?;
+    let tel_kind = kind.clone();
+    let tel_has_custom_intent = custom_intent
+        .as_deref()
+        .map_or(false, |s| !s.trim().is_empty());
 
     let settings = load_settings_sync(&app);
     let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
@@ -5106,6 +5144,14 @@ Output RAW JSON ONLY (no markdown fences):
         tracing::error!("[email parse] failed: {e}\nraw response: {content_text}");
         "email_parse_failure".to_string()
     })?;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::FollowupEmailDrafted(
+            tel::FollowupEmailDraftedAttrs {
+                kind: tel_kind,
+                has_custom_intent: tel_has_custom_intent,
+            },
+        ));
+    }
     Ok(draft)
 }
 

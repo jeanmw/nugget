@@ -293,6 +293,13 @@ interface MetricsSummary {
   /// Post-call export/copy actions grouped by format.
   auditExports: LabelCountRow[];
   onboardingCompleted: number;
+  /// Count of audit_generated events with regenerated=true — how often
+  /// users manually re-ran the post-call audit (a proxy for first-audit
+  /// dissatisfaction).
+  auditRegenerations: number;
+  /// Counts for misc tracked user actions (follow-up email drafts, update
+  /// accepts, mid-session mode switches).
+  featureUsage: LabelCountRow[];
   topSettingsChanged: Array<{ key: string; n: number }>;
   recentEvents: RawEventRow[];
 }
@@ -646,6 +653,25 @@ function buildSummary(db: DB): MetricsSummary {
     )
     .get()?.n ?? 0;
 
+  const auditRegenerations = db
+    .prepare<[], CountRow>(
+      `SELECT COUNT(*) AS n FROM telemetry_events
+       WHERE event_type = 'audit_generated'
+         AND json_extract(attrs_json, '$.regenerated') = 1`,
+    )
+    .get()?.n ?? 0;
+
+  const featureUsage = db
+    .prepare<[], LabelCountRow>(
+      `SELECT event_type AS label, COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type IN
+         ('followup_email_drafted', 'update_accepted', 'session_mode_switched')
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
   return {
     generatedAt: now,
     totals: {
@@ -689,6 +715,8 @@ function buildSummary(db: DB): MetricsSummary {
     customModeActions,
     auditExports,
     onboardingCompleted,
+    auditRegenerations,
+    featureUsage,
     topSettingsChanged,
     recentEvents,
   };
@@ -747,6 +775,7 @@ function renderHtml(s: MetricsSummary): string {
   const rowsByMode = labelRows(s.sessionsByMode);
   const rowsCustomModes = labelRows(s.customModeActions);
   const rowsAuditExports = labelRows(s.auditExports);
+  const rowsFeatureUsage = labelRows(s.featureUsage);
 
   const rowsSessions = s.sessionsPerDay
     .map((r) => `<tr><td>${escapeHtml(r.day)}</td><td>${r.n}</td></tr>`)
@@ -882,7 +911,7 @@ ${renderAdminTopbar('metrics', 'Nugget telemetry')}
 <table><tr><th>day</th><th>os</th><th>layout</th><th>sessions</th></tr>${rowsAudioDaily || '<tr><td colspan="4">no data</td></tr>'}</table>
 
 <h2>Audit by model</h2>
-<p class="desc">Post-call methodology audit reliability per model. Latency stats include only successful runs (failed audits fail fast on auth/network and would skew p50/p95 toward zero).</p>
+<p class="desc">Post-call methodology audit reliability per model. Latency stats include only successful runs (failed audits fail fast on auth/network and would skew p50/p95 toward zero). <strong>${s.auditRegenerations}</strong> manual regenerations recorded (users re-running the audit by hand — a proxy for the first audit not landing).</p>
 <table><tr><th>model</th><th>n</th><th>success</th><th>p50 ms</th><th>p95 ms</th></tr>${rowsAudit || '<tr><td colspan="5">no data</td></tr>'}</table>
 
 <h2>Token usage by surface + model</h2>
@@ -927,6 +956,10 @@ ${
 <h2>Audit exports</h2>
 <p class="desc">Post-call export/copy actions, grouped by format. Signals whether founders actually take the audit out of the app.</p>
 <table><tr><th>format</th><th>n</th></tr>${rowsAuditExports || '<tr><td colspan="2">no data</td></tr>'}</table>
+
+<h2>Other feature usage</h2>
+<p class="desc"><code>followup_email_drafted</code> = post-call email drafts generated; <code>update_accepted</code> = users who clicked through to install an offered update; <code>session_mode_switched</code> = mid-call coaching-mode changes.</p>
+<table><tr><th>action</th><th>n</th></tr>${rowsFeatureUsage || '<tr><td colspan="2">no data</td></tr>'}</table>
 
 <h2>Recent activations</h2>
 <p class="desc">Installs bound to an email via <code>/v1/activate</code>, newest first. Sourced from the install allowlist (not telemetry), so it's present even for users who opted out of metrics. ${s.onboardingCompleted} onboarding completions recorded.</p>
