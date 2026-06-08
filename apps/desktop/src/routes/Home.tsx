@@ -260,7 +260,7 @@ export default function Home(): JSX.Element {
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       onClick={() => navigate(`/session/${s.id}`)}
                     >
-                      <div className="flex flex-col gap-0.5">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate text-sm text-text-primary">
                           {s.title}
                         </span>
