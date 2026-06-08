@@ -163,6 +163,29 @@ function resolveEmails(db: DB, installIds: Array<string | null | undefined>): Ma
   return map;
 }
 
+/// Render a table body that shows the first `visible` rows and tucks the
+/// remainder behind a "Show all" toggle (pure inline JS — see `tmToggle`
+/// in the page script). No-ops for tables at/under the threshold, and
+/// handles the empty case, so every section can route through it and
+/// short ones render exactly as before. Keeps long occurrence/top-N
+/// tables from dominating the page as event volume grows.
+function collapsible(rows: string[], colspan: number, visible = 15): string {
+  if (rows.length === 0) return `<tr><td colspan="${colspan}">no data</td></tr>`;
+  if (rows.length <= visible) return rows.join('');
+  const head = rows.slice(0, visible).join('');
+  const rest = rows
+    .slice(visible)
+    .map((r) => r.replace(/^<tr>/, '<tr class="tm-extra">'))
+    .join('');
+  const hidden = rows.length - visible;
+  const toggle =
+    `<tr class="tm-togglerow"><td colspan="${colspan}">` +
+    `<button type="button" class="tm-toggle" onclick="tmToggle(this)">` +
+    `<span class="tm-more">Show ${hidden} more (${rows.length} total)</span>` +
+    `<span class="tm-less">Show fewer</span></button></td></tr>`;
+  return head + rest + toggle;
+}
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
@@ -726,28 +749,21 @@ function renderHtml(s: MetricsSummary): string {
   const fmtPct = (v: number): string => `${(v * 100).toFixed(1)}%`;
   const ts = (ms: number): string => new Date(ms).toISOString();
 
-  const rowsAudio = s.audioLayout
-    .map(
-      (r) =>
-        `<tr><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.audio_layout)}</td><td>${r.n}</td><td>${
-          r.n ? fmtPct(r.fallback / r.n) : '-'
-        }</td></tr>`,
-    )
-    .join('');
+  const rowsAudio = s.audioLayout.map(
+    (r) =>
+      `<tr><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.audio_layout)}</td><td>${r.n}</td><td>${
+        r.n ? fmtPct(r.fallback / r.n) : '-'
+      }</td></tr>`,
+  );
 
-  const rowsAudit = s.audit
-    .map(
-      (r) =>
-        `<tr><td>${escapeHtml(r.model)}</td><td>${r.n}</td><td>${fmtPct(r.successRate)}</td><td>${r.p50Ms}</td><td>${r.p95Ms}</td></tr>`,
-    )
-    .join('');
+  const rowsAudit = s.audit.map(
+    (r) =>
+      `<tr><td>${escapeHtml(r.model)}</td><td>${r.n}</td><td>${fmtPct(r.successRate)}</td><td>${r.p50Ms}</td><td>${r.p95Ms}</td></tr>`,
+  );
 
-  const rowsErrors = s.providerErrors
-    .map(
-      (r) =>
-        `<tr><td>${escapeHtml(r.surface)}</td><td>${escapeHtml(r.code)}</td><td>${r.n}</td></tr>`,
-    )
-    .join('');
+  const rowsErrors = s.providerErrors.map(
+    (r) => `<tr><td>${escapeHtml(r.surface)}</td><td>${escapeHtml(r.code)}</td><td>${r.n}</td></tr>`,
+  );
 
   // Email when the install is bound to one; otherwise the anonymous
   // install-id prefix. Used everywhere a per-occurrence row identifies a user.
@@ -756,48 +772,40 @@ function renderHtml(s: MetricsSummary): string {
       ? escapeHtml(email)
       : `<code>${escapeHtml(installId.slice(0, 8))}</code>`;
 
-  const rowsRecentErrors = s.recentProviderErrors
-    .map(
-      (r) =>
-        `<tr><td>${ts(r.server_ts)}</td><td>${who(r.email, r.install_id)}</td><td>${escapeHtml(r.surface ?? '')}</td><td>${escapeHtml(r.code ?? '')}</td><td>${escapeHtml(r.app_version)}</td></tr>`,
-    )
-    .join('');
+  const rowsRecentErrors = s.recentProviderErrors.map(
+    (r) =>
+      `<tr><td>${ts(r.server_ts)}</td><td>${who(r.email, r.install_id)}</td><td>${escapeHtml(r.surface ?? '')}</td><td>${escapeHtml(r.code ?? '')}</td><td>${escapeHtml(r.app_version)}</td></tr>`,
+  );
 
-  const rowsActivations = s.recentActivations
-    .map(
-      (r) =>
-        `<tr><td>${ts(r.activated_at)}</td><td>${r.email ? escapeHtml(r.email) : '<em>—</em>'}</td><td>${escapeHtml(r.status)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td></tr>`,
-    )
-    .join('');
+  const rowsActivations = s.recentActivations.map(
+    (r) =>
+      `<tr><td>${ts(r.activated_at)}</td><td>${r.email ? escapeHtml(r.email) : '<em>—</em>'}</td><td>${escapeHtml(r.status)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td></tr>`,
+  );
 
-  const labelRows = (rows: LabelCountRow[]): string =>
-    rows.map((r) => `<tr><td>${escapeHtml(r.label)}</td><td>${r.n}</td></tr>`).join('');
+  const labelRows = (rows: LabelCountRow[]): string[] =>
+    rows.map((r) => `<tr><td>${escapeHtml(r.label)}</td><td>${r.n}</td></tr>`);
   const rowsByMode = labelRows(s.sessionsByMode);
   const rowsCustomModes = labelRows(s.customModeActions);
   const rowsAuditExports = labelRows(s.auditExports);
   const rowsFeatureUsage = labelRows(s.featureUsage);
 
-  const rowsSessions = s.sessionsPerDay
-    .map((r) => `<tr><td>${escapeHtml(r.day)}</td><td>${r.n}</td></tr>`)
-    .join('');
+  const rowsSessions = s.sessionsPerDay.map(
+    (r) => `<tr><td>${escapeHtml(r.day)}</td><td>${r.n}</td></tr>`,
+  );
 
-  const rowsRecent = s.recentEvents
-    .map(
-      (r) =>
-        `<tr><td>${ts(r.server_ts)}</td><td>${escapeHtml(r.event_type)}</td><td>${r.email ? escapeHtml(r.email) : '<em>—</em>'}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.app_version)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td><td><code>${escapeHtml(r.attrs_json)}</code></td></tr>`,
-    )
-    .join('');
+  const rowsRecent = s.recentEvents.map(
+    (r) =>
+      `<tr><td>${ts(r.server_ts)}</td><td>${escapeHtml(r.event_type)}</td><td>${r.email ? escapeHtml(r.email) : '<em>—</em>'}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.app_version)}</td><td><code>${escapeHtml(r.install_id.slice(0, 8))}</code></td><td><code>${escapeHtml(r.attrs_json)}</code></td></tr>`,
+  );
 
-  const rowsAudioDaily = s.audioLayoutDaily
-    .map(
-      (r) =>
-        `<tr><td>${escapeHtml(r.day)}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.layout)}</td><td>${r.n}</td></tr>`,
-    )
-    .join('');
+  const rowsAudioDaily = s.audioLayoutDaily.map(
+    (r) =>
+      `<tr><td>${escapeHtml(r.day)}</td><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.layout)}</td><td>${r.n}</td></tr>`,
+  );
 
-  const rowsSettings = s.topSettingsChanged
-    .map((r) => `<tr><td><code>${escapeHtml(r.key)}</code></td><td>${r.n}</td></tr>`)
-    .join('');
+  const rowsSettings = s.topSettingsChanged.map(
+    (r) => `<tr><td><code>${escapeHtml(r.key)}</code></td><td>${r.n}</td></tr>`,
+  );
 
   const f = s.funnel;
   const pctOf = (a: number, b: number): string => (b > 0 ? `${((a / b) * 100).toFixed(0)}%` : '—');
@@ -834,6 +842,14 @@ function renderHtml(s: MetricsSummary): string {
   details dl { font-size: 12px; line-height: 1.5; }
   details dt { font-weight: 500; margin-top: 8px; color: #111; }
   details dd { margin: 0 0 0 0; color: #555; }
+  tr.tm-extra { display: none; }
+  table.tm-expanded tr.tm-extra { display: table-row; }
+  tr.tm-togglerow td { border-bottom: none; padding-top: 8px; }
+  .tm-toggle { background: none; border: none; color: #2563eb; font-size: 12px; cursor: pointer; padding: 0; }
+  .tm-toggle:hover { text-decoration: underline; }
+  .tm-less { display: none; }
+  table.tm-expanded .tm-more { display: none; }
+  table.tm-expanded .tm-less { display: inline; }
 </style></head>
 <body>
 ${renderAdminTopbar('metrics', 'Nugget telemetry')}
@@ -893,7 +909,7 @@ ${renderAdminTopbar('metrics', 'Nugget telemetry')}
 
 <h2>Sessions per day (last 30d)</h2>
 <p class="desc">Server-side count of <code>session_started</code> events per calendar day, UTC.</p>
-<table><tr><th>day</th><th>started</th></tr>${rowsSessions || '<tr><td colspan="2">no data</td></tr>'}</table>
+<table><tr><th>day</th><th>started</th></tr>${collapsible(rowsSessions, 2, 12)}</table>
 
 <h2>Coach engagement</h2>
 <p class="desc">Are users actually getting nudged? <em>Sessions with nudges</em> measures how often the live coach found something to flag. <em>Dismissed</em> is total guidance-card dismissals across all sessions.</p>
@@ -904,15 +920,15 @@ ${renderAdminTopbar('metrics', 'Nugget telemetry')}
 
 <h2>Audio layout by OS</h2>
 <p class="desc">How sessions are recorded across the install base. <em>stereo_mic_system</em> is the healthy path — mic + system audio captured separately for clean per-speaker attribution. <em>mono</em> means we fell back (most often a Bluetooth/headphone routing issue on Windows). Watch the fallback rate on Windows.</p>
-<table><tr><th>os</th><th>layout</th><th>sessions</th><th>fallback rate</th></tr>${rowsAudio || '<tr><td colspan="4">no data</td></tr>'}</table>
+<table><tr><th>os</th><th>layout</th><th>sessions</th><th>fallback rate</th></tr>${collapsible(rowsAudio, 4)}</table>
 
 <h2>Audio layout — daily (last 14d)</h2>
 <p class="desc">Time series of the same data above. Trending toward more <code>stereo_mic_system</code> on Windows means the eCommunications loopback fix is holding up in the wild.</p>
-<table><tr><th>day</th><th>os</th><th>layout</th><th>sessions</th></tr>${rowsAudioDaily || '<tr><td colspan="4">no data</td></tr>'}</table>
+<table><tr><th>day</th><th>os</th><th>layout</th><th>sessions</th></tr>${collapsible(rowsAudioDaily, 4, 14)}</table>
 
 <h2>Audit by model</h2>
 <p class="desc">Post-call methodology audit reliability per model. Latency stats include only successful runs (failed audits fail fast on auth/network and would skew p50/p95 toward zero). <strong>${s.auditRegenerations}</strong> manual regenerations recorded (users re-running the audit by hand — a proxy for the first audit not landing).</p>
-<table><tr><th>model</th><th>n</th><th>success</th><th>p50 ms</th><th>p95 ms</th></tr>${rowsAudit || '<tr><td colspan="5">no data</td></tr>'}</table>
+<table><tr><th>model</th><th>n</th><th>success</th><th>p50 ms</th><th>p95 ms</th></tr>${collapsible(rowsAudit, 5)}</table>
 
 <h2>Token usage by surface + model</h2>
 <p class="desc">Token totals for every successful (and failed) LLM call. <em>cached</em> is the subset of prompt tokens that hit the provider's prompt cache (billed at ~10% on Anthropic, free on DeepSeek's auto context cache). Cache hit rate is the COGS lever — if cached / prompt drops, prompt-cache invalidation is happening somewhere it shouldn't. Today only the audit surface emits this; live coach + guidance plumbing comes next.</p>
@@ -939,39 +955,39 @@ ${
 
 <h2>Provider errors (top 50)</h2>
 <p class="desc">Failures from upstream providers (Anthropic / Deepgram / OpenAI / DeepSeek / Google), classified into a fixed allow-list. <em>surface</em> is which feature was calling — transcribe, live coach, guidance panel, or audit.</p>
-<table><tr><th>surface</th><th>code</th><th>n</th></tr>${rowsErrors || '<tr><td colspan="3">no data</td></tr>'}</table>
+<table><tr><th>surface</th><th>code</th><th>n</th></tr>${collapsible(rowsErrors, 3)}</table>
 
 <h2>Recent provider errors (last 100)</h2>
 <p class="desc">Per-occurrence stream so you can see <em>who</em> is hitting upstream failures, not just totals. <em>user</em> is the activation email when the install is bound to one, otherwise the anonymous install prefix.</p>
-<table><tr><th>when (UTC)</th><th>user</th><th>surface</th><th>code</th><th>version</th></tr>${rowsRecentErrors || '<tr><td colspan="5">no data</td></tr>'}</table>
+<table><tr><th>when (UTC)</th><th>user</th><th>surface</th><th>code</th><th>version</th></tr>${collapsible(rowsRecentErrors, 5)}</table>
 
 <h2>Sessions by mode</h2>
 <p class="desc">Which coaching mode sessions ran in. <code>discovery</code> / <code>sales</code> / <code>fundraising</code> are the built-ins; <code>custom</code> is any user-authored mode. <code>unknown</code> = sessions from clients that predate mode tagging.</p>
-<table><tr><th>mode</th><th>sessions</th></tr>${rowsByMode || '<tr><td colspan="2">no data</td></tr>'}</table>
+<table><tr><th>mode</th><th>sessions</th></tr>${collapsible(rowsByMode, 2)}</table>
 
 <h2>Custom modes</h2>
 <p class="desc">Custom-mode lifecycle. <code>compiled</code> = a rulebook was generated from a description (preview); <code>saved</code> = persisted (new or updated); <code>shared</code> = a share link was minted; <code>imported</code> = a shared mode was subscribed to via a link. Mode names/descriptions are never sent — only the action.</p>
-<table><tr><th>action</th><th>n</th></tr>${rowsCustomModes || '<tr><td colspan="2">no data</td></tr>'}</table>
+<table><tr><th>action</th><th>n</th></tr>${collapsible(rowsCustomModes, 2)}</table>
 
 <h2>Audit exports</h2>
 <p class="desc">Post-call export/copy actions, grouped by format. Signals whether founders actually take the audit out of the app.</p>
-<table><tr><th>format</th><th>n</th></tr>${rowsAuditExports || '<tr><td colspan="2">no data</td></tr>'}</table>
+<table><tr><th>format</th><th>n</th></tr>${collapsible(rowsAuditExports, 2)}</table>
 
 <h2>Other feature usage</h2>
 <p class="desc"><code>followup_email_drafted</code> = post-call email drafts generated; <code>update_accepted</code> = users who clicked through to install an offered update; <code>session_mode_switched</code> = mid-call coaching-mode changes.</p>
-<table><tr><th>action</th><th>n</th></tr>${rowsFeatureUsage || '<tr><td colspan="2">no data</td></tr>'}</table>
+<table><tr><th>action</th><th>n</th></tr>${collapsible(rowsFeatureUsage, 2)}</table>
 
 <h2>Recent activations</h2>
 <p class="desc">Installs bound to an email via <code>/v1/activate</code>, newest first. Sourced from the install allowlist (not telemetry), so it's present even for users who opted out of metrics. ${s.onboardingCompleted} onboarding completions recorded.</p>
-<table><tr><th>activated (UTC)</th><th>email</th><th>status</th><th>install</th></tr>${rowsActivations || '<tr><td colspan="4">no data</td></tr>'}</table>
+<table><tr><th>activated (UTC)</th><th>email</th><th>status</th><th>install</th></tr>${collapsible(rowsActivations, 4)}</table>
 
 <h2>Settings flipped (top 20)</h2>
 <p class="desc">Which toggles users actually touch. Dotted-path key only — the value is never sent. <em>has_value</em> presence tells us whether a textarea got filled in, not what was typed.</p>
-<table><tr><th>key</th><th>flips</th></tr>${rowsSettings || '<tr><td colspan="2">no data</td></tr>'}</table>
+<table><tr><th>key</th><th>flips</th></tr>${collapsible(rowsSettings, 2, 12)}</table>
 
 <h2>Recent events (last 200)</h2>
 <p class="desc">Raw stream for spot-checking. <em>user</em> is the activation email when known; install IDs are truncated to 8 chars.</p>
-<table><tr><th>server ts</th><th>type</th><th>user</th><th>os</th><th>version</th><th>install</th><th>attrs</th></tr>${rowsRecent || '<tr><td colspan="7">no data</td></tr>'}</table>
+<table><tr><th>server ts</th><th>type</th><th>user</th><th>os</th><th>version</th><th>install</th><th>attrs</th></tr>${collapsible(rowsRecent, 7, 25)}</table>
 
 <details>
   <summary>Glossary</summary>
@@ -996,6 +1012,9 @@ ${
     <dt>cache hit %</dt><dd>cached / prompt. A long, stable system prompt should hit ≥90% on subsequent calls within a session. Dropping over time means prompt-cache invalidation is happening somewhere and is worth investigating.</dd>
   </dl>
 </details>
+<script>
+function tmToggle(btn){var t=btn.closest('table');if(t)t.classList.toggle('tm-expanded');}
+</script>
 </body></html>`;
 }
 
