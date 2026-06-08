@@ -199,6 +199,7 @@ type AdminSection =
   | 'metrics'
   | 'errors'
   | 'models'
+  | 'custom-modes'
   | 'invites'
   | 'installs'
   | 'version'
@@ -209,6 +210,7 @@ const ADMIN_NAV: ReadonlyArray<{ id: AdminSection; label: string; href: string }
   { id: 'metrics', label: 'Metrics', href: '/admin/metrics' },
   { id: 'errors', label: 'Errors', href: '/admin/errors-ui' },
   { id: 'models', label: 'Models', href: '/admin/models-ui' },
+  { id: 'custom-modes', label: 'Custom modes', href: '/admin/custom-modes' },
   { id: 'invites', label: 'Invites', href: '/admin/invites-ui' },
   { id: 'installs', label: 'Installs', href: '/admin/installs-ui' },
   { id: 'version', label: 'Min version', href: '/admin/version-ui' },
@@ -1364,6 +1366,31 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.html(renderLiveVersions(rows));
   });
 
+  // Custom modes overview. Per the v8 Terms §7.1/§8.1, Custom Mode
+  // definitions are stored on our servers (unlike transcripts), and §5.3
+  // reserves our right to review/remove shared modes — so admin
+  // visibility for operations/moderation is covered. Metadata-forward:
+  // we surface label / owner / share status / rule count, mirroring the
+  // §5.3 public-preview line that exposes metadata but not full rule
+  // bodies or descriptions.
+  app.get('/custom-modes', (c) => {
+    const rows = customModeAdminRows(db);
+    const host = c.req.header('host') ?? 'api.nugget.rocks';
+    return c.html(renderCustomModesPage(rows, host));
+  });
+
+  app.get('/custom-modes.json', (c) => {
+    const host = c.req.header('host') ?? 'api.nugget.rocks';
+    const rows = customModeAdminRows(db).map((r) => ({
+      ...r,
+      share_url:
+        r.share_token && r.share_revoked_at === null
+          ? `https://${host}/m/${r.share_token}`
+          : null,
+    }));
+    return c.json({ modes: rows });
+  });
+
   // HTML form for /admin/models — same login as the metrics page,
   // posts back to itself, no JS needed.
   app.get('/models-ui', (c) => {
@@ -1631,6 +1658,104 @@ ${flashLine}
   <tr><th>install_id</th><th>status</th><th>note</th><th>added</th><th>revoked</th><th>actions</th></tr>
   ${rowHtml || '<tr><td colspan="6">no installs yet</td></tr>'}
 </table>
+</body></html>`;
+}
+
+interface CustomModeAdminRow {
+  id: string;
+  label: string;
+  install_id: string;
+  owner_email: string | null;
+  share_token: string | null;
+  share_revoked_at: number | null;
+  subscribed_to_mode_id: string | null;
+  rule_count: number;
+  created_at: number;
+}
+
+function customModeAdminRows(db: DB): CustomModeAdminRow[] {
+  return db
+    .prepare<[], CustomModeAdminRow>(
+      `SELECT cm.id                              AS id,
+              cm.label                           AS label,
+              cm.install_id                      AS install_id,
+              ia.email                           AS owner_email,
+              cm.share_token                     AS share_token,
+              cm.share_revoked_at                AS share_revoked_at,
+              cm.subscribed_to_mode_id           AS subscribed_to_mode_id,
+              COALESCE(json_array_length(cm.payload, '$.coach_rules'), 0) AS rule_count,
+              cm.created_at                      AS created_at
+         FROM custom_modes cm
+         LEFT JOIN install_allowlist ia ON ia.install_id = cm.install_id
+        WHERE cm.deleted_at IS NULL
+        ORDER BY cm.created_at DESC`,
+    )
+    .all();
+}
+
+function renderCustomModesPage(rows: CustomModeAdminRow[], host: string): string {
+  const ts = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+  const owner = (r: CustomModeAdminRow): string =>
+    r.owner_email ? escapeHtml(r.owner_email) : `<code>${escapeHtml(r.install_id.slice(0, 8))}</code>`;
+  const share = (r: CustomModeAdminRow): string => {
+    if (r.share_token && r.share_revoked_at === null) {
+      const url = `https://${escapeHtml(host)}/m/${escapeHtml(r.share_token)}`;
+      return `<a href="${url}">${url}</a>`;
+    }
+    if (r.share_revoked_at !== null) return '<span class="muted">revoked</span>';
+    return '<span class="muted">not shared</span>';
+  };
+
+  const authored = rows.filter((r) => r.subscribed_to_mode_id === null);
+  const imported = rows.filter((r) => r.subscribed_to_mode_id !== null);
+
+  const authoredRows = authored
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.label)}</td><td>${owner(r)}</td><td>${r.rule_count}</td><td>${share(r)}</td><td class="ts">${ts(r.created_at)}</td></tr>`,
+    )
+    .join('');
+  const importedRows = imported
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.label)}</td><td>${owner(r)}</td><td>${r.rule_count}</td><td><code>${escapeHtml((r.subscribed_to_mode_id ?? '').slice(0, 10))}…</code></td><td class="ts">${ts(r.created_at)}</td></tr>`,
+    )
+    .join('');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Custom modes — Nugget admin</title>
+<style>
+  body { font-family: -apple-system, ui-sans-serif, system-ui; margin: 24px; color: #111; max-width: 1100px; }
+  h1 { margin: 0 0 4px; }
+  h2 { margin: 28px 0 4px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
+  .desc { color: #666; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin-bottom: 12px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #eee; }
+  th { color: #666; font-weight: 500; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  td.ts { white-space: nowrap; color: #555; font-family: ui-monospace, Menlo, monospace; }
+  .muted { color: #aaa; }
+  a { color: #2563eb; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar { display: flex; align-items: baseline; justify-content: space-between; }
+  .topbar a { font-size: 12px; color: #666; }
+</style></head>
+<body>
+${renderAdminTopbar('custom-modes', 'Custom modes')}
+<p class="desc">
+  User-authored coaching modes stored server-side (Terms §7.1/§8.1). Metadata only — label, owner, rule count, share status —
+  not full rule bodies or descriptions, mirroring the §5.3 public-preview boundary. <strong>Authored</strong> = created by that
+  install; <strong>Imported</strong> = a subscription to someone else's shared mode (owner = the subscriber; source = the author mode id).
+</p>
+
+<h2>Authored modes (${authored.length})</h2>
+<table><tr><th>label</th><th>owner</th><th>rules</th><th>share link</th><th>created (UTC)</th></tr>
+${authoredRows || '<tr><td colspan="5" class="muted">none</td></tr>'}</table>
+
+<h2>Imported modes — subscriptions (${imported.length})</h2>
+<p class="desc">Each row is one user's subscription to a shared mode. To check a user's imports, find rows where <em>owner</em> is their email.</p>
+<table><tr><th>label</th><th>subscriber</th><th>rules</th><th>source mode id</th><th>subscribed (UTC)</th></tr>
+${importedRows || '<tr><td colspan="5" class="muted">none</td></tr>'}</table>
 </body></html>`;
 }
 
