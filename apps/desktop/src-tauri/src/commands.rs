@@ -33,6 +33,19 @@ fn telemetry_client(app: &tauri::AppHandle) -> Option<Arc<TelemetryClient>> {
         .map(|s| Arc::clone(&*s))
 }
 
+/// Map a parsed session mode to its telemetry tag pair. The custom-mode
+/// id is the opaque `cm_…` identifier — never the user-authored name —
+/// so the no-content invariant on the [`telemetry::Event`] enum holds.
+fn mode_telemetry(mode: &crate::coach::SessionMode) -> (tel::SessionModeKind, Option<String>) {
+    use crate::coach::{BuiltinMode, SessionMode};
+    match mode {
+        SessionMode::Builtin(BuiltinMode::Discovery) => (tel::SessionModeKind::Discovery, None),
+        SessionMode::Builtin(BuiltinMode::Sales) => (tel::SessionModeKind::Sales, None),
+        SessionMode::Builtin(BuiltinMode::Fundraising) => (tel::SessionModeKind::Fundraising, None),
+        SessionMode::Custom(id) => (tel::SessionModeKind::Custom, Some(id.clone())),
+    }
+}
+
 /// Default title for a fresh session — dated so the Home list and
 /// export filenames aren't all "Untitled session". Local timezone so
 /// the clock-time matches what the user just saw on their wall clock.
@@ -1371,6 +1384,19 @@ pub async fn clear_activation() -> Result<(), String> {
     crate::store::auth_token::clear().map_err(|e| format!("keychain clear: {e}"))
 }
 
+/// Record that the user finished the first-launch onboarding flow.
+/// Invoked from the frontend when the final onboarding step writes
+/// `nugget.onboardingSeen`. Telemetry is Rust-only, so the webview
+/// can't emit directly — it calls this. See the caveat on
+/// `Event::OnboardingCompleted` about the first-session stub client.
+#[tauri::command]
+pub async fn mark_onboarding_complete(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::OnboardingCompleted {});
+    }
+    Ok(())
+}
+
 /// Per-permission status returned to the frontend from
 /// `request_onboarding_permissions`. Strings keep the wire shape stable
 /// even as we add platforms / permission kinds.
@@ -1542,10 +1568,14 @@ pub async fn start_file_session(
     let session_mode = mode.as_deref().unwrap_or("discovery");
 
     if let Some(t) = telemetry_client(&app) {
+        let (mode_kind, custom_mode_id) =
+            mode_telemetry(&crate::coach::SessionMode::from_wire(session_mode));
         t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
             source: tel::SessionSource::File,
             audio_layout: tel::AudioLayout::Mono,
             platform_audio_fallback: false,
+            mode_kind,
+            custom_mode_id,
         }));
     }
 
@@ -2115,10 +2145,13 @@ async fn run_live_recording(
             // the regression signal we want to catch in production.
             AudioLayout::Mono => (tel::AudioLayout::Mono, true),
         };
+        let (mode_kind, custom_mode_id) = mode_telemetry(&parsed_mode);
         t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
             source: tel::SessionSource::Live,
             audio_layout: tel_layout,
             platform_audio_fallback: fallback,
+            mode_kind,
+            custom_mode_id,
         }));
     }
 
@@ -3811,12 +3844,18 @@ pub async fn export_session(
     format: String,
     dest_path: String,
 ) -> Result<(), String> {
+    let fmt = format.clone();
     let bytes = render_session_export(&app, id, format).await?;
     let path = std::path::PathBuf::from(&dest_path);
     tokio::task::spawn_blocking(move || std::fs::write(&path, bytes))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("write {dest_path}: {e}"))?;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::AuditExported(tel::AuditExportedAttrs {
+            format: fmt,
+        }));
+    }
     Ok(())
 }
 
@@ -3831,8 +3870,15 @@ pub async fn copy_session_export(
     if format == "audit_pdf" {
         return Err("PDF can't be copied as text — use Save instead".to_string());
     }
+    let fmt = format.clone();
     let bytes = render_session_export(&app, id, format).await?;
-    String::from_utf8(bytes).map_err(|e| format!("utf-8 decode: {e}"))
+    let text = String::from_utf8(bytes).map_err(|e| format!("utf-8 decode: {e}"))?;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::AuditExported(tel::AuditExportedAttrs {
+            format: fmt,
+        }));
+    }
+    Ok(text)
 }
 
 fn render_transcript_md(session: &store::SessionDetail) -> String {
@@ -5269,30 +5315,46 @@ pub async fn compile_custom_mode_preview(
         .build()
         .map_err(|e| format!("build http client: {e}"))?;
 
+    let source_count = url_summaries.as_ref().map_or(0, |v| v.len()) as u32;
     let body = serde_json::json!({
         "description": trimmed,
         "ingested_url_summaries": url_summaries.unwrap_or_default(),
         "persona": persona,
     });
 
-    let resp = backend::authed_request(
-        &client,
-        reqwest::Method::POST,
-        "/v1/modes/compile",
-        &install_id_str,
-    )
-    .map_err(|e| format!("build request: {e}"))?
-    .json(&body)
-    .send()
-    .await
-    .map_err(|e| format!("compile request failed: {e}"))?;
+    let started = std::time::Instant::now();
+    let result = async {
+        let resp = backend::authed_request(
+            &client,
+            reqwest::Method::POST,
+            "/v1/modes/compile",
+            &install_id_str,
+        )
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("compile request failed: {e}"))?;
 
-    #[derive(serde::Deserialize)]
-    struct R {
-        compiled: crate::coach::custom_mode::CompiledMode,
+        #[derive(serde::Deserialize)]
+        struct R {
+            compiled: crate::coach::custom_mode::CompiledMode,
+        }
+        let parsed: R = backend_json(resp, "compile custom mode").await?;
+        Ok::<_, String>(parsed.compiled)
     }
-    let parsed: R = backend_json(resp, "compile custom mode").await?;
-    Ok(parsed.compiled)
+    .await;
+
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CustomModeCompiled(
+            tel::CustomModeCompiledAttrs {
+                success: result.is_ok(),
+                latency_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+                source_count,
+            },
+        ));
+    }
+    result
 }
 
 /// Kebab-case a free-form label into a slug. Strips non-alphanumerics
@@ -5489,6 +5551,11 @@ pub async fn save_custom_mode(
 
     let saved: CustomMode = backend_json(resp, "save custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CustomModeSaved(tel::CustomModeSavedAttrs {
+            created: true,
+        }));
+    }
     Ok(saved)
 }
 
@@ -5525,6 +5592,11 @@ pub async fn update_custom_mode(
     let saved: crate::coach::custom_mode::CustomMode =
         backend_json(resp, "update custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CustomModeSaved(tel::CustomModeSavedAttrs {
+            created: false,
+        }));
+    }
     Ok(saved)
 }
 
@@ -5610,7 +5682,11 @@ pub async fn share_custom_mode(
         .await
         .map_err(|e| format!("share request failed: {e}"))?;
 
-    backend_json(resp, "share custom mode").await
+    let info: CustomModeShareInfo = backend_json(resp, "share custom mode").await?;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CustomModeShared {});
+    }
+    Ok(info)
 }
 
 #[tauri::command]
@@ -5683,6 +5759,9 @@ pub async fn subscribe_to_shared_mode(
     let saved: crate::coach::custom_mode::CustomMode =
         backend_json(resp, "subscribe to shared mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CustomModeImported {});
+    }
     Ok(saved)
 }
 

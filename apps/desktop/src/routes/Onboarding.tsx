@@ -5,6 +5,7 @@ import Button from "@/components/Button";
 import Card from "@/components/Card";
 import InfoTooltip from "@/components/InfoTooltip";
 import {
+  markOnboardingComplete,
   requestOnboardingPermissions,
   type OnboardingPermissionStatus,
   type PermissionResult,
@@ -157,6 +158,8 @@ export default function Onboarding(): JSX.Element {
     } catch {
       /* localStorage unavailable — first-launch gating just won't persist */
     }
+    // Fire-and-forget — don't let a telemetry hiccup block leaving onboarding.
+    void markOnboardingComplete().catch(() => {});
     navigate("/");
   }
 

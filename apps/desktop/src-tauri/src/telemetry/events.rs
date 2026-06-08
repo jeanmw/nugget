@@ -21,6 +21,15 @@ pub enum AudioLayout {
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum SessionModeKind {
+    Discovery,
+    Sales,
+    Fundraising,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderSurface {
     Transcribe,
     LiveCoach,
@@ -38,6 +47,15 @@ pub struct SessionStartedAttrs {
     pub source: SessionSource,
     pub audio_layout: AudioLayout,
     pub platform_audio_fallback: bool,
+    /// Which coaching mode the session ran in. Lets every downstream
+    /// metric be segmented by mode.
+    pub mode_kind: SessionModeKind,
+    /// The opaque custom-mode id (`cm_…`) when `mode_kind` is `Custom`;
+    /// `None` for the built-in modes. This is a system-generated
+    /// identifier, never the user-authored mode name or description, so
+    /// the no-content invariant holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_mode_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,6 +119,29 @@ pub struct SettingsChangedAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CustomModeCompiledAttrs {
+    pub success: bool,
+    pub latency_ms: u32,
+    /// How many reference URLs the user fed the compiler. A count only —
+    /// never the URLs or their summarised content.
+    pub source_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CustomModeSavedAttrs {
+    /// `true` on first save of a brand-new mode, `false` on an edit to an
+    /// existing one.
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditExportedAttrs {
+    /// Short slug of the export format we choose (`transcript_md`,
+    /// `audit_md`, `audit_pdf`, …). Never the rendered content.
+    pub format: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "attrs", rename_all = "snake_case")]
 pub enum Event {
     AppLaunched(AppLaunchedAttrs),
@@ -120,6 +161,24 @@ pub enum Event {
     /// Bypasses the enabled-flag gate in TelemetryClient::emit so the
     /// backend learns about the opt-out.
     MetricsOptOut {},
+    /// A custom-mode rulebook was compiled from a description (the
+    /// preview step). Fires on both success and failure.
+    CustomModeCompiled(CustomModeCompiledAttrs),
+    /// A custom mode was persisted — new or an edit (`created`).
+    CustomModeSaved(CustomModeSavedAttrs),
+    /// A share link was minted for a custom mode.
+    CustomModeShared {},
+    /// A shared custom mode was subscribed to via a share link.
+    CustomModeImported {},
+    /// The user finished the first-launch onboarding flow. Note: on a
+    /// fresh install the telemetry client is a stub until the next
+    /// launch (install_id is minted at activation), so completions that
+    /// happen in the very first session before any relaunch aren't
+    /// counted; the common permissions-relaunch path is.
+    OnboardingCompleted {},
+    /// A post-call artifact was exported to a file or copied to the
+    /// clipboard. `format` is a short slug, never the content.
+    AuditExported(AuditExportedAttrs),
 }
 
 #[cfg(test)]
@@ -136,12 +195,63 @@ mod tests {
             source: SessionSource::Live,
             audio_layout: AudioLayout::StereoMicSystem,
             platform_audio_fallback: false,
+            mode_kind: SessionModeKind::Discovery,
+            custom_mode_id: None,
         });
         let v = json_of(&ev);
         assert_eq!(v["type"], "session_started");
         assert_eq!(v["attrs"]["source"], "live");
         assert_eq!(v["attrs"]["audio_layout"], "stereo_mic_system");
         assert_eq!(v["attrs"]["platform_audio_fallback"], false);
+        assert_eq!(v["attrs"]["mode_kind"], "discovery");
+        // Built-in modes omit the custom id entirely.
+        assert!(v["attrs"].get("custom_mode_id").is_none());
+    }
+
+    #[test]
+    fn session_started_custom_mode_carries_opaque_id() {
+        let ev = Event::SessionStarted(SessionStartedAttrs {
+            source: SessionSource::Live,
+            audio_layout: AudioLayout::Mono,
+            platform_audio_fallback: true,
+            mode_kind: SessionModeKind::Custom,
+            custom_mode_id: Some("cm_abc123".into()),
+        });
+        let v = json_of(&ev);
+        assert_eq!(v["attrs"]["mode_kind"], "custom");
+        assert_eq!(v["attrs"]["custom_mode_id"], "cm_abc123");
+    }
+
+    #[test]
+    fn custom_mode_events_serialise() {
+        let v = json_of(&Event::CustomModeCompiled(CustomModeCompiledAttrs {
+            success: true,
+            latency_ms: 1234,
+            source_count: 2,
+        }));
+        assert_eq!(v["type"], "custom_mode_compiled");
+        assert_eq!(v["attrs"]["success"], true);
+        assert_eq!(v["attrs"]["source_count"], 2);
+
+        let v = json_of(&Event::CustomModeSaved(CustomModeSavedAttrs { created: true }));
+        assert_eq!(v["type"], "custom_mode_saved");
+        assert_eq!(v["attrs"]["created"], true);
+
+        let v = json_of(&Event::CustomModeShared {});
+        assert_eq!(v["type"], "custom_mode_shared");
+        assert_eq!(v["attrs"], serde_json::json!({}));
+
+        let v = json_of(&Event::CustomModeImported {});
+        assert_eq!(v["type"], "custom_mode_imported");
+
+        let v = json_of(&Event::OnboardingCompleted {});
+        assert_eq!(v["type"], "onboarding_completed");
+
+        let v = json_of(&Event::AuditExported(AuditExportedAttrs {
+            format: "audit_md".into(),
+        }));
+        assert_eq!(v["type"], "audit_exported");
+        assert_eq!(v["attrs"]["format"], "audit_md");
     }
 
     #[test]

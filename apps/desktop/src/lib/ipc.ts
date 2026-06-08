@@ -181,6 +181,13 @@ export async function clearActivation(): Promise<void> {
   await invoke("clear_activation");
 }
 
+/// Record that the user finished onboarding (fires an anonymous
+/// `onboarding_completed` telemetry event from the Rust side). Best-effort
+/// — never block the navigation out of onboarding on it.
+export async function markOnboardingComplete(): Promise<void> {
+  await invoke("mark_onboarding_complete");
+}
+
 export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }
