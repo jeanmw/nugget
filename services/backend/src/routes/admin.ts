@@ -1675,6 +1675,20 @@ ${flashLine}
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const RETENTION_MAX_WEEKS = 8;
 
+// Internal / founder accounts excluded from retention so the team's own
+// dogfooding doesn't inflate the numbers. Lowercased to match the
+// activation flow (which normalizes emails to lowercase). Hardcoded on
+// purpose for now — small, known, pre-PMF; promote to an admin-managed
+// list if it grows. Resolved to install_ids via install_allowlist at
+// query time, so it only affects installs activated under these emails.
+// Applied to the Retention page only (the main Metrics page still counts
+// everyone).
+const INTERNAL_EMAILS: readonly string[] = [
+  'founder@example.com',
+  'founder.personal@gmail.com',
+  'cofounder.personal@gmail.com',
+];
+
 function weekStartMs(ms: number): number {
   const d = new Date(ms);
   const mondayOffset = (d.getUTCDay() + 6) % 7; // 0 = Monday
@@ -1688,16 +1702,40 @@ interface RetentionData {
   cohorts: Array<{ cohort: string; size: number; cells: Array<number | null> }>;
   headline: Array<{ week: number; retained: number; eligible: number }>;
   stickiness: { dau: number; wau: number; mau: number };
+  excluded: { emails: readonly string[]; installCount: number };
 }
 
 function buildRetention(db: DB): RetentionData {
   const now = Date.now();
 
+  // Resolve the internal-accounts list to install_ids and drop them from
+  // every part of the calculation below.
+  const excludedIds = INTERNAL_EMAILS.length
+    ? db
+        .prepare<string[], { id: string }>(
+          `SELECT install_id AS id FROM install_allowlist
+            WHERE lower(email) IN (${INTERNAL_EMAILS.map(() => '?').join(',')})`,
+        )
+        .all(...INTERNAL_EMAILS)
+        .map((r) => r.id)
+    : [];
+  const excludedSet = new Set(excludedIds);
+
+  // Retention universe = installs that actually launched or ran a session.
+  // Anchoring on app_launched / session_started (rather than *any* event)
+  // excludes installs whose only telemetry is a metrics_opt_out or a
+  // settings_changed — i.e. people we have no usage signal for — so they
+  // don't sink the cohort as permanent non-retainers. Never-redeemed
+  // invitees never reach here at all: no install_id means no telemetry.
   const firsts = db
     .prepare<[], { id: string; first: number }>(
-      `SELECT install_id AS id, MIN(server_ts) AS first FROM telemetry_events GROUP BY install_id`,
+      `SELECT install_id AS id, MIN(server_ts) AS first
+         FROM telemetry_events
+        WHERE event_type IN ('app_launched', 'session_started')
+        GROUP BY install_id`,
     )
-    .all();
+    .all()
+    .filter((r) => !excludedSet.has(r.id));
   const firstSeen = new Map(firsts.map((r) => [r.id, r.first]));
 
   const sessions = db
@@ -1764,12 +1802,14 @@ function buildRetention(db: DB): RetentionData {
     return { week, retained, eligible };
   });
 
+  const notIn = excludedIds.length
+    ? ` AND install_id NOT IN (${excludedIds.map(() => '?').join(',')})`
+    : '';
+  const stickStmt = db.prepare<Array<number | string>, { n: number }>(
+    `SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE server_ts >= ?${notIn}`,
+  );
   const activeSince = (since: number): number =>
-    db
-      .prepare<[number], { n: number }>(
-        `SELECT COUNT(DISTINCT install_id) AS n FROM telemetry_events WHERE server_ts >= ?`,
-      )
-      .get(since)?.n ?? 0;
+    stickStmt.get(since, ...excludedIds)?.n ?? 0;
 
   return {
     generatedAt: now,
@@ -1782,6 +1822,7 @@ function buildRetention(db: DB): RetentionData {
       wau: activeSince(now - 7 * 24 * 60 * 60 * 1000),
       mau: activeSince(now - 30 * 24 * 60 * 60 * 1000),
     },
+    excluded: { emails: INTERNAL_EMAILS, installCount: excludedIds.length },
   };
 }
 
@@ -1824,16 +1865,23 @@ function renderRetentionPage(r: RetentionData): string {
   .cards strong { font-size: 22px; }
   .cards em { display: block; font-style: normal; color: #888; font-size: 11px; margin-top: 4px; }
   .meta { color: #888; font-size: 12px; }
+  .excluded { background: #fff8e6; border: 1px solid #f0e2bd; border-radius: 6px; padding: 10px 12px; font-size: 12px; color: #6b5b1f; margin: 10px 0 4px; line-height: 1.5; }
+  .excluded code { background: #fff; border: 1px solid #eadfbf; border-radius: 3px; padding: 0 4px; }
   .topbar { display: flex; align-items: baseline; justify-content: space-between; }
   .topbar a { font-size: 12px; color: #666; text-decoration: none; }
   .topbar a:hover { color: #111; text-decoration: underline; }
 </style></head>
 <body>
 ${renderAdminTopbar('retention', 'Retention')}
-<div class="meta">generated ${ts(r.generatedAt)} · ${r.totalInstalls} installs</div>
+<div class="meta">generated ${ts(r.generatedAt)} · ${r.totalInstalls} installs (after exclusions)</div>
+${
+  r.excluded.emails.length
+    ? `<div class="excluded"><strong>Excluded internal accounts</strong> (${r.excluded.installCount} install${r.excluded.installCount === 1 ? '' : 's'} matched): ${r.excluded.emails.map((e) => `<code>${escapeHtml(e)}</code>`).join(', ')}. These are filtered from every number on this page so team dogfooding doesn't inflate retention.</div>`
+    : ''
+}
 
 <h2>Headline retention</h2>
-<p class="desc">Share of installs that ran a session in week N after first launch, across all cohorts old enough to qualify. <em>Stickiness</em> = DAU/MAU — how many of the last 30 days' installs showed up in the last 24h.</p>
+<p class="desc">Universe = installs that redeemed an invite and launched an official build (never-redeemed invitees and metrics opt-outs aren't counted). Share of those that ran a session in week N after first launch, across all cohorts old enough to qualify. <em>Stickiness</em> = DAU/MAU — how many of the last 30 days' installs showed up in the last 24h.</p>
 <div class="cards">
   <div><span>W1 retention</span><strong>${pct(r.headline[0]?.retained ?? 0, r.headline[0]?.eligible ?? 0)}</strong><em>${r.headline[0]?.retained ?? 0} of ${r.headline[0]?.eligible ?? 0} eligible</em></div>
   <div><span>W2 retention</span><strong>${pct(r.headline[1]?.retained ?? 0, r.headline[1]?.eligible ?? 0)}</strong><em>${r.headline[1]?.retained ?? 0} of ${r.headline[1]?.eligible ?? 0} eligible</em></div>
