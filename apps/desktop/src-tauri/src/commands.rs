@@ -3832,10 +3832,10 @@ impl ExportError {
 /// because audit generation can legally fall back across modes (a custom
 /// session whose mode was deleted regenerates a discovery audit).
 enum ParsedAudit {
-    Discovery(MethodologyAudit),
-    Sales(audit::sales::SalesAudit),
-    Fundraising(audit::fundraising::FundraisingAudit),
-    Custom(audit::custom::CustomAudit),
+    Discovery(Box<MethodologyAudit>),
+    Sales(Box<audit::sales::SalesAudit>),
+    Fundraising(Box<audit::fundraising::FundraisingAudit>),
+    Custom(Box<audit::custom::CustomAudit>),
 }
 
 fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
@@ -3848,16 +3848,16 @@ fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
     let parse_failed = || ExportError::AuditParseFailed { mode: mode.clone() };
     match mode.as_str() {
         "discovery" => serde_json::from_str(json)
-            .map(ParsedAudit::Discovery)
+            .map(|a| ParsedAudit::Discovery(Box::new(a)))
             .map_err(|_| parse_failed()),
         "sales" => serde_json::from_str(json)
-            .map(ParsedAudit::Sales)
+            .map(|a| ParsedAudit::Sales(Box::new(a)))
             .map_err(|_| parse_failed()),
         "fundraising" => serde_json::from_str(json)
-            .map(ParsedAudit::Fundraising)
+            .map(|a| ParsedAudit::Fundraising(Box::new(a)))
             .map_err(|_| parse_failed()),
         "custom" => serde_json::from_str(json)
-            .map(ParsedAudit::Custom)
+            .map(|a| ParsedAudit::Custom(Box::new(a)))
             .map_err(|_| parse_failed()),
         _ => Err(parse_failed()),
     }
