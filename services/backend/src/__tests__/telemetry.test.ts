@@ -99,6 +99,46 @@ describe('POST /telemetry/events', () => {
     db.close();
   });
 
+  it('accepts an export_failed event with format + code slugs', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'export_failed',
+            attrs: { format: 'audit_pdf', code: 'audit_parse_failed' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    const row = db.prepare('SELECT event_type FROM telemetry_events').get() as
+      | { event_type: string }
+      | undefined;
+    expect(row?.event_type).toBe('export_failed');
+    db.close();
+  });
+
+  it('rejects export_failed attrs that are not short slugs', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'export_failed',
+            attrs: { format: 'audit_pdf', code: 'Error: something exploded at /Users/x' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
   it('caps batch size', async () => {
     const { db, app } = makeApp();
     const events = Array.from({ length: 101 }, () => makeEvent());

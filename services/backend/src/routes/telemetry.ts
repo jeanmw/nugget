@@ -126,6 +126,14 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({ format: shortCode }),
   }),
   baseEvent.extend({
+    type: z.literal('export_failed'),
+    // Failure counterpart of audit_exported. format matches that event's
+    // slugs; code is a fixed failure class the desktop chooses
+    // (audit_missing, audit_parse_failed, pdf_render, fs_write, db, utf8,
+    // unknown) — never an error message.
+    attrs: z.object({ format: shortCode, code: shortCode }),
+  }),
+  baseEvent.extend({
     type: z.literal('followup_email_drafted'),
     // kind is a category we choose; the email body / custom intent text
     // is never sent — only whether a custom intent was supplied.

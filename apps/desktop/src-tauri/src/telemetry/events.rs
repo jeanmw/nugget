@@ -146,6 +146,17 @@ pub struct AuditExportedAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ExportFailedAttrs {
+    /// Same format slug set as `AuditExportedAttrs::format`.
+    pub format: String,
+    /// Short snake_case failure code we choose ourselves
+    /// (`audit_missing`, `audit_parse_failed`, `pdf_render`, `fs_write`,
+    /// `db`, `utf8`, `unknown`). Never an error message — those can carry
+    /// paths or content.
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct FollowupEmailDraftedAttrs {
     /// The follow-up category the user picked — a fixed set we choose
     /// (e.g. `thank_you`, `send_materials`, `custom`). Never the email
@@ -202,6 +213,10 @@ pub enum Event {
     /// A post-call artifact was exported to a file or copied to the
     /// clipboard. `format` is a short slug, never the content.
     AuditExported(AuditExportedAttrs),
+    /// An export attempt failed. Counterpart of `AuditExported` so the
+    /// dashboard can see failure rate per format; `code` is a short
+    /// failure class we choose, never the error text.
+    ExportFailed(ExportFailedAttrs),
     /// The user generated a follow-up email draft for a session.
     FollowupEmailDrafted(FollowupEmailDraftedAttrs),
     /// The user clicked through to install an offered app update (opens
@@ -283,6 +298,18 @@ mod tests {
         }));
         assert_eq!(v["type"], "audit_exported");
         assert_eq!(v["attrs"]["format"], "audit_md");
+    }
+
+    #[test]
+    fn export_failed_uses_short_codes() {
+        let ev = Event::ExportFailed(ExportFailedAttrs {
+            format: "audit_pdf".into(),
+            code: "audit_parse_failed".into(),
+        });
+        let v = json_of(&ev);
+        assert_eq!(v["type"], "export_failed");
+        assert_eq!(v["attrs"]["format"], "audit_pdf");
+        assert_eq!(v["attrs"]["code"], "audit_parse_failed");
     }
 
     #[test]

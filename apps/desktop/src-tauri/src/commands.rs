@@ -3800,6 +3800,31 @@ enum ExportError {
     Db(String),
     #[error("spawn_blocking panicked: {0}")]
     Task(String),
+    #[error("write {path}: {err}")]
+    FsWrite { path: String, err: String },
+    #[error("utf-8 decode: {0}")]
+    Utf8(String),
+    #[error("PDF can't be copied as text — use Save instead")]
+    NotCopyable,
+}
+
+impl ExportError {
+    /// Short snake_case failure class for the `export_failed` telemetry
+    /// event. Codes are ours, fixed, and content-free — never derived from
+    /// the error message.
+    fn code(&self) -> &'static str {
+        match self {
+            ExportError::AuditMissing => "audit_missing",
+            ExportError::AuditParseFailed { .. } => "audit_parse_failed",
+            ExportError::PdfRender(_) => "pdf_render",
+            ExportError::Db(_) => "db",
+            ExportError::FsWrite { .. } => "fs_write",
+            ExportError::Utf8(_) => "utf8",
+            ExportError::UnknownFormat(_) | ExportError::Task(_) | ExportError::NotCopyable => {
+                "unknown"
+            }
+        }
+    }
 }
 
 /// A stored audit deserialized as the struct matching its recorded mode.
@@ -3931,6 +3956,24 @@ fn render_parsed_audit_pdf(audit: &ParsedAudit) -> anyhow::Result<Vec<u8>> {
     render_pdf_doc(title, &blocks)
 }
 
+/// Emit the success/failure telemetry for one export attempt. Success
+/// keeps the long-standing `audit_exported` event; failure pairs it with
+/// `export_failed` carrying only the format slug + a fixed error code.
+fn emit_export_telemetry(app: &tauri::AppHandle, format: String, error: Option<&ExportError>) {
+    let Some(t) = telemetry_client(app) else {
+        return;
+    };
+    match error {
+        None => t.emit(telemetry::Event::AuditExported(tel::AuditExportedAttrs {
+            format,
+        })),
+        Some(e) => t.emit(telemetry::Event::ExportFailed(tel::ExportFailedAttrs {
+            format,
+            code: e.code().to_string(),
+        })),
+    }
+}
+
 /// Save the rendered export to `dest_path`. Frontend picks the path via
 /// the dialog plugin's `save()`.
 #[tauri::command]
@@ -3941,19 +3984,26 @@ pub async fn export_session(
     dest_path: String,
 ) -> Result<(), String> {
     let fmt = format.clone();
-    let bytes = render_session_export(&app, id, format)
-        .await
-        .map_err(|e| e.to_string())?;
+    let result = export_session_inner(&app, id, format, dest_path).await;
+    emit_export_telemetry(&app, fmt, result.as_ref().err());
+    result.map_err(|e| e.to_string())
+}
+
+async fn export_session_inner(
+    app: &tauri::AppHandle,
+    id: String,
+    format: String,
+    dest_path: String,
+) -> Result<(), ExportError> {
+    let bytes = render_session_export(app, id, format).await?;
     let path = std::path::PathBuf::from(&dest_path);
     tokio::task::spawn_blocking(move || std::fs::write(&path, bytes))
         .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("write {dest_path}: {e}"))?;
-    if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::AuditExported(tel::AuditExportedAttrs {
-            format: fmt,
-        }));
-    }
+        .map_err(|e| ExportError::Task(e.to_string()))?
+        .map_err(|e| ExportError::FsWrite {
+            path: dest_path,
+            err: e.to_string(),
+        })?;
     Ok(())
 }
 
@@ -3965,20 +4015,22 @@ pub async fn copy_session_export(
     id: String,
     format: String,
 ) -> Result<String, String> {
-    if format == "audit_pdf" {
-        return Err("PDF can't be copied as text — use Save instead".to_string());
-    }
     let fmt = format.clone();
-    let bytes = render_session_export(&app, id, format)
-        .await
-        .map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes).map_err(|e| format!("utf-8 decode: {e}"))?;
-    if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::AuditExported(tel::AuditExportedAttrs {
-            format: fmt,
-        }));
+    let result = copy_session_export_inner(&app, id, format).await;
+    emit_export_telemetry(&app, fmt, result.as_ref().err());
+    result.map_err(|e| e.to_string())
+}
+
+async fn copy_session_export_inner(
+    app: &tauri::AppHandle,
+    id: String,
+    format: String,
+) -> Result<String, ExportError> {
+    if format == "audit_pdf" {
+        return Err(ExportError::NotCopyable);
     }
-    Ok(text)
+    let bytes = render_session_export(app, id, format).await?;
+    String::from_utf8(bytes).map_err(|e| ExportError::Utf8(e.to_string()))
 }
 
 fn render_transcript_md(session: &store::SessionDetail) -> String {
@@ -7238,5 +7290,33 @@ mod export_tests {
         let err = render_export_content(&session_detail(), None, "carrier_pigeon")
             .expect_err("should reject unknown formats");
         assert!(err.to_string().contains("carrier_pigeon"));
+    }
+
+    #[test]
+    fn export_error_codes_are_stable_telemetry_slugs() {
+        // These slugs are mirrored in the backend Zod schema's docs and the
+        // metrics dashboard; renaming one silently forks the metric.
+        assert_eq!(ExportError::AuditMissing.code(), "audit_missing");
+        assert_eq!(
+            ExportError::AuditParseFailed {
+                mode: "sales".into()
+            }
+            .code(),
+            "audit_parse_failed"
+        );
+        assert_eq!(ExportError::PdfRender("x".into()).code(), "pdf_render");
+        assert_eq!(ExportError::UnknownFormat("x".into()).code(), "unknown");
+        assert_eq!(ExportError::Db("x".into()).code(), "db");
+        assert_eq!(ExportError::Task("x".into()).code(), "unknown");
+        assert_eq!(
+            ExportError::FsWrite {
+                path: "p".into(),
+                err: "e".into()
+            }
+            .code(),
+            "fs_write"
+        );
+        assert_eq!(ExportError::Utf8("x".into()).code(), "utf8");
+        assert_eq!(ExportError::NotCopyable.code(), "unknown");
     }
 }
