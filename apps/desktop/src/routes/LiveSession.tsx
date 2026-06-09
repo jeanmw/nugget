@@ -57,6 +57,7 @@ import {
   NudgeMarginCard,
 } from "@/components/TranscriptCards";
 import {
+  appendFinalLine,
   type GuidanceCardEvent,
   type NudgeEvent,
   type ReviewNudge,
@@ -561,21 +562,7 @@ export default function LiveSession(): JSX.Element {
       // right now, which is exactly what the guard cares about.
       lastUtteranceAtRef.current = Date.now();
       if (u.is_final && u.text.trim()) {
-        setLines((prev) => {
-          if (prev.length > 0) {
-            const last = prev[prev.length - 1]!;
-            const lastText = last.text.trim();
-            const newText = u.text.trim();
-            if (lastText === newText) return prev;
-            if (lastText.includes(newText)) return prev;
-            if (newText.includes(lastText)) {
-              const updated = [...prev];
-              updated[updated.length - 1] = { ...u, nudged: last.nudged };
-              return updated;
-            }
-          }
-          return [...prev, { ...u, nudged: false }];
-        });
+        setLines((prev) => appendFinalLine(prev, u));
         setCurrentInterim(null);
       } else if (!u.is_final) {
         setCurrentInterim(u);

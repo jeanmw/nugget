@@ -63,6 +63,37 @@ export interface GuidanceCardEvent {
   createdAt: string;
 }
 
+/** Append a final utterance to the live transcript, absorbing Deepgram
+ *  re-finalizations of the same speech: an exact resend or a fragment of
+ *  the last line is dropped; a superset replaces the last line and
+ *  inherits its `nudged` flag.
+ *
+ *  The containment checks are scoped to the SAME speaker — resends are
+ *  same-speaker by construction, while cross-speaker containment is
+ *  legitimate conversation. After mono-final splitting, adjacent finals
+ *  are routinely different speakers and short acknowledgements ("Yeah.")
+ *  would otherwise vanish from the live view while the DB keeps them. */
+export function appendFinalLine(
+  prev: TranscriptLine[],
+  u: UtteranceEvent,
+): TranscriptLine[] {
+  if (prev.length > 0) {
+    const last = prev[prev.length - 1]!;
+    if (last.speaker === u.speaker) {
+      const lastText = last.text.trim();
+      const newText = u.text.trim();
+      if (lastText === newText) return prev;
+      if (lastText.includes(newText)) return prev;
+      if (newText.includes(lastText)) {
+        const updated = [...prev];
+        updated[updated.length - 1] = { ...u, nudged: last.nudged };
+        return updated;
+      }
+    }
+  }
+  return [...prev, { ...u, nudged: false }];
+}
+
 /** Map persisted session data into TranscriptLine[] with the `nudged`
  *  flag derived from each nudge's `tAnchor`. The live handler's
  *  anchor-matching logic mirrors this (line whose [t_start, t_end]
