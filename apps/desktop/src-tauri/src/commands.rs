@@ -3820,9 +3820,8 @@ impl ExportError {
             ExportError::Db(_) => "db",
             ExportError::FsWrite { .. } => "fs_write",
             ExportError::Utf8(_) => "utf8",
-            ExportError::UnknownFormat(_) | ExportError::Task(_) | ExportError::NotCopyable => {
-                "unknown"
-            }
+            ExportError::NotCopyable => "not_copyable",
+            ExportError::UnknownFormat(_) | ExportError::Task(_) => "unknown",
         }
     }
 }
@@ -7325,6 +7324,9 @@ mod export_tests {
             "fs_write"
         );
         assert_eq!(ExportError::Utf8("x".into()).code(), "utf8");
-        assert_eq!(ExportError::NotCopyable.code(), "unknown");
+        // Deterministic client-side rejection gets its own code: if a UI
+        // regression re-enables Copy for PDF, it must not surface as an
+        // unexplained `unknown` spike.
+        assert_eq!(ExportError::NotCopyable.code(), "not_copyable");
     }
 }

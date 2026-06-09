@@ -151,8 +151,8 @@ pub struct ExportFailedAttrs {
     pub format: String,
     /// Short snake_case failure code we choose ourselves
     /// (`audit_missing`, `audit_parse_failed`, `pdf_render`, `fs_write`,
-    /// `db`, `utf8`, `unknown`). Never an error message — those can carry
-    /// paths or content.
+    /// `db`, `utf8`, `not_copyable`, `unknown`). Never an error message —
+    /// those can carry paths or content.
     pub code: String,
 }
 

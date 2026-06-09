@@ -130,7 +130,7 @@ const eventSchema = z.discriminatedUnion('type', [
     // Failure counterpart of audit_exported. format matches that event's
     // slugs; code is a fixed failure class the desktop chooses
     // (audit_missing, audit_parse_failed, pdf_render, fs_write, db, utf8,
-    // unknown) — never an error message.
+    // not_copyable, unknown) — never an error message.
     attrs: z.object({ format: shortCode, code: shortCode }),
   }),
   baseEvent.extend({
