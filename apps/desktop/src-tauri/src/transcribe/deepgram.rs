@@ -52,8 +52,10 @@ struct DgAlternative {
 
 #[derive(Debug, Deserialize)]
 struct DgWord {
-    #[allow(dead_code)]
     word: String,
+    /// Present when `punctuate=true`; preferred over `word` when stitching
+    /// split-run text so per-speaker utterances keep their punctuation.
+    punctuated_word: Option<String>,
     start: f64,
     end: f64,
     speaker: Option<u32>,
@@ -193,62 +195,18 @@ impl DeepgramStream {
                     _ => continue,
                 };
 
-                let resp: DgResponse = match serde_json::from_str(&text) {
-                    Ok(r) => r,
-                    Err(_) => continue,
-                };
-
-                if resp.response_type.as_deref() != Some("Results") {
-                    continue;
+                let mut receiver_gone = false;
+                for utterance in utterances_from_message(&text, layout) {
+                    utterances_recv += 1;
+                    if utterance_tx.send(utterance).is_err() {
+                        receiver_gone = true;
+                        break;
+                    }
+                }
+                if receiver_gone {
+                    break;
                 }
 
-                let channel_index = resp.channel_index.as_ref().and_then(|v| v.first().copied());
-
-                let channel = match resp.channel {
-                    Some(c) => c,
-                    None => continue,
-                };
-
-                let alt = match channel.alternatives.into_iter().next() {
-                    Some(a) if !a.transcript.is_empty() => a,
-                    _ => continue,
-                };
-
-                let is_final = resp.is_final.unwrap_or(false);
-
-                let (t_start, t_end) = if let Some(ref words) = alt.words {
-                    let start = words.first().map(|w| w.start).unwrap_or(0.0);
-                    let end = words.last().map(|w| w.end).unwrap_or(0.0);
-                    (start, end)
-                } else {
-                    (0.0, 0.0)
-                };
-
-                // Speaker attribution: stereo uses the channel index directly
-                // (no voice clustering); mono falls back to Deepgram's word-level
-                // speaker tags from diarize=true.
-                let speaker = match layout {
-                    ChannelLayout::Stereo => match channel_index {
-                        Some(0) => SpeakerId::Founder,
-                        Some(1) => SpeakerId::Prospect,
-                        _ => SpeakerId::Unknown,
-                    },
-                    ChannelLayout::Mono => alt
-                        .words
-                        .as_deref()
-                        .map(majority_speaker)
-                        .unwrap_or(SpeakerId::Unknown),
-                };
-
-                let utterance = Utterance {
-                    speaker,
-                    text: alt.transcript,
-                    t_start,
-                    t_end,
-                    is_final,
-                };
-
-                utterances_recv += 1;
                 let recv_now = std::time::Instant::now();
                 if recv_now.duration_since(last_recv_log).as_secs_f32() >= 1.0 {
                     tracing::debug!(
@@ -258,10 +216,6 @@ impl DeepgramStream {
                     );
                     utterances_recv = 0;
                     last_recv_log = recv_now;
-                }
-
-                if utterance_tx.send(utterance).is_err() {
-                    break;
                 }
             }
             tracing::debug!("deepgram utterance receiver finished");
@@ -319,6 +273,118 @@ pub fn interleave_lr(left: &[f32], right: &[f32]) -> Vec<f32> {
         out.push(*right.get(i).unwrap_or(&0.0));
     }
     out
+}
+
+/// Parse one Deepgram WebSocket text message into zero or more utterances.
+/// Stereo maps the channel index directly to a speaker (no voice
+/// clustering). Mono finals whose word-level diarization tags span multiple
+/// speakers are split into contiguous same-speaker runs — without the split,
+/// a long final collapses a whole back-and-forth exchange into one block
+/// attributed to whoever spoke most. Interims and untagged finals keep the
+/// legacy whole-result shape.
+fn utterances_from_message(text: &str, layout: ChannelLayout) -> Vec<Utterance> {
+    let resp: DgResponse = match serde_json::from_str(text) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+
+    if resp.response_type.as_deref() != Some("Results") {
+        return Vec::new();
+    }
+
+    let channel_index = resp.channel_index.as_ref().and_then(|v| v.first().copied());
+
+    let channel = match resp.channel {
+        Some(c) => c,
+        None => return Vec::new(),
+    };
+
+    let alt = match channel.alternatives.into_iter().next() {
+        Some(a) if !a.transcript.is_empty() => a,
+        _ => return Vec::new(),
+    };
+
+    let is_final = resp.is_final.unwrap_or(false);
+
+    if layout == ChannelLayout::Mono && is_final {
+        if let Some(split) = alt.words.as_deref().and_then(split_mono_final) {
+            return split;
+        }
+    }
+
+    let (t_start, t_end) = if let Some(ref words) = alt.words {
+        let start = words.first().map(|w| w.start).unwrap_or(0.0);
+        let end = words.last().map(|w| w.end).unwrap_or(0.0);
+        (start, end)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let speaker = match layout {
+        ChannelLayout::Stereo => match channel_index {
+            Some(0) => SpeakerId::Founder,
+            Some(1) => SpeakerId::Prospect,
+            _ => SpeakerId::Unknown,
+        },
+        ChannelLayout::Mono => alt
+            .words
+            .as_deref()
+            .map(majority_speaker)
+            .unwrap_or(SpeakerId::Unknown),
+    };
+
+    vec![Utterance {
+        speaker,
+        text: alt.transcript,
+        t_start,
+        t_end,
+        is_final,
+    }]
+}
+
+/// Split a fully-tagged multi-speaker mono final into one utterance per
+/// contiguous same-speaker word run. Returns None when the final shouldn't
+/// be split — any untagged word or a single distinct speaker — so the
+/// caller keeps the legacy whole-final shape rather than fabricating run
+/// boundaries from incomplete tags.
+fn split_mono_final(words: &[DgWord]) -> Option<Vec<Utterance>> {
+    let tags: Vec<u32> = words
+        .iter()
+        .map(|w| w.speaker)
+        .collect::<Option<Vec<u32>>>()?;
+    if tags.is_empty() || tags.iter().all(|t| *t == tags[0]) {
+        return None;
+    }
+
+    let mut out = Vec::new();
+    let mut run_start = 0;
+    for i in 1..=words.len() {
+        if i < words.len() && tags[i] == tags[run_start] {
+            continue;
+        }
+        let run = &words[run_start..i];
+        out.push(Utterance {
+            speaker: speaker_from_tag(tags[run_start]),
+            text: run
+                .iter()
+                .map(|w| w.punctuated_word.as_deref().unwrap_or(&w.word))
+                .collect::<Vec<_>>()
+                .join(" "),
+            t_start: run[0].start,
+            t_end: run[run.len() - 1].end,
+            is_final: true,
+        });
+        run_start = i;
+    }
+    Some(out)
+}
+
+fn speaker_from_tag(tag: u32) -> SpeakerId {
+    match tag {
+        0 => SpeakerId::Founder,
+        1 => SpeakerId::Prospect,
+        _ => SpeakerId::Unknown,
+    }
 }
 
 /// Deepgram mono+diarize: take the word list for an utterance and pick the
@@ -429,5 +495,141 @@ mod tests {
     fn f32_to_i16_clamps_out_of_range() {
         let out = f32_to_i16(&[-2.0, -1.0, 0.0, 1.0, 2.0]);
         assert_eq!(out, vec![i16::MIN + 1, i16::MIN + 1, 0, i16::MAX, i16::MAX]);
+    }
+
+    // ── Result-message parsing / mono diarization splitting ─────────────
+
+    fn results_json(
+        is_final: bool,
+        channel_index: serde_json::Value,
+        transcript: &str,
+        words: serde_json::Value,
+    ) -> String {
+        serde_json::json!({
+            "type": "Results",
+            "channel_index": channel_index,
+            "is_final": is_final,
+            "channel": {
+                "alternatives": [{ "transcript": transcript, "words": words }]
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn mono_final_with_multiple_speakers_splits_into_runs() {
+        let words = serde_json::json!([
+            {"word": "hey", "punctuated_word": "Hey,", "start": 0.0, "end": 0.4, "speaker": 0},
+            {"word": "dana", "punctuated_word": "Dana.", "start": 0.4, "end": 0.8, "speaker": 0},
+            {"word": "hi", "punctuated_word": "Hi.", "start": 1.0, "end": 1.3, "speaker": 1},
+            {"word": "thanks", "punctuated_word": "Thanks.", "start": 1.3, "end": 1.8, "speaker": 1},
+            {"word": "so", "punctuated_word": "So", "start": 2.0, "end": 2.2, "speaker": 0},
+        ]);
+        let json = results_json(true, serde_json::json!(null), "Hey, Dana. Hi. Thanks. So", words);
+        let out = utterances_from_message(&json, ChannelLayout::Mono);
+        assert_eq!(out.len(), 3);
+
+        assert_eq!(out[0].speaker, SpeakerId::Founder);
+        assert_eq!(out[0].text, "Hey, Dana.");
+        assert_eq!(out[0].t_start, 0.0);
+        assert_eq!(out[0].t_end, 0.8);
+        assert!(out[0].is_final);
+
+        assert_eq!(out[1].speaker, SpeakerId::Prospect);
+        assert_eq!(out[1].text, "Hi. Thanks.");
+        assert_eq!(out[1].t_start, 1.0);
+        assert_eq!(out[1].t_end, 1.8);
+        assert!(out[1].is_final);
+
+        assert_eq!(out[2].speaker, SpeakerId::Founder);
+        assert_eq!(out[2].text, "So");
+        assert_eq!(out[2].t_start, 2.0);
+        assert_eq!(out[2].t_end, 2.2);
+        assert!(out[2].is_final);
+    }
+
+    #[test]
+    fn mono_final_without_speaker_tags_stays_single() {
+        let words = serde_json::json!([
+            {"word": "hello", "start": 0.0, "end": 0.5},
+            {"word": "there", "start": 0.5, "end": 1.0},
+        ]);
+        let json = results_json(true, serde_json::json!(null), "Hello there", words);
+        let out = utterances_from_message(&json, ChannelLayout::Mono);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].speaker, SpeakerId::Unknown);
+        assert_eq!(out[0].text, "Hello there");
+        assert_eq!(out[0].t_start, 0.0);
+        assert_eq!(out[0].t_end, 1.0);
+    }
+
+    #[test]
+    fn mono_final_with_single_speaker_stays_single() {
+        let words = serde_json::json!([
+            {"word": "hello", "punctuated_word": "Hello", "start": 0.0, "end": 0.5, "speaker": 0},
+            {"word": "there", "punctuated_word": "there.", "start": 0.5, "end": 1.0, "speaker": 0},
+        ]);
+        let json = results_json(true, serde_json::json!(null), "Hello there.", words);
+        let out = utterances_from_message(&json, ChannelLayout::Mono);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].speaker, SpeakerId::Founder);
+        assert_eq!(out[0].text, "Hello there.");
+    }
+
+    #[test]
+    fn mono_interim_with_multiple_speakers_stays_single() {
+        // Interims are transient placeholders the UI replaces in place;
+        // only finals are split.
+        let words = serde_json::json!([
+            {"word": "yes", "punctuated_word": "Yes.", "start": 0.0, "end": 0.4, "speaker": 0},
+            {"word": "no", "punctuated_word": "No.", "start": 0.5, "end": 0.9, "speaker": 1},
+            {"word": "maybe", "punctuated_word": "Maybe.", "start": 1.0, "end": 1.4, "speaker": 1},
+        ]);
+        let json = results_json(false, serde_json::json!(null), "Yes. No. Maybe.", words);
+        let out = utterances_from_message(&json, ChannelLayout::Mono);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].speaker, SpeakerId::Prospect);
+        assert_eq!(out[0].text, "Yes. No. Maybe.");
+        assert!(!out[0].is_final);
+    }
+
+    #[test]
+    fn stereo_maps_channel_index_to_speaker_without_splitting() {
+        let words = serde_json::json!([
+            {"word": "yes", "punctuated_word": "Yes.", "start": 0.0, "end": 0.4, "speaker": 0},
+            {"word": "no", "punctuated_word": "No.", "start": 0.5, "end": 0.9, "speaker": 1},
+        ]);
+        let json = results_json(true, serde_json::json!([1, 2]), "Yes. No.", words);
+        let out = utterances_from_message(&json, ChannelLayout::Stereo);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].speaker, SpeakerId::Prospect);
+        assert_eq!(out[0].text, "Yes. No.");
+    }
+
+    #[test]
+    fn non_results_and_empty_messages_yield_nothing() {
+        assert!(utterances_from_message(
+            r#"{"type":"Metadata"}"#,
+            ChannelLayout::Mono
+        )
+        .is_empty());
+        assert!(utterances_from_message("not json", ChannelLayout::Mono).is_empty());
+        let empty = results_json(true, serde_json::json!(null), "", serde_json::json!([]));
+        assert!(utterances_from_message(&empty, ChannelLayout::Mono).is_empty());
+    }
+
+    #[test]
+    fn mono_final_with_partial_speaker_tags_stays_single() {
+        // A final where Deepgram dropped a tag on one word keeps the legacy
+        // whole-final shape rather than fabricating run boundaries.
+        let words = serde_json::json!([
+            {"word": "one", "punctuated_word": "One", "start": 0.0, "end": 0.3, "speaker": 0},
+            {"word": "two", "punctuated_word": "two", "start": 0.3, "end": 0.6},
+            {"word": "three", "punctuated_word": "three.", "start": 0.6, "end": 0.9, "speaker": 1},
+        ]);
+        let json = results_json(true, serde_json::json!(null), "One two three.", words);
+        let out = utterances_from_message(&json, ChannelLayout::Mono);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].text, "One two three.");
     }
 }
