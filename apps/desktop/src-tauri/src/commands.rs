@@ -3783,6 +3783,61 @@ pub async fn stop_session(_id: String) -> Result<SessionDto, String> {
     todo!()
 }
 
+/// Typed failure for the session-export pipeline. Tauri commands flatten
+/// it to a string at the boundary, but keeping the shape lets callers
+/// distinguish "no audit yet" from "audit exists but won't parse".
+#[derive(Debug, thiserror::Error)]
+enum ExportError {
+    #[error("no audit generated yet for this session")]
+    AuditMissing,
+    #[error("stored report could not be parsed (mode: {mode}) — try regenerating it from the session review")]
+    AuditParseFailed { mode: String },
+    #[error("pdf render: {0}")]
+    PdfRender(String),
+    #[error("unknown export format: {0}")]
+    UnknownFormat(String),
+    #[error("db error: {0}")]
+    Db(String),
+    #[error("spawn_blocking panicked: {0}")]
+    Task(String),
+}
+
+/// A stored audit deserialized as the struct matching its recorded mode.
+/// The JSON's own `mode` field is authoritative — not the session's mode —
+/// because audit generation can legally fall back across modes (a custom
+/// session whose mode was deleted regenerates a discovery audit).
+enum ParsedAudit {
+    Discovery(MethodologyAudit),
+    Sales(audit::sales::SalesAudit),
+    Fundraising(audit::fundraising::FundraisingAudit),
+    Custom(audit::custom::CustomAudit),
+}
+
+fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
+    // Discovery audits predate the mode field, so a missing key means
+    // discovery rather than "unknown".
+    let mode = serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| v.get("mode").and_then(|m| m.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "discovery".to_string());
+    let parse_failed = || ExportError::AuditParseFailed { mode: mode.clone() };
+    match mode.as_str() {
+        "discovery" => serde_json::from_str(json)
+            .map(ParsedAudit::Discovery)
+            .map_err(|_| parse_failed()),
+        "sales" => serde_json::from_str(json)
+            .map(ParsedAudit::Sales)
+            .map_err(|_| parse_failed()),
+        "fundraising" => serde_json::from_str(json)
+            .map(ParsedAudit::Fundraising)
+            .map_err(|_| parse_failed()),
+        "custom" => serde_json::from_str(json)
+            .map(ParsedAudit::Custom)
+            .map_err(|_| parse_failed()),
+        _ => Err(parse_failed()),
+    }
+}
+
 /// Render a session export in the given format, returning raw bytes.
 /// All text formats are UTF-8 encoded; PDF is binary. Shared by the
 /// file-save path (`export_session`) and the clipboard path
@@ -3791,14 +3846,14 @@ pub async fn stop_session(_id: String) -> Result<SessionDto, String> {
 /// Format IDs:
 /// - `"transcript_md"` — markdown transcript, bold speaker + [mm:ss]
 /// - `"transcript_txt"` — plain text, paste-friendly, no markdown
-/// - `"audit_md"` — Methodology Audit as markdown
-/// - `"audit_pdf"` — the same audit rendered as PDF (Helvetica, Letter)
-/// - `"both_md"` — audit first, then transcript, separated by a rule
+/// - `"audit_md"` — the session's post-call report as markdown
+/// - `"audit_pdf"` — the same report rendered as PDF (Helvetica, Letter)
+/// - `"both_md"` — report first, then transcript, separated by a rule
 async fn render_session_export(
     app: &tauri::AppHandle,
     id: String,
     format: String,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ExportError> {
     let db = app.state::<Arc<Store>>();
 
     let db_for_load = Arc::clone(&db);
@@ -3806,47 +3861,74 @@ async fn render_session_export(
     let session_data =
         tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
             .await
-            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-            .map_err(|e| format!("db error: {e}"))?;
+            .map_err(|e| ExportError::Task(e.to_string()))?
+            .map_err(|e| ExportError::Db(e.to_string()))?;
 
     let audit_json = {
         let db_for_audit = Arc::clone(&db);
         let sid = id.clone();
         tokio::task::spawn_blocking(move || db_for_audit.get_audit(&sid))
             .await
-            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-            .map_err(|e| format!("db error: {e}"))?
+            .map_err(|e| ExportError::Task(e.to_string()))?
+            .map_err(|e| ExportError::Db(e.to_string()))?
     };
-    let audit: Option<MethodologyAudit> = audit_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
 
-    let bytes: Vec<u8> = match format.as_str() {
-        "transcript_md" => render_transcript_md(&session_data).into_bytes(),
-        "transcript_txt" => render_transcript_txt(&session_data).into_bytes(),
-        "audit_md" => audit
-            .as_ref()
-            .map(render_audit_md)
-            .ok_or_else(|| "no audit generated yet for this session".to_string())?
-            .into_bytes(),
-        "audit_pdf" => {
-            let a = audit
-                .as_ref()
-                .ok_or_else(|| "no audit generated yet for this session".to_string())?;
-            render_audit_pdf(a).map_err(|e| format!("pdf render: {e}"))?
-        }
+    render_export_content(&session_data, audit_json.as_deref(), &format)
+}
+
+/// Pure rendering core for `render_session_export` — everything after the
+/// DB loads, so the mode dispatch and failure modes are unit-testable.
+fn render_export_content(
+    session: &store::SessionDetail,
+    audit_json: Option<&str>,
+    format: &str,
+) -> Result<Vec<u8>, ExportError> {
+    let parse_audit = || -> Result<ParsedAudit, ExportError> {
+        parse_stored_audit(audit_json.ok_or(ExportError::AuditMissing)?)
+    };
+
+    match format {
+        "transcript_md" => Ok(render_transcript_md(session).into_bytes()),
+        "transcript_txt" => Ok(render_transcript_txt(session).into_bytes()),
+        "audit_md" => Ok(render_parsed_audit_md(&parse_audit()?).into_bytes()),
+        "audit_pdf" => render_parsed_audit_pdf(&parse_audit()?)
+            .map_err(|e| ExportError::PdfRender(e.to_string())),
         "both_md" => {
             let mut out = String::new();
-            if let Some(a) = audit.as_ref() {
-                out.push_str(&render_audit_md(a));
+            // No audit row at all → transcript-only is correct. But an audit
+            // that EXISTS and won't parse must fail loudly: the user can see
+            // a report on screen, so silently exporting transcript-only is
+            // the bug this branch exists to prevent.
+            if let Some(json) = audit_json {
+                out.push_str(&render_parsed_audit_md(&parse_stored_audit(json)?));
                 out.push_str("\n\n---\n\n");
             }
-            out.push_str(&render_transcript_md(&session_data));
-            out.into_bytes()
+            out.push_str(&render_transcript_md(session));
+            Ok(out.into_bytes())
         }
-        other => return Err(format!("unknown export format: {other}")),
+        other => Err(ExportError::UnknownFormat(other.to_string())),
+    }
+}
+
+fn render_parsed_audit_md(audit: &ParsedAudit) -> String {
+    match audit {
+        ParsedAudit::Discovery(a) => render_audit_md(a),
+        ParsedAudit::Sales(a) => render_sales_audit_md(a),
+        ParsedAudit::Fundraising(a) => render_fundraising_audit_md(a),
+        ParsedAudit::Custom(a) => render_custom_audit_md(a),
+    }
+}
+
+fn render_parsed_audit_pdf(audit: &ParsedAudit) -> anyhow::Result<Vec<u8>> {
+    let (title, blocks) = match audit {
+        ParsedAudit::Discovery(a) => ("Nugget — Methodology Audit", discovery_pdf_blocks(a)),
+        ParsedAudit::Sales(a) => ("Nugget — Sales Call Audit", sales_pdf_blocks(a)),
+        ParsedAudit::Fundraising(a) => {
+            ("Nugget — Fundraising Call Audit", fundraising_pdf_blocks(a))
+        }
+        ParsedAudit::Custom(a) => ("Nugget — Call Audit", custom_pdf_blocks(a)),
     };
-    Ok(bytes)
+    render_pdf_doc(title, &blocks)
 }
 
 /// Save the rendered export to `dest_path`. Frontend picks the path via
@@ -3859,7 +3941,9 @@ pub async fn export_session(
     dest_path: String,
 ) -> Result<(), String> {
     let fmt = format.clone();
-    let bytes = render_session_export(&app, id, format).await?;
+    let bytes = render_session_export(&app, id, format)
+        .await
+        .map_err(|e| e.to_string())?;
     let path = std::path::PathBuf::from(&dest_path);
     tokio::task::spawn_blocking(move || std::fs::write(&path, bytes))
         .await
@@ -3885,7 +3969,9 @@ pub async fn copy_session_export(
         return Err("PDF can't be copied as text — use Save instead".to_string());
     }
     let fmt = format.clone();
-    let bytes = render_session_export(&app, id, format).await?;
+    let bytes = render_session_export(&app, id, format)
+        .await
+        .map_err(|e| e.to_string())?;
     let text = String::from_utf8(bytes).map_err(|e| format!("utf-8 decode: {e}"))?;
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::AuditExported(tel::AuditExportedAttrs {
@@ -3954,19 +4040,7 @@ fn render_audit_md(audit: &MethodologyAudit) -> String {
         sc.hypothetical_acceptance_rate * 100.0
     ));
 
-    if !audit.highlights.is_empty() {
-        out.push_str("## Highlights\n\n");
-        for h in &audit.highlights {
-            let tag = match h.kind.as_str() {
-                "win" => "GOOD",
-                "miss" => "MISS",
-                other => other,
-            };
-            out.push_str(&format!("### {}: {}\n\n", tag, h.headline));
-            out.push_str(&format!("> {}\n\n", h.quote));
-            out.push_str(&format!("{}\n\n", h.commentary));
-        }
-    }
+    push_highlights_md(&mut out, &audit.highlights);
 
     if !audit.missed_followups.is_empty() {
         out.push_str("## Missed follow-ups\n\n");
@@ -3975,13 +4049,292 @@ fn render_audit_md(audit: &MethodologyAudit) -> String {
         }
     }
 
-    if !audit.recommended_next_questions.is_empty() {
-        out.push_str("## Ask next time\n\n");
-        for q in &audit.recommended_next_questions {
-            out.push_str(&format!("- {}\n", q));
+    push_bullet_list_md(&mut out, "Ask next time", &audit.recommended_next_questions);
+    out
+}
+
+fn highlight_tag(kind: &str) -> &str {
+    match kind {
+        "win" => "GOOD",
+        "miss" => "MISS",
+        other => other,
+    }
+}
+
+/// MEDDPICC element status → the same label the UI's `MeddicGrid` shows.
+fn meddic_status_label(status: &str) -> &str {
+    match status {
+        "covered" => "Covered",
+        "partial" => "Partial",
+        "absent" => "Absent",
+        "not_yet_appropriate" => "N/A",
+        other => other,
+    }
+}
+
+/// Custom-mode rule handling band → the same label the UI's `CustomReport`
+/// badge shows.
+fn rule_handling_label(handling: &str) -> &str {
+    match handling {
+        "well" => "Handled well",
+        "mixed" => "Mixed",
+        "poorly" => "Poorly",
+        "not_applicable" => "Didn't come up",
+        other => other,
+    }
+}
+
+/// MEDDPICC elements in acronym order with the UI's display labels.
+fn meddic_rows(
+    c: &audit::sales::MeddicCoverage,
+) -> [(&'static str, &audit::sales::MeddicElement); 8] {
+    [
+        ("Metrics", &c.metrics),
+        ("Economic Buyer", &c.economic_buyer),
+        ("Decision Criteria", &c.decision_criteria),
+        ("Decision Process", &c.decision_process),
+        ("Paper Process", &c.paper_process),
+        ("Identify Pain", &c.identify_pain),
+        ("Champion", &c.champion),
+        ("Competition", &c.competition),
+    ]
+}
+
+fn push_highlights_md(out: &mut String, highlights: &[audit::AuditHighlight]) {
+    if highlights.is_empty() {
+        return;
+    }
+    out.push_str("## Highlights\n\n");
+    for h in highlights {
+        out.push_str(&format!("### {}: {}\n\n", highlight_tag(&h.kind), h.headline));
+        out.push_str(&format!("> {}\n\n", h.quote));
+        out.push_str(&format!("{}\n\n", h.commentary));
+    }
+}
+
+fn push_bullet_list_md(out: &mut String, heading: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    out.push_str(&format!("## {heading}\n\n"));
+    for item in items {
+        out.push_str(&format!("- {item}\n"));
+    }
+    out.push('\n');
+}
+
+fn push_plan_coverage_md(out: &mut String, entries: Option<&Vec<audit::PlanCoverageEntry>>) {
+    let Some(entries) = entries.filter(|e| !e.is_empty()) else {
+        return;
+    };
+    out.push_str("## Plan coverage\n\n");
+    for e in entries {
+        out.push_str(&format!("- [{}] {}", e.covered, e.question));
+        if !e.note.is_empty() {
+            out.push_str(&format!(" — {}", e.note));
+        }
+        out.push('\n');
+        if let Some(better) = e.better_version.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("  - Better: {better}\n"));
+        }
+    }
+    out.push('\n');
+}
+
+fn render_sales_audit_md(audit: &audit::sales::SalesAudit) -> String {
+    let mut out = String::new();
+    out.push_str("# Sales Call Audit\n\n");
+    out.push_str(&format!("## {}\n\n", audit.headline));
+    out.push_str(&audit.summary);
+    out.push_str("\n\n");
+
+    out.push_str("## Call quality\n\n");
+    let sc = &audit.call_quality_scorecard;
+    out.push_str(&format!(
+        "- Founder talk ratio: {:.0}%\n",
+        sc.founder_talk_ratio * 100.0
+    ));
+    out.push_str(&format!(
+        "- Question-to-statement ratio: {:.2}\n",
+        sc.question_to_statement_ratio
+    ));
+    out.push_str(&format!(
+        "- Preliminaries: {:.0}%\n",
+        sc.preliminaries_share * 100.0
+    ));
+    out.push_str(&format!(
+        "- Leading questions: {:.0}%\n\n",
+        sc.leading_question_rate * 100.0
+    ));
+
+    out.push_str("## SPIN question flow\n\n");
+    let f = &audit.spin_flow;
+    out.push_str(&format!("- Situation: {}\n", f.situation_question_count));
+    out.push_str(&format!("- Problem: {}\n", f.problem_question_count));
+    out.push_str(&format!("- Implication: {}\n", f.implication_question_count));
+    out.push_str(&format!("- Need-payoff: {}\n", f.need_payoff_question_count));
+    if f.skipped_implication_instances > 0 {
+        out.push_str(&format!(
+            "- Skipped implications: {}\n",
+            f.skipped_implication_instances
+        ));
+    }
+    out.push('\n');
+    if !f.comment.is_empty() {
+        out.push_str(&format!("{}\n\n", f.comment));
+    }
+
+    out.push_str("## MEDDPICC coverage\n\n");
+    for (label, el) in meddic_rows(&audit.meddic_coverage) {
+        out.push_str(&format!("- **{}** — {}", label, meddic_status_label(&el.status)));
+        if !el.evidence.is_empty() {
+            out.push_str(&format!(". {}", el.evidence));
+        }
+        if let Some(gap) = el.gap.as_deref().filter(|g| !g.is_empty()) {
+            out.push_str(&format!(" Gap: {gap}"));
         }
         out.push('\n');
     }
+    out.push('\n');
+
+    out.push_str("## Commitment & next step\n\n");
+    let c = &audit.commitment_secured;
+    out.push_str(&format!(
+        "- Commitment level: {}/3 — {}\n",
+        c.level, c.level_label
+    ));
+    for (label, val) in [
+        ("Time", &c.time),
+        ("Reputation", &c.reputation),
+        ("Money", &c.money),
+    ] {
+        if let Some(v) = val {
+            out.push_str(&format!("- {label}: {v}\n"));
+        }
+    }
+    let n = &audit.next_step_captured;
+    if n.captured {
+        out.push_str("- Next step: captured\n");
+        for (label, val) in [("What", &n.what), ("When", &n.when), ("Who", &n.who)] {
+            if let Some(v) = val {
+                out.push_str(&format!("  - {label}: {v}\n"));
+            }
+        }
+    } else {
+        out.push_str("- Next step: not captured\n");
+    }
+    out.push('\n');
+
+    push_highlights_md(&mut out, &audit.highlights);
+    push_plan_coverage_md(&mut out, audit.plan_coverage.as_ref());
+    push_bullet_list_md(&mut out, "Ask next time", &audit.recommended_next_questions);
+    out
+}
+
+fn render_fundraising_audit_md(audit: &audit::fundraising::FundraisingAudit) -> String {
+    let mut out = String::new();
+    out.push_str("# Fundraising Call Audit\n\n");
+    out.push_str(&format!("## {}\n\n", audit.headline));
+
+    out.push_str("## How the investor responded\n\n");
+    let ir = &audit.investor_response;
+    if let Some(caveat) = ir.attribution_caveat.as_deref().filter(|c| !c.is_empty()) {
+        out.push_str(&format!("_{caveat}_\n\n"));
+    }
+    out.push_str(&format!("{}\n\n", ir.engagement_trajectory));
+    if !ir.specific_questions_asked.is_empty() {
+        out.push_str("Questions they asked:\n\n");
+        for q in &ir.specific_questions_asked {
+            out.push_str(&format!("- {q}\n"));
+        }
+        out.push('\n');
+    }
+    if !ir.concerns_raised.is_empty() {
+        out.push_str("Concerns raised:\n\n");
+        for c in &ir.concerns_raised {
+            out.push_str(&format!("- {c}\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str(&format!("Disposition read: {}\n\n", ir.disposition_read));
+
+    if !audit.behavioral_observations.is_empty() {
+        out.push_str("## Behavioral observations\n\n");
+        for o in &audit.behavioral_observations {
+            out.push_str(&format!("**[{}]** {}\n\n", o.timestamp, o.observation));
+            if !o.quote.is_empty() {
+                out.push_str(&format!("> {}\n\n", o.quote));
+            }
+            if let Some(rec) = o.recommendation.as_deref().filter(|r| !r.is_empty()) {
+                out.push_str(&format!("{rec}\n\n"));
+            }
+        }
+    }
+
+    if !audit.unvoiced_concerns.is_empty() {
+        out.push_str("## Concerns they likely have but didn't voice\n\n");
+        for (i, uc) in audit.unvoiced_concerns.iter().enumerate() {
+            out.push_str(&format!("{}. **{}** — {}\n", i + 1, uc.concern, uc.reasoning));
+        }
+        out.push('\n');
+    }
+
+    push_highlights_md(&mut out, &audit.highlights);
+    push_bullet_list_md(
+        &mut out,
+        "Recommended follow-up actions",
+        &audit.recommended_followup_actions,
+    );
+    push_bullet_list_md(
+        &mut out,
+        "What to do differently",
+        &audit.what_to_do_differently,
+    );
+    push_plan_coverage_md(&mut out, audit.plan_coverage.as_ref());
+    push_bullet_list_md(&mut out, "Ask next time", &audit.recommended_next_questions);
+    out
+}
+
+fn render_custom_audit_md(audit: &audit::custom::CustomAudit) -> String {
+    let mut out = String::new();
+    if audit.mode_label.is_empty() {
+        out.push_str("# Call Audit\n\n");
+    } else {
+        out.push_str(&format!("# Call Audit — {}\n\n", audit.mode_label));
+    }
+    out.push_str(&format!("## {}\n\n", audit.headline));
+    out.push_str(&audit.summary);
+    out.push_str("\n\n");
+
+    out.push_str("## Vitals\n\n");
+    out.push_str(&format!(
+        "- Founder talk ratio: {:.0}%\n",
+        audit.vitals.founder_talk_ratio * 100.0
+    ));
+    out.push_str(&format!(
+        "- Questions asked: {}\n\n",
+        audit.vitals.question_count
+    ));
+
+    if !audit.rule_assessments.is_empty() {
+        out.push_str("## How you held to your rules\n\n");
+        for r in &audit.rule_assessments {
+            out.push_str(&format!(
+                "### {} — {}\n\n",
+                r.rule_name,
+                rule_handling_label(&r.handling)
+            ));
+            if !r.note.is_empty() {
+                out.push_str(&format!("{}\n\n", r.note));
+            }
+            if r.arose && !r.quote.is_empty() {
+                out.push_str(&format!("> {}\n\n", r.quote));
+            }
+        }
+    }
+
+    push_highlights_md(&mut out, &audit.highlights);
+    push_bullet_list_md(&mut out, "Do next time", &audit.recommended_next_steps);
     out
 }
 
@@ -4045,11 +4398,37 @@ fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     out
 }
 
-/// Render the Methodology Audit as a single-column Letter-sized PDF
-/// using built-in Helvetica (no font files shipped). Layout is
-/// intentionally plain — aiming for a clean email-attachment document,
-/// not the editorial look of the in-app Audit page.
-fn render_audit_pdf(audit: &MethodologyAudit) -> anyhow::Result<Vec<u8>> {
+/// One typographic block in an export PDF. `render_pdf_doc` owns page
+/// layout; per-mode builders own content, so every audit type shares the
+/// same Letter/Helvetica pipeline.
+enum PdfBlock {
+    /// Bold 14pt — the report headline.
+    Headline(String),
+    /// Bold 9pt — an uppercase section label.
+    Section(String),
+    /// Regular 11pt, wrapped.
+    Body(String),
+    /// Bold 11pt, wrapped.
+    BodyBold(String),
+    /// Regular 10pt, wrapped — commentary under a bold lead.
+    Note(String),
+    /// Regular 10pt, indented — detail under a bullet/lead line.
+    NoteIndent(String),
+    /// Italic 10pt, indented — verbatim quotes.
+    Quote(String),
+    /// Regular 11pt, single unwrapped line — short stat rows.
+    Line(String),
+    /// Regular 11pt bullet with hanging indent on wrapped lines.
+    Bullet(String),
+    /// Vertical whitespace in mm.
+    Gap(f32),
+}
+
+/// Render blocks as a single-column Letter-sized PDF using built-in
+/// Helvetica (no font files shipped). Layout is intentionally plain —
+/// aiming for a clean email-attachment document, not the editorial look
+/// of the in-app report pages.
+fn render_pdf_doc(doc_title: &str, blocks: &[PdfBlock]) -> anyhow::Result<Vec<u8>> {
     use printpdf::{BuiltinFont, Mm, PdfDocument};
 
     // US Letter: 216×279mm. 20mm margin all around → 176×239mm usable.
@@ -4059,12 +4438,7 @@ fn render_audit_pdf(audit: &MethodologyAudit) -> anyhow::Result<Vec<u8>> {
     const TOP_Y: f32 = PH_MM - MARGIN_MM;
     const BOT_Y: f32 = MARGIN_MM;
 
-    let (doc, first_page, first_layer) = PdfDocument::new(
-        "Nugget — Methodology Audit",
-        Mm(PW_MM),
-        Mm(PH_MM),
-        "layer 1",
-    );
+    let (doc, first_page, first_layer) = PdfDocument::new(doc_title, Mm(PW_MM), Mm(PH_MM), "layer 1");
     let regular = doc
         .add_builtin_font(BuiltinFont::Helvetica)
         .map_err(|e| anyhow::anyhow!("add helvetica: {e}"))?;
@@ -4115,13 +4489,95 @@ fn render_audit_pdf(audit: &MethodologyAudit) -> anyhow::Result<Vec<u8>> {
         }};
     }
 
-    wrapped!(&audit.headline, &bold, 14.0, 0.0, 75);
-    blank_mm!(5);
-    wrapped!(&audit.summary, &regular, 11.0, 0.0, 90);
-    blank_mm!(7);
+    for block in blocks {
+        match block {
+            PdfBlock::Headline(t) => wrapped!(t, &bold, 14.0, 0.0, 75),
+            PdfBlock::Section(t) => line!(t, &bold, 9.0, 0.0),
+            PdfBlock::Body(t) => wrapped!(t, &regular, 11.0, 0.0, 90),
+            PdfBlock::BodyBold(t) => wrapped!(t, &bold, 11.0, 0.0, 80),
+            PdfBlock::Note(t) => wrapped!(t, &regular, 10.0, 0.0, 92),
+            PdfBlock::NoteIndent(t) => wrapped!(t, &regular, 10.0, 5.0, 88),
+            PdfBlock::Quote(t) => wrapped!(t, &italic, 10.0, 5.0, 82),
+            PdfBlock::Line(t) => line!(t, &regular, 11.0, 0.0),
+            PdfBlock::Bullet(t) => {
+                let lines = wrap_text(t, 85);
+                for (i, l) in lines.iter().enumerate() {
+                    let prefix = if i == 0 { "• " } else { "  " };
+                    line!(&format!("{}{}", prefix, l), &regular, 11.0, 0.0);
+                }
+            }
+            PdfBlock::Gap(mm) => {
+                blank_mm!(*mm);
+            }
+        }
+    }
 
-    line!("SCORECARD", &bold, 9.0, 0.0);
-    blank_mm!(2);
+    let mut buf: Vec<u8> = Vec::new();
+    doc.save(&mut std::io::BufWriter::new(&mut buf))
+        .map_err(|e| anyhow::anyhow!("pdf save: {e}"))?;
+    Ok(buf)
+}
+
+fn push_highlights_blocks(b: &mut Vec<PdfBlock>, highlights: &[audit::AuditHighlight]) {
+    if highlights.is_empty() {
+        return;
+    }
+    b.push(PdfBlock::Section("HIGHLIGHTS".into()));
+    b.push(PdfBlock::Gap(2.0));
+    for h in highlights {
+        b.push(PdfBlock::BodyBold(format!(
+            "[{}] {}",
+            highlight_tag(&h.kind),
+            h.headline
+        )));
+        b.push(PdfBlock::Gap(1.0));
+        b.push(PdfBlock::Quote(format!("\"{}\"", h.quote)));
+        b.push(PdfBlock::Gap(1.0));
+        b.push(PdfBlock::Note(h.commentary.clone()));
+        b.push(PdfBlock::Gap(5.0));
+    }
+}
+
+fn push_bullet_list_blocks(b: &mut Vec<PdfBlock>, label: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    b.push(PdfBlock::Section(label.to_string()));
+    b.push(PdfBlock::Gap(2.0));
+    for item in items {
+        b.push(PdfBlock::Bullet(item.clone()));
+        b.push(PdfBlock::Gap(2.0));
+    }
+}
+
+fn push_plan_coverage_blocks(b: &mut Vec<PdfBlock>, entries: Option<&Vec<audit::PlanCoverageEntry>>) {
+    let Some(entries) = entries.filter(|e| !e.is_empty()) else {
+        return;
+    };
+    b.push(PdfBlock::Section("PLAN COVERAGE".into()));
+    b.push(PdfBlock::Gap(2.0));
+    for e in entries {
+        b.push(PdfBlock::BodyBold(format!("[{}] {}", e.covered, e.question)));
+        if !e.note.is_empty() {
+            b.push(PdfBlock::NoteIndent(e.note.clone()));
+        }
+        if let Some(better) = e.better_version.as_deref().filter(|s| !s.is_empty()) {
+            b.push(PdfBlock::NoteIndent(format!("Better: {better}")));
+        }
+        b.push(PdfBlock::Gap(4.0));
+    }
+}
+
+fn discovery_pdf_blocks(audit: &MethodologyAudit) -> Vec<PdfBlock> {
+    use PdfBlock::*;
+    let mut b = vec![
+        Headline(audit.headline.clone()),
+        Gap(5.0),
+        Body(audit.summary.clone()),
+        Gap(7.0),
+        Section("SCORECARD".into()),
+        Gap(2.0),
+    ];
     let sc = &audit.scorecard;
     for (label, val) in [
         ("Specificity", sc.specificity_score),
@@ -4130,60 +4586,255 @@ fn render_audit_pdf(audit: &MethodologyAudit) -> anyhow::Result<Vec<u8>> {
         ("Leading questions", sc.leading_question_rate),
         ("Hypothetical acceptance", sc.hypothetical_acceptance_rate),
     ] {
-        line!(
-            &format!("{}: {:.0}%", label, (val as f32) * 100.0),
-            &regular,
-            11.0,
-            0.0
-        );
+        b.push(Line(format!("{}: {:.0}%", label, val * 100.0)));
     }
-    blank_mm!(7);
+    b.push(Gap(7.0));
 
-    if !audit.highlights.is_empty() {
-        line!("HIGHLIGHTS", &bold, 9.0, 0.0);
-        blank_mm!(2);
-        for h in &audit.highlights {
-            let tag = match h.kind.as_str() {
-                "win" => "GOOD",
-                "miss" => "MISS",
-                other => other,
-            };
-            wrapped!(&format!("[{}] {}", tag, h.headline), &bold, 11.0, 0.0, 80);
-            blank_mm!(1);
-            wrapped!(&format!("\"{}\"", h.quote), &italic, 10.0, 5.0, 82);
-            blank_mm!(1);
-            wrapped!(&h.commentary, &regular, 10.0, 0.0, 92);
-            blank_mm!(5);
-        }
-    }
+    push_highlights_blocks(&mut b, &audit.highlights);
 
     if !audit.missed_followups.is_empty() {
-        line!("MISSED FOLLOW-UPS", &bold, 9.0, 0.0);
-        blank_mm!(2);
+        b.push(Section("MISSED FOLLOW-UPS".into()));
+        b.push(Gap(2.0));
         for f in &audit.missed_followups {
-            wrapped!(&format!("• {}", f.prompt), &bold, 11.0, 0.0, 80);
-            wrapped!(&f.rationale, &regular, 10.0, 5.0, 88);
-            blank_mm!(4);
+            b.push(BodyBold(format!("• {}", f.prompt)));
+            b.push(NoteIndent(f.rationale.clone()));
+            b.push(Gap(4.0));
         }
     }
 
-    if !audit.recommended_next_questions.is_empty() {
-        line!("ASK NEXT TIME", &bold, 9.0, 0.0);
-        blank_mm!(2);
-        for q in &audit.recommended_next_questions {
-            let lines = wrap_text(q, 85);
-            for (i, l) in lines.iter().enumerate() {
-                let prefix = if i == 0 { "• " } else { "  " };
-                line!(&format!("{}{}", prefix, l), &regular, 11.0, 0.0);
+    push_bullet_list_blocks(&mut b, "ASK NEXT TIME", &audit.recommended_next_questions);
+    b
+}
+
+fn sales_pdf_blocks(audit: &audit::sales::SalesAudit) -> Vec<PdfBlock> {
+    use PdfBlock::*;
+    let mut b = vec![
+        Headline(audit.headline.clone()),
+        Gap(5.0),
+        Body(audit.summary.clone()),
+        Gap(7.0),
+        Section("CALL QUALITY".into()),
+        Gap(2.0),
+    ];
+    let sc = &audit.call_quality_scorecard;
+    b.push(Line(format!(
+        "Founder talk ratio: {:.0}%",
+        sc.founder_talk_ratio * 100.0
+    )));
+    b.push(Line(format!(
+        "Question-to-statement ratio: {:.2}",
+        sc.question_to_statement_ratio
+    )));
+    b.push(Line(format!(
+        "Preliminaries: {:.0}%",
+        sc.preliminaries_share * 100.0
+    )));
+    b.push(Line(format!(
+        "Leading questions: {:.0}%",
+        sc.leading_question_rate * 100.0
+    )));
+    b.push(Gap(7.0));
+
+    b.push(Section("SPIN QUESTION FLOW".into()));
+    b.push(Gap(2.0));
+    let f = &audit.spin_flow;
+    b.push(Line(format!(
+        "Situation: {}   Problem: {}   Implication: {}   Need-payoff: {}",
+        f.situation_question_count,
+        f.problem_question_count,
+        f.implication_question_count,
+        f.need_payoff_question_count
+    )));
+    if f.skipped_implication_instances > 0 {
+        b.push(Line(format!(
+            "Skipped implications: {}",
+            f.skipped_implication_instances
+        )));
+    }
+    if !f.comment.is_empty() {
+        b.push(Gap(1.0));
+        b.push(Note(f.comment.clone()));
+    }
+    b.push(Gap(7.0));
+
+    b.push(Section("MEDDPICC COVERAGE".into()));
+    b.push(Gap(2.0));
+    for (label, el) in meddic_rows(&audit.meddic_coverage) {
+        b.push(BodyBold(format!(
+            "{} — {}",
+            label,
+            meddic_status_label(&el.status)
+        )));
+        if !el.evidence.is_empty() {
+            b.push(NoteIndent(el.evidence.clone()));
+        }
+        if let Some(gap) = el.gap.as_deref().filter(|g| !g.is_empty()) {
+            b.push(NoteIndent(format!("Gap: {gap}")));
+        }
+        b.push(Gap(3.0));
+    }
+    b.push(Gap(4.0));
+
+    b.push(Section("COMMITMENT & NEXT STEP".into()));
+    b.push(Gap(2.0));
+    let c = &audit.commitment_secured;
+    b.push(Body(format!(
+        "Commitment level: {}/3 — {}",
+        c.level, c.level_label
+    )));
+    for (label, val) in [
+        ("Time", &c.time),
+        ("Reputation", &c.reputation),
+        ("Money", &c.money),
+    ] {
+        if let Some(v) = val {
+            b.push(NoteIndent(format!("{label}: {v}")));
+        }
+    }
+    let n = &audit.next_step_captured;
+    b.push(Body(
+        if n.captured {
+            "Next step: captured"
+        } else {
+            "Next step: not captured"
+        }
+        .to_string(),
+    ));
+    for (label, val) in [("What", &n.what), ("When", &n.when), ("Who", &n.who)] {
+        if let Some(v) = val {
+            b.push(NoteIndent(format!("{label}: {v}")));
+        }
+    }
+    b.push(Gap(7.0));
+
+    push_highlights_blocks(&mut b, &audit.highlights);
+    push_plan_coverage_blocks(&mut b, audit.plan_coverage.as_ref());
+    push_bullet_list_blocks(&mut b, "ASK NEXT TIME", &audit.recommended_next_questions);
+    b
+}
+
+fn fundraising_pdf_blocks(audit: &audit::fundraising::FundraisingAudit) -> Vec<PdfBlock> {
+    use PdfBlock::*;
+    let mut b = vec![
+        Headline(audit.headline.clone()),
+        Gap(7.0),
+        Section("HOW THE INVESTOR RESPONDED".into()),
+        Gap(2.0),
+    ];
+    let ir = &audit.investor_response;
+    if let Some(caveat) = ir.attribution_caveat.as_deref().filter(|c| !c.is_empty()) {
+        b.push(Quote(caveat.to_string()));
+        b.push(Gap(2.0));
+    }
+    b.push(Body(ir.engagement_trajectory.clone()));
+    b.push(Gap(3.0));
+    if !ir.specific_questions_asked.is_empty() {
+        b.push(BodyBold("Questions they asked".into()));
+        b.push(Gap(1.0));
+        for q in &ir.specific_questions_asked {
+            b.push(Bullet(q.clone()));
+        }
+        b.push(Gap(3.0));
+    }
+    if !ir.concerns_raised.is_empty() {
+        b.push(BodyBold("Concerns raised".into()));
+        b.push(Gap(1.0));
+        for c in &ir.concerns_raised {
+            b.push(Bullet(c.clone()));
+        }
+        b.push(Gap(3.0));
+    }
+    b.push(Body(format!("Disposition read: {}", ir.disposition_read)));
+    b.push(Gap(7.0));
+
+    if !audit.behavioral_observations.is_empty() {
+        b.push(Section("BEHAVIORAL OBSERVATIONS".into()));
+        b.push(Gap(2.0));
+        for o in &audit.behavioral_observations {
+            b.push(BodyBold(format!("[{}] {}", o.timestamp, o.observation)));
+            if !o.quote.is_empty() {
+                b.push(Gap(1.0));
+                b.push(Quote(format!("\"{}\"", o.quote)));
             }
-            blank_mm!(2);
+            if let Some(rec) = o.recommendation.as_deref().filter(|r| !r.is_empty()) {
+                b.push(Gap(1.0));
+                b.push(Note(rec.to_string()));
+            }
+            b.push(Gap(5.0));
         }
     }
 
-    let mut buf: Vec<u8> = Vec::new();
-    doc.save(&mut std::io::BufWriter::new(&mut buf))
-        .map_err(|e| anyhow::anyhow!("pdf save: {e}"))?;
-    Ok(buf)
+    if !audit.unvoiced_concerns.is_empty() {
+        b.push(Section("CONCERNS THEY LIKELY HAVE BUT DIDN'T VOICE".into()));
+        b.push(Gap(2.0));
+        for uc in &audit.unvoiced_concerns {
+            b.push(BodyBold(format!("• {}", uc.concern)));
+            b.push(NoteIndent(uc.reasoning.clone()));
+            b.push(Gap(4.0));
+        }
+    }
+
+    push_highlights_blocks(&mut b, &audit.highlights);
+    push_bullet_list_blocks(
+        &mut b,
+        "RECOMMENDED FOLLOW-UP ACTIONS",
+        &audit.recommended_followup_actions,
+    );
+    push_bullet_list_blocks(
+        &mut b,
+        "WHAT TO DO DIFFERENTLY",
+        &audit.what_to_do_differently,
+    );
+    push_plan_coverage_blocks(&mut b, audit.plan_coverage.as_ref());
+    push_bullet_list_blocks(&mut b, "ASK NEXT TIME", &audit.recommended_next_questions);
+    b
+}
+
+fn custom_pdf_blocks(audit: &audit::custom::CustomAudit) -> Vec<PdfBlock> {
+    use PdfBlock::*;
+    let mut b = Vec::new();
+    if !audit.mode_label.is_empty() {
+        b.push(Section(audit.mode_label.to_uppercase()));
+        b.push(Gap(2.0));
+    }
+    b.push(Headline(audit.headline.clone()));
+    b.push(Gap(5.0));
+    b.push(Body(audit.summary.clone()));
+    b.push(Gap(7.0));
+
+    b.push(Section("VITALS".into()));
+    b.push(Gap(2.0));
+    b.push(Line(format!(
+        "Founder talk ratio: {:.0}%",
+        audit.vitals.founder_talk_ratio * 100.0
+    )));
+    b.push(Line(format!("Questions asked: {}", audit.vitals.question_count)));
+    b.push(Gap(7.0));
+
+    if !audit.rule_assessments.is_empty() {
+        b.push(Section("HOW YOU HELD TO YOUR RULES".into()));
+        b.push(Gap(2.0));
+        for r in &audit.rule_assessments {
+            b.push(BodyBold(format!(
+                "{} — {}",
+                r.rule_name,
+                rule_handling_label(&r.handling)
+            )));
+            if !r.note.is_empty() {
+                b.push(Gap(1.0));
+                b.push(Note(r.note.clone()));
+            }
+            if r.arose && !r.quote.is_empty() {
+                b.push(Gap(1.0));
+                b.push(Quote(format!("\"{}\"", r.quote)));
+            }
+            b.push(Gap(5.0));
+        }
+    }
+
+    push_highlights_blocks(&mut b, &audit.highlights);
+    push_bullet_list_blocks(&mut b, "DO NEXT TIME", &audit.recommended_next_steps);
+    b
 }
 
 fn format_mmss(t_seconds: f64) -> String {
@@ -6222,5 +6873,370 @@ mod custom_mode_tests {
         // A later remember advances the buffer's expiry clock past 14s.
         g.remember_prospect(20.0, "unrelated later utterance here");
         assert!(!g.is_prospect_echo(20.5, "premier sponsors of the event"));
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use crate::audit::custom::{CustomAudit, CustomVitals, RuleAssessment};
+    use crate::audit::fundraising::{
+        BehavioralObservation, FundraisingAudit, FundraisingFollowupEmailContext,
+        InvestorResponse, UnvoicedConcern,
+    };
+    use crate::audit::sales::{
+        CommitmentSecured, FollowupEmailContext, MeddicCoverage, MeddicElement, NextStepCaptured,
+        SalesAudit, SalesQualityScorecard, SpinFlow,
+    };
+    use crate::audit::{AuditHighlight, MissedFollowup, Scorecard};
+
+    fn session_detail() -> store::SessionDetail {
+        store::SessionDetail {
+            session: store::SessionSummary {
+                id: "sess_1".into(),
+                title: "Acme call".into(),
+                started_at: "2026-06-01T10:00:00Z".into(),
+                ended_at: None,
+                duration_sec: 1800,
+                status: "completed".into(),
+                mode: "discovery".into(),
+                nudge_count: 0,
+                critical_flag_count: 0,
+                top_flag: None,
+                composite_score: None,
+            },
+            utterances: vec![store::UtteranceRow {
+                id: 1,
+                speaker: "founder".into(),
+                text: "Walk me through the last time that happened.".into(),
+                t_start: 1.0,
+                t_end: 3.0,
+                is_final: true,
+            }],
+            nudges: vec![],
+            guidance: vec![],
+            asks: vec![],
+            call_plan: vec![],
+            call_plan_covered: vec![],
+            planned_duration_sec: None,
+            prospect_context: None,
+            call_context: None,
+            attachments: vec![],
+        }
+    }
+
+    fn highlight() -> AuditHighlight {
+        AuditHighlight {
+            kind: "win".into(),
+            headline: "Anchored to a real incident".into(),
+            quote: "we lost the deal in March".into(),
+            commentary: "Past-tense evidence, not a hypothetical.".into(),
+        }
+    }
+
+    fn discovery_audit_json() -> String {
+        serde_json::to_string(&MethodologyAudit {
+            id: "aud_1".into(),
+            session_id: "sess_1".into(),
+            created_at: "2026-06-01T11:00:00Z".into(),
+            call_summary: None,
+            headline: "Strong specificity, weak follow-through".into(),
+            summary: "You anchored well but accepted two compliments.".into(),
+            scorecard: Scorecard {
+                specificity_score: 0.8,
+                past_evidence_score: 0.7,
+                founder_talk_ratio: 0.4,
+                leading_question_rate: 0.1,
+                hypothetical_acceptance_rate: 0.2,
+            },
+            highlights: vec![highlight()],
+            missed_followups: vec![MissedFollowup {
+                prompt: "What did that outage cost you?".into(),
+                rationale: "The pain was named but never quantified.".into(),
+            }],
+            recommended_next_questions: vec!["When did this last happen?".into()],
+            plan_coverage: None,
+        })
+        .unwrap()
+    }
+
+    fn sales_audit_json() -> String {
+        serde_json::to_string(&SalesAudit {
+            id: "aud_2".into(),
+            session_id: "sess_1".into(),
+            created_at: "2026-06-01T11:00:00Z".into(),
+            mode: "sales".into(),
+            call_summary: None,
+            headline: "Qualified pain, no economic buyer".into(),
+            summary: "Good problem discovery; the buying process is still opaque.".into(),
+            call_quality_scorecard: SalesQualityScorecard {
+                founder_talk_ratio: 0.45,
+                question_to_statement_ratio: 1.2,
+                preliminaries_share: 0.1,
+                leading_question_rate: 0.05,
+            },
+            meddic_coverage: MeddicCoverage {
+                metrics: MeddicElement {
+                    status: "covered".into(),
+                    evidence: "They quoted a 30% churn jump.".into(),
+                    gap: None,
+                },
+                economic_buyer: MeddicElement {
+                    status: "absent".into(),
+                    evidence: String::new(),
+                    gap: Some("Never asked who signs.".into()),
+                },
+                decision_criteria: MeddicElement::default(),
+                decision_process: MeddicElement::default(),
+                paper_process: MeddicElement::default(),
+                identify_pain: MeddicElement {
+                    status: "partial".into(),
+                    evidence: "Churn pain named, cost not quantified.".into(),
+                    gap: None,
+                },
+                champion: MeddicElement::default(),
+                competition: MeddicElement::default(),
+            },
+            spin_flow: SpinFlow {
+                situation_question_count: 4,
+                problem_question_count: 3,
+                implication_question_count: 1,
+                need_payoff_question_count: 2,
+                skipped_implication_instances: 1,
+                comment: "You jumped from problem to payoff once.".into(),
+            },
+            commitment_secured: CommitmentSecured {
+                time: Some("Agreed to a 45-min demo".into()),
+                reputation: None,
+                money: None,
+                level: 2,
+                level_label: "Time committed".into(),
+            },
+            next_step_captured: NextStepCaptured {
+                captured: true,
+                what: Some("Demo with the platform team".into()),
+                when: Some("Next Thursday".into()),
+                who: Some("Dana + 2 engineers".into()),
+            },
+            highlights: vec![highlight()],
+            recommended_next_questions: vec!["Who else signs off on this?".into()],
+            followup_email_context: FollowupEmailContext {
+                primary_missed_element: Some("economicBuyer".into()),
+                suggested_followup_type: "surface_missed_element".into(),
+            },
+            plan_coverage: None,
+        })
+        .unwrap()
+    }
+
+    fn fundraising_audit_json() -> String {
+        serde_json::to_string(&FundraisingAudit {
+            id: "aud_3".into(),
+            session_id: "sess_1".into(),
+            created_at: "2026-06-01T11:00:00Z".into(),
+            mode: "fundraising".into(),
+            call_summary: None,
+            headline: "Engaged on traction, cooled on market size".into(),
+            investor_response: InvestorResponse {
+                engagement_trajectory: "Leaned in early, drifted after the TAM slide.".into(),
+                specific_questions_asked: vec!["What's your net revenue retention?".into()],
+                concerns_raised: vec!["Market may be too niche.".into()],
+                disposition_read: "Polite interest, no urgency.".into(),
+                attribution_caveat: None,
+            },
+            behavioral_observations: vec![BehavioralObservation {
+                timestamp: "12:30".into(),
+                observation: "Started asking second-order questions.".into(),
+                quote: "how does that scale past 100 customers".into(),
+                recommendation: Some("Lead with the expansion data next time.".into()),
+            }],
+            unvoiced_concerns: vec![UnvoicedConcern {
+                concern: "Founder-led sales may not scale".into(),
+                reasoning: "They probed repeatedly on pipeline sources.".into(),
+            }],
+            recommended_followup_actions: vec!["Send the cohort retention chart.".into()],
+            what_to_do_differently: vec!["Quantify the wedge market first.".into()],
+            highlights: vec![highlight()],
+            recommended_next_questions: vec!["What would make this a no for you?".into()],
+            followup_email_context: FundraisingFollowupEmailContext {
+                suggested_followup_type: "send_materials".into(),
+                next_step_captured: false,
+                objections_to_address: vec![],
+                specific_materials_requested: vec![],
+                meeting_outcome_read: "neutral".into(),
+            },
+            plan_coverage: None,
+        })
+        .unwrap()
+    }
+
+    fn custom_audit_json() -> String {
+        serde_json::to_string(&CustomAudit {
+            id: "aud_4".into(),
+            session_id: "sess_1".into(),
+            created_at: "2026-06-01T11:00:00Z".into(),
+            mode: "custom".into(),
+            mode_label: "VC Pitch Coach".into(),
+            call_summary: None,
+            headline: "Held the frame under pricing pressure".into(),
+            summary: "You stuck to your rules on two of three flashpoints.".into(),
+            vitals: CustomVitals {
+                founder_talk_ratio: 0.5,
+                question_count: 12,
+            },
+            rule_assessments: vec![RuleAssessment {
+                rule_id: "r1".into(),
+                rule_name: "Never quote a price range first".into(),
+                arose: true,
+                handling: "well".into(),
+                note: "You redirected to value twice before numbers.".into(),
+                quote: "let's talk about what it's worth to you first".into(),
+            }],
+            highlights: vec![highlight()],
+            recommended_next_steps: vec!["Prepare a walk-away line.".into()],
+        })
+        .unwrap()
+    }
+
+    fn md(result: Result<Vec<u8>, ExportError>) -> String {
+        String::from_utf8(result.expect("render should succeed")).unwrap()
+    }
+
+    #[test]
+    fn discovery_audit_md_renders_without_mode_field() {
+        let json = discovery_audit_json();
+        assert!(!json.contains("\"mode\""));
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&json),
+            "audit_md",
+        ));
+        assert!(out.contains("# Methodology Audit"));
+        assert!(out.contains("Strong specificity, weak follow-through"));
+        assert!(out.contains("Specificity: 80%"));
+        assert!(out.contains("What did that outage cost you?"));
+    }
+
+    #[test]
+    fn sales_audit_md_renders_mode_content() {
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&sales_audit_json()),
+            "audit_md",
+        ));
+        assert!(out.contains("MEDDPICC"));
+        assert!(out.contains("Economic Buyer"));
+        assert!(out.contains("Never asked who signs."));
+        assert!(out.contains("SPIN"));
+        assert!(out.contains("Qualified pain, no economic buyer"));
+        assert!(out.contains("Demo with the platform team"));
+        assert!(out.contains("Who else signs off on this?"));
+    }
+
+    #[test]
+    fn fundraising_audit_md_renders_mode_content() {
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&fundraising_audit_json()),
+            "audit_md",
+        ));
+        assert!(out.contains("Engaged on traction, cooled on market size"));
+        assert!(out.contains("investor"));
+        assert!(out.contains("What's your net revenue retention?"));
+        assert!(out.contains("Founder-led sales may not scale"));
+        assert!(out.contains("Send the cohort retention chart."));
+        assert!(out.contains("Quantify the wedge market first."));
+    }
+
+    #[test]
+    fn custom_audit_md_renders_mode_content() {
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&custom_audit_json()),
+            "audit_md",
+        ));
+        assert!(out.contains("VC Pitch Coach"));
+        assert!(out.contains("Never quote a price range first"));
+        assert!(out.contains("Handled well"));
+        assert!(out.contains("Held the frame under pricing pressure"));
+        assert!(out.contains("Prepare a walk-away line."));
+    }
+
+    #[test]
+    fn both_md_includes_mode_audit_and_transcript() {
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&sales_audit_json()),
+            "both_md",
+        ));
+        assert!(out.contains("MEDDPICC"));
+        assert!(out.contains("## Transcript"));
+        assert!(out.contains("Walk me through the last time that happened."));
+    }
+
+    #[test]
+    fn audit_pdf_renders_for_every_mode() {
+        for json in [
+            discovery_audit_json(),
+            sales_audit_json(),
+            fundraising_audit_json(),
+            custom_audit_json(),
+        ] {
+            let bytes = render_export_content(&session_detail(), Some(&json), "audit_pdf")
+                .expect("pdf should render");
+            assert!(bytes.starts_with(b"%PDF"), "not a PDF: {:?}", &bytes[..8]);
+        }
+    }
+
+    #[test]
+    fn unparseable_audit_errors_loudly_for_all_audit_formats() {
+        // A row exists but doesn't deserialize as its mode's struct —
+        // must never silently degrade to transcript-only.
+        let broken = r#"{"mode":"sales","headline":"only this"}"#;
+        for format in ["audit_md", "audit_pdf", "both_md"] {
+            let err = render_export_content(&session_detail(), Some(broken), format)
+                .expect_err("should fail loudly");
+            let msg = err.to_string();
+            assert!(msg.contains("could not be parsed"), "msg: {msg}");
+            assert!(msg.contains("sales"), "msg: {msg}");
+        }
+    }
+
+    #[test]
+    fn unknown_audit_mode_errors_loudly() {
+        let weird = r#"{"mode":"haggling","headline":"x"}"#;
+        let err = render_export_content(&session_detail(), Some(weird), "audit_md")
+            .expect_err("should fail loudly");
+        assert!(err.to_string().contains("haggling"));
+    }
+
+    #[test]
+    fn missing_audit_keeps_existing_behavior() {
+        for format in ["audit_md", "audit_pdf"] {
+            let err = render_export_content(&session_detail(), None, format)
+                .expect_err("should report missing audit");
+            assert!(err.to_string().contains("no audit generated yet"));
+        }
+        // both_md without any audit row stays a transcript-only export.
+        let out = md(render_export_content(&session_detail(), None, "both_md"));
+        assert!(out.contains("## Transcript"));
+        assert!(!out.contains("Methodology Audit"));
+    }
+
+    #[test]
+    fn transcript_formats_ignore_broken_audit() {
+        let broken = r#"{"mode":"sales","headline":"only this"}"#;
+        for format in ["transcript_md", "transcript_txt"] {
+            let bytes = render_export_content(&session_detail(), Some(broken), format)
+                .expect("transcript export should not depend on the audit");
+            assert!(!bytes.is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_format_errors() {
+        let err = render_export_content(&session_detail(), None, "carrier_pigeon")
+            .expect_err("should reject unknown formats");
+        assert!(err.to_string().contains("carrier_pigeon"));
     }
 }
