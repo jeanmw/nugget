@@ -3845,21 +3845,29 @@ fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
         .ok()
         .and_then(|v| v.get("mode").and_then(|m| m.as_str()).map(str::to_string))
         .unwrap_or_else(|| "discovery".to_string());
-    let parse_failed = || ExportError::AuditParseFailed { mode: mode.clone() };
+    // Local-log the serde detail (positional, content-free) — the user-facing
+    // error and telemetry only carry the mode.
+    let parse_failed = |e: serde_json::Error| {
+        tracing::warn!(mode = %mode, error = %e, "stored audit failed to parse");
+        ExportError::AuditParseFailed { mode: mode.clone() }
+    };
     match mode.as_str() {
         "discovery" => serde_json::from_str(json)
             .map(|a| ParsedAudit::Discovery(Box::new(a)))
-            .map_err(|_| parse_failed()),
+            .map_err(parse_failed),
         "sales" => serde_json::from_str(json)
             .map(|a| ParsedAudit::Sales(Box::new(a)))
-            .map_err(|_| parse_failed()),
+            .map_err(parse_failed),
         "fundraising" => serde_json::from_str(json)
             .map(|a| ParsedAudit::Fundraising(Box::new(a)))
-            .map_err(|_| parse_failed()),
+            .map_err(parse_failed),
         "custom" => serde_json::from_str(json)
             .map(|a| ParsedAudit::Custom(Box::new(a)))
-            .map_err(|_| parse_failed()),
-        _ => Err(parse_failed()),
+            .map_err(parse_failed),
+        _ => {
+            tracing::warn!(mode = %mode, "stored audit has unrecognized mode");
+            Err(ExportError::AuditParseFailed { mode })
+        }
     }
 }
 
