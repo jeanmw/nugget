@@ -100,6 +100,14 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSResponder",
     "NSWindow",
 ] }
+# Converts the pill overlay's NSWindow into a non-activating NSPanel at
+# startup (src/pill_panel.rs). Plain NSWindows of a regular-activation-policy
+# app are never admitted onto another app's fullscreen Space (Chrome JS
+# fullscreen / Google Slides Present) no matter the window level or
+# collection behavior; a nonactivatingPanel NSPanel is. Git dependency
+# pinned to the v2.1 line (objc2-based, tauri >= 2.8) because the crate has
+# no crates.io release (ahkohd/tauri-nspanel#116).
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "a3122e894383aa068ec5365a42994e3ac94ba1b6" }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std",
     "block2",

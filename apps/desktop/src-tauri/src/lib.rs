@@ -4,6 +4,8 @@ pub mod backend;
 pub mod coach;
 pub mod commands;
 pub mod meeting_detector;
+#[cfg(target_os = "macos")]
+pub mod pill_panel;
 pub mod share;
 pub mod store;
 pub mod telemetry;
@@ -96,7 +98,7 @@ pub fn run() {
         }
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -108,7 +110,14 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
+
+    // tauri-nspanel only compiles on macOS; it holds the panel-handle state
+    // that `pill_panel::convert_pill_to_panel` registers into during setup.
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    builder
         // Hide-to-tray instead of destroy-on-close. Default Tauri
         // behavior tears down the webview when the user clicks the
         // red X, which leaves the app alive (the tray keeps it
@@ -148,7 +157,13 @@ pub fn run() {
             // bits (canJoinAllSpaces / fullScreenAuxiliary) are more
             // reliable when set while the window is still hidden, and the
             // lifecycle commands re-assert them on every show anyway.
+            // The NSPanel conversion must come first so the level +
+            // collection behavior land on the converted instance (the
+            // swizzle keeps the instance, but set_floating_panel resets
+            // the level, which assert_overlay_topmost then re-pins).
             if let Some(pill) = app.get_webview_window("pill") {
+                #[cfg(target_os = "macos")]
+                pill_panel::convert_pill_to_panel(&pill);
                 commands::assert_overlay_topmost(&pill);
             }
 
