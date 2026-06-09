@@ -90,6 +90,16 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSSet",
 ] }
+# Raw-AppKit escape hatch for the pill overlay: tao's always-on-top only
+# sets NSFloatingWindowLevel within the current Space and never exposes
+# NSWindowCollectionBehavior (tauri#11488 / tao#189), so without
+# canJoinAllSpaces + fullScreenAuxiliary the pill vanishes when another
+# app (PowerPoint slideshow, browser fullscreen) takes its own Space.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSResponder",
+    "NSWindow",
+] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std",
     "block2",

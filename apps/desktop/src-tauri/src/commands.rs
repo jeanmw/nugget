@@ -5881,6 +5881,71 @@ fn set_capture_protection(app: &tauri::AppHandle, label: &str, protected: bool) 
     }
 }
 
+/// Keep the overlay above everything, including other apps' fullscreen
+/// Spaces on macOS (PowerPoint slideshows, browser-fullscreen Google
+/// Slides). tao's `set_always_on_top(true)` only raises the window to
+/// NSFloatingWindowLevel *within its current Space* and never sets the
+/// collection-behavior bits Tauri doesn't expose (tauri#11488 / tao#189),
+/// so without `canJoinAllSpaces` + `fullScreenAuxiliary` the pill simply
+/// isn't present on the Space a presentation fullscreens into.
+///
+/// On macOS this deliberately does NOT call tao's `set_always_on_top`:
+/// that setter is nothing but a level write, and it applies it via
+/// dispatch_async onto the main GCD queue (`util::set_level_async`), so
+/// its NSFloatingWindowLevel reset always lands *after* any level we set
+/// synchronously — whether from the setup hook (runs inline on the main
+/// thread) or from a command (tao drains both queued user messages in
+/// one batch, then the runloop services GCD) — clobbering
+/// NSStatusWindowLevel back to floating. The window is created with
+/// `alwaysOnTop: true` (a synchronous level write at creation) and
+/// nothing else in tao touches the pill's level, so we own the level
+/// outright here instead. Use this helper instead of bare
+/// `set_always_on_top` for the pill, everywhere. Failures are logged,
+/// never propagated: a degraded overlay must not break the call
+/// lifecycle.
+pub(crate) fn assert_overlay_topmost(pill: &tauri::WebviewWindow) {
+    #[cfg(not(target_os = "macos"))]
+    if let Err(e) = pill.set_always_on_top(true) {
+        tracing::warn!("overlay set_always_on_top failed: {e}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let win = pill.clone();
+        let dispatched = pill.run_on_main_thread(move || {
+            use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+            let ptr = match win.ns_window() {
+                Ok(p) if !p.is_null() => p,
+                Ok(_) => {
+                    tracing::warn!("overlay ns_window is null");
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("overlay ns_window unavailable: {e}");
+                    return;
+                }
+            };
+            // SAFETY: `ptr` is autoreleased (+0) by tauri's ns_window() and
+            // only used within this main-thread closure — the pool can't
+            // drain and the window can't be destroyed (destruction is
+            // main-thread-only) before we return. Main-thread execution
+            // (run_on_main_thread) also satisfies NSWindow's MainThreadOnly
+            // requirement.
+            let ns_window: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+            ns_window.setCollectionBehavior(
+                ns_window.collectionBehavior()
+                    | NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            ns_window.setLevel(NSStatusWindowLevel);
+        });
+        if let Err(e) = dispatched {
+            tracing::warn!("overlay topmost main-thread dispatch failed: {e}");
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct OverlayStartedEvent {
     started_at_ms: i64,
@@ -5901,7 +5966,7 @@ pub async fn open_coaching_overlay(
     let _ = pill.set_size(tauri::LogicalSize::new(360.0, 240.0));
     pill.show().map_err(|e| format!("show overlay: {e}"))?;
     position_overlay_top_right(&app, &pill);
-    let _ = pill.set_always_on_top(true);
+    assert_overlay_topmost(&pill);
     set_capture_protection(&app, "pill", true);
 
     // Protect + tuck the main window away for the duration of the call.
@@ -5966,7 +6031,7 @@ pub async fn collapse_to_overlay(app: tauri::AppHandle) -> Result<(), String> {
     }
     if let Some(pill) = app.get_webview_window("pill") {
         let _ = pill.show();
-        let _ = pill.set_always_on_top(true);
+        assert_overlay_topmost(&pill);
     }
     Ok(())
 }
@@ -5986,7 +6051,7 @@ pub async fn set_coaching_overlay_visible(
         let _ = pill.set_size(tauri::LogicalSize::new(360.0, 240.0));
         pill.show().map_err(|e| format!("show overlay: {e}"))?;
         position_overlay_top_right(&app, &pill);
-        let _ = pill.set_always_on_top(true);
+        assert_overlay_topmost(&pill);
         set_capture_protection(&app, "pill", true);
     } else {
         let _ = pill.hide();

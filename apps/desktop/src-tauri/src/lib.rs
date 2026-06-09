@@ -143,6 +143,15 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
 
+            // ── Pill overlay window flags ────────────────────────────
+            // Applied once before the overlay's first show(): the Space
+            // bits (canJoinAllSpaces / fullScreenAuxiliary) are more
+            // reliable when set while the window is still hidden, and the
+            // lifecycle commands re-assert them on every show anyway.
+            if let Some(pill) = app.get_webview_window("pill") {
+                commands::assert_overlay_topmost(&pill);
+            }
+
             // ── SQLite store ─────────────────────────────────────────
             let data_dir = handle.path().app_data_dir()?;
             // One-time migration from the pre-rebrand com.discovery.app
