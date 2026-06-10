@@ -60,6 +60,13 @@ on:
 permissions:
   contents: write
 
+# GitHub flips JS actions from Node 20 to Node 24 on 2026-06-16. Opt in
+# early so the first Node-24 run is a release we cut deliberately, not
+# whichever one lands after the flip. Unrelated to the build's own
+# node-version (22 — pinned for better-sqlite3 prebuilds on Windows).
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   # ── macOS universal DMG ────────────────────────────────────────
   build-macos:
@@ -78,9 +85,9 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       NUGGET_PROXY_SECRET: ${{ secrets.NUGGET_PROXY_SECRET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -122,11 +129,11 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       NUGGET_PROXY_SECRET: ${{ secrets.NUGGET_PROXY_SECRET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Node 22 is the only Node LTS with prebuilt better-sqlite3 (used
       # transitively by the workspace tooling); see CLAUDE.md.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -161,10 +168,10 @@ jobs:
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Download release artifacts
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const fs = require('fs');
@@ -202,7 +209,7 @@ jobs:
       # and docs/DISTRIBUTION.md for the rationale.
 
       - name: Promote draft release to published
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const tag = context.ref.replace('refs/tags/', '');
