@@ -1,10 +1,15 @@
 # Release pipeline.
 #
 # Triggers on `v*` tags. Builds a signed + notarized universal macOS
-# DMG and a signed Windows MSI in parallel, then publishes both to a
-# GitHub Release. The publish step also re-emits the updater manifest
-# pointing at the new artifacts so installed clients pick up the new
-# version on their next poll.
+# DMG and a signed Windows NSIS installer in parallel (plus the
+# minisign-signed updater bundles — `.app.tar.gz` / `-setup.exe` + `.sig`
+# — emitted because bundle.createUpdaterArtifacts is on), then publishes
+# everything to a GitHub Release. The publish step composes the static
+# updater manifest (latest.json) ITSELF from the `.sig` files and uploads
+# it to the R2 bucket root, so installed clients pick up the new version
+# on their next poll. We compose it rather than trust tauri-action's
+# auto-emitted manifest — that silently failed on every prior release
+# (see docs/DISTRIBUTION.md "Auto-update infrastructure").
 #
 # Cross-compilation: there is no Mac → Windows or Windows → Mac path.
 # The two platform jobs run on their respective hosted runners
@@ -201,12 +206,75 @@ jobs:
           source-dir: release-artifacts
           destination-dir: ${{ github.ref_name }}
 
-      # The updater-manifest path that used to live here was retired with
-      # the move to "browser-redirect" updates: the desktop UpdateBanner
-      # opens the platform-appropriate DMG/MSI from the public R2 URL
-      # under /v<version>/ and the user installs manually. See
-      # apps/desktop/src/components/UpdateBanner.tsx for the construction
-      # and docs/DISTRIBUTION.md for the rationale.
+      # Compose the static updater manifest ourselves from the .sig files
+      # in the downloaded artifacts. This is the reliability fix vs the
+      # prior attempt: a single static latest.json (not a dynamic
+      # endpoint R2 can't serve) that we build directly (not
+      # tauri-action's auto-emit, which logged "Signature not found…
+      # Skipping upload" every release). Both darwin keys point at the
+      # same universal bundle. Fails LOUD if a .sig is missing — never
+      # publish a half-built manifest.
+      - name: Compose updater manifest (latest.json)
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const tag = context.ref.replace('refs/tags/', '');   // v0.1.0-beta.47
+            const version = tag.replace(/^v/, '');               // 0.1.0-beta.47
+            const dir = 'release-artifacts';
+            const files = fs.readdirSync(dir);
+            function bundleFor(suffix) {
+              const sig = files.find((f) => f.endsWith(suffix + '.sig'));
+              if (!sig) {
+                throw new Error(`missing *${suffix}.sig in ${dir} — updater artifacts did not build; refusing to publish a broken manifest`);
+              }
+              const bundle = sig.replace(/\.sig$/, '');
+              if (!files.includes(bundle)) throw new Error(`missing bundle ${bundle} for ${sig}`);
+              return {
+                signature: fs.readFileSync(path.join(dir, sig), 'utf8').trim(),
+                url: `https://releases.nugget.rocks/${tag}/${bundle}`,
+              };
+            }
+            const mac = bundleFor('.app.tar.gz');   // Nugget_<v>_universal.app.tar.gz
+            const win = bundleFor('-setup.exe');    // Nugget_<v>_x64-setup.exe
+            const { data: rels } = await github.rest.repos.listReleases({ owner: context.repo.owner, repo: context.repo.repo });
+            const rel = rels.find((r) => r.tag_name === tag);
+            const manifest = {
+              version,
+              notes: (rel && rel.body) ? rel.body : '',
+              pub_date: new Date().toISOString(),
+              platforms: {
+                'darwin-aarch64': mac,
+                'darwin-x86_64': mac,
+                'windows-x86_64': win,
+              },
+            };
+            fs.mkdirSync('manifest', { recursive: true });
+            fs.writeFileSync('manifest/latest.json', JSON.stringify(manifest, null, 2));
+            console.log('composed latest.json:\n' + JSON.stringify(manifest, null, 2));
+
+      - name: Upload latest.json to R2 bucket root
+        uses: ryand56/r2-upload-action@v1
+        with:
+          r2-account-id: ${{ secrets.R2_ACCOUNT_ID }}
+          r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          r2-bucket: ${{ secrets.R2_BUCKET }}
+          source-dir: manifest
+          destination-dir: ''
+
+      # latest.json is the only mutable object — it's overwritten each
+      # release, so purge the CDN edge or clients keep seeing the prior
+      # version. Per-version artifacts under /v<version>/ are immutable
+      # and never need purging.
+      - name: Purge latest.json from Cloudflare cache
+        run: |
+          curl -sS -X POST \
+            "https://api.cloudflare.com/client/v4/zones/${{ secrets.CLOUDFLARE_ZONE_ID }}/purge_cache" \
+            -H "Authorization: Bearer ${{ secrets.CLOUDFLARE_API_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            --data '{"files":["https://releases.nugget.rocks/latest.json"]}'
 
       - name: Promote draft release to published
         uses: actions/github-script@v8
