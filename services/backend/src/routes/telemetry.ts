@@ -144,6 +144,20 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({}),
   }),
   baseEvent.extend({
+    type: z.literal('update_downloaded'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('update_installed'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('update_failed'),
+    // stage is a fixed enum the desktop chooses (which phase of the
+    // in-place update failed) — never an upstream error message.
+    attrs: z.object({ stage: z.enum(['check', 'download', 'install']) }),
+  }),
+  baseEvent.extend({
     type: z.literal('session_mode_switched'),
     attrs: z.object({
       mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'custom']),

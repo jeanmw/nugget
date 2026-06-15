@@ -36,7 +36,7 @@ function renderDownloadsPage(version: string, updatedAt: number): string {
   // version-pinned under a `v`-prefixed directory.
   const base = `https://releases.nugget.rocks/v${version}`;
   const macUrl = `${base}/Nugget_${version}_universal.dmg`;
-  const winUrl = `${base}/Nugget_${version}_x64_en-US.msi`;
+  const winUrl = `${base}/Nugget_${version}_x64-setup.exe`;
   const v = escapeHtml(version);
   const macHref = escapeHtml(macUrl);
   const winHref = escapeHtml(winUrl);
@@ -102,7 +102,7 @@ function renderDownloadsPage(version: string, updatedAt: number): string {
       <div class="row">
         <a class="btn" href="${winHref}">
           <span class="os">Windows</span>
-          <span class="arch">x64 · .msi</span>
+          <span class="arch">x64 · installer</span>
         </a>
         <button class="copy" type="button" data-copy="${winHref}" aria-label="Copy Windows download link">Copy</button>
       </div>
