@@ -261,15 +261,24 @@ jobs:
             fs.writeFileSync('manifest/latest.json', JSON.stringify(manifest, null, 2));
             console.log('composed latest.json:\n' + JSON.stringify(manifest, null, 2));
 
+      # aws s3 cp (not ryand56's action) so the object lands at the EXACT
+      # root key `latest.json` that the updater endpoint points at. The
+      # action keeps the source-dir prefix when destination-dir is empty,
+      # which put it at /manifest/latest.json — a 404 for the updater.
+      # aws-cli v2 is preinstalled on ubuntu-latest; the CHECKSUM env vars
+      # disable the default integrity checksums that R2 rejects.
       - name: Upload latest.json to R2 bucket root
-        uses: ryand56/r2-upload-action@v1
-        with:
-          r2-account-id: ${{ secrets.R2_ACCOUNT_ID }}
-          r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          r2-bucket: ${{ secrets.R2_BUCKET }}
-          source-dir: manifest
-          destination-dir: ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+          AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+        run: |
+          aws s3 cp manifest/latest.json \
+            "s3://${{ secrets.R2_BUCKET }}/latest.json" \
+            --endpoint-url "https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com" \
+            --content-type application/json
 
       # latest.json is the only mutable object — it's overwritten each
       # release, so purge the CDN edge or clients keep seeing the prior
