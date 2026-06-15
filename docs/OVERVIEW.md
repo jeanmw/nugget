@@ -516,7 +516,7 @@ Improvements based on a test fundraising call:
 - Cloud sync / multi-device — backend scaffolded but deferred
 - Cross-call learning — synthesizing insights across calls
 - Calendar integration — Phase 5 (OAuth verification slog)
-- In-place auto-update — deferred, browser-redirect flow for now
+- In-place auto-update — shipped (beta.47): background download + restart-to-apply via tauri-plugin-updater, browser-redirect kept as fallback
 - `coach::ask` is still mode-agnostic (hardcodes "discovery-call
   analyst") — Phase 2 reads active mode's persona into Ask prompt
 - Custom mode audit dimensions not user-configurable yet (fixed vitals
