@@ -118,7 +118,7 @@ This is enforced implicitly by `tauri-action`: it signs with `APPLE_SIGNING_IDEN
 
 ### Packaging
 
-- **Format:** Tauri supports MSI (via WiX) and NSIS. We ship **MSI** by default — cleaner for enterprise IT teams and supports per-machine + per-user installs. NSIS is a lighter alternative if MSI complexity becomes a blocker.
+- **Format:** Tauri supports MSI (via WiX) and NSIS. We ship **NSIS** (`bundle.windows.nsis`, `installMode: "currentUser"`). NSIS is the target Tauri recommends for auto-updating apps: a per-user install updates silently with no UAC elevation prompt, which is what makes the in-place updater smooth on Windows. The artifact is `Nugget_<version>_x64-setup.exe`. (We shipped MSI through beta.46; switched to NSIS when in-place auto-update landed — MSI updates run through `msiexec` and typically pop a UAC prompt on every update. NSIS also drops the WiX dot-only-version workaround, since NSIS accepts pre-release suffixes directly.)
 - **Icon:** `apps/desktop/src-tauri/icons/icon.ico` — real icon required before first release.
 - **Installer copy:** name, publisher, version, and a short description go in `tauri.conf.json`. Windows installers show these in Add/Remove Programs.
 
@@ -127,12 +127,12 @@ This is enforced implicitly by `tauri-action`: it signs with `APPLE_SIGNING_IDEN
 - **Same Tauri Updater plugin** as macOS. Manifest includes Windows targets:
   ```json
   "platforms": {
-    "windows-x86_64": { "signature": "...", "url": "https://releases.nugget.rocks/0.2.0/Nugget_0.2.0_x64-setup.msi" }
+    "windows-x86_64": { "signature": "...", "url": "https://releases.nugget.rocks/v0.2.0/Nugget_0.2.0_x64-setup.exe" }
   }
   ```
 - **Signature:** same minisign key as macOS.
 - **Check cadence:** same as macOS.
-- Windows updater handles the MSI upgrade dance automatically via Tauri's updater logic.
+- The NSIS `-setup.exe` installs in `installMode: "passive"` (configured under `plugins.updater.windows`) — a progress bar, no clicks, and no UAC because the per-user install needs no elevation.
 
 ### SmartScreen
 
@@ -222,7 +222,7 @@ For internal verification (collaborators only):
 | Platform | URL |
 | --- | --- |
 | macOS (universal) — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg` |
-| Windows x64 — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_x64_en-US.msi` |
+| Windows x64 — installer | `https://releases.nugget.rocks/v<version>/Nugget_<version>_x64-setup.exe` |
 
 `<version>` is the `tauri.conf.json` / `package.json` version *without* the `v` prefix (e.g., `0.1.0-beta.7`, not `v0.1.0-beta.9`). The DMG file uses `Nugget` as the product name; the prefix matches the Tauri `productName`.
 
@@ -275,7 +275,7 @@ Mac (universal — Apple Silicon + Intel):
 https://releases.nugget.rocks/v0.1.0-beta.9/Nugget_0.1.0-beta.9_universal.dmg
 
 Windows (x64):
-https://releases.nugget.rocks/v0.1.0-beta.9/Nugget_0.1.0-beta.9_x64_en-US.msi
+https://releases.nugget.rocks/v0.1.0-beta.9/Nugget_0.1.0-beta.9_x64-setup.exe
 
 Activation code: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 
@@ -318,56 +318,55 @@ Officially unsupported by Tauri. **You don't need to.** GitHub Actions' `windows
 
 ## Auto-update infrastructure
 
-**Browser-redirect model, not in-place auto-install.** When the backend's `min_version` rises above a running build:
+**In-place auto-update via `tauri-plugin-updater` + a static `latest.json`.** Shipped from beta.47.
 
-1. The desktop's poll of `/v1/version/min` (or the next `/v1/proxy/*` call returning 426) flips `update_required = true` in `get_update_status`.
-2. `apps/desktop/src/components/UpdateBanner.tsx` shows the orange "Update required" strip.
-3. The user clicks "Download update". The button calls `tauri-plugin-shell`'s `open()` on a URL constructed from `min_version` + the running platform — opens the DMG / MSI in the user's default browser.
-4. They download, drag-to-Applications (mac) or run the MSI (windows), relaunch.
+Two independent signals overlay in `apps/desktop/src/components/UpdateBanner.tsx`:
 
-**No `latest.json`. No minisign verification on the desktop side.** Binary integrity is provided by Apple Developer ID (DMG) and Azure Trusted Signing (MSI), which the OS verifies at install time.
+- **Delivery (the updater).** On launch (and every 6h) the desktop calls the plugin's `check()` against the static manifest `https://releases.nugget.rocks/latest.json`. If a newer signed build exists it downloads **in the background**, verifies the build's minisign signature against the `pubkey` in `tauri.conf.json`, then shows an unobtrusive **"Update ready — restart to apply."** The relaunch is user-timed and `installAndRelaunch()` (in `apps/desktop/src/lib/updates.ts`) refuses to fire while a call is recording (`has_active_session`), so an update can never truncate a live session.
+- **Enforcement (the floor).** The backend `min_version` floor (`/v1/version/min`, or the next `/v1/proxy/*` returning 426) still flips `update_required` in `get_update_status`. When this build is below the floor the banner becomes **non-dismissible**, and if the in-place path is unavailable it falls back to the old browser-redirect (open the signed installer in the default browser via `downloadUrlForVersion()`).
+
+`latest.json` (one static object at the bucket root, overwritten each release):
+
+```json
+{
+  "version": "0.1.0-beta.47",
+  "notes": "…",
+  "pub_date": "…",
+  "platforms": {
+    "darwin-aarch64": { "signature": "<minisign>", "url": "https://releases.nugget.rocks/v0.1.0-beta.47/Nugget_0.1.0-beta.47_universal.app.tar.gz" },
+    "darwin-x86_64":  { "signature": "<minisign>", "url": "https://releases.nugget.rocks/v0.1.0-beta.47/Nugget_0.1.0-beta.47_universal.app.tar.gz" },
+    "windows-x86_64": { "signature": "<minisign>", "url": "https://releases.nugget.rocks/v0.1.0-beta.47/Nugget_0.1.0-beta.47_x64-setup.exe" }
+  }
+}
+```
+
+Both `darwin` keys point at the same universal `.app.tar.gz` (the running app reports its own arch). macOS updates swap the `.app` bundle, which stays signed with the **same** Developer ID (`9DXUQ2JYV6`) — the keychain designated requirement is unchanged, so no re-prompt (see "Signing identity stability"). Windows installs the NSIS `-setup.exe` in `passive` mode (no UAC for a per-user install).
+
+**Why it's reliable now (vs the attempt that silently broke beta.10–14).** The first try used a *dynamic* endpoint pattern (`…/updater/{{target}}/{{arch}}/{{current_version}}`) that needs a server R2 doesn't have, and relied on `tauri-action` to auto-emit + upload `latest.json` — which logged `Signature not found for the updater JSON. Skipping upload...` on every release, so no manifest ever reached R2. The fix is two-fold: a **static** single-file manifest (R2 serves it fine), and **we compose `latest.json` ourselves** in the publish job from the `.sig` files on disk (it fails LOUD if a sig is missing — never a silent skip). See `.github/workflows/release.yml`.
+
+**Updater signing key.** A minisign keypair signs each update bundle (`bundle.createUpdaterArtifacts: true` emits `.app.tar.gz`/`-setup.exe` + `.sig`). The private half is the `TAURI_SIGNING_PRIVATE_KEY` + `…_PASSWORD` GitHub secrets; the public half is the `pubkey` in `tauri.conf.json`. **Never change the pubkey without re-keying CI** — installed clients verify updates against the embedded pubkey and a mismatch makes every update fail signature verification.
 
 URL pattern (stable since beta.1, baked into the `Upload to Cloudflare R2` step's `destination-dir: ${{ github.ref_name }}`):
 
-| Platform | URL |
-|---|---|
-| macOS (universal) | `https://releases.nugget.rocks/v<version>/Nugget_<version>_universal.dmg` |
-| Windows (x64) | `https://releases.nugget.rocks/v<version>/Nugget_<version>_x64_en-US.msi` |
+| Platform | Fresh-install installer | Updater bundle |
+|---|---|---|
+| macOS (universal) | `…/v<version>/Nugget_<version>_universal.dmg` | `…/v<version>/Nugget_<version>_universal.app.tar.gz` |
+| Windows (x64) | `…/v<version>/Nugget_<version>_x64-setup.exe` | same `-setup.exe` |
 
-The desktop derives this URL via `downloadUrlForVersion()` in `UpdateBanner.tsx` from the `min_required` value the backend reports — single source of truth, no separate "latest" variable to drift, no admin step to remember.
+**Rollback:** push a release tag for the prior good version (R2 dirs are immutable, so the prior tag's artifacts are intact), which re-publishes `latest.json` pointing back at it; drop `min_version` to that version. Clients pick up the rollback on their next check / proxy 426.
 
-**Why not Tauri's auto-updater plugin?** We used to ship `tauri-plugin-updater` with a dynamic-endpoint pattern (`https://releases.nugget.rocks/updater/{{target}}/{{arch}}/{{current_version}}`), which needs a server-side handler R2 doesn't have. `tauri-action`'s static `latest.json` emission was also unreliable in CI — it consistently logged `Signature not found for the updater JSON. Skipping upload...` for both macOS and Windows builds even with all signing secrets correctly set, so no manifest ever made it to R2. Browser-redirect sidesteps the whole stack.
+> **First-build hop:** installs at ≤beta.46 predate the updater, so they take the browser-redirect path *once* to reach the first updater-enabled build; auto-update works from there on. That's why the browser-redirect banner stays.
 
-**Rollback:** push a release tag for the prior good version (or just keep the prior tag's R2 dir intact — they're immutable). Drop `min_version` back to that prior version. Users on the broken build get the banner pointing at the prior URL.
+### Threat model
 
-### TODO — restore in-place auto-update with minisign signature verification (deferred)
-
-**Status:** browser-redirect is the deliberate stop-gap. Re-introduce the Tauri updater (or our own equivalent) when distribution scales beyond hand-managed beta.
-
-**Why we deferred it:** see "Why not Tauri's auto-updater plugin?" above. `tauri-action`'s `latest.json` emission was failing on every release (signature path-resolution heuristic mismatch on universal-darwin + Windows MSI), and switching to a self-rolled updater pipeline is ~60–90 min of careful work that didn't make sense for pre-PMF beta.
-
-**Why it's safe to defer for now:** every layer of the threat model except minisign-on-update is already covered.
+The minisign-on-update layer is now in place. Full coverage:
 
 | Concern | Covered by |
 |---|---|
 | Random person finds the public download URL and installs the app | Per-install activation: `/v1/activate` requires `install_id` to be in `install_allowlist` (admin-managed), proxy returns 403 for unactivated installs. Sharing the URL gives someone a paperweight. See `apps/desktop/src-tauri/src/store/auth_token.rs` for the keychain binding. |
-| Tampered binary at install time | Apple Developer ID (DMG) + Azure Trusted Signing (MSI). Gatekeeper / SmartScreen reject altered binaries before launch. |
-| CDN swap of an Apple-signed binary that *also* has a valid Apple cert | **NOT covered.** This is the layer minisign-on-update would have added. Realistic only against an attacker who has compromised both R2 *and* an Apple Developer cert; far down the stack from any plausible attack on a beta product. |
+| Tampered binary at install time | Apple Developer ID (DMG/app) + Azure Trusted Signing (NSIS exe). Gatekeeper / SmartScreen reject altered binaries before launch. |
+| CDN swap of a signed binary that *also* has a valid OS cert | **Covered by the minisign signature on the update bundle**, verified client-side against the embedded pubkey before install. An attacker would need the updater private key, not just R2 + an OS cert. |
 | Auth-token stolen from one machine | Keychain ACLs scope reads to the signed binary; copying the app data folder doesn't carry keychain access. Server-side revocation flips `auth_token_revoked_at` and kills future calls. |
-
-**When to revisit:**
-
-- Distribution audience grows past ~50 users (manual reinstall on every release stops scaling).
-- We add a "force-update for security" use case (e.g. backend secret rotation that needs every install on the new build within hours, not days).
-- We start signing artifacts with a cert that isn't from a major OS-trusted CA (then OS-level signature verification matters less; minisign matters more).
-
-**Rough plan for re-introduction:**
-
-1. Bypass `tauri-action`'s GH-release upload step. Have each platform job export the bundle directory as a GitHub Actions artifact (cross-job).
-2. New "compose-and-publish" job downloads both, reads `.sig` files from disk, writes a valid `latest.json` from a template, uploads everything to R2 + creates the GH Release.
-3. Re-add `tauri-plugin-updater` to Cargo.toml + lib.rs registration with endpoint set to the static `https://releases.nugget.rocks/updater/latest.json` (NOT the placeholder pattern — that's what was broken).
-4. Re-add the `pubkey` (minisign public key) to `tauri.conf.json`'s `plugins.updater` block. The matching private key (`TAURI_SIGNING_PRIVATE_KEY` + password) is already a configured GitHub secret.
-5. Keep the browser-redirect path as a fallback for when the updater plugin can't fetch the manifest (e.g. partial outage of R2's CDN edge).
 
 ---
 
@@ -380,18 +379,19 @@ One workflow, two platform jobs, triggered on `v*` tags.
 ├── build-macos (runs-on: macos-14)
 │   ├── checkout, install Node + Rust + pnpm
 │   ├── pnpm install
-│   ├── tauri build (with APPLE_* secrets for signing + notarization)
-│   ├── upload .dmg as artifact
+│   ├── tauri build (APPLE_* signing + notarization; TAURI_SIGNING_* → .app.tar.gz + .sig)
+│   ├── upload .dmg + .app.tar.gz + .sig as artifacts
 │   └── post-build: staple + verify with spctl
 ├── build-windows (runs-on: windows-2022)
 │   ├── checkout, install Node + Rust + pnpm
 │   ├── pnpm install
-│   ├── tauri build (with signing key from Azure Trusted Signing)
-│   ├── upload .msi as artifact
+│   ├── tauri build (Azure Trusted Signing; TAURI_SIGNING_* → -setup.exe + .sig)
+│   ├── upload -setup.exe + .sig as artifacts
 │   └── post-build: verify with signtool
 └── publish (runs-on: ubuntu-latest, needs: [build-macos, build-windows])
-    ├── download release assets (DMG + MSI) from the draft GH Release
+    ├── download release assets (DMG/exe + .app.tar.gz + .sig) from the draft GH Release
     ├── upload them to R2 under /v<tag>/
+    ├── compose latest.json from the .sig files → upload to R2 root → purge CDN
     └── promote the draft GH Release to published
 ```
 
@@ -407,8 +407,8 @@ Secrets needed:
 | `WINDOWS_SIGNING_KEY` or `AZURE_TRUSTED_SIGNING_*` | Windows codesign |
 | `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater minisign |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | minisign key passphrase |
-| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | artifact upload |
-| `CLOUDFLARE_API_TOKEN` | CDN cache purge |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | artifact + latest.json upload |
+| `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ZONE_ID` | CDN cache purge of latest.json |
 
 ---
 
@@ -427,7 +427,8 @@ Before tagging a release, confirm:
 - [ ] CI run green
 - [ ] Updater manifest updated and CDN purged
 - [ ] Smoke test: install the fresh build from the download page on a clean VM/machine, run through first-run, start a session
-- [ ] **Update the [reply template](#reply-template-copy-paste) in this file** with the new version (Mac DMG URL + Windows MSI URL + the "Current release" callout). The template is what we paste into tester emails; a stale version = silent 404 for every new tester. Easiest: search this file for the previous version string and replace-all with the new one.
+- [ ] **Verify in-place auto-update end-to-end before bumping `min_version`:** after the new tag's artifacts are live in R2, confirm an installed *prior* build detects it, downloads in the background, and relaunches on the new version (the first attempt shipped blind and was silently broken — don't skip this). `curl -sI https://releases.nugget.rocks/latest.json` should also show the new version.
+- [ ] **Update the [reply template](#reply-template-copy-paste) in this file** with the new version (Mac DMG URL + Windows `-setup.exe` URL + the "Current release" callout). The template is what we paste into tester emails; a stale version = silent 404 for every new tester. Easiest: search this file for the previous version string and replace-all with the new one.
 
 ---
 

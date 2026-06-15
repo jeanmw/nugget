@@ -53,7 +53,7 @@ describe('GET /admin/downloads', () => {
       'https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg',
     );
     expect(html).toContain(
-      'https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64_en-US.msi',
+      'https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64-setup.exe',
     );
     expect(html).toContain('0.1.0-beta.28');
   });
@@ -69,7 +69,7 @@ describe('GET /admin/downloads', () => {
       'data-copy="https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg"',
     );
     expect(html).toContain(
-      'data-copy="https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64_en-US.msi"',
+      'data-copy="https://releases.nugget.rocks/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64-setup.exe"',
     );
     expect(html).toContain('navigator.clipboard.writeText');
   });

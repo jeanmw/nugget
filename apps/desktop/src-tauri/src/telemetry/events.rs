@@ -3,7 +3,7 @@
 //! audit / nudge / prompt content could leak. Adding a new variant must
 //! preserve that property.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +35,14 @@ pub enum ProviderSurface {
     LiveCoach,
     Guidance,
     Audit,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStage {
+    Check,
+    Download,
+    Install,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,6 +176,14 @@ pub struct FollowupEmailDraftedAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct UpdateFailedAttrs {
+    /// Which phase of the in-place update failed. A fixed enum we choose
+    /// — never the underlying error message (it can carry file paths or
+    /// upstream detail), preserving the no-content invariant.
+    pub stage: UpdateStage,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionModeSwitchedAttrs {
     pub mode_kind: SessionModeKind,
     /// Opaque `cm_…` id when switching to a custom mode; never the name.
@@ -219,10 +235,19 @@ pub enum Event {
     ExportFailed(ExportFailedAttrs),
     /// The user generated a follow-up email draft for a session.
     FollowupEmailDrafted(FollowupEmailDraftedAttrs),
-    /// The user clicked through to install an offered app update (opens
-    /// the download URL — we ship manual reinstall, not an in-app
-    /// updater). Measures update-adoption lag.
+    /// The user accepted an offered update — clicked "restart to apply"
+    /// for the in-place updater (or the browser-redirect fallback link).
+    /// Measures update-adoption lag.
     UpdateAccepted {},
+    /// The in-place updater finished downloading a new build in the
+    /// background; it's staged and ready to install on the next restart.
+    UpdateDownloaded {},
+    /// An update was installed successfully (emitted just before the
+    /// relaunch hands the process over to the new build).
+    UpdateInstalled {},
+    /// An in-place update attempt failed at `stage` (check / download /
+    /// install). The frontend falls back to browser-redirect.
+    UpdateFailed(UpdateFailedAttrs),
     /// The coaching mode was changed mid-session.
     SessionModeSwitched(SessionModeSwitchedAttrs),
 }
@@ -310,6 +335,22 @@ mod tests {
         assert_eq!(v["type"], "export_failed");
         assert_eq!(v["attrs"]["format"], "audit_pdf");
         assert_eq!(v["attrs"]["code"], "audit_parse_failed");
+    }
+
+    #[test]
+    fn update_events_serialise() {
+        let v = json_of(&Event::UpdateDownloaded {});
+        assert_eq!(v["type"], "update_downloaded");
+        assert_eq!(v["attrs"], serde_json::json!({}));
+
+        let v = json_of(&Event::UpdateInstalled {});
+        assert_eq!(v["type"], "update_installed");
+
+        let v = json_of(&Event::UpdateFailed(UpdateFailedAttrs {
+            stage: UpdateStage::Download,
+        }));
+        assert_eq!(v["type"], "update_failed");
+        assert_eq!(v["attrs"]["stage"], "download");
     }
 
     #[test]

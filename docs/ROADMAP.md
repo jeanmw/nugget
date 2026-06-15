@@ -138,34 +138,23 @@ Settings toggle under "Meeting detection". See `meeting_detector/`,
 
 ---
 
-## Restore in-place auto-update with minisign signature verification
+## In-place auto-update with minisign signature verification — SHIPPED (beta.47)
 
-**Goal.** Replace the current "browser-redirect" update flow (banner →
-opens DMG/MSI in browser → user manually installs) with `tauri-plugin-updater`'s
-in-place download + relaunch. Adds back the minisign signature layer
-on the update bundle as a defense-in-depth check on top of OS-level
-code signing (Apple Developer ID, Azure Trusted Signing).
+**Done.** The "browser-redirect" stop-gap is replaced by `tauri-plugin-updater`'s
+in-place background download + restart-to-apply, with minisign signature
+verification on the update bundle (defense-in-depth on top of Apple
+Developer ID / Azure Trusted Signing). The relaunch is gated on
+`has_active_session` so it never interrupts a live call; the backend
+`min_version` floor stays as the force/kill-switch; browser-redirect
+remains the fallback when the manifest can't be fetched.
 
-**Why deferred.** `tauri-action@v0`'s `latest.json` emission was
-unreliable in our CI — every release on both macOS and Windows logged
-`Signature not found for the updater JSON. Skipping upload...` even
-with all signing secrets correctly set, so no manifest ever made it to
-R2. Fixing it is a ~60–90 min CI rewrite (build artifacts as GH Actions
-artifacts → compose `latest.json` ourselves → upload directly to R2)
-that didn't make sense for pre-PMF beta.
-
-**Why safe to defer.** Per-install activation (`install_allowlist` +
-keychain `auth-token`) is the actual access boundary; the public DMG
-URL is a paperweight without admin approval. OS-level signatures
-catch tampered binaries at install time. The only attack the missing
-minisign layer leaves open is a CDN swap of an Apple-signed binary
-that *also* has a valid Apple cert — far down the threat stack for a
-beta with hand-managed installs.
-
-**When to do it.** Audience >~50 users (manual reinstall stops
-scaling) OR a "force update within hours" security use case appears
-OR we move off OS-trusted CAs. Full plan + threat-model table in
-`docs/DISTRIBUTION.md` "TODO — restore in-place auto-update".
+**How the CI reliability problem was solved.** The prior attempt failed
+because of a dynamic endpoint R2 can't serve + `tauri-action`'s flaky
+auto-emitted `latest.json`. The fix: a **static** `latest.json` at the
+bucket root that the **publish job composes itself** from the `.sig`
+files (fails loud if a sig is missing). Windows switched MSI→NSIS for
+silent, UAC-free per-user updates. Full design + threat-model table in
+`docs/DISTRIBUTION.md` → "Auto-update infrastructure".
 
 ---
 
