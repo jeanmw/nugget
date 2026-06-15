@@ -34,6 +34,12 @@ export async function getSession(id: SessionId): Promise<SessionDetail> {
   return invoke<SessionDetail>("get_session", { id });
 }
 
+/** Whether a live or file session is currently recording. The in-place
+ *  updater calls this to defer a relaunch until no call is in flight. */
+export async function hasActiveSession(): Promise<boolean> {
+  return invoke<boolean>("has_active_session");
+}
+
 export async function listSessions(): Promise<SessionSummary[]> {
   return invoke<SessionSummary[]>("list_sessions");
 }
