@@ -92,11 +92,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # pnpm MUST be set up before setup-node: setup-node@v5 reads the root
+      # package.json `packageManager: pnpm@…` field and resolves pnpm during
+      # its own setup, which errors ("Unable to locate executable file: pnpm")
+      # if pnpm isn't on PATH yet. (Regression from the v4→v5 bump.)
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-
-      - uses: pnpm/action-setup@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -136,13 +140,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # pnpm before setup-node — see the macOS job: setup-node@v5 resolves
+      # the root `packageManager: pnpm@…` field during setup and fails if
+      # pnpm isn't on PATH yet.
+      - uses: pnpm/action-setup@v4
+
       # Node 22 is the only Node LTS with prebuilt better-sqlite3 (used
       # transitively by the workspace tooling); see CLAUDE.md.
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-
-      - uses: pnpm/action-setup@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
