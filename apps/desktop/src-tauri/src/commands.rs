@@ -5201,15 +5201,63 @@ pub async fn get_update_status(app: tauri::AppHandle) -> Result<UpdateStatus, St
     }
 }
 
-/// Record that the user clicked through to install an offered update.
-/// Invoked from `UpdateBanner` when it opens the download URL — telemetry
-/// is Rust-only so the webview routes it here. Best-effort.
+/// Record that the user accepted an offered update — clicked "restart to
+/// apply" (or the browser-redirect fallback link). Invoked from
+/// `UpdateBanner`; telemetry is Rust-only so the webview routes it here.
+/// Best-effort.
 #[tauri::command]
 pub async fn record_update_accepted(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::UpdateAccepted {});
     }
     Ok(())
+}
+
+/// Record that the in-place updater finished downloading a new build in
+/// the background (staged, ready to install on restart). Best-effort.
+#[tauri::command]
+pub async fn record_update_downloaded(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::UpdateDownloaded {});
+    }
+    Ok(())
+}
+
+/// Record that an update was installed (emitted just before the relaunch
+/// hands over to the new build). Best-effort.
+#[tauri::command]
+pub async fn record_update_installed(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::UpdateInstalled {});
+    }
+    Ok(())
+}
+
+/// Record that an in-place update attempt failed at `stage`. The webview
+/// passes the phase as a fixed enum (`check` / `download` / `install`),
+/// never an error message. Best-effort.
+#[tauri::command]
+pub async fn record_update_failed(
+    app: tauri::AppHandle,
+    stage: tel::UpdateStage,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::UpdateFailed(tel::UpdateFailedAttrs {
+            stage,
+        }));
+    }
+    Ok(())
+}
+
+/// Whether any live or file session is currently recording. The in-place
+/// updater calls this before relaunching so a restart never truncates a
+/// call in flight; reads the in-memory `SessionMap`, which is the
+/// source of truth across all windows.
+#[tauri::command]
+pub async fn has_active_session(app: tauri::AppHandle) -> bool {
+    let map = get_session_map(&app);
+    let guard = map.lock().await;
+    !guard.is_empty()
 }
 
 #[tauri::command]

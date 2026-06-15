@@ -110,7 +110,9 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_clipboard_manager::init());
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
 
     // tauri-nspanel only compiles on macOS; it holds the panel-handle state
     // that `pill_panel::convert_pill_to_panel` registers into during setup.
@@ -138,16 +140,21 @@ pub fn run() {
                 }
             }
         })
-        // Updates: not in-place auto-install. The UpdateBanner in the
-        // webview surfaces "you need to update" when the backend's
-        // min_version moves above this build, and its button calls
-        // shell::open() on the platform-appropriate public R2 URL —
-        // user installs in the browser. We deliberately do NOT use
-        // tauri-plugin-updater: its dynamic-endpoint URL pattern needs
-        // a server-side handler R2 doesn't have, and tauri-action's
-        // latest.json publishing was unreliable in CI. The OS-level
-        // signature on the DMG (Apple Developer ID) and MSI (Azure
-        // Trusted Signing) is the integrity check.
+        // Updates: in-place via tauri-plugin-updater (registered above).
+        // The webview's UpdateBanner drives check() → background
+        // download() → install() + relaunch(), gated so a relaunch
+        // never interrupts a live recording. The manifest is a STATIC
+        // latest.json on R2 (https://releases.nugget.rocks/latest.json)
+        // that CI composes itself from the .sig files — NOT the dynamic
+        // {{target}}/{{arch}} endpoint that R2 couldn't serve and not
+        // tauri-action's flaky auto-emitted manifest (the two reasons
+        // the first attempt silently failed; see docs/DISTRIBUTION.md).
+        // Update bundles carry a minisign signature verified against the
+        // pubkey in tauri.conf.json, on top of the OS-level signature
+        // (Apple Developer ID / Azure Trusted Signing). The backend
+        // min_version floor (MinVersionGate) stays as the force/kill
+        // switch; the browser-redirect path remains as a fallback when
+        // the manifest can't be fetched.
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let handle = app.handle();
@@ -369,6 +376,10 @@ pub fn run() {
             commands::clear_activation,
             commands::mark_onboarding_complete,
             commands::record_update_accepted,
+            commands::record_update_downloaded,
+            commands::record_update_installed,
+            commands::record_update_failed,
+            commands::has_active_session,
             commands::request_onboarding_permissions,
             commands::start_file_session,
             commands::stop_file_session,
