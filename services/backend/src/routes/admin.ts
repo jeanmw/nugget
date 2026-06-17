@@ -1393,20 +1393,16 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.json({ modes: rows });
   });
 
-  app.get('/retention', (c) => {
-    const opts: RetentionOpts = {
-      maxWeeks: Number(c.req.query('weeks')) || RETENTION_DEFAULT_WEEKS,
-      maxCohorts: Number(c.req.query('cohorts')) || RETENTION_DEFAULT_COHORTS,
-    };
-    return c.html(renderRetentionPage(buildRetention(db, opts)));
+  const retentionOpts = (c: { req: { query: (k: string) => string | undefined } }): RetentionOpts => ({
+    maxWeeks: Number(c.req.query('weeks')) || RETENTION_DEFAULT_WEEKS,
+    maxCohorts: Number(c.req.query('cohorts')) || RETENTION_DEFAULT_COHORTS,
+    whoLimit: Math.min(
+      ENGAGEMENT_WHO_MAX,
+      Math.max(1, Number(c.req.query('who')) || ENGAGEMENT_WHO_DEFAULT),
+    ),
   });
-  app.get('/retention.json', (c) => {
-    const opts: RetentionOpts = {
-      maxWeeks: Number(c.req.query('weeks')) || RETENTION_DEFAULT_WEEKS,
-      maxCohorts: Number(c.req.query('cohorts')) || RETENTION_DEFAULT_COHORTS,
-    };
-    return c.json(buildRetention(db, opts));
-  });
+  app.get('/retention', (c) => c.html(renderRetentionPage(buildRetention(db, retentionOpts(c)))));
+  app.get('/retention.json', (c) => c.json(buildRetention(db, retentionOpts(c))));
 
   // HTML form for /admin/models — same login as the metrics page,
   // posts back to itself, no JS needed.
@@ -1696,6 +1692,33 @@ const RETENTION_HARD_MAX_WEEKS = 52;
 const RETENTION_DEFAULT_COHORTS = 26;
 const RETENTION_HARD_MAX_COHORTS = 200;
 
+// ── Engagement-depth buckets ───────────────────────────────────────
+// How many installs ran 1 / 2 / … live calls, and how long calls run.
+// "Live call" = a session_started with source='live' (file replays are
+// testing, not real discovery). Half-open ranges: a value v lands in the
+// bucket where v >= lo && (hi === null || v <= hi) for counts, and
+// v >= lo && (hi === null || v < hi) for durations (seconds).
+const LIVE_CALL_BUCKETS: ReadonlyArray<{ label: string; lo: number; hi: number | null }> = [
+  { label: '1', lo: 1, hi: 1 },
+  { label: '2', lo: 2, hi: 2 },
+  { label: '3', lo: 3, hi: 3 },
+  { label: '4', lo: 4, hi: 4 },
+  { label: '5', lo: 5, hi: 5 },
+  { label: '6–10', lo: 6, hi: 10 },
+  { label: '11+', lo: 11, hi: null },
+];
+const CALL_LENGTH_BUCKETS: ReadonlyArray<{ label: string; lo: number; hi: number | null }> = [
+  { label: '<5m', lo: 0, hi: 300 },
+  { label: '5–15m', lo: 300, hi: 900 },
+  { label: '15–30m', lo: 900, hi: 1800 },
+  { label: '30–60m', lo: 1800, hi: 3600 },
+  { label: '60m+', lo: 3600, hi: null },
+];
+// Who's-calling table is capped so the page stays light; widen with
+// ?who=<n>. Total is always reported so truncation is visible.
+const ENGAGEMENT_WHO_DEFAULT = 100;
+const ENGAGEMENT_WHO_MAX = 1000;
+
 // Internal / founder accounts excluded from retention so the team's own
 // dogfooding doesn't inflate the numbers. Lowercased to match the
 // activation flow (which normalizes emails to lowercase). Hardcoded on
@@ -1716,6 +1739,33 @@ function weekStartMs(ms: number): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - mondayOffset);
 }
 
+// Engagement depth: who is actually running calls, how often, how long.
+// Derived from the same install universe + internal-account exclusions as
+// the cohort grid above, so the two read consistently.
+interface EngagementData {
+  liveCallDist: {
+    buckets: Array<{ label: string; installs: number }>;
+    zeroCallInstalls: number; // launched but never ran a live call yet
+    summary: { withCall: number; medianCalls: number; twoPlus: number; fivePlus: number };
+  };
+  callLengthDist: {
+    buckets: Array<{ label: string; calls: number }>;
+    totalCalls: number; // all session_ended (live + replay); no source tag exists
+  };
+  who: {
+    rows: Array<{
+      installId: string;
+      email: string | null;
+      liveCalls: number;
+      totalCallSec: number;
+      firstSeen: number;
+      lastActive: number;
+    }>;
+    shown: number;
+    total: number;
+  };
+}
+
 interface RetentionData {
   generatedAt: number;
   maxWeeks: number; // window requested (columns computed up to here)
@@ -1726,12 +1776,132 @@ interface RetentionData {
   cohorts: Array<{ cohort: string; startMs: number; size: number; cells: Array<number | null> }>;
   headline: Array<{ week: number; retained: number; eligible: number }>;
   stickiness: { dau: number; wau: number; mau: number };
+  engagement: EngagementData;
   excluded: { emails: readonly string[]; installCount: number };
 }
 
 interface RetentionOpts {
   maxWeeks: number;
   maxCohorts: number;
+  whoLimit: number;
+}
+
+// Engagement depth is computed from the same exclusion set + install
+// universe the cohort grid uses (passed in), so both stay consistent.
+function buildEngagement(
+  db: DB,
+  excludedSet: Set<string>,
+  firstSeen: Map<string, number>,
+  whoLimit: number,
+): EngagementData {
+  // Live-call counts per non-excluded install — source='live' only, so
+  // file-replay test sessions don't inflate the distribution.
+  const liveCallCount = new Map(
+    db
+      .prepare<[], { id: string; n: number }>(
+        `SELECT install_id AS id, COUNT(*) AS n
+           FROM telemetry_events
+          WHERE event_type = 'session_started'
+            AND json_extract(attrs_json, '$.source') = 'live'
+          GROUP BY install_id`,
+      )
+      .all()
+      .filter((r) => !excludedSet.has(r.id))
+      .map((r) => [r.id, r.n] as const),
+  );
+
+  const liveBuckets = LIVE_CALL_BUCKETS.map((b) => ({ label: b.label, installs: 0 }));
+  const counts: number[] = [];
+  for (const n of liveCallCount.values()) {
+    if (n < 1) continue;
+    counts.push(n);
+    const idx = LIVE_CALL_BUCKETS.findIndex((b) => n >= b.lo && (b.hi === null || n <= b.hi));
+    if (idx >= 0 && liveBuckets[idx]) liveBuckets[idx].installs++;
+  }
+  counts.sort((a, b) => a - b);
+  const withCall = counts.length;
+  const medianCalls =
+    withCall === 0
+      ? 0
+      : withCall % 2 === 1
+        ? (counts[(withCall - 1) / 2] ?? 0)
+        : ((counts[withCall / 2 - 1] ?? 0) + (counts[withCall / 2] ?? 0)) / 2;
+
+  // Installs that launched (in the universe) but never ran a live call.
+  let zeroCallInstalls = 0;
+  for (const id of firstSeen.keys()) {
+    if (!liveCallCount.has(id)) zeroCallInstalls++;
+  }
+
+  // Call durations come off session_ended, which has no source field —
+  // so this distribution is all sessions (live + replay), flagged on the
+  // page. Same pass sums per-install call time for the who's-calling table.
+  const durations = db
+    .prepare<[], { id: string; d: number }>(
+      `SELECT install_id AS id,
+              CAST(json_extract(attrs_json, '$.duration_sec') AS INTEGER) AS d
+         FROM telemetry_events
+        WHERE event_type = 'session_ended'`,
+    )
+    .all()
+    .filter((r) => !excludedSet.has(r.id));
+  const lengthBuckets = CALL_LENGTH_BUCKETS.map((b) => ({ label: b.label, calls: 0 }));
+  const totalCallSec = new Map<string, number>();
+  for (const r of durations) {
+    const d = r.d ?? 0;
+    const idx = CALL_LENGTH_BUCKETS.findIndex((b) => d >= b.lo && (b.hi === null || d < b.hi));
+    if (idx >= 0 && lengthBuckets[idx]) lengthBuckets[idx].calls++;
+    totalCallSec.set(r.id, (totalCallSec.get(r.id) ?? 0) + d);
+  }
+
+  const emailById = new Map(
+    db
+      .prepare<[], { id: string; email: string | null }>(
+        `SELECT install_id AS id, email FROM install_allowlist`,
+      )
+      .all()
+      .map((r) => [r.id, r.email] as const),
+  );
+  const lastActive = new Map(
+    db
+      .prepare<[], { id: string; last: number }>(
+        `SELECT install_id AS id, MAX(server_ts) AS last
+           FROM telemetry_events GROUP BY install_id`,
+      )
+      .all()
+      .map((r) => [r.id, r.last] as const),
+  );
+
+  const whoAll = [...liveCallCount.entries()]
+    .filter(([, n]) => n >= 1)
+    .map(([id, n]) => ({
+      installId: id,
+      email: emailById.get(id) ?? null,
+      liveCalls: n,
+      totalCallSec: totalCallSec.get(id) ?? 0,
+      firstSeen: firstSeen.get(id) ?? 0,
+      lastActive: lastActive.get(id) ?? 0,
+    }))
+    .sort(
+      (a, b) =>
+        b.liveCalls - a.liveCalls ||
+        b.totalCallSec - a.totalCallSec ||
+        (a.installId < b.installId ? -1 : 1),
+    );
+
+  return {
+    liveCallDist: {
+      buckets: liveBuckets,
+      zeroCallInstalls,
+      summary: { withCall, medianCalls, twoPlus: counts.filter((n) => n >= 2).length, fivePlus: counts.filter((n) => n >= 5).length },
+    },
+    callLengthDist: { buckets: lengthBuckets, totalCalls: durations.length },
+    who: {
+      rows: whoAll.slice(0, whoLimit),
+      shown: Math.min(whoAll.length, whoLimit),
+      total: whoAll.length,
+    },
+  };
 }
 
 function buildRetention(db: DB, opts: RetentionOpts): RetentionData {
@@ -1866,6 +2036,7 @@ function buildRetention(db: DB, opts: RetentionOpts): RetentionData {
       wau: activeSince(now - 7 * 24 * 60 * 60 * 1000),
       mau: activeSince(now - 30 * 24 * 60 * 60 * 1000),
     },
+    engagement: buildEngagement(db, excludedSet, firstSeen, opts.whoLimit),
     excluded: { emails: INTERNAL_EMAILS, installCount: excludedIds.length },
   };
 }
@@ -1906,6 +2077,46 @@ function renderRetentionPage(r: RetentionData): string {
   const stick = r.stickiness;
   const stickPct = stick.mau > 0 ? `${((stick.dau / stick.mau) * 100).toFixed(0)}%` : '—';
 
+  // ── Engagement depth ──────────────────────────────────────────────
+  const e = r.engagement;
+  const sum = e.liveCallDist.summary;
+  const fmtDur = (s: number): string => {
+    const h = Math.floor(s / 3600);
+    const m = Math.round((s % 3600) / 60);
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m`;
+    return `${s}s`;
+  };
+  // Horizontal bars sized to the biggest bucket in the set.
+  const barRows = (rows: Array<{ label: string; n: number }>, color: string): string => {
+    const max = Math.max(1, ...rows.map((x) => x.n));
+    return rows
+      .map(
+        (x) =>
+          `<tr><td class="lbl">${escapeHtml(x.label)}</td><td class="num">${x.n}</td><td class="barcell"><span class="bar" style="width:${((x.n / max) * 100).toFixed(1)}%;background:${color}"></span></td></tr>`,
+      )
+      .join('');
+  };
+  const liveBarRows = barRows(
+    e.liveCallDist.buckets.map((b) => ({ label: b.label, n: b.installs })),
+    '#107c2f',
+  );
+  const lenBarRows = barRows(
+    e.callLengthDist.buckets.map((b) => ({ label: b.label, n: b.calls })),
+    '#2f6fb0',
+  );
+  const whoTrunc = e.who.total - e.who.shown;
+  const whoNote =
+    whoTrunc > 0
+      ? ` Showing the top ${e.who.shown} of ${e.who.total} — <a href="/admin/retention?who=${e.who.total}">show all</a>.`
+      : '';
+  const whoRows = e.who.rows
+    .map(
+      (w) =>
+        `<tr><td class="who">${escapeHtml(w.email ?? `${w.installId.slice(0, 8)}…`)}</td><td>${w.liveCalls}</td><td>${fmtDur(w.totalCallSec)}</td><td>${day(w.firstSeen)}</td><td>${day(w.lastActive)}</td></tr>`,
+    )
+    .join('');
+
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>Retention — Nugget admin</title>
 <style>
@@ -1928,6 +2139,20 @@ function renderRetentionPage(r: RetentionData): string {
   .cards strong { font-size: 22px; }
   .cards em { display: block; font-style: normal; color: #888; font-size: 11px; margin-top: 4px; }
   .meta { color: #888; font-size: 12px; }
+  h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; color: #888; font-weight: 500; }
+  .cap { text-transform: none; letter-spacing: 0; color: #aaa; font-size: 10px; }
+  .fine { color: #999; font-size: 11px; margin: 6px 0 0; line-height: 1.45; }
+  /* Engagement histograms: two side-by-side label/count/bar tables. */
+  .ehist { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  .ehist table { width: 100%; }
+  .etbl td { border-bottom: 1px solid #f3f3f3; position: static; }
+  .etbl .lbl { text-align: left; white-space: nowrap; width: 70px; color: #444; }
+  .etbl .num { text-align: right; width: 44px; font-variant-numeric: tabular-nums; color: #111; }
+  .etbl .barcell { text-align: left; padding-left: 10px; }
+  .bar { display: inline-block; height: 12px; border-radius: 3px; min-width: 2px; vertical-align: middle; }
+  .whotbl td, .whotbl th { position: static; }
+  .whotbl td:first-child, .whotbl th:first-child { text-align: left; }
+  .whotbl .who { font-variant-numeric: tabular-nums; }
   .excluded { background: #fff8e6; border: 1px solid #f0e2bd; border-radius: 6px; padding: 10px 12px; font-size: 12px; color: #6b5b1f; margin: 10px 0 4px; line-height: 1.5; }
   .excluded code { background: #fff; border: 1px solid #eadfbf; border-radius: 3px; padding: 0 4px; }
   details { margin-top: 32px; padding: 12px 16px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; }
@@ -1966,6 +2191,35 @@ ${cohortRows || `<tr><td colspan="${r.displayedWeeks + 3}">no data</td></tr>`}
 </table>
 </div>
 
+<h2>Engagement depth</h2>
+<p class="desc">How many <em>live</em> calls each install has run (file-replay test sessions excluded), how long calls last, and who's actually calling. Same universe and internal-account exclusions as the grid above. <em>Live call</em> = a <code>session_started</code> with <code>source=live</code>.</p>
+<div class="cards">
+  <div><span>installs with a live call</span><strong>${sum.withCall}</strong><em>${e.liveCallDist.zeroCallInstalls} launched, no live call yet</em></div>
+  <div><span>median live calls</span><strong>${sum.medianCalls}</strong><em>among installs with ≥1 call</em></div>
+  <div><span>≥2 live calls</span><strong>${pct(sum.twoPlus, sum.withCall)}</strong><em>${sum.twoPlus} of ${sum.withCall} — repeat callers</em></div>
+  <div><span>≥5 live calls</span><strong>${pct(sum.fivePlus, sum.withCall)}</strong><em>${sum.fivePlus} of ${sum.withCall} — committed</em></div>
+</div>
+<div class="ehist">
+  <div>
+    <h3>Installs by live-call count</h3>
+    <table class="etbl">${liveBarRows || '<tr><td>no data</td></tr>'}</table>
+  </div>
+  <div>
+    <h3>Calls by length <span class="cap">all sessions</span></h3>
+    <table class="etbl">${lenBarRows || '<tr><td>no data</td></tr>'}</table>
+    <p class="fine">Length comes off <code>session_ended</code>, which carries no source — so this counts live + replay (${e.callLengthDist.totalCalls} call${e.callLengthDist.totalCalls === 1 ? '' : 's'}). Real users rarely run replays, so it tracks live calls closely.</p>
+  </div>
+</div>
+
+<h2>Who's running calls</h2>
+<p class="desc">Non-excluded installs with ≥1 live call, most calls first.${whoNote} Emails come from the activation allowlist; installs with no recorded email show a short id. Total call time is all sessions (live + replay), same caveat as above.</p>
+<div class="scroll">
+<table class="whotbl">
+<tr><th>who</th><th>live calls</th><th>total call time</th><th>first seen</th><th>last active</th></tr>
+${whoRows || `<tr><td colspan="5">no data</td></tr>`}
+</table>
+</div>
+
 <details>
   <summary>Definitions</summary>
   <dl>
@@ -1980,6 +2234,11 @@ ${cohortRows || `<tr><td colspan="${r.displayedWeeks + 3}">no data</td></tr>`}
     <dt>stickiness (DAU/MAU)</dt><dd>Distinct installs active in the last 24h ÷ distinct installs active in the last 30 days. The standard "what fraction of monthly users show up on a given day" engagement ratio. "Active" here = any event, not just a session.</dd>
     <dt>DAU / WAU / MAU</dt><dd>Distinct installs that sent any event in the last 1 / 7 / 30 days (internal accounts excluded, same as everything else on this page).</dd>
     <dt>session-based</dt><dd>Retention here counts <code>session_started</code> — running a call or replay — deliberately, not <code>app_launched</code>. Opening the app is a weaker signal than doing discovery.</dd>
+    <dt>live call</dt><dd>A <code>session_started</code> event with <code>source=live</code> — an actual call. Unlike the cohort grid (which counts any session), the <em>Engagement depth</em> section counts live calls only, so file-replay test sessions don't inflate per-install call counts.</dd>
+    <dt>installs by live-call count</dt><dd>Distribution of non-excluded installs by their lifetime number of live calls (1, 2, 3, 4, 5, 6–10, 11+). "Launched, no live call yet" counts installs in the universe with zero live calls (e.g. only opened the app, or only ran replays).</dd>
+    <dt>≥2 / ≥5 live calls</dt><dd>Share of installs-with-a-live-call that have run at least 2 (repeat callers) or 5 (committed). Denominator is installs with ≥1 live call, not all installs.</dd>
+    <dt>calls by length</dt><dd>Distribution of call durations (<code>session_ended.duration_sec</code>) bucketed &lt;5m / 5–15m / 15–30m / 30–60m / 60m+. <strong>All sessions:</strong> <code>session_ended</code> has no source field, so live and replay durations can't be separated — for real users replays are rare, so it tracks live calls closely.</dd>
+    <dt>who's running calls</dt><dd>Per-install leaderboard of installs with ≥1 live call, ordered by live-call count. <em>who</em> is the activation email (or a short install-id when none is recorded); <em>total call time</em> sums all session durations (live + replay); <em>last active</em> is the most recent event of any kind. Capped at the top ${ENGAGEMENT_WHO_DEFAULT}; widen with <code>?who=N</code> (max ${ENGAGEMENT_WHO_MAX}).</dd>
     <dt>excluded internal accounts</dt><dd>Founder/team emails (listed in the banner up top) are resolved to install_ids via the allowlist and filtered from every number on this page, so team dogfooding doesn't inflate retention.</dd>
     <dt>small-N caveat</dt><dd>At this scale one install can swing a cohort double-digit percentage points. Always read the <em>size</em> column before trusting a row; thin cohorts are anecdote, not trend.</dd>
   </dl>
