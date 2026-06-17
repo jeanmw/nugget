@@ -1756,6 +1756,7 @@ interface EngagementData {
     rows: Array<{
       installId: string;
       email: string | null;
+      note: string | null; // allowlist "who is this?" — labels manually-added installs that have no email
       liveCalls: number;
       totalCallSec: number;
       firstSeen: number;
@@ -1854,13 +1855,16 @@ function buildEngagement(
     totalCallSec.set(r.id, (totalCallSec.get(r.id) ?? 0) + d);
   }
 
-  const emailById = new Map(
+  // email is set only by the activation flow; note is the manual-add
+  // "who is this?" label — fall back to it so pre-activation installs
+  // resolve to a name instead of a bare id.
+  const idLabels = new Map(
     db
-      .prepare<[], { id: string; email: string | null }>(
-        `SELECT install_id AS id, email FROM install_allowlist`,
+      .prepare<[], { id: string; email: string | null; note: string | null }>(
+        `SELECT install_id AS id, email, note FROM install_allowlist`,
       )
       .all()
-      .map((r) => [r.id, r.email] as const),
+      .map((r) => [r.id, { email: r.email, note: r.note }] as const),
   );
   const lastActive = new Map(
     db
@@ -1876,7 +1880,8 @@ function buildEngagement(
     .filter(([, n]) => n >= 1)
     .map(([id, n]) => ({
       installId: id,
-      email: emailById.get(id) ?? null,
+      email: idLabels.get(id)?.email ?? null,
+      note: idLabels.get(id)?.note ?? null,
       liveCalls: n,
       totalCallSec: totalCallSec.get(id) ?? 0,
       firstSeen: firstSeen.get(id) ?? 0,
@@ -2111,10 +2116,12 @@ function renderRetentionPage(r: RetentionData): string {
       ? ` Showing the top ${e.who.shown} of ${e.who.total} — <a href="/admin/retention?who=${e.who.total}">show all</a>.`
       : '';
   const whoRows = e.who.rows
-    .map(
-      (w) =>
-        `<tr><td class="who">${escapeHtml(w.email ?? `${w.installId.slice(0, 8)}…`)}</td><td>${w.liveCalls}</td><td>${fmtDur(w.totalCallSec)}</td><td>${day(w.firstSeen)}</td><td>${day(w.lastActive)}</td></tr>`,
-    )
+    .map((w) => {
+      // email (verified) → note ("who is this?") → short install-id.
+      const label = w.email ?? w.note ?? `${w.installId.slice(0, 8)}…`;
+      const tag = !w.email && w.note ? ' <span class="cap">(note)</span>' : '';
+      return `<tr><td class="who" title="${escapeHtml(w.installId)}">${escapeHtml(label)}${tag}</td><td>${w.liveCalls}</td><td>${fmtDur(w.totalCallSec)}</td><td>${day(w.firstSeen)}</td><td>${day(w.lastActive)}</td></tr>`;
+    })
     .join('');
 
   return `<!doctype html>
@@ -2212,7 +2219,7 @@ ${cohortRows || `<tr><td colspan="${r.displayedWeeks + 3}">no data</td></tr>`}
 </div>
 
 <h2>Who's running calls</h2>
-<p class="desc">Non-excluded installs with ≥1 live call, most calls first.${whoNote} Emails come from the activation allowlist; installs with no recorded email show a short id. Total call time is all sessions (live + replay), same caveat as above.</p>
+<p class="desc">Non-excluded installs with ≥1 live call, most calls first.${whoNote} <em>Who</em> is the activation email; manually-added installs (allowlisted before email activation existed) have no email, so they fall back to their <code>note</code> ("who is this?", tagged) and then to a short install-id — hover any row for the full id. Total call time is all sessions (live + replay), same caveat as above.</p>
 <div class="scroll">
 <table class="whotbl">
 <tr><th>who</th><th>live calls</th><th>total call time</th><th>first seen</th><th>last active</th></tr>
@@ -2238,7 +2245,7 @@ ${whoRows || `<tr><td colspan="5">no data</td></tr>`}
     <dt>installs by live-call count</dt><dd>Distribution of non-excluded installs by their lifetime number of live calls (1, 2, 3, 4, 5, 6–10, 11+). "Launched, no live call yet" counts installs in the universe with zero live calls (e.g. only opened the app, or only ran replays).</dd>
     <dt>≥2 / ≥5 live calls</dt><dd>Share of installs-with-a-live-call that have run at least 2 (repeat callers) or 5 (committed). Denominator is installs with ≥1 live call, not all installs.</dd>
     <dt>calls by length</dt><dd>Distribution of call durations (<code>session_ended.duration_sec</code>) bucketed &lt;5m / 5–15m / 15–30m / 30–60m / 60m+. <strong>All sessions:</strong> <code>session_ended</code> has no source field, so live and replay durations can't be separated — for real users replays are rare, so it tracks live calls closely.</dd>
-    <dt>who's running calls</dt><dd>Per-install leaderboard of installs with ≥1 live call, ordered by live-call count. <em>who</em> is the activation email (or a short install-id when none is recorded); <em>total call time</em> sums all session durations (live + replay); <em>last active</em> is the most recent event of any kind. Capped at the top ${ENGAGEMENT_WHO_DEFAULT}; widen with <code>?who=N</code> (max ${ENGAGEMENT_WHO_MAX}).</dd>
+    <dt>who's running calls</dt><dd>Per-install leaderboard of installs with ≥1 live call, ordered by live-call count. <em>who</em> is the activation email; installs allowlisted manually (before email activation) have no email and fall back to their <code>note</code> (tagged "(note)"), then to a short install-id (hover for the full id); <em>total call time</em> sums all session durations (live + replay); <em>last active</em> is the most recent event of any kind. Capped at the top ${ENGAGEMENT_WHO_DEFAULT}; widen with <code>?who=N</code> (max ${ENGAGEMENT_WHO_MAX}).</dd>
     <dt>excluded internal accounts</dt><dd>Founder/team emails (listed in the banner up top) are resolved to install_ids via the allowlist and filtered from every number on this page, so team dogfooding doesn't inflate retention.</dd>
     <dt>small-N caveat</dt><dd>At this scale one install can swing a cohort double-digit percentage points. Always read the <em>size</em> column before trusting a row; thin cohorts are anecdote, not trend.</dd>
   </dl>

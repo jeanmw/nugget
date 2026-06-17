@@ -113,6 +113,7 @@ interface EngagementBody {
       rows: Array<{
         installId: string;
         email: string | null;
+        note: string | null;
         liveCalls: number;
         totalCallSec: number;
         firstSeen: number;
@@ -229,6 +230,40 @@ describe('retention engagement-depth', () => {
     expect(lenBucket('30–60m')).toBe(1); // 1800s (A)
     expect(lenBucket('15–30m')).toBe(0);
     expect(engagement.callLengthDist.totalCalls).toBe(3); // X's ended session excluded
+    db.close();
+  });
+
+  it('exposes the allowlist note so emailless installs can be labelled', async () => {
+    const { db, app } = makeApp();
+    const noteOnly = randomUUID();
+    db.prepare(
+      `INSERT INTO install_allowlist (install_id, status, added_at, note)
+       VALUES (?, 'active', ?, ?)`,
+    ).run(noteOnly, NOW, 'Jane @ Acme');
+    liveSession(db, noteOnly, 2);
+
+    const { engagement } = await getEngagement(app);
+    const row = engagement.who.rows.find((r) => r.installId === noteOnly);
+    expect(row?.email).toBeNull();
+    expect(row?.note).toBe('Jane @ Acme');
+    db.close();
+  });
+
+  it('shows the note (not the install-id hash) when there is no email', async () => {
+    const { db, app } = makeApp();
+    const noteOnly = randomUUID();
+    db.prepare(
+      `INSERT INTO install_allowlist (install_id, status, added_at, note)
+       VALUES (?, 'active', ?, ?)`,
+    ).run(noteOnly, NOW, 'Jane @ Acme');
+    liveSession(db, noteOnly, 2);
+
+    const res = await app.request('/admin/retention', {
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, Accept: 'text/html' },
+    });
+    const html = await res.text();
+    expect(html).toContain('Jane @ Acme');
+    expect(html).not.toContain(`${noteOnly.slice(0, 8)}…`); // hash fallback not used
     db.close();
   });
 
