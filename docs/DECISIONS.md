@@ -594,3 +594,40 @@ the invited email, and the per-code `attempts` brute-force counter
 (previously incremented on wrong-email guesses) is now largely vestigial.
 Revisit and re-introduce a binding factor before any broader/public
 distribution. See `feedback_distribution_gate` in the roadmap.
+
+### 2026-06-19 — Deepgram: short-lived grant tokens instead of a device-cached key
+
+**Problem (flagged in a regulated-buyer review):** the desktop fetched the
+org's single long-lived Deepgram API key from `/v1/deepgram/key` and cached it
+in plaintext in `api_keys.json` on every install. One copied app-data folder
+leaked an org-wide credential, and rotating it forced a re-fetch on all
+desktops. Worse blast radius than the local DB — that's one user's history,
+this is an org-wide key with financial-abuse potential.
+
+**Change:** transcription now uses Deepgram **token-based auth**. A new
+`/v1/deepgram/token` endpoint mints a short-lived grant token (default 60s, via
+Deepgram's `grant` endpoint) from a dedicated server-only `DEEPGRAM_GRANT_KEY`
+(must be Member-or-higher — the grant endpoint rejects Default/usage-only keys).
+The desktop fetches a fresh token per session and opens the Deepgram WS with
+`Authorization: Bearer <token>` instead of the key. The org key never leaves the
+backend; a leaked desktop token is useless within ~a minute and only for
+*opening* a connection.
+
+**Why token expiry can't truncate a call:** Deepgram validates the token only at
+the WS handshake — an open stream stays connected past expiry (verified against
+Deepgram's docs + a maintainer). So 60s covers connect with headroom. There's no
+mid-call reconnect logic today, so no re-mint path is needed; if reconnect is
+ever added it must fetch a fresh token first.
+
+**Coexistence / rollout:** additive — `/v1/deepgram/token` is new and
+`/v1/deepgram/key` is untouched (still served from the `provider_keys` 'deepgram'
+key). The grant key is a *separate* secret, so old desktops keep receiving the
+lower-privilege Default key during rollout while the Member key never reaches a
+device. Deploy order: the backend (with `DEEPGRAM_GRANT_KEY` set) must be live
+before a desktop release reaches users. Remove `/key` + the Default key in a
+later cleanup once all desktops are updated.
+
+**Also removed:** the desktop's bring-your-own-key surface (the save/status
+commands + the "Deepgram missing" banner) — vestigial once the key is
+backend-managed — and a one-time launch cleanup deletes any stale plaintext
+`api_key_deepgram` from existing installs' `api_keys.json`.
