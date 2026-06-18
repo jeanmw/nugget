@@ -31,6 +31,10 @@ export interface ProxyRouteDeps {
   /// carry a matching X-Nugget-Sig + X-Nugget-Ts within the
   /// freshness window.
   proxySecret: string | null;
+  /// Member-or-higher Deepgram key used solely to mint short-lived grant
+  /// tokens at /v1/deepgram/token. Never returned to clients; null disables
+  /// the endpoint (503). Distinct from the provider_keys 'deepgram' key.
+  deepgramGrantKey: string | null;
   log: Logger;
 }
 
@@ -164,8 +168,16 @@ const UPSTREAMS: Record<Provider, UpstreamSpec> = {
 };
 
 export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
-  const { providerKeys, surfaceModels, installs, minVersion, activation, proxySecret, log } =
-    deps;
+  const {
+    providerKeys,
+    surfaceModels,
+    installs,
+    minVersion,
+    activation,
+    proxySecret,
+    deepgramGrantKey,
+    log,
+  } = deps;
   const app = new Hono();
   const rateLimit = makeRateLimiter();
 
@@ -258,9 +270,10 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
   // Preferred over /deepgram/key: hands the desktop a short-lived grant
   // token (Deepgram token-based auth) instead of the long-lived org key,
   // so the key never leaves the backend. A leaked token is useless within
-  // ~a minute and only for *opening* a connection. The backend's Deepgram
-  // key must be Member-or-higher to mint tokens (the grant endpoint
-  // rejects Default/usage-only keys).
+  // ~a minute and only for *opening* a connection. Mints from the dedicated
+  // DEEPGRAM_GRANT_KEY (Member-or-higher), NOT the provider_keys 'deepgram'
+  // key that /deepgram/key still serves — so old desktops keep getting the
+  // lower-privilege key and the granting key never reaches a device.
   app.get('/deepgram/token', async (c) => {
     const auth = authenticate(c);
     if (!auth.ok) return c.json(auth.body, auth.status as 401 | 403);
@@ -269,16 +282,15 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       log.warn({ installId }, 'deepgram token fetch rate-limited');
       return c.json({ error: 'rate_limited' }, 429);
     }
-    const key = providerKeys.reveal('deepgram');
-    if (!key) {
-      log.error({}, 'deepgram token mint: key not configured');
+    if (!deepgramGrantKey) {
+      log.error({}, 'deepgram token mint: DEEPGRAM_GRANT_KEY not configured');
       return c.json({ error: 'provider_key_missing' }, 503);
     }
     let upstream: Response;
     try {
       upstream = await fetch('https://api.deepgram.com/v1/auth/grant', {
         method: 'POST',
-        headers: { authorization: `Token ${key}`, 'content-type': 'application/json' },
+        headers: { authorization: `Token ${deepgramGrantKey}`, 'content-type': 'application/json' },
         body: JSON.stringify({ ttl_seconds: DEEPGRAM_TOKEN_TTL_SECONDS }),
       });
     } catch (err) {

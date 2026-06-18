@@ -20,6 +20,14 @@ const ConfigSchema = z.object({
   // builds via NUGGET_PROXY_SECRET at compile time. When unset,
   // proxy calls are accepted unsigned (dev + dogfood mode).
   NUGGET_PROXY_SECRET: z.string().min(32).optional(),
+  // Dedicated Deepgram key the /v1/deepgram/token endpoint mints
+  // short-lived grant tokens from. Must be a Member-or-higher key (the
+  // grant endpoint rejects Default/usage-only keys). Kept separate from
+  // the provider_keys 'deepgram' key that the legacy /deepgram/key
+  // endpoint serves, so the granting key never leaves the backend even
+  // mid-rollout. Optional — when unset, /token returns 503 and nothing
+  // else is affected.
+  DEEPGRAM_GRANT_KEY: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   FROM_EMAIL: z.string().email().default('invites@nugget.example'),
   APP_BASE_URL: z.string().url().default('http://localhost:1420'),

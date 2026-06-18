@@ -1,11 +1,10 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { openDb } from '../db/index.js';
 import { runMigrations } from '../db/migrate.js';
-import { initCrypto, loadMasterKey } from '../lib/crypto.js';
+import { initCrypto } from '../lib/crypto.js';
 import { ConsoleMailer } from '../lib/mailer.js';
 import { createLogger } from '../logger.js';
 import { createApp } from '../app.js';
-import { createProviderKeyService } from '../services/provider_key.service.js';
 import type { Config } from '../config.js';
 import { randomBytes } from 'node:crypto';
 
@@ -13,7 +12,7 @@ const ADMIN_TOKEN = randomBytes(32).toString('base64url');
 const MASTER_KEY_B64 = randomBytes(32).toString('base64');
 const INSTALL_ID = '11111111-1111-1111-1111-111111111111';
 
-const testConfig: Config = {
+const baseConfig: Config = {
   PORT: 8787,
   DATABASE_URL: ':memory:',
   SESSION_SECRET: randomBytes(48).toString('base64'),
@@ -28,17 +27,16 @@ const testConfig: Config = {
   NODE_ENV: 'test',
 };
 
-function makeApp() {
+/// `grantKey` is the dedicated DEEPGRAM_GRANT_KEY the /token endpoint mints
+/// from — distinct from the provider_keys 'deepgram' key that /key serves.
+function makeApp(grantKey?: string) {
   const db = openDb({ url: ':memory:' });
   runMigrations(db);
   const log = createLogger('test');
   const mailer = new ConsoleMailer(log);
-  const app = createApp({ db, mailer, config: testConfig, log, version: 'test' });
+  const config: Config = { ...baseConfig, DEEPGRAM_GRANT_KEY: grantKey };
+  const app = createApp({ db, mailer, config, log, version: 'test' });
   return { db, app };
-}
-
-function setDeepgramKey(db: ReturnType<typeof openDb>, value: string) {
-  createProviderKeyService({ db, masterKey: loadMasterKey(MASTER_KEY_B64) }).set('deepgram', value);
 }
 
 describe('GET /v1/deepgram/token', () => {
@@ -49,9 +47,8 @@ describe('GET /v1/deepgram/token', () => {
     vi.unstubAllGlobals();
   });
 
-  it('mints a short-lived grant token from the configured key', async () => {
-    const { db, app } = makeApp();
-    setDeepgramKey(db, 'dg-member-key-aaaaaaaa');
+  it('mints a short-lived grant token from the dedicated grant key', async () => {
+    const { app } = makeApp('dg-member-key-aaaaaaaa');
 
     const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       expect(String(url)).toBe('https://api.deepgram.com/v1/auth/grant');
@@ -73,8 +70,8 @@ describe('GET /v1/deepgram/token', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it('returns 503 when no Deepgram key is configured', async () => {
-    const { app } = makeApp();
+  it('returns 503 when no grant key is configured', async () => {
+    const { app } = makeApp(undefined);
     const res = await app.request('/v1/deepgram/token', {
       headers: { 'x-install-id': INSTALL_ID },
     });
@@ -82,8 +79,7 @@ describe('GET /v1/deepgram/token', () => {
   });
 
   it('returns 502 when the grant is rejected (e.g. key lacks the Member role)', async () => {
-    const { db, app } = makeApp();
-    setDeepgramKey(db, 'dg-default-key-bbbbbbbb');
+    const { app } = makeApp('dg-default-key-bbbbbbbb');
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -100,9 +96,8 @@ describe('GET /v1/deepgram/token', () => {
     expect(res.status).toBe(502);
   });
 
-  it('never returns the raw org key, only the minted token', async () => {
-    const { db, app } = makeApp();
-    setDeepgramKey(db, 'dg-member-key-secret-xyz');
+  it('never returns the raw grant key, only the minted token', async () => {
+    const { app } = makeApp('dg-member-key-secret-xyz');
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -122,7 +117,7 @@ describe('GET /v1/deepgram/token', () => {
   });
 
   it('requires a valid install id', async () => {
-    const { app } = makeApp();
+    const { app } = makeApp('dg-member-key-aaaaaaaa');
     const res = await app.request('/v1/deepgram/token');
     expect(res.status).toBe(401);
   });
