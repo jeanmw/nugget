@@ -124,7 +124,6 @@ export default function FollowupEmailSection({
       .catch(() => {
         // No saved draft or unreadable — start with empty state.
       });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
   const [copiedSubject, setCopiedSubject] = useState(false);
   const [copiedBody, setCopiedBody] = useState(false);

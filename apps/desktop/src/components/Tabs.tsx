@@ -89,7 +89,6 @@ export default function Tabs({
     if (tabFromUrl && !validIds.includes(tabFromUrl)) {
       setActive(activeId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabFromUrl]);
 
   const activeTab = tabs.find((t) => t.id === activeId) ?? tabs[0];
