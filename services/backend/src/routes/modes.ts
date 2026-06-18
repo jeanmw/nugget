@@ -211,6 +211,38 @@ function stripCodeFences(text: string): string {
   return t.trim();
 }
 
+/// Extract the first balanced top-level JSON object from `text`, ignoring any
+/// prose the model may have wrapped around it — a caveat/disclaimer before the
+/// `{` or trailing commentary after the `}`. The compiler emits a single JSON
+/// object, but when a mode description asks the model to guarantee something it
+/// can't (e.g. "must reference the latest tax code"), Opus tends to prepend a
+/// caveat, which `stripCodeFences` alone doesn't remove → `JSON.parse` chokes.
+/// String-aware so braces inside string values don't throw off the depth
+/// counter. Returns null if no balanced object is found (e.g. truncated output).
+export function extractJsonObject(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null; // never balanced — likely truncated mid-object
+}
+
 /// SSRF: every IP a remote URL resolves to must NOT be in a private,
 /// loopback, link-local, CGNAT, or unspecified range. Same set on
 /// IPv4 and IPv6 (with mapped-IPv4 re-checked against IPv4 rules).
@@ -451,7 +483,7 @@ async function callAnthropic(
   body: unknown,
   fetchImpl: typeof fetch,
 ): Promise<
-  { ok: true; data: { content?: Array<{ text?: string }> } }
+  { ok: true; data: { content?: Array<{ text?: string }>; stop_reason?: string } }
   | { ok: false; status: number }
 > {
   let res: Response;
@@ -475,7 +507,10 @@ async function callAnthropic(
   } catch {
     return { ok: false, status: 502 };
   }
-  return { ok: true, data: parsed as { content?: Array<{ text?: string }> } };
+  return {
+    ok: true,
+    data: parsed as { content?: Array<{ text?: string }>; stop_reason?: string },
+  };
 }
 
 export function createModesRoutes(
@@ -619,7 +654,10 @@ export function createModesRoutes(
       // mode, and latency/cost don't matter for a one-time compile. (The
       // URL-ingestion summarizer below stays on Haiku — cheap text work.)
       model: 'claude-opus-4-8',
-      max_tokens: 6144,
+      // Bumped from 6144 (a Sonnet-era value) — Opus 4.8 + lexical_match make
+      // the compiled rulebook longer, so the old cap could truncate. A response
+      // cut off at the cap is now reported distinctly as compile_truncated.
+      max_tokens: 8192,
       system: [
         {
           type: 'text',
@@ -638,12 +676,23 @@ export function createModesRoutes(
 
     const text = result.data.content?.[0]?.text ?? '';
     const stripped = stripCodeFences(text);
+    // Tolerate a prose preamble/caveat or trailing commentary the model may
+    // wrap around the JSON object. Fall back to the raw stripped text if no
+    // balanced object is found (so a genuinely empty/garbage body still errors).
+    const jsonText = extractJsonObject(stripped) ?? stripped;
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(stripped);
+      parsedJson = JSON.parse(jsonText);
     } catch {
-      log.warn({ installId, sample: stripped.slice(0, 200) }, 'compile: unparseable JSON');
-      return c.json({ error: 'compile_invalid_json' }, 502);
+      // A response cut off at max_tokens is unparseable for a different reason
+      // than malformed output — report it distinctly so it's actionable
+      // (raise the cap) instead of an opaque invalid-JSON.
+      const truncated = result.data.stop_reason === 'max_tokens';
+      log.warn(
+        { installId, stop_reason: result.data.stop_reason, sample: stripped.slice(0, 200) },
+        'compile: unparseable JSON',
+      );
+      return c.json({ error: truncated ? 'compile_truncated' : 'compile_invalid_json' }, 502);
     }
     const compiled = validateCompiledMode(parsedJson);
     if (!compiled) {
