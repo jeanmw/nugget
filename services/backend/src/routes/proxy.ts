@@ -60,6 +60,13 @@ const RATE_REFILL_PER_SEC = 2;
 /// the final JSON (see the Rust audit provider stream accumulators).
 const UPSTREAM_TTFB_TIMEOUT_MS = 60_000;
 
+/// TTL for minted Deepgram grant tokens. The token only needs to be valid
+/// at the WS *handshake* — an open stream stays connected past expiry — so
+/// this just needs headroom for fetch→connect; the desktop re-mints on
+/// reconnect. Constant for now; promote to config if we ever need to tune
+/// it per environment.
+const DEEPGRAM_TOKEN_TTL_SECONDS = 60;
+
 interface Bucket {
   tokens: number;
   lastRefill: number;
@@ -245,6 +252,56 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
       return c.json({ error: 'provider_key_missing' }, 503);
     }
     return c.json({ key });
+  });
+
+  // ── Deepgram short-lived token ─────────────────────────────────
+  // Preferred over /deepgram/key: hands the desktop a short-lived grant
+  // token (Deepgram token-based auth) instead of the long-lived org key,
+  // so the key never leaves the backend. A leaked token is useless within
+  // ~a minute and only for *opening* a connection. The backend's Deepgram
+  // key must be Member-or-higher to mint tokens (the grant endpoint
+  // rejects Default/usage-only keys).
+  app.get('/deepgram/token', async (c) => {
+    const auth = authenticate(c);
+    if (!auth.ok) return c.json(auth.body, auth.status as 401 | 403);
+    const installId = auth.installId;
+    if (!rateLimit(installId)) {
+      log.warn({ installId }, 'deepgram token fetch rate-limited');
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    const key = providerKeys.reveal('deepgram');
+    if (!key) {
+      log.error({}, 'deepgram token mint: key not configured');
+      return c.json({ error: 'provider_key_missing' }, 503);
+    }
+    let upstream: Response;
+    try {
+      upstream = await fetch('https://api.deepgram.com/v1/auth/grant', {
+        method: 'POST',
+        headers: { authorization: `Token ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ttl_seconds: DEEPGRAM_TOKEN_TTL_SECONDS }),
+      });
+    } catch (err) {
+      log.error({ err }, 'deepgram token mint: grant request failed');
+      return c.json({ error: 'deepgram_unreachable' }, 502);
+    }
+    if (!upstream.ok) {
+      // Most likely the configured key lacks the Member-or-higher role
+      // the grant endpoint requires.
+      log.error({ status: upstream.status }, 'deepgram token mint: grant rejected');
+      return c.json({ error: 'deepgram_grant_failed' }, 502);
+    }
+    const body = (await upstream.json().catch(() => null)) as
+      | { access_token?: string; expires_in?: number }
+      | null;
+    if (!body?.access_token) {
+      log.error({}, 'deepgram token mint: missing access_token in grant response');
+      return c.json({ error: 'deepgram_grant_failed' }, 502);
+    }
+    return c.json({
+      access_token: body.access_token,
+      expires_in: body.expires_in ?? DEEPGRAM_TOKEN_TTL_SECONDS,
+    });
   });
 
   // ── Provider proxy ─────────────────────────────────────────────
