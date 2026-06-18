@@ -280,38 +280,9 @@ pub fn run() {
                 min_version.refresh().await;
             });
 
-            // ── Deepgram key sync ────────────────────────────────────
-            // Server is the source of truth. Fetch on launch, write to
-            // the local api_keys.json store so the existing transcription
-            // path (read_api_key("deepgram")) keeps working with no
-            // changes. If the backend is unreachable we leave whatever
-            // is already cached — transient outages don't kill audio.
-            let install_for_dg = install_id.clone();
-            let app_handle_for_dg = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                if install_for_dg.is_empty() {
-                    return;
-                }
-                match backend::fetch_deepgram_key(&install_for_dg).await {
-                    Ok(key) => {
-                        use tauri_plugin_store::StoreExt;
-                        match app_handle_for_dg.store("api_keys.json") {
-                            Ok(store) => {
-                                store.set("api_key_deepgram", serde_json::Value::String(key));
-                                if let Err(e) = store.save() {
-                                    tracing::warn!("deepgram key cache save failed: {e}");
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!("deepgram key cache open failed: {e}");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::info!("deepgram key fetch failed (using cached): {e}");
-                    }
-                }
-            });
+            // Deepgram is backend-managed: each session mints a short-lived
+            // grant token at connect time (see run_live_recording in
+            // commands.rs), so there's no key to fetch or cache at launch.
 
             // Notification permission is requested during the onboarding
             // Permissions slide (see `request_onboarding_permissions` in

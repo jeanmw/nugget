@@ -74,7 +74,7 @@ pub struct DeepgramStream {
 impl DeepgramStream {
     /// Open a streaming connection to Deepgram with the given channel layout.
     pub async fn connect(
-        api_key: &SecretString,
+        token: &SecretString,
         model: &str,
         layout: ChannelLayout,
     ) -> Result<Self> {
@@ -95,7 +95,7 @@ impl DeepgramStream {
             .uri(&url)
             .header(
                 "Authorization",
-                format!("Token {}", api_key.expose_secret()),
+                format!("Bearer {}", token.expose_secret()),
             )
             .header("dg-retention", "none")
             .header(

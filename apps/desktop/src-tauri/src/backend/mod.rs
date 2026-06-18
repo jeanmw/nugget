@@ -559,6 +559,39 @@ pub async fn fetch_deepgram_key(install_id: &str) -> Result<String> {
     Ok(body.key)
 }
 
+/// Fetch a short-lived Deepgram grant token from the backend. Unlike the
+/// (legacy) key fetch, nothing is cached — the token is minted per session
+/// and only needs to be valid at the WS handshake (an open stream stays
+/// connected past expiry). The long-lived Deepgram key stays on the backend;
+/// the desktop only ever sees tokens. See docs/DECISIONS.md.
+pub async fn fetch_deepgram_token(install_id: &str) -> Result<String> {
+    let base = base_url().context("backend URL disabled")?;
+    let url = format!("{}/v1/deepgram/token", base);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .context("build http client")?;
+    let (install_id, bearer) = resolve_identity(install_id);
+    let mut req = client
+        .get(&url)
+        .header("x-install-id", &install_id)
+        .header("x-nugget-version", APP_VERSION);
+    if let Some(bearer) = &bearer {
+        req = req.header("authorization", format!("Bearer {}", bearer));
+    }
+    let resp = req.send().await.context("fetch deepgram/token")?;
+    if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
+        anyhow::bail!("deepgram/token returned {}", resp.status());
+    }
+    #[derive(Deserialize)]
+    struct R {
+        access_token: String,
+    }
+    let body: R = resp.json().await.context("parse deepgram/token")?;
+    Ok(body.access_token)
+}
+
 #[cfg(test)]
 mod tests {
     use super::semver_less;

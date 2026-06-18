@@ -1206,41 +1206,6 @@ fn get_session_map(app: &tauri::AppHandle) -> SessionMap {
 
 const VALID_PROVIDERS: [&str; 1] = ["deepgram"];
 
-fn key_status_from_store(
-    store: &tauri_plugin_store::Store<tauri::Wry>,
-    provider: &str,
-) -> ApiKeyStatus {
-    let store_key = format!("api_key_{provider}");
-    match store.get(&store_key) {
-        Some(serde_json::Value::String(key)) if !key.is_empty() => {
-            let len = key.len();
-            let hint = if len >= 8 {
-                format!("{}...{}", &key[..4], &key[len - 4..])
-            } else {
-                "****".to_string()
-            };
-            ApiKeyStatus {
-                set: true,
-                hint: Some(hint),
-            }
-        }
-        _ => ApiKeyStatus {
-            set: false,
-            hint: None,
-        },
-    }
-}
-
-fn read_api_key(app: &tauri::AppHandle, provider: &str) -> Result<SecretString, String> {
-    let store = app
-        .store(API_KEYS_STORE)
-        .map_err(|e| format!("store error: {e}"))?;
-    let store_key = format!("api_key_{provider}");
-    store
-        .get(&store_key)
-        .and_then(|v| v.as_str().map(|s| SecretString::from(s.to_string())))
-        .ok_or_else(|| format!("{provider} API key not set"))
-}
 
 // ── API key commands ──────────────────────────────────────────────────
 
@@ -1270,12 +1235,15 @@ pub async fn save_api_key(
 }
 
 #[tauri::command]
-pub async fn get_api_key_status(app: tauri::AppHandle) -> Result<AllApiKeyStatus, String> {
-    let store = app
-        .store(API_KEYS_STORE)
-        .map_err(|e| format!("store error: {e}"))?;
+pub async fn get_api_key_status(_app: tauri::AppHandle) -> Result<AllApiKeyStatus, String> {
+    // Deepgram is backend-managed now: the desktop mints a short-lived grant
+    // token per session and never holds a key, so report it as present — a
+    // missing local key must not surface the legacy "Deepgram missing" banner.
     Ok(AllApiKeyStatus {
-        deepgram: key_status_from_store(&store, "deepgram"),
+        deepgram: ApiKeyStatus {
+            set: true,
+            hint: Some("Managed by the Nugget backend".to_string()),
+        },
     })
 }
 
@@ -1359,22 +1327,9 @@ pub async fn activate_with_code(
     settings.privacy.install_id = Some(install_id.clone());
     let _ = crate::store::settings::save(&data_dir, &settings);
 
-    // Fetch the Deepgram key now — without this, lib.rs's launch-time
-    // fetch is the only path that populates api_keys.json, so a freshly
-    // activated user sees the "Deepgram missing" banner until they
-    // restart the app.
-    match crate::backend::fetch_deepgram_key(&install_id).await {
-        Ok(key) => match app.store("api_keys.json") {
-            Ok(store) => {
-                store.set("api_key_deepgram", serde_json::Value::String(key));
-                if let Err(e) = store.save() {
-                    tracing::warn!("deepgram key cache save failed: {e}");
-                }
-            }
-            Err(e) => tracing::warn!("deepgram key cache open failed: {e}"),
-        },
-        Err(e) => tracing::info!("deepgram key fetch after activation failed: {e}"),
-    }
+    // Deepgram is backend-managed: the desktop mints a short-lived grant
+    // token per session (see run_live_recording), so there's nothing to
+    // pre-fetch or cache at activation.
     Ok(())
 }
 
@@ -1595,8 +1550,6 @@ pub async fn start_file_session(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    let dg_key = read_api_key(&app, "deepgram")?;
-
     // Per-surface model configuration is fetched from the backend
     // (admin-controlled) once per session. Falls back to defaults if
     // the backend is unreachable, so the app still works offline-ish.
@@ -1659,7 +1612,13 @@ pub async fn start_file_session(
     // Convert to i16 for Deepgram
     let pcm_i16 = deepgram::f32_to_i16(&pcm_f32);
 
-    // Connect to Deepgram (file playback is always mono)
+    // Connect to Deepgram (file playback is always mono). Short-lived grant
+    // token; the long-lived key never reaches the desktop.
+    let dg_key = SecretString::from(
+        backend::fetch_deepgram_token(&install_id_str)
+            .await
+            .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?,
+    );
     let mut dg = DeepgramStream::connect(&dg_key, "nova-3", ChannelLayout::Mono)
         .await
         .map_err(|e| format!("deepgram connect failed: {e}"))?;
@@ -2013,10 +1972,16 @@ async fn run_live_recording(
     now: chrono::DateTime<chrono::Utc>,
     mode: &str,
 ) -> Result<(), String> {
-    let dg_key = read_api_key(app, "deepgram")?;
-
     let settings = load_settings_sync(app);
     let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
+    // Short-lived Deepgram grant token — the long-lived key never reaches the
+    // desktop. Only needs to be valid at the WS handshake; the stream stays
+    // open past its TTL. See docs/DECISIONS.md (deepgram scoped tokens).
+    let dg_key = SecretString::from(
+        backend::fetch_deepgram_token(&install_id_str)
+            .await
+            .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?,
+    );
     let snapshot = surface_models(app).await;
     let coach_model = backend::assignment_for(&snapshot, "live").model;
     let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
