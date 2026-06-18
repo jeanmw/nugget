@@ -281,8 +281,19 @@ pub fn run() {
             });
 
             // Deepgram is backend-managed: each session mints a short-lived
-            // grant token at connect time (see run_live_recording in
-            // commands.rs), so there's no key to fetch or cache at launch.
+            // grant token at connect time (see run_live_recording), so there's
+            // no key to fetch or cache at launch. Older builds cached the key
+            // in api_keys.json (plaintext) — proactively delete that stale
+            // entry from existing installs.
+            let cleanup_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri_plugin_store::StoreExt;
+                if let Ok(store) = cleanup_handle.store("api_keys.json") {
+                    if store.delete("api_key_deepgram") {
+                        let _ = store.save();
+                    }
+                }
+            });
 
             // Notification permission is requested during the onboarding
             // Permissions slide (see `request_onboarding_permissions` in
@@ -340,8 +351,6 @@ pub fn run() {
             commands::get_update_status,
             commands::get_settings,
             commands::update_settings,
-            commands::save_api_key,
-            commands::get_api_key_status,
             commands::get_activation_status,
             commands::activate_with_code,
             commands::clear_activation,

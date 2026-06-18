@@ -10,7 +10,6 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
-use tauri_plugin_store::StoreExt;
 use tokio::sync::{watch, Mutex};
 
 use crate::audio::file_source;
@@ -640,8 +639,6 @@ impl EchoGuard {
     }
 }
 
-const API_KEYS_STORE: &str = "api_keys.json";
-
 // ── DTOs ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -662,21 +659,6 @@ pub struct SessionDto {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StartSessionParams {
     pub title: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct ApiKeyStatus {
-    pub set: bool,
-    pub hint: Option<String>,
-}
-
-/// Only Deepgram needs a desktop-held key today — model + LLM calls
-/// route through the backend proxy with server-held keys. The shape is
-/// kept as a struct so the frontend can be extended without an IPC
-/// signature change.
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct AllApiKeyStatus {
-    pub deepgram: ApiKeyStatus,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1196,55 +1178,6 @@ fn get_session_map(app: &tauri::AppHandle) -> SessionMap {
         app.manage(map.clone());
         map
     }
-}
-
-// ── API key helpers ───────────────────────────────────────────────────
-//
-// Post-proxy, only Deepgram still needs a user-held key (its WebSocket
-// transcription stream is not yet proxied). LLM provider keys live on
-// the backend in `provider_keys` and are never exposed over HTTP.
-
-const VALID_PROVIDERS: [&str; 1] = ["deepgram"];
-
-
-// ── API key commands ──────────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn save_api_key(
-    app: tauri::AppHandle,
-    provider: String,
-    key: String,
-) -> Result<(), String> {
-    if !VALID_PROVIDERS.contains(&provider.as_str()) {
-        return Err(format!("unknown provider: {provider}"));
-    }
-    let store = app
-        .store(API_KEYS_STORE)
-        .map_err(|e| format!("store error: {e}"))?;
-    let store_key = format!("api_key_{provider}");
-    if key.trim().is_empty() {
-        store.delete(&store_key);
-    } else {
-        store.set(
-            &store_key,
-            serde_json::Value::String(key.trim().to_string()),
-        );
-    }
-    store.save().map_err(|e| format!("save error: {e}"))?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn get_api_key_status(_app: tauri::AppHandle) -> Result<AllApiKeyStatus, String> {
-    // Deepgram is backend-managed now: the desktop mints a short-lived grant
-    // token per session and never holds a key, so report it as present — a
-    // missing local key must not surface the legacy "Deepgram missing" banner.
-    Ok(AllApiKeyStatus {
-        deepgram: ApiKeyStatus {
-            set: true,
-            hint: Some("Managed by the Nugget backend".to_string()),
-        },
-    })
 }
 
 // ── Activation commands ───────────────────────────────────────────────

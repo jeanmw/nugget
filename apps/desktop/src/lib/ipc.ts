@@ -1,7 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AllApiKeyStatus,
-  ApiKeyProvider,
   AttachmentRow,
   Audit,
   CompiledMode,
@@ -155,17 +153,6 @@ export async function updateSettings(
   patch: Record<string, unknown>,
 ): Promise<void> {
   await invoke("update_settings", { patch });
-}
-
-export async function saveApiKey(
-  provider: ApiKeyProvider,
-  key: string,
-): Promise<void> {
-  await invoke("save_api_key", { provider, key });
-}
-
-export async function getApiKeyStatus(): Promise<AllApiKeyStatus> {
-  return invoke<AllApiKeyStatus>("get_api_key_status");
 }
 
 export interface ActivationStatus {

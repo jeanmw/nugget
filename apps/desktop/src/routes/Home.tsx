@@ -4,7 +4,6 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   deleteSession,
   deletePlannedSession,
-  getApiKeyStatus,
   listPlannedSessions,
   listSessions,
   startLiveSession,
@@ -39,7 +38,6 @@ function relativeTime(iso: string): string {
 export default function Home(): JSX.Element {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const [missingKeys, setMissingKeys] = useState<string[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [planned, setPlanned] = useState<PlannedSessionSummary[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -64,14 +62,6 @@ export default function Home(): JSX.Element {
   }, []);
 
   useEffect(() => {
-    getApiKeyStatus()
-      .then((status) => {
-        const missing: string[] = [];
-        if (!status.deepgram.set) missing.push("Deepgram");
-        setMissingKeys(missing);
-      })
-      .catch(() => {});
-
     loadSessions();
   }, [loadSessions]);
 
@@ -129,7 +119,7 @@ export default function Home(): JSX.Element {
     }
   }
 
-  const disabled = missingKeys.length > 0 || starting;
+  const disabled = starting;
 
   return (
     <div className="flex flex-col items-center bg-surface-0 px-8 pt-16 pb-12">
@@ -150,20 +140,6 @@ export default function Home(): JSX.Element {
           you in real time, and audits your methodology when you hang up.
         </p>
 
-        {missingKeys.length > 0 && (
-          <Link
-            to="/settings"
-            className="mt-8 flex items-center gap-3 rounded-lg border border-signal-warn/30 bg-signal-warn/10 px-5 py-3 text-sm text-signal-warn transition-colors hover:bg-signal-warn/20"
-          >
-            <span className="text-lg">&#x26A0;</span>
-            <span>
-              {missingKeys.join(" and ")} API{" "}
-              {missingKeys.length === 1 ? "key" : "keys"} not set.{" "}
-              <span className="underline">Add in Settings</span>
-            </span>
-          </Link>
-        )}
-
         <div className="mt-8 flex items-center gap-3">
           <Button
             size="lg"
@@ -182,11 +158,6 @@ export default function Home(): JSX.Element {
             Plan upcoming call
           </Button>
         </div>
-        {missingKeys.length > 0 && (
-          <p className="mt-2 text-xs text-text-faint">
-            Add API keys above to enable sessions
-          </p>
-        )}
       </motion.div>
 
       {/* Upcoming planned sessions */}
