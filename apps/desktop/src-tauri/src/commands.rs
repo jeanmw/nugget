@@ -110,6 +110,31 @@ pub(crate) fn load_custom_mode_sync(
     }
 }
 
+/// Resolve the `(user_label, counterpart_label)` transcript tokens for a
+/// session. Built-ins use their fixed mapping; custom modes use their own
+/// labels, falling back to the historical FOUNDER/PROSPECT when a mode
+/// predates seat labels or can't be loaded.
+pub(crate) fn resolve_seat_labels(
+    app: &tauri::AppHandle,
+    mode: &crate::coach::SessionMode,
+) -> (String, String) {
+    use crate::coach::SessionMode;
+    match mode {
+        SessionMode::Builtin(b) => {
+            let (u, c) = b.seat_labels();
+            (u.to_string(), c.to_string())
+        }
+        SessionMode::Custom(id) => load_custom_mode_sync(app, id)
+            .map(|cm| {
+                (
+                    cm.user_label_or_default().to_string(),
+                    cm.counterpart_label_or_default().to_string(),
+                )
+            })
+            .unwrap_or_else(|| ("FOUNDER".to_string(), "PROSPECT".to_string())),
+    }
+}
+
 /// Validate that a `mode` string from the frontend resolves to a known
 /// builtin or to a locally-stored CustomMode. Returns the canonical wire
 /// form on success. Used by `start_live_session` and `switch_session_mode`
@@ -1601,9 +1626,9 @@ pub async fn start_file_session(
 
     // Shared transcript buffer for the coach
     let mut buf = TranscriptBuffer::new();
-    if session_mode == "fundraising" {
-        buf.set_prospect_label("INVESTOR");
-    }
+    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
+    buf.set_founder_label(user_label);
+    buf.set_prospect_label(counterpart_label);
     let buffer = Arc::new(Mutex::new(buf));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
@@ -2120,9 +2145,9 @@ async fn run_live_recording(
     }
 
     let mut initial_buffer = TranscriptBuffer::new();
-    if mode == "fundraising" {
-        initial_buffer.set_prospect_label("INVESTOR");
-    }
+    let (user_label, counterpart_label) = resolve_seat_labels(app, &parsed_mode);
+    initial_buffer.set_founder_label(user_label);
+    initial_buffer.set_prospect_label(counterpart_label);
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
         session_start: Some(std::time::Instant::now()),
