@@ -199,7 +199,7 @@ mod tests {
     use super::*;
     use crate::coach::custom_mode::{
         IngestedUrl, LexicalMatch, LexicalSpeaker, MethodologyRule, ModeSource, RuleExample,
-        RuleFamily, SharedTrigger,
+        RuleFamily, RuleTarget, SharedTrigger,
     };
 
     fn vc_mode() -> CustomMode {
@@ -223,6 +223,7 @@ mod tests {
                     }],
                     nudge_action: "Ask where the number comes from.".into(),
                     emoji_default: "🔍".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -233,6 +234,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask the starting base.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -243,12 +245,15 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask which portfolio they've spoken to.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into(), "moat".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![IngestedUrl {
@@ -348,6 +353,7 @@ mod tests {
             examples: vec![],
             nudge_action: "Ask when that last happened.".into(),
             emoji_default: "💡".into(),
+            target: RuleTarget::User,
             lexical_match: None,
         });
         let prompt = coach_system_prompt(&m);
@@ -430,6 +436,7 @@ mod tests {
                 ],
                 nudge_action: "Rephrase without the word synergy.".into(),
                 emoji_default: "🚫".into(),
+                target: RuleTarget::User,
                 lexical_match: Some(LexicalMatch {
                     patterns: vec!["synergy".into(), "synergies".into(), "synergistic".into()],
                     speaker: LexicalSpeaker::User,
@@ -438,6 +445,8 @@ mod tests {
             guidance_focus: vec![],
             shared_triggers: vec![],
             nudge_level: level,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "Don't say synergy.".into(),
                 ingested_urls: vec![],
@@ -469,6 +478,7 @@ mod tests {
                     }],
                     nudge_action: "Reframe as a past-behavior question.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -482,6 +492,7 @@ mod tests {
                     }],
                     nudge_action: "Ask an open-ended question instead.".into(),
                     emoji_default: "🛑".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -492,6 +503,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Stop pitching — ask about their current workflow.".into(),
                     emoji_default: "🛑".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
             ],
@@ -505,6 +517,8 @@ mod tests {
                 SharedTrigger::LeadingByFraming,
             ],
             nudge_level: level,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "Product manager user interview — stay on real behavior.".into(),
                 ingested_urls: vec![],

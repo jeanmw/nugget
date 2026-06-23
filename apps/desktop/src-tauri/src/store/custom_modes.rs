@@ -89,7 +89,7 @@ pub fn load_by_id(data_dir: &Path, id: &str) -> Result<Option<CustomMode>> {
 mod tests {
     use super::*;
     use crate::coach::custom_mode::{
-        IngestedUrl, MethodologyRule, ModeSource, RuleExample, RuleFamily, SharedTrigger,
+        IngestedUrl, MethodologyRule, ModeSource, RuleExample, RuleFamily, RuleTarget, SharedTrigger,
     };
 
     fn fixture(id: &str, slug: &str) -> CustomMode {
@@ -112,11 +112,14 @@ mod tests {
                 }],
                 nudge_action: "Ask where the number comes from.".into(),
                 emoji_default: "🔍".into(),
+                target: RuleTarget::User,
                 lexical_match: None,
             }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "...".into(),
                 ingested_urls: vec![IngestedUrl {

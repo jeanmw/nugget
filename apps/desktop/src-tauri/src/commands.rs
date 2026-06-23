@@ -6393,6 +6393,8 @@ pub async fn save_custom_mode(
         guidance_focus: compiled.guidance_focus,
         shared_triggers: compiled.shared_triggers,
         nudge_level: compiled.nudge_level,
+        user_label: compiled.user_label,
+        counterpart_label: compiled.counterpart_label,
         source: ModeSource {
             free_form_description: description,
             ingested_urls: Vec::new(),
