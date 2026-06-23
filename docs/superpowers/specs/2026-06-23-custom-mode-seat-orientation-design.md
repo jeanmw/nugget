@@ -61,7 +61,7 @@ Two additive concepts on `CustomMode`, both defaulted so old data is untouched:
 
 The compiler infers the user's **seat** from the description and sets both. The runtime renders a **seat-aware** coach prompt and threads the labels through every surface.
 
-Delivered in two independently shippable phases.
+Organized as two logically separable phases that **ship together** as one effort/PR (decided 2026-06-23) — so the coach fires on the right party and reads correctly at the same time.
 
 ---
 
@@ -128,8 +128,12 @@ Per CLAUDE.md ("instrument every new user-facing feature," counts/enums only): a
 
 ## Decisions
 
-- **Label convention (resolves open question #2):** the compiler picks a short, uppercase domain label per seat — evaluator seat → its role (`VC`, `RECRUITER`, `PM`, `INTERVIEWER`); counterpart → the other role (`FOUNDER`, `CANDIDATE`, `SOURCE`, `PROSPECT`); performer seat keeps `FOUNDER`/`PROSPECT`. Generic `YOU` / `THEM` is the fallback when no clean role label exists. Constraint: the two labels must be distinct, uppercase, ≤ ~12 chars. (Reads better in Ask answers than bare "YOU.")
-- **Phasing:** both phases are in the plan. Phase 1 may ship first (functional fix); Phase 2 follows (label leak). They are independently shippable.
+- **Label convention (resolves open question #2):** asymmetric seats.
+  - **User's own seat → always `YOU`** (custom modes). The surfaces that name the user's seat all address the user directly — Ask ("*you* asked … the *founder* claimed …"), audit ("*you* accepted the TAM claim"), and nudges (already second-person imperatives) — so `YOU` reads better than any role label, and the compiler never has to pick (removing a bad/colliding-label failure mode).
+  - **Counterpart → compiler-picked domain label** — uppercase, ≤ ~12 chars, distinct from `YOU` (`FOUNDER`, `CANDIDATE`, `SOURCE`, `INVESTOR`…), falling back to `THEM` when no clean role exists. This is the only token that carries domain meaning, so it's the only one the compiler must get right.
+  - **Defaults (back-compat):** built-in modes and stored v1 custom modes keep `FOUNDER` / `PROSPECT` (fundraising `INVESTOR`). The `YOU` + domain-counterpart convention applies to **newly compiled** custom modes.
+  - Minor deferred tradeoff: a transcript shared with a teammate reads slightly oddly as `YOU:`; sharing is local-only/pre-PMF, so not addressed here.
+- **Phasing:** both phases **ship together** in one effort/PR. They remain logically separable (Phase 1 = functional rule-targeting fix; Phase 2 = label leak) but release as a unit.
 
 ## Testing strategy
 
