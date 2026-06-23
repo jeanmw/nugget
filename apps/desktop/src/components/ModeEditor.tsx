@@ -71,6 +71,11 @@ interface EditableMode {
   guidance_focus: string[];
   shared_triggers: SharedTrigger[];
   nudge_level: number;
+  // Seat labels are compiler-set and not edited here, but must survive the
+  // editor round-trip so they persist (per-rule `target` rides along on the
+  // rule spreads below).
+  user_label?: string;
+  counterpart_label?: string;
 }
 
 function fromCustomMode(m: CustomMode): EditableMode {
@@ -84,6 +89,8 @@ function fromCustomMode(m: CustomMode): EditableMode {
     guidance_focus: [...m.guidance_focus],
     shared_triggers: [...m.shared_triggers],
     nudge_level: m.nudge_level ?? DEFAULT_NUDGE_LEVEL,
+    user_label: m.user_label,
+    counterpart_label: m.counterpart_label,
   };
 }
 
@@ -98,6 +105,8 @@ function fromCompiled(c: CompiledMode): EditableMode {
     guidance_focus: [...c.guidance_focus],
     shared_triggers: [...c.shared_triggers],
     nudge_level: c.nudge_level ?? DEFAULT_NUDGE_LEVEL,
+    user_label: c.user_label,
+    counterpart_label: c.counterpart_label,
   };
 }
 
@@ -117,6 +126,8 @@ function toCompiled(e: EditableMode): CompiledMode {
     guidance_focus: e.guidance_focus,
     shared_triggers: e.shared_triggers,
     nudge_level: e.nudge_level,
+    user_label: e.user_label,
+    counterpart_label: e.counterpart_label,
   };
 }
 
@@ -162,6 +173,9 @@ function mergeCompile(
     guidance_focus: next.guidance_focus,
     shared_triggers: next.shared_triggers,
     nudge_level: prev.nudge_level,
+    // Seat labels follow the fresh compile, like guidance/triggers.
+    user_label: next.user_label,
+    counterpart_label: next.counterpart_label,
   };
 }
 

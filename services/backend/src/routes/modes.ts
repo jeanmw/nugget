@@ -174,6 +174,11 @@ interface CompiledMode {
   coach_rules: unknown[];
   guidance_focus: unknown[];
   shared_triggers: unknown[];
+  // Seat labels for transcript rendering. Optional for back-compat: an
+  // older compiler output without them resolves to FOUNDER/PROSPECT on the
+  // desktop. coach_rules pass through raw, so each rule's `target` survives.
+  user_label?: string;
+  counterpart_label?: string;
 }
 
 function validateCompiledMode(value: unknown): CompiledMode | null {
@@ -191,7 +196,7 @@ function validateCompiledMode(value: unknown): CompiledMode | null {
   ) {
     return null;
   }
-  return {
+  const out: CompiledMode = {
     label: v['label'],
     emoji: v['emoji'],
     accent_color: v['accent_color'],
@@ -201,6 +206,9 @@ function validateCompiledMode(value: unknown): CompiledMode | null {
     guidance_focus: v['guidance_focus'],
     shared_triggers: v['shared_triggers'],
   };
+  if (typeof v['user_label'] === 'string') out.user_label = v['user_label'];
+  if (typeof v['counterpart_label'] === 'string') out.counterpart_label = v['counterpart_label'];
+  return out;
 }
 
 function stripCodeFences(text: string): string {
