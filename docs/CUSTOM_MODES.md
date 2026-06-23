@@ -69,6 +69,8 @@ struct CustomMode {
   coach_rules: Vec<MethodologyRule>,
   guidance_focus: Vec<String>,            // 3–5 themes for the guidance surface
   shared_triggers: Vec<SharedTrigger>,    // references to hand-tuned constants
+  user_label: Option<String>,             // seat label for the mic channel; None → FOUNDER
+  counterpart_label: Option<String>,      // seat label for system audio; None → PROSPECT
   source: ModeSource,                     // for re-compilation
   version: u32,
 }
@@ -79,6 +81,11 @@ struct MethodologyRule {
   examples: Vec<RuleExample>,
   nudge_action: String,                   // ≤8 words, imperative
   emoji_default: String,
+  target: RuleTarget,                     // which speaker the rule watches; default User
+}
+
+enum RuleTarget {                         // snake-serialized; default User
+  User, Counterpart, Any,                 // User→mic (Founder), Counterpart→system (Prospect)
 }
 
 enum RuleFamily {                         // kebab-serialized
@@ -93,6 +100,17 @@ enum SharedTrigger {                      // snake-serialized
 ```
 
 The backend treats the payload as opaque — body validation is the desktop's job. Top-level `id` / `slug` / `label` / `version` on the row are stitched over the stored payload before any read response, so slug-collision renames (server appends `-2`, `-3` on `UNIQUE(install_id, slug)` conflicts) are visible to the client.
+
+### Seat orientation
+
+Nugget's coach was originally built around one seat: the user is the performer being coached (mic = `FOUNDER`), and the counterpart's words are evidence, never flagged. A whole class of calls inverts that — a VC taking a pitch, a recruiter screening a candidate, a journalist vetting a source — where the user is the *evaluator* and the *other party* is the subject.
+
+Two additive, defaulted fields model this:
+
+- **`MethodologyRule.target`** (`user` | `counterpart` | `any`, default `user`) — which channel the rule fires on. `user`→Founder (mic), `counterpart`→Prospect (system audio), mirroring `lexical_match.speaker` and `lexical::speaker_matches`. The compiler infers the user's seat from the description and sets each rule's target; evaluator-seat modes key their "catch the hype/red-flags" rules to `counterpart` and still keep a few `user` rules (getting wooed, not probing).
+- **`user_label` / `counterpart_label`** — display tokens substituted wherever the transcript is rendered into a prompt or surfaced to the user (coach, guidance, Ask, audit, export). `None` falls back to the historical `FOUNDER` / `PROSPECT`. The compiler emits `user_label = "YOU"` and a domain `counterpart_label` (`FOUNDER`, `CANDIDATE`, `SOURCE`…). Built-in modes keep their fixed mapping (`BuiltinMode::seat_labels` — fundraising `INVESTOR`, else `FOUNDER`/`PROSPECT`); `commands.rs::resolve_seat_labels` is the single resolver.
+
+Everything defaults to today's behavior, so built-in modes and any custom mode compiled before seat support render byte-identical. **Existing custom modes must be regenerated to pick up counterpart targeting** — their stored rules have no `target` (→ `user`) and no labels (→ FOUNDER/PROSPECT). The runtime coach prompt switches to a seat-aware variant (permitting counterpart critique) only when a mode has counterpart/any rules or non-default labels (`coach::prompts::custom`, gated on `CustomMode::has_counterpart_rules`).
 
 ### Backend
 
