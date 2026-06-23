@@ -167,9 +167,7 @@ impl RuleTarget {
         match self {
             RuleTarget::User => speaker == SpeakerId::Founder,
             RuleTarget::Counterpart => speaker == SpeakerId::Prospect,
-            RuleTarget::Any => {
-                speaker == SpeakerId::Founder || speaker == SpeakerId::Prospect
-            }
+            RuleTarget::Any => speaker == SpeakerId::Founder || speaker == SpeakerId::Prospect,
         }
     }
 }

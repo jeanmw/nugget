@@ -766,8 +766,18 @@ mod tests {
         let mut buf = TranscriptBuffer::new();
         buf.set_founder_label("YOU");
         buf.set_prospect_label("FOUNDER");
-        buf.push(sample_utterance(0.0, 2.0, SpeakerId::Founder, "we 3x'd revenue"));
-        buf.push(sample_utterance(2.0, 4.0, SpeakerId::Prospect, "the market is $40B"));
+        buf.push(sample_utterance(
+            0.0,
+            2.0,
+            SpeakerId::Founder,
+            "we 3x'd revenue",
+        ));
+        buf.push(sample_utterance(
+            2.0,
+            4.0,
+            SpeakerId::Prospect,
+            "the market is $40B",
+        ));
         let split = buf.build_coach_prompt();
         assert!(split.user_prompt.contains("YOU: we 3x'd revenue"));
         assert!(split.user_prompt.contains("FOUNDER: the market is $40B"));

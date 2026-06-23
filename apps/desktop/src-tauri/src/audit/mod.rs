@@ -387,8 +387,15 @@ pub async fn generate_audit(
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
-                .await?
+            call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                SYSTEM_PROMPT,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
         }
         "deepseek" => {
             deepseek::complete_audit_text(
@@ -406,8 +413,15 @@ pub async fn generate_audit(
                 provider = other,
                 "audit provider not wired yet, falling back to anthropic"
             );
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
-                .await?
+            call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                SYSTEM_PROMPT,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
         }
     };
 

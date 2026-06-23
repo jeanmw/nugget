@@ -171,7 +171,10 @@ mod tests {
 
     #[test]
     fn builtin_seat_labels_match_historical_tokens() {
-        assert_eq!(BuiltinMode::Discovery.seat_labels(), ("FOUNDER", "PROSPECT"));
+        assert_eq!(
+            BuiltinMode::Discovery.seat_labels(),
+            ("FOUNDER", "PROSPECT")
+        );
         assert_eq!(BuiltinMode::Sales.seat_labels(), ("FOUNDER", "PROSPECT"));
         // Fundraising keeps the INVESTOR counterpart label it has always used.
         assert_eq!(

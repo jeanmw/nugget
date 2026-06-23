@@ -1581,7 +1581,9 @@ pub async fn start_file_session(
     let dg_key = SecretString::from(
         backend::fetch_deepgram_token(&install_id_str)
             .await
-            .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?,
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
     );
     let mut dg = DeepgramStream::connect(&dg_key, "nova-3", ChannelLayout::Mono)
         .await
@@ -1654,9 +1656,9 @@ pub async fn start_file_session(
     // Source-tiered floor (see coach::gate): critical nudges clear a short
     // gap, high guidance the full floor, everything else the per-mode
     // interval. Hardcoded Phase-1 values; Phase 3 drives them from the level.
-    let surface_gate = Arc::new(std::sync::Mutex::new(
-        crate::coach::gate::SurfaceGate::new(crate::coach::gate::GateConfig::for_mode(session_mode)),
-    ));
+    let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
+        crate::coach::gate::GateConfig::for_mode(session_mode),
+    )));
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
@@ -1948,7 +1950,9 @@ async fn run_live_recording(
     let dg_key = SecretString::from(
         backend::fetch_deepgram_token(&install_id_str)
             .await
-            .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?,
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
     );
     let snapshot = surface_models(app).await;
     let coach_model = backend::assignment_for(&snapshot, "live").model;
@@ -2176,9 +2180,9 @@ async fn run_live_recording(
 
     // Cross-stream cadence gate shared by the nudge + guidance emit loops
     // (see coach::gate). Source-tiered floor; hardcoded Phase-1 values.
-    let surface_gate = Arc::new(std::sync::Mutex::new(
-        crate::coach::gate::SurfaceGate::new(crate::coach::gate::GateConfig::for_mode(mode)),
-    ));
+    let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
+        crate::coach::gate::GateConfig::for_mode(mode),
+    )));
 
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
@@ -3931,7 +3935,11 @@ fn render_export_content(
                 out.push_str(&render_parsed_audit_md(&parse_stored_audit(json)?));
                 out.push_str("\n\n---\n\n");
             }
-            out.push_str(&render_transcript_md(session, user_label, counterpart_label));
+            out.push_str(&render_transcript_md(
+                session,
+                user_label,
+                counterpart_label,
+            ));
             Ok(out.into_bytes())
         }
         other => Err(ExportError::UnknownFormat(other.to_string())),
@@ -4165,7 +4173,11 @@ fn push_highlights_md(out: &mut String, highlights: &[audit::AuditHighlight]) {
     }
     out.push_str("## Highlights\n\n");
     for h in highlights {
-        out.push_str(&format!("### {}: {}\n\n", highlight_tag(&h.kind), h.headline));
+        out.push_str(&format!(
+            "### {}: {}\n\n",
+            highlight_tag(&h.kind),
+            h.headline
+        ));
         out.push_str(&format!("> {}\n\n", h.quote));
         out.push_str(&format!("{}\n\n", h.commentary));
     }
@@ -4230,8 +4242,14 @@ fn render_sales_audit_md(audit: &audit::sales::SalesAudit) -> String {
     let f = &audit.spin_flow;
     out.push_str(&format!("- Situation: {}\n", f.situation_question_count));
     out.push_str(&format!("- Problem: {}\n", f.problem_question_count));
-    out.push_str(&format!("- Implication: {}\n", f.implication_question_count));
-    out.push_str(&format!("- Need-payoff: {}\n", f.need_payoff_question_count));
+    out.push_str(&format!(
+        "- Implication: {}\n",
+        f.implication_question_count
+    ));
+    out.push_str(&format!(
+        "- Need-payoff: {}\n",
+        f.need_payoff_question_count
+    ));
     if f.skipped_implication_instances > 0 {
         out.push_str(&format!(
             "- Skipped implications: {}\n",
@@ -4245,7 +4263,11 @@ fn render_sales_audit_md(audit: &audit::sales::SalesAudit) -> String {
 
     out.push_str("## MEDDPICC coverage\n\n");
     for (label, el) in meddic_rows(&audit.meddic_coverage) {
-        out.push_str(&format!("- **{}** — {}", label, meddic_status_label(&el.status)));
+        out.push_str(&format!(
+            "- **{}** — {}",
+            label,
+            meddic_status_label(&el.status)
+        ));
         if !el.evidence.is_empty() {
             out.push_str(&format!(". {}", el.evidence));
         }
@@ -4333,7 +4355,12 @@ fn render_fundraising_audit_md(audit: &audit::fundraising::FundraisingAudit) -> 
     if !audit.unvoiced_concerns.is_empty() {
         out.push_str("## Concerns they likely have but didn't voice\n\n");
         for (i, uc) in audit.unvoiced_concerns.iter().enumerate() {
-            out.push_str(&format!("{}. **{}** — {}\n", i + 1, uc.concern, uc.reasoning));
+            out.push_str(&format!(
+                "{}. **{}** — {}\n",
+                i + 1,
+                uc.concern,
+                uc.reasoning
+            ));
         }
         out.push('\n');
     }
@@ -4501,7 +4528,8 @@ fn render_pdf_doc(doc_title: &str, blocks: &[PdfBlock]) -> anyhow::Result<Vec<u8
     const TOP_Y: f32 = PH_MM - MARGIN_MM;
     const BOT_Y: f32 = MARGIN_MM;
 
-    let (doc, first_page, first_layer) = PdfDocument::new(doc_title, Mm(PW_MM), Mm(PH_MM), "layer 1");
+    let (doc, first_page, first_layer) =
+        PdfDocument::new(doc_title, Mm(PW_MM), Mm(PH_MM), "layer 1");
     let regular = doc
         .add_builtin_font(BuiltinFont::Helvetica)
         .map_err(|e| anyhow::anyhow!("add helvetica: {e}"))?;
@@ -4613,14 +4641,20 @@ fn push_bullet_list_blocks(b: &mut Vec<PdfBlock>, label: &str, items: &[String])
     }
 }
 
-fn push_plan_coverage_blocks(b: &mut Vec<PdfBlock>, entries: Option<&Vec<audit::PlanCoverageEntry>>) {
+fn push_plan_coverage_blocks(
+    b: &mut Vec<PdfBlock>,
+    entries: Option<&Vec<audit::PlanCoverageEntry>>,
+) {
     let Some(entries) = entries.filter(|e| !e.is_empty()) else {
         return;
     };
     b.push(PdfBlock::Section("PLAN COVERAGE".into()));
     b.push(PdfBlock::Gap(2.0));
     for e in entries {
-        b.push(PdfBlock::BodyBold(format!("[{}] {}", e.covered, e.question)));
+        b.push(PdfBlock::BodyBold(format!(
+            "[{}] {}",
+            e.covered, e.question
+        )));
         if !e.note.is_empty() {
             b.push(PdfBlock::NoteIndent(e.note.clone()));
         }
@@ -4871,7 +4905,10 @@ fn custom_pdf_blocks(audit: &audit::custom::CustomAudit) -> Vec<PdfBlock> {
         "Founder talk ratio: {:.0}%",
         audit.vitals.founder_talk_ratio * 100.0
     )));
-    b.push(Line(format!("Questions asked: {}", audit.vitals.question_count)));
+    b.push(Line(format!(
+        "Questions asked: {}",
+        audit.vitals.question_count
+    )));
     b.push(Gap(7.0));
 
     if !audit.rule_assessments.is_empty() {
@@ -6491,9 +6528,9 @@ pub async fn save_custom_mode(
     let saved: CustomMode = backend_json(resp, "save custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
     if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::CustomModeSaved(tel::CustomModeSavedAttrs {
-            created: true,
-        }));
+        t.emit(telemetry::Event::CustomModeSaved(
+            tel::CustomModeSavedAttrs { created: true },
+        ));
     }
     Ok(saved)
 }
@@ -6532,9 +6569,9 @@ pub async fn update_custom_mode(
         backend_json(resp, "update custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
     if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::CustomModeSaved(tel::CustomModeSavedAttrs {
-            created: false,
-        }));
+        t.emit(telemetry::Event::CustomModeSaved(
+            tel::CustomModeSavedAttrs { created: false },
+        ));
     }
     Ok(saved)
 }
@@ -7123,8 +7160,8 @@ mod export_tests {
     use super::*;
     use crate::audit::custom::{CustomAudit, CustomVitals, RuleAssessment};
     use crate::audit::fundraising::{
-        BehavioralObservation, FundraisingAudit, FundraisingFollowupEmailContext,
-        InvestorResponse, UnvoicedConcern,
+        BehavioralObservation, FundraisingAudit, FundraisingFollowupEmailContext, InvestorResponse,
+        UnvoicedConcern,
     };
     use crate::audit::sales::{
         CommitmentSecured, FollowupEmailContext, MeddicCoverage, MeddicElement, NextStepCaptured,

@@ -89,7 +89,8 @@ pub fn load_by_id(data_dir: &Path, id: &str) -> Result<Option<CustomMode>> {
 mod tests {
     use super::*;
     use crate::coach::custom_mode::{
-        IngestedUrl, MethodologyRule, ModeSource, RuleExample, RuleFamily, RuleTarget, SharedTrigger,
+        IngestedUrl, MethodologyRule, ModeSource, RuleExample, RuleFamily, RuleTarget,
+        SharedTrigger,
     };
 
     fn fixture(id: &str, slug: &str) -> CustomMode {
