@@ -196,7 +196,13 @@ pub async fn generate_custom_audit(
     );
 
     let system_prompt = build_system_prompt(mode);
-    let user_prompt = crate::audit::build_user_prompt(utterances, nudges, ctx);
+    let user_prompt = crate::audit::build_user_prompt_with_labels(
+        utterances,
+        nudges,
+        ctx,
+        mode.user_label_or_default(),
+        mode.counterpart_label_or_default(),
+    );
 
     let (raw_text, usage) = match provider {
         "anthropic" => {

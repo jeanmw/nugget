@@ -288,7 +288,7 @@ pub async fn generate_fundraising_audit(
     );
 
     let user_prompt =
-        crate::audit::build_user_prompt_with_label(utterances, nudges, ctx, "INVESTOR");
+        crate::audit::build_user_prompt_with_labels(utterances, nudges, ctx, "FOUNDER", "INVESTOR");
 
     let (raw_text, usage) = match provider {
         "anthropic" => {

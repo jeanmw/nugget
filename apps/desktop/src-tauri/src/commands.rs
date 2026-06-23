@@ -3599,12 +3599,23 @@ pub async fn ask_session(
         return Err("session has no transcript yet".to_string());
     }
 
+    let db_for_mode = Arc::clone(&db);
+    let sid_for_mode = session_id.clone();
+    let mode = tokio::task::spawn_blocking(move || db_for_mode.get_session_mode(&sid_for_mode))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+    let parsed_mode = crate::coach::SessionMode::from_wire(&mode);
+    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
+
     let answer = crate::coach::ask::answer_question(
         &provider,
         &model,
         &install_id_str,
         &utterances,
         &trimmed_q,
+        &user_label,
+        &counterpart_label,
     )
     .await
     .map_err(|e| format!("ask failed: {e}"))?;
@@ -3876,7 +3887,15 @@ async fn render_session_export(
             .map_err(|e| ExportError::Db(e.to_string()))?
     };
 
-    render_export_content(&session_data, audit_json.as_deref(), &format)
+    let parsed_mode = crate::coach::SessionMode::from_wire(&session_data.session.mode);
+    let (user_label, counterpart_label) = resolve_seat_labels(app, &parsed_mode);
+    render_export_content(
+        &session_data,
+        audit_json.as_deref(),
+        &format,
+        &user_label,
+        &counterpart_label,
+    )
 }
 
 /// Pure rendering core for `render_session_export` — everything after the
@@ -3885,14 +3904,20 @@ fn render_export_content(
     session: &store::SessionDetail,
     audit_json: Option<&str>,
     format: &str,
+    user_label: &str,
+    counterpart_label: &str,
 ) -> Result<Vec<u8>, ExportError> {
     let parse_audit = || -> Result<ParsedAudit, ExportError> {
         parse_stored_audit(audit_json.ok_or(ExportError::AuditMissing)?)
     };
 
     match format {
-        "transcript_md" => Ok(render_transcript_md(session).into_bytes()),
-        "transcript_txt" => Ok(render_transcript_txt(session).into_bytes()),
+        "transcript_md" => {
+            Ok(render_transcript_md(session, user_label, counterpart_label).into_bytes())
+        }
+        "transcript_txt" => {
+            Ok(render_transcript_txt(session, user_label, counterpart_label).into_bytes())
+        }
         "audit_md" => Ok(render_parsed_audit_md(&parse_audit()?).into_bytes()),
         "audit_pdf" => render_parsed_audit_pdf(&parse_audit()?)
             .map_err(|e| ExportError::PdfRender(e.to_string())),
@@ -3906,7 +3931,7 @@ fn render_export_content(
                 out.push_str(&render_parsed_audit_md(&parse_stored_audit(json)?));
                 out.push_str("\n\n---\n\n");
             }
-            out.push_str(&render_transcript_md(session));
+            out.push_str(&render_transcript_md(session, user_label, counterpart_label));
             Ok(out.into_bytes())
         }
         other => Err(ExportError::UnknownFormat(other.to_string())),
@@ -4011,7 +4036,11 @@ async fn copy_session_export_inner(
     String::from_utf8(bytes).map_err(|e| ExportError::Utf8(e.to_string()))
 }
 
-fn render_transcript_md(session: &store::SessionDetail) -> String {
+fn render_transcript_md(
+    session: &store::SessionDetail,
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", session.session.title));
     out.push_str(&format!(
@@ -4026,8 +4055,8 @@ fn render_transcript_md(session: &store::SessionDetail) -> String {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "founder" => user_label,
+            "prospect" => counterpart_label,
             _ => "UNKNOWN",
         };
         out.push_str(&format!(
@@ -4371,7 +4400,11 @@ fn render_custom_audit_md(audit: &audit::custom::CustomAudit) -> String {
 /// Plain-text transcript — paste-friendly, no markdown syntax. Used by
 /// `transcript_txt` exports for email-style sharing where bold/italic
 /// markup would just show up as literal asterisks.
-fn render_transcript_txt(session: &store::SessionDetail) -> String {
+fn render_transcript_txt(
+    session: &store::SessionDetail,
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("{}\n", session.session.title));
     out.push_str(&format!(
@@ -4385,8 +4418,8 @@ fn render_transcript_txt(session: &store::SessionDetail) -> String {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "founder" => user_label,
+            "prospect" => counterpart_label,
             _ => "UNKNOWN",
         };
         out.push_str(&format!(
@@ -5811,7 +5844,10 @@ pub async fn draft_followup_email(
         .map_err(|e| format!("db join: {e}"))?
         .map_err(|e| format!("load audit: {e}"))?;
 
-    let transcript = render_transcript_for_email(&session_data.utterances);
+    let parsed_mode = crate::coach::SessionMode::from_wire(&session_data.session.mode);
+    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
+    let transcript =
+        render_transcript_for_email(&session_data.utterances, &user_label, &counterpart_label);
     let user_prompt = build_followup_user_prompt(
         &intent_block,
         &session_data.call_plan,
@@ -6010,13 +6046,17 @@ Output RAW JSON ONLY (no markdown fences):
 /// for the follow-up email prompt, capped so a very long call doesn't
 /// blow the Haiku context window. 60k chars ≈ ~15k tokens — leaves
 /// plenty of room for the system + instruction blocks.
-fn render_transcript_for_email(utterances: &[store::UtteranceRow]) -> String {
+fn render_transcript_for_email(
+    utterances: &[store::UtteranceRow],
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
     const CAP: usize = 60_000;
     let mut out = String::new();
     for u in utterances.iter().filter(|u| u.is_final) {
         let label = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "founder" => user_label,
+            "prospect" => counterpart_label,
             _ => "UNKNOWN",
         };
         let line = format!("{label}: {}\n", u.text);
@@ -7092,6 +7132,18 @@ mod export_tests {
     };
     use crate::audit::{AuditHighlight, MissedFollowup, Scorecard};
 
+    /// Shadows `super::render_export_content` with the historical default
+    /// seat labels so the existing format/parse assertions stay focused on
+    /// content, not labels. Seat-label rendering is covered by dedicated
+    /// tests below.
+    fn render_export_content(
+        session: &store::SessionDetail,
+        audit_json: Option<&str>,
+        format: &str,
+    ) -> Result<Vec<u8>, ExportError> {
+        super::render_export_content(session, audit_json, format, "FOUNDER", "PROSPECT")
+    }
+
     fn session_detail() -> store::SessionDetail {
         store::SessionDetail {
             session: store::SessionSummary {
@@ -7440,6 +7492,21 @@ mod export_tests {
         let err = render_export_content(&session_detail(), None, "carrier_pigeon")
             .expect_err("should reject unknown formats");
         assert!(err.to_string().contains("carrier_pigeon"));
+    }
+
+    #[test]
+    fn transcript_export_substitutes_seat_labels() {
+        // Calls the real (5-arg) renderer to confirm the founder channel
+        // takes the mode's user_label rather than the hardcoded FOUNDER.
+        let out = md(super::render_export_content(
+            &session_detail(),
+            None,
+            "transcript_md",
+            "VC",
+            "FOUNDER",
+        ));
+        assert!(out.contains("VC:"), "user_label not applied: {out}");
+        assert!(!out.contains("FOUNDER:"), "stale FOUNDER token: {out}");
     }
 
     #[test]
