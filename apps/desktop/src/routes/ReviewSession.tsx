@@ -402,6 +402,18 @@ export default function ReviewSession(): JSX.Element {
     [],
   );
 
+  // Stable identity: passed to CoachingReport's onAuditReady. An inline arrow
+  // here re-runs CoachingReport's load/generate effect on every parent render,
+  // cancelling an in-flight regenerate and orphaning its terminal state — which
+  // is how a failed audit could leave the report spinning forever.
+  const handleCoachingAuditReady = useCallback((a: AuditType | null) => {
+    if (a) {
+      setAudit(a);
+      setHasAudit(true);
+      setSummaryLoading(false);
+    }
+  }, []);
+
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
 
@@ -552,13 +564,7 @@ export default function ReviewSession(): JSX.Element {
         <div className="bg-surface-0">
           <CoachingReport
             sessionId={activeSessionId}
-            onAuditReady={(a) => {
-              if (a) {
-                setAudit(a);
-                setHasAudit(true);
-                setSummaryLoading(false);
-              }
-            }}
+            onAuditReady={handleCoachingAuditReady}
           />
         </div>
       ),

@@ -11,7 +11,14 @@ use crate::coach::providers::deepseek;
 use crate::store::{NudgeRow, UtteranceRow};
 
 pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
-const AUDIT_MAX_TOKENS: u32 = 4_000;
+// The discovery audit is the richest report shape (5-field scorecard +
+// verbatim-quote highlights + missed follow-ups + recommended questions +
+// plan coverage + call summary), so its completion is the largest of any
+// mode. 4_000 truncated long calls mid-string — the model hit the cap before
+// closing the JSON, producing invalid output that failed to parse and left
+// the report stuck. 8_000 covers a long (30-min+) call with headroom and is
+// well within every flagship model's output limit.
+const AUDIT_MAX_TOKENS: u32 = 8_000;
 
 const SYSTEM_PROMPT: &str = r###"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
 
@@ -535,6 +542,21 @@ pub(crate) async fn call_anthropic_audit(
         anyhow::bail!("anthropic stream produced no text");
     }
 
+    // Truncation guard. A complete response ends with stop_reason="end_turn".
+    // "max_tokens" means the model ran out of budget mid-token, so the JSON is
+    // cut off and the downstream serde parse fails with an opaque
+    // "EOF while parsing" — surface it here as an honest, classifiable
+    // truncation error instead. A missing stop_reason means the stream ended
+    // before completion (dropped upstream); same broken outcome for the caller.
+    match acc.stop_reason.as_deref() {
+        Some("max_tokens") => anyhow::bail!(
+            "audit response truncated: model hit max_tokens ({} output tokens); transcript too long for the audit token budget",
+            acc.usage.completion_tokens
+        ),
+        None => anyhow::bail!("audit response truncated: stream ended before completion"),
+        _ => {}
+    }
+
     Ok((acc.text, acc.usage))
 }
 
@@ -551,6 +573,7 @@ struct AnthropicStreamAccumulator {
     text: String,
     saw_text: bool,
     usage: crate::telemetry::events::ModelUsage,
+    stop_reason: Option<String>,
     error: Option<String>,
 }
 
@@ -592,7 +615,8 @@ impl AnthropicStreamAccumulator {
                     }
                 }
             }
-            // output_tokens are reported cumulatively on message_delta.
+            // output_tokens are reported cumulatively on message_delta, which
+            // also carries the terminal stop_reason (end_turn vs max_tokens).
             Some("message_delta") => {
                 if let Some(v) = event
                     .get("usage")
@@ -600,6 +624,13 @@ impl AnthropicStreamAccumulator {
                     .and_then(|v| v.as_u64())
                 {
                     self.usage.completion_tokens = v as u32;
+                }
+                if let Some(sr) = event
+                    .get("delta")
+                    .and_then(|d| d.get("stop_reason"))
+                    .and_then(|s| s.as_str())
+                {
+                    self.stop_reason = Some(sr.to_string());
                 }
             }
             Some("error") => {
@@ -660,6 +691,37 @@ mod stream_tests {
             r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}"#,
         ]);
         assert_eq!(acc.text, "a");
+    }
+
+    #[test]
+    fn captures_max_tokens_stop_reason() {
+        let acc = run(&[
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"a\":\"b"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"output_tokens":8000}}"#,
+        ]);
+        assert!(acc.saw_text);
+        assert_eq!(acc.stop_reason.as_deref(), Some("max_tokens"));
+        assert_eq!(acc.usage.completion_tokens, 8000);
+    }
+
+    #[test]
+    fn captures_end_turn_stop_reason() {
+        let acc = run(&[
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{}"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}"#,
+        ]);
+        assert_eq!(acc.stop_reason.as_deref(), Some("end_turn"));
+    }
+
+    #[test]
+    fn no_stop_reason_when_stream_incomplete() {
+        // No terminal message_delta — a dropped/incomplete stream leaves
+        // stop_reason None, which the caller treats as truncated.
+        let acc = run(&[
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"a\":"}}"#,
+        ]);
+        assert!(acc.saw_text);
+        assert!(acc.stop_reason.is_none());
     }
 
     #[test]

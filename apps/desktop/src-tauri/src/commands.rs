@@ -4161,8 +4161,40 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<serde_json::
 /// Re-run the full audit for a session. Used by the review page "Generate
 /// summary" button for sessions recorded before callSummary fields were added.
 /// Stores the new audit JSON over the old one and returns the updated audit.
+///
+/// Emits the same terminal `session:audit_ready` / `session:audit_failed`
+/// events the post-stop background pipeline fires. The report UI awaits this
+/// command's promise, but a re-render can orphan that promise mid-flight; the
+/// events are the reliable terminal signal that pulls the report out of its
+/// "generating" spinner into ready-or-error, so a failed regenerate never
+/// spins forever.
 #[tauri::command]
 pub async fn regenerate_audit(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    let result = regenerate_audit_run(app.clone(), session_id.clone()).await;
+    match &result {
+        Ok(val) => {
+            let _ = app.emit(
+                "session:audit_ready",
+                &AuditReadyEvent {
+                    session_id: session_id.clone(),
+                    audit: val.clone(),
+                },
+            );
+        }
+        Err(reason) => {
+            let _ = app.emit(
+                "session:audit_failed",
+                serde_json::json!({ "session_id": session_id, "reason": reason }),
+            );
+        }
+    }
+    result
+}
+
+async fn regenerate_audit_run(
     app: tauri::AppHandle,
     session_id: String,
 ) -> Result<serde_json::Value, String> {
