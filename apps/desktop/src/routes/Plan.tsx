@@ -146,6 +146,16 @@ export default function Plan(): JSX.Element {
     setQuestions(next.length > 0 ? next : [""]);
   }
 
+  function moveRow(idx: number, dir: -1 | 1): void {
+    setQuestions((prev) => {
+      const j = idx + dir;
+      if (j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[j]] = [next[j]!, next[idx]!];
+      return next;
+    });
+  }
+
   function clearAll(): void {
     setQuestions([""]);
   }
@@ -540,6 +550,30 @@ export default function Plan(): JSX.Element {
                   }}
                   className="flex-1 rounded-md border border-border-subtle bg-surface-1 px-3 py-1.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />
+                {questions.length > 1 && (
+                  <div className="flex flex-shrink-0 items-center">
+                    <button
+                      type="button"
+                      onClick={() => moveRow(idx, -1)}
+                      disabled={idx === 0}
+                      className="px-1 leading-none text-text-faint transition-colors hover:text-text-primary disabled:opacity-30 disabled:hover:text-text-faint"
+                      title="Move up"
+                      aria-label="Move question up"
+                    >
+                      &#x2191;
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveRow(idx, 1)}
+                      disabled={idx === questions.length - 1}
+                      className="px-1 leading-none text-text-faint transition-colors hover:text-text-primary disabled:opacity-30 disabled:hover:text-text-faint"
+                      title="Move down"
+                      aria-label="Move question down"
+                    >
+                      &#x2193;
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => deleteRow(idx)}
