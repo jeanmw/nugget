@@ -9,6 +9,7 @@ interface UpcomingSessionCardProps {
   onStartRecording: (id: string) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  onDuplicate: (id: string) => void;
 }
 
 function formatDurationMin(sec: number): string {
@@ -22,6 +23,7 @@ export default function UpcomingSessionCard({
   onStartRecording,
   onEdit,
   onDelete,
+  onDuplicate,
 }: UpcomingSessionCardProps): JSX.Element {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -117,6 +119,13 @@ export default function UpcomingSessionCard({
           onClick={() => onEdit(session.id)}
         >
           Edit plan
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => onDuplicate(session.id)}
+        >
+          Duplicate
         </Button>
       </div>
     </div>

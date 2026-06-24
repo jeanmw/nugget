@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   deleteSession,
   deletePlannedSession,
+  duplicatePlan,
   getApiKeyStatus,
   listPlannedSessions,
   listSessions,
@@ -118,6 +119,17 @@ export default function Home(): JSX.Element {
     }
   }
 
+  async function handleDuplicatePlanned(
+    plan: PlannedSessionSummary,
+  ): Promise<void> {
+    try {
+      await duplicatePlan(plan);
+      loadSessions();
+    } catch (e) {
+      console.error("Failed to duplicate planned session:", e);
+    }
+  }
+
   async function handleDelete(id: string): Promise<void> {
     try {
       await deleteSession(id);
@@ -214,6 +226,7 @@ export default function Home(): JSX.Element {
                     onStartRecording={handleStartRecordingFromPlan}
                     onEdit={(id) => navigate(`/plan/${id}`)}
                     onDelete={handleDeletePlanned}
+                    onDuplicate={() => void handleDuplicatePlanned(s)}
                   />
                 </motion.div>
               ))}

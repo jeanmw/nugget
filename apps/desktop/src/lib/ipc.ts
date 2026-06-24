@@ -15,10 +15,11 @@ import type {
   SessionDetail,
   SessionId,
   SessionMode,
+  SessionModeWire,
   SessionSummary,
   SharedModePreview,
 } from "./types";
-import { sessionModeToWire } from "./types";
+import { sessionModeFromWire, sessionModeToWire } from "./types";
 
 export async function startSession(params: {
   title?: string;
@@ -404,6 +405,34 @@ export async function createPlannedSession(
     prospectContext: options.prospectContext ?? null,
     callContext: options.callContext ?? null,
     mode: options.mode ? sessionModeToWire(options.mode) : null,
+  });
+}
+
+/** Fields a duplicate is built from — satisfied by both a planned-session
+ *  summary and a completed-session detail. */
+export interface DuplicablePlan {
+  title: string;
+  mode: SessionModeWire;
+  callPlan: string[];
+  plannedDurationSec: number | null;
+  prospectContext: string | null;
+  callContext: string | null;
+}
+
+/** Create a fresh planned session from an existing plan or completed call —
+ *  carries over title (as "Copy of …"), agenda, mode, duration, and context
+ *  notes. Attachments are NOT copied. Returns the new planned session id. */
+export async function duplicatePlan(src: DuplicablePlan): Promise<string> {
+  return createPlannedSession({
+    title: `Copy of ${src.title}`,
+    callPlan: src.callPlan.length > 0 ? src.callPlan : undefined,
+    plannedDurationSec:
+      src.plannedDurationSec && src.plannedDurationSec > 0
+        ? src.plannedDurationSec
+        : undefined,
+    prospectContext: src.prospectContext ?? undefined,
+    callContext: src.callContext ?? undefined,
+    mode: sessionModeFromWire(src.mode),
   });
 }
 
