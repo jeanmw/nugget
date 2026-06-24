@@ -21,6 +21,7 @@ import type {
 } from "@/lib/types";
 import {
   DISCOVERY_MODE,
+  sessionModeEquals,
   sessionModeFromWire,
   sessionModeToWire,
 } from "@/lib/types";
@@ -28,6 +29,29 @@ import Button from "@/components/Button";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
+
+// Built-in modes shown in the planner's mode picker, with the same emoji +
+// one-liner treatment as custom modes so the whole selector reads uniformly.
+const BUILTIN_MODE_META: { id: BuiltinMode; emoji: string; label: string; desc: string }[] = [
+  {
+    id: "discovery",
+    emoji: "🔍",
+    label: "Discovery",
+    desc: "Customer research — learn what matters before you build.",
+  },
+  {
+    id: "sales",
+    emoji: "💼",
+    label: "Sales",
+    desc: "Commercial conversation with a prospect you've already qualified for interest.",
+  },
+  {
+    id: "fundraising",
+    emoji: "💰",
+    label: "Fundraising",
+    desc: "Investor pitch — sharpen your narrative and field hard questions.",
+  },
+];
 
 // Max agenda questions. Kept in sync with the backend cap in
 // `sanitize_call_plan` (commands.rs) — raising one without the other would
@@ -304,6 +328,24 @@ export default function Plan(): JSX.Element {
 
   const countText = contextCountText();
 
+  // Built-ins + custom modes as one uniform list so the selector renders the
+  // same chip treatment for every mode.
+  const modeOptions: { mode: SessionMode; emoji: string; label: string; desc: string }[] = [
+    ...BUILTIN_MODE_META.map((b) => ({
+      mode: { kind: "builtin", id: b.id } as SessionMode,
+      emoji: b.emoji,
+      label: b.label,
+      desc: b.desc,
+    })),
+    ...customModes.map((cm) => ({
+      mode: { kind: "custom", id: cm.id } as SessionMode,
+      emoji: cm.emoji,
+      label: cm.label,
+      desc: cm.one_liner,
+    })),
+  ];
+  const selectedMode = modeOptions.find((o) => sessionModeEquals(o.mode, mode)) ?? null;
+
   return (
     <>
       <PageHeader
@@ -327,64 +369,42 @@ export default function Plan(): JSX.Element {
         className="w-full max-w-lg"
       >
 
-        {/* Mode selector — built-ins plus any user-created custom modes. */}
+        {/* Mode selector — built-ins and custom modes share one chip
+            treatment; the description below names the selected mode so the
+            two are unmistakably tied even when the chips wrap. */}
         <div className="mt-6">
           <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
             Session type
           </label>
-          <div className="mt-2 inline-flex rounded-lg border border-border-subtle bg-surface-1 p-0.5">
-            {(["discovery", "sales", "fundraising"] as const satisfies readonly BuiltinMode[]).map((m) => {
-              const isActive = mode.kind === "builtin" && mode.id === m;
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {modeOptions.map((opt) => {
+              const isActive = sessionModeEquals(mode, opt.mode);
               return (
                 <button
-                  key={m}
+                  key={`${opt.mode.kind}:${opt.mode.id}`}
                   type="button"
-                  onClick={() => setMode({ kind: "builtin", id: m })}
-                  className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+                  onClick={() => setMode(opt.mode)}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                     isActive
-                      ? "bg-accent/15 text-accent shadow-sm"
-                      : "text-text-muted hover:text-text-primary"
+                      ? "border-accent bg-accent/10 text-accent"
+                      : "border-border-subtle text-text-muted hover:bg-surface-1 hover:text-text-primary"
                   }`}
                 >
-                  {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}
+                  <span aria-hidden="true">{opt.emoji}</span>
+                  <span className="max-w-[12rem] truncate">{opt.label}</span>
                 </button>
               );
             })}
           </div>
-          {customModes.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {customModes.map((cm) => {
-                const isActive = mode.kind === "custom" && mode.id === cm.id;
-                return (
-                  <button
-                    key={cm.id}
-                    type="button"
-                    onClick={() => setMode({ kind: "custom", id: cm.id })}
-                    style={isActive ? { borderColor: cm.accent_color } : undefined}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      isActive
-                        ? "bg-surface-2 text-text-primary"
-                        : "border-border-subtle text-text-muted hover:bg-surface-1 hover:text-text-primary"
-                    }`}
-                  >
-                    <span aria-hidden="true">{cm.emoji}</span>
-                    <span className="max-w-[12rem] truncate">{cm.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {selectedMode && (
+            <p className="mt-2 text-[11px] text-text-faint">
+              <span className="font-semibold text-text-muted">
+                {selectedMode.label}
+              </span>
+              {" — "}
+              {selectedMode.desc}
+            </p>
           )}
-          <p className="mt-1.5 text-[11px] text-text-faint">
-            {mode.kind === "builtin" && mode.id === "discovery"
-              ? "Customer research — learn what matters before you build."
-              : mode.kind === "builtin" && mode.id === "sales"
-                ? "Commercial conversation with a prospect you've already qualified for interest."
-                : mode.kind === "builtin" && mode.id === "fundraising"
-                  ? "Investor pitch — sharpen your narrative and field hard questions."
-                  : customModes.find(
-                      (cm) => mode.kind === "custom" && cm.id === mode.id,
-                    )?.one_liner ?? "Custom mode."}
-          </p>
         </div>
 
         {/* Title */}
