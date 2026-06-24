@@ -5024,7 +5024,7 @@ pub async fn draft_followup_email(
 
     let session_mode = session_data.session.mode.as_str();
 
-    let (meeting_framing, recipient_label, reference_guidance) = match session_mode {
+    let builtin_framing: (&str, &str, &str) = match session_mode {
         "sales" => (
             "a first commercial sales conversation with a prospect",
             "the prospect",
@@ -5041,6 +5041,29 @@ pub async fn draft_followup_email(
             "Reference something specific from the call: the prospect's first name, a concrete detail they shared, a problem they described. No boilerplate.",
         ),
     };
+
+    // Custom modes don't fit the prospect/investor framing — forcing the
+    // discovery default ("a customer-discovery call" → "the prospect") onto an
+    // internal or non-sales call made the model misread the call and refuse to
+    // draft anything. Use a neutral, mode-named framing instead.
+    let custom_framing: Option<(String, String, String)> =
+        match crate::coach::SessionMode::from_wire(session_mode) {
+            crate::coach::SessionMode::Custom(id) => {
+                load_custom_mode_sync(&app, &id).map(|cm| {
+                    (
+                        format!("a {} call", cm.label.trim()),
+                        "the person you spoke with".to_string(),
+                        "Reference something specific that actually came up on the call — a concrete detail or a moment that mattered. No boilerplate. If this kind of call has no clear single recipient, keep the note brief and general rather than inventing one.".to_string(),
+                    )
+                })
+            }
+            _ => None,
+        };
+    let (meeting_framing, recipient_label, reference_guidance): (&str, &str, &str) =
+        match &custom_framing {
+            Some((m, r, g)) => (m.as_str(), r.as_str(), g.as_str()),
+            None => builtin_framing,
+        };
 
     let system = format!(
         r###"OUTPUT FORMAT — STRICT:
