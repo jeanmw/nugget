@@ -6,13 +6,19 @@ import {
   attachUrlToSession,
   createPlannedSession,
   listAttachments,
+  listCustomModes,
   listPlannedSessions,
   removeAttachment,
   startRecordingFromPlan,
   suggestCallPlan,
   updatePlannedSession,
 } from "@/lib/ipc";
-import type { AttachmentRow, BuiltinMode, SessionMode } from "@/lib/types";
+import type {
+  AttachmentRow,
+  BuiltinMode,
+  CustomMode,
+  SessionMode,
+} from "@/lib/types";
 import {
   DISCOVERY_MODE,
   sessionModeFromWire,
@@ -55,6 +61,7 @@ export default function Plan(): JSX.Element {
   const [title, setTitle] = useState(defaultSessionTitle());
   const [questions, setQuestions] = useState<string[]>([""]);
   const [durationStr, setDurationStr] = useState("");
+  const [customModes, setCustomModes] = useState<CustomMode[]>([]);
 
   // Unified context state
   const [prospectNotes, setProspectNotes] = useState("");
@@ -117,6 +124,13 @@ export default function Plan(): JSX.Element {
       })
       .catch(() => {});
   }, [editId]);
+
+  // User-created custom modes are selectable here alongside the built-ins.
+  useEffect(() => {
+    listCustomModes()
+      .then(setCustomModes)
+      .catch(() => setCustomModes([]));
+  }, []);
 
   function addRow(): void {
     if (questions.length >= 12) return;
@@ -298,8 +312,7 @@ export default function Plan(): JSX.Element {
         className="w-full max-w-lg"
       >
 
-        {/* Mode selector — built-ins only for now; custom modes are
-            authored separately in Settings and selected via the picker. */}
+        {/* Mode selector — built-ins plus any user-created custom modes. */}
         <div className="mt-6">
           <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
             Session type
@@ -323,6 +336,29 @@ export default function Plan(): JSX.Element {
               );
             })}
           </div>
+          {customModes.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {customModes.map((cm) => {
+                const isActive = mode.kind === "custom" && mode.id === cm.id;
+                return (
+                  <button
+                    key={cm.id}
+                    type="button"
+                    onClick={() => setMode({ kind: "custom", id: cm.id })}
+                    style={isActive ? { borderColor: cm.accent_color } : undefined}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      isActive
+                        ? "bg-surface-2 text-text-primary"
+                        : "border-border-subtle text-text-muted hover:bg-surface-1 hover:text-text-primary"
+                    }`}
+                  >
+                    <span aria-hidden="true">{cm.emoji}</span>
+                    <span className="max-w-[12rem] truncate">{cm.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <p className="mt-1.5 text-[11px] text-text-faint">
             {mode.kind === "builtin" && mode.id === "discovery"
               ? "Customer research — learn what matters before you build."
@@ -330,7 +366,9 @@ export default function Plan(): JSX.Element {
                 ? "Commercial conversation with a prospect you've already qualified for interest."
                 : mode.kind === "builtin" && mode.id === "fundraising"
                   ? "Investor pitch — sharpen your narrative and field hard questions."
-                  : "Custom mode."}
+                  : customModes.find(
+                      (cm) => mode.kind === "custom" && cm.id === mode.id,
+                    )?.one_liner ?? "Custom mode."}
           </p>
         </div>
 
