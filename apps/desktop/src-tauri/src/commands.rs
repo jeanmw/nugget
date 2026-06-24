@@ -4562,10 +4562,65 @@ pub struct SuggestCallPlanResult {
     pub message: Option<String>,
 }
 
+/// Build the auto-suggest system prompt for a custom mode, grounded in the
+/// mode's own persona + rules so the agenda matches the methodology the user
+/// authored — never the discovery / Mom Test default.
+fn custom_suggest_system_prompt(cm: &crate::coach::custom_mode::CustomMode) -> String {
+    let mut focus = String::new();
+    for r in &cm.coach_rules {
+        let trigger = r.trigger.trim();
+        if trigger.is_empty() {
+            focus.push_str(&format!("- {}\n", r.name.trim()));
+        } else {
+            focus.push_str(&format!("- {}: {}\n", r.name.trim(), trigger));
+        }
+    }
+    if focus.is_empty() {
+        focus.push_str("- (no specific rules defined)\n");
+    }
+    format!(
+        r#"You generate a short pre-call agenda for a "{label}" call.
+Persona: {persona}
+What this mode is about: {one_liner}
+What the user wants to focus on or watch for on this call:
+{focus}
+You receive: context about the other participant(s) and context about this call.
+YOUR JOB: produce 4-8 concrete agenda items the user can bring to THIS call,
+grounded in the provided context and aligned with the focus above. These are
+the user's own prep notes. Do NOT apply customer-discovery or Mom Test framing,
+and do NOT tell the user their call is the "wrong" type. If the mode is about
+the user's own delivery or behavior rather than interviewing someone, frame
+items as things to prepare, rehearse, or watch for — not questions to ask a
+prospect.
+
+QUALITY RULES:
+- Ground every item in the provided context. Don't restate what the context already says.
+- Be concrete and specific to this call. No generic filler.
+- Do not name any methodology.
+
+SUFFICIENCY RULE:
+Generate items if EITHER context field has a substantive sentence, or names a
+role/organization/topic. Return insufficient_context ONLY if BOTH fields are
+nonsense, single characters, placeholder words, or genuinely empty.
+
+OUTPUT FORMAT:
+Return JSON only. Either:
+{{"questions": ["...", "...", ...]}} with 4-8 items
+OR
+{{"insufficient_context": true, "message": "Not enough context yet — add a sentence or two about who you're meeting with or what this call is about, and try again."}}
+Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#,
+        label = cm.label.trim(),
+        persona = cm.persona.trim(),
+        one_liner = cm.one_liner.trim(),
+        focus = focus.trim_end(),
+    )
+}
+
 /// Generate 4–6 agenda questions from the session context the founder
 /// has already entered. Discovery mode produces Mom-Test-aligned questions;
-/// Sales mode produces SPIN-shaped questions. Returns either a list of
-/// questions or an insufficient-context signal when the context is too thin.
+/// Sales mode produces SPIN-shaped questions; custom modes use their own
+/// persona + rules. Returns either a list of questions or an
+/// insufficient-context signal when the context is too thin.
 #[tauri::command]
 pub async fn suggest_call_plan(
     app: tauri::AppHandle,
@@ -4579,7 +4634,7 @@ pub async fn suggest_call_plan(
     // not on the hot 12s loop but cheap enough to share that assignment.
     let model = backend::assignment_for(&snapshot, "live").model;
 
-    let system = match mode.as_deref() {
+    let builtin_system = match mode.as_deref() {
         Some("sales") => {
             r#"You generate agenda questions for a founder's first commercial sales conversation with a qualified prospect.
 You receive: prospect context (who they are) and call context (what this call is about).
@@ -4677,6 +4732,18 @@ OR
 Return NOTHING outside the JSON object. No commentary, no markdown, no preamble."#
         }
     };
+
+    // Custom modes get a prompt grounded in their own persona + rules rather
+    // than the discovery / Mom Test default — otherwise auto-suggest lectures
+    // the user that "this isn't a customer-discovery call".
+    let custom_system: Option<String> =
+        match mode.as_deref().map(crate::coach::SessionMode::from_wire) {
+            Some(crate::coach::SessionMode::Custom(id)) => {
+                load_custom_mode_sync(&app, &id).map(|cm| custom_suggest_system_prompt(&cm))
+            }
+            _ => None,
+        };
+    let system: &str = custom_system.as_deref().unwrap_or(builtin_system);
 
     let mut user_parts: Vec<String> = Vec::new();
 
