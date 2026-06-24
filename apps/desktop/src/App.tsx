@@ -8,7 +8,6 @@ import Settings from "./routes/Settings";
 import Modes from "./routes/Modes";
 import Audit from "./routes/Audit";
 import Legal from "./routes/Legal";
-import Reports from "./routes/Reports";
 import AppShell from "./components/AppShell";
 import PillWindow from "./routes/PillWindow";
 import LiveSession from "./routes/LiveSession";
@@ -171,7 +170,6 @@ export default function App(): JSX.Element {
           <Route path="/settings" element={<Settings />} />
           <Route path="/modes" element={<Modes />} />
           <Route path="/audit/:id" element={<Audit />} />
-          <Route path="/reports" element={<Reports />} />
           <Route path="/legal" element={<Legal />} />
         </Route>
         <Route path="/pill" element={<PillWindow />} />
