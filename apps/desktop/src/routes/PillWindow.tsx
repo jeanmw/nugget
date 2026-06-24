@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { expandToFull } from "@/lib/ipc";
@@ -65,9 +65,14 @@ function partialTail(text: string): string {
   return t.length > PARTIAL_MAX ? `…${t.slice(-PARTIAL_MAX)}` : t;
 }
 
-// Keep the overlay glanceable: only the most recent few nudges, no
-// scrolling. Older coaching lives in the full app's feed / transcript.
-const MAX_ITEMS = 3;
+// Keep the full call's nudge history in the overlay (chat-log style:
+// oldest at top, newest at the bottom, scroll up for history). The cap is
+// only a memory backstop — a debounced call never approaches it.
+const MAX_ITEMS = 200;
+
+// "At bottom" tolerance, in px. Below this gap from the bottom we treat the
+// feed as stuck-to-bottom and auto-scroll new nudges into view.
+const STICK_THRESHOLD = 24;
 
 export default function PillWindow(): JSX.Element {
   const [items, setItems] = useState<FeedItem[]>([]);
@@ -81,6 +86,52 @@ export default function PillWindow(): JSX.Element {
   // Header drag uses a movement threshold so a plain click / double-click
   // isn't swallowed by an OS window drag (which would block dblclick).
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Chat-log scroll plumbing. The feed sticks to the bottom (newest) by
+  // default; if the user scrolls up to read history we stop auto-scrolling
+  // and count how many nudges arrived unseen so a jump-to-latest pill can
+  // surface them without yanking the view.
+  const feedRef = useRef<HTMLDivElement>(null);
+  const stuckToBottomRef = useRef(true);
+  const lastKeyRef = useRef<string | null>(null);
+  const [unseen, setUnseen] = useState(0);
+
+  function scrollFeedToBottom(): void {
+    const el = feedRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  function onFeedScroll(): void {
+    const el = feedRef.current;
+    if (!el) return;
+    const atBottom =
+      el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD;
+    stuckToBottomRef.current = atBottom;
+    if (atBottom && unseen > 0) setUnseen(0);
+  }
+
+  function jumpToLatest(): void {
+    stuckToBottomRef.current = true;
+    setUnseen(0);
+    scrollFeedToBottom();
+  }
+
+  // When a new nudge arrives: if we're stuck to the bottom, keep the newest
+  // in view; if the user has scrolled up, leave their position alone and tally
+  // the unseen arrival. Keyed on the newest item's identity (not length) so it
+  // still fires once the feed plateaus at MAX_ITEMS. Runs before paint so
+  // there's no flicker.
+  useLayoutEffect(() => {
+    const lastKey = items.length > 0 ? items[items.length - 1]!.key : null;
+    const prevKey = lastKeyRef.current;
+    lastKeyRef.current = lastKey;
+    if (!lastKey || lastKey === prevKey) return; // reset or no new arrival
+    if (stuckToBottomRef.current) {
+      scrollFeedToBottom();
+    } else {
+      setUnseen((n) => n + 1);
+    }
+  }, [items]);
 
   function onHeaderMouseDown(e: React.MouseEvent): void {
     if (e.button !== 0) return;
@@ -131,6 +182,8 @@ export default function PillWindow(): JSX.Element {
         setItems([]);
         setLatestPartial("");
         setPaused(false);
+        setUnseen(0);
+        stuckToBottomRef.current = true;
       }),
     );
 
@@ -175,8 +228,8 @@ export default function PillWindow(): JSX.Element {
           severity: n.severity,
           quote: quoteSnippet(n.evidence_quote),
         };
-        // Newest on top, capped — glanceable without scrolling.
-        setItems((prev) => [item, ...prev].slice(0, MAX_ITEMS));
+        // Newest at the bottom (chat-log); the layout effect keeps it in view.
+        setItems((prev) => [...prev, item].slice(-MAX_ITEMS));
       }),
     );
 
@@ -192,7 +245,7 @@ export default function PillWindow(): JSX.Element {
           severity: g.priority === "high" ? "warn" : "info",
           quote: quoteSnippet(g.evidenceQuote),
         };
-        setItems((prev) => [item, ...prev].slice(0, MAX_ITEMS));
+        setItems((prev) => [...prev, item].slice(-MAX_ITEMS));
       }),
     );
 
@@ -202,6 +255,8 @@ export default function PillWindow(): JSX.Element {
       listen("session:complete", () => {
         setItems([]);
         setLatestPartial("");
+        setUnseen(0);
+        stuckToBottomRef.current = true;
         startedAtRef.current = null;
       }),
     );
@@ -264,70 +319,101 @@ export default function PillWindow(): JSX.Element {
 
         <div className="h-px bg-border-subtle" />
 
-        {/* Nudge stack, newest on top. Clicking anywhere here opens the
-            full app window (without focusing Ask). Drag stays on the
-            header above. */}
-        <div
-          onClick={() => void expandToFull(false)}
-          title="Click to open the full window"
-          className="min-h-0 flex-1 cursor-pointer overflow-y-auto px-2 py-2"
-        >
-          {items.length === 0 ? (
-            <div className="flex h-full flex-col">
-              <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
-                <span
-                  className="listening-dot mb-3 h-2.5 w-2.5 rounded-full"
-                  style={{
-                    backgroundColor: "var(--color-accent)",
-                    color: "var(--color-accent)",
-                  }}
-                />
-                <div className="text-[15px] font-semibold leading-none text-text-primary">
-                  Listening
-                </div>
-                <div className="mt-1.5 text-[12px] leading-snug text-text-faint">
-                  Nudges will appear here when something comes up
-                </div>
-              </div>
-              {latestPartial ? (
-                <div className="shrink-0 truncate px-1 pb-0.5 text-[11px] italic leading-snug text-text-faint">
-                  {latestPartial}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <AnimatePresence initial={false}>
-              {items.map((item, i) => (
-                <motion.div
-                  key={item.key}
-                  initial={{ opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className={`mb-1.5 rounded-lg border-l-[3px] bg-surface-2 px-3 py-2.5 ${
-                    i === 0 ? "" : "opacity-80"
-                  }`}
-                  style={{ borderLeftColor: dotColor(item.severity) }}
-                >
-                  <div
-                    className={`leading-snug text-text-primary ${
-                      i === 0
-                        ? "text-[15px] font-semibold"
-                        : "text-[13px] font-medium"
-                    }`}
-                  >
-                    {item.emoji ? `${item.emoji} ` : ""}
-                    {item.text}
+        {/* Nudge feed — chat-log order: oldest at top, newest at the bottom.
+            The feed sticks to the bottom so a new nudge is always visible on
+            arrival; if the user scrolls up to read history, new nudges don't
+            yank the view — the jump-to-latest pill surfaces them instead.
+            Clicking the feed opens the full window; drag stays on the header. */}
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={feedRef}
+            onScroll={onFeedScroll}
+            onClick={() => void expandToFull(false)}
+            title="Click to open the full window"
+            className="h-full cursor-pointer overflow-y-auto px-2 py-2"
+          >
+            {items.length === 0 ? (
+              <div className="flex h-full flex-col">
+                <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
+                  <span
+                    className="listening-dot mb-3 h-2.5 w-2.5 rounded-full"
+                    style={{
+                      backgroundColor: "var(--color-accent)",
+                      color: "var(--color-accent)",
+                    }}
+                  />
+                  <div className="text-[15px] font-semibold leading-none text-text-primary">
+                    Listening
                   </div>
-                  {item.quote ? (
-                    <div className="mt-1 truncate text-[12px] italic leading-snug text-text-muted">
-                      &ldquo;{item.quote}&rdquo;
-                    </div>
-                  ) : null}
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          )}
+                  <div className="mt-1.5 text-[12px] leading-snug text-text-faint">
+                    Nudges will appear here when something comes up
+                  </div>
+                </div>
+                {latestPartial ? (
+                  <div className="shrink-0 truncate px-1 pb-0.5 text-[11px] italic leading-snug text-text-faint">
+                    {latestPartial}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <AnimatePresence initial={false}>
+                {items.map((item, i) => {
+                  const isNewest = i === items.length - 1;
+                  return (
+                    <motion.div
+                      key={item.key}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.18 }}
+                      className={`mb-1.5 rounded-lg border-l-[3px] bg-surface-2 px-3 py-2.5 ${
+                        isNewest ? "" : "opacity-80"
+                      }`}
+                      style={{ borderLeftColor: dotColor(item.severity) }}
+                    >
+                      <div
+                        className={`leading-snug text-text-primary ${
+                          isNewest
+                            ? "text-[15px] font-semibold"
+                            : "text-[13px] font-medium"
+                        }`}
+                      >
+                        {item.emoji ? `${item.emoji} ` : ""}
+                        {item.text}
+                      </div>
+                      {item.quote ? (
+                        <div className="mt-1 truncate text-[12px] italic leading-snug text-text-muted">
+                          &ldquo;{item.quote}&rdquo;
+                        </div>
+                      ) : null}
+                    </motion.div>
+                  );
+                })}
+              </AnimatePresence>
+            )}
+          </div>
+
+          {/* Jump-to-latest — only while scrolled up with unseen arrivals. */}
+          <AnimatePresence>
+            {unseen > 0 ? (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                transition={{ duration: 0.15 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  jumpToLatest();
+                }}
+                className="absolute inset-x-0 bottom-2 mx-auto flex w-fit items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold shadow-pill"
+                style={{ backgroundColor: "var(--color-accent)", color: "#0a0b0d" }}
+              >
+                {unseen === 1 ? "New nudge" : `${unseen} new nudges`}
+                <span aria-hidden>↓</span>
+              </motion.button>
+            ) : null}
+          </AnimatePresence>
         </div>
       </div>
     </div>
