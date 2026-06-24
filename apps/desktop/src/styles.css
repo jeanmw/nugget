@@ -103,3 +103,42 @@ body {
 .rec-dot {
   animation: rec-pulse 1.6s ease-in-out infinite;
 }
+
+/* The compact-overlay "Listening" indicator: a calm core dot with a sonar
+   ring pinging outward — signals live capture without the alarm tone of the
+   red recording dot above. Ring uses currentColor + opacity/scale only (no
+   color-mix) so it renders on every webview engine. */
+@keyframes listening-core {
+  0%,
+  100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+
+@keyframes listening-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+.listening-dot {
+  position: relative;
+  animation: listening-core 2s ease-in-out infinite;
+}
+
+.listening-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1.5px solid currentColor;
+  animation: listening-ring 2s ease-out infinite;
+}

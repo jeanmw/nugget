@@ -3,7 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { expandToFull } from "@/lib/ipc";
-import type { GuidanceCardEvent, NudgeEvent } from "@/lib/transcript";
+import type {
+  GuidanceCardEvent,
+  NudgeEvent,
+  UtteranceEvent,
+} from "@/lib/transcript";
 
 
 /** Window route `/pill` — the compact coaching overlay. A tiny,
@@ -52,6 +56,15 @@ function quoteSnippet(quote: string | null | undefined): string | undefined {
   return trimmed.length > 120 ? `${trimmed.slice(0, 120)}…` : trimmed;
 }
 
+// The newest words land at the END of an interim utterance, so for a long
+// line keep the tail (with a leading ellipsis) — that's what's being spoken
+// right now, which is what proves live capture.
+const PARTIAL_MAX = 90;
+function partialTail(text: string): string {
+  const t = text.trim();
+  return t.length > PARTIAL_MAX ? `…${t.slice(-PARTIAL_MAX)}` : t;
+}
+
 // Keep the overlay glanceable: only the most recent few nudges, no
 // scrolling. Older coaching lives in the full app's feed / transcript.
 const MAX_ITEMS = 3;
@@ -60,6 +73,9 @@ export default function PillWindow(): JSX.Element {
   const [items, setItems] = useState<FeedItem[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [paused, setPaused] = useState(false);
+  // Latest live transcription (interim or final), shown only in the pre-nudge
+  // state as proof the system is actually capturing. Cleared on a fresh call.
+  const [latestPartial, setLatestPartial] = useState("");
   const startedAtRef = useRef<number | null>(null);
   const seqRef = useRef(0);
   // Header drag uses a movement threshold so a plain click / double-click
@@ -113,7 +129,18 @@ export default function PillWindow(): JSX.Element {
         );
         // Fresh call — clear any stale nudges from a previous session.
         setItems([]);
+        setLatestPartial("");
         setPaused(false);
+      }),
+    );
+
+    // Live transcription heartbeat. transcript:utterance is emitted globally
+    // for every interim + final utterance, so it reaches this separate window
+    // with no extra plumbing. We only surface it in the pre-nudge state.
+    unlisteners.push(
+      listen<UtteranceEvent>("transcript:utterance", (e) => {
+        const text = partialTail(e.payload.text);
+        if (text) setLatestPartial(text);
       }),
     );
 
@@ -174,6 +201,7 @@ export default function PillWindow(): JSX.Element {
     unlisteners.push(
       listen("session:complete", () => {
         setItems([]);
+        setLatestPartial("");
         startedAtRef.current = null;
       }),
     );
@@ -245,35 +273,57 @@ export default function PillWindow(): JSX.Element {
           className="min-h-0 flex-1 cursor-pointer overflow-y-auto px-2 py-2"
         >
           {items.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-[12px] text-text-faint">
-              Listening…
+            <div className="flex h-full flex-col">
+              <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
+                <span
+                  className="listening-dot mb-3 h-2.5 w-2.5 rounded-full"
+                  style={{
+                    backgroundColor: "var(--color-accent)",
+                    color: "var(--color-accent)",
+                  }}
+                />
+                <div className="text-[15px] font-semibold leading-none text-text-primary">
+                  Listening
+                </div>
+                <div className="mt-1.5 text-[12px] leading-snug text-text-faint">
+                  Nudges will appear here when something comes up
+                </div>
+              </div>
+              {latestPartial ? (
+                <div className="shrink-0 truncate px-1 pb-0.5 text-[11px] italic leading-snug text-text-faint">
+                  {latestPartial}
+                </div>
+              ) : null}
             </div>
           ) : (
             <AnimatePresence initial={false}>
-              {items.map((item) => (
+              {items.map((item, i) => (
                 <motion.div
                   key={item.key}
                   initial={{ opacity: 0, y: -6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.18 }}
-                  className="mb-1.5 flex items-start gap-2 rounded-lg bg-surface-2/60 px-2.5 py-2"
+                  className={`mb-1.5 rounded-lg border-l-[3px] bg-surface-2 px-3 py-2.5 ${
+                    i === 0 ? "" : "opacity-80"
+                  }`}
+                  style={{ borderLeftColor: dotColor(item.severity) }}
                 >
-                  <span
-                    className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: dotColor(item.severity) }}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[12px] leading-snug text-text-primary">
-                      {item.emoji ? `${item.emoji} ` : ""}
-                      {item.text}
-                    </div>
-                    {item.quote ? (
-                      <div className="mt-0.5 truncate text-[11px] italic leading-snug text-text-faint">
-                        &ldquo;{item.quote}&rdquo;
-                      </div>
-                    ) : null}
+                  <div
+                    className={`leading-snug text-text-primary ${
+                      i === 0
+                        ? "text-[15px] font-semibold"
+                        : "text-[13px] font-medium"
+                    }`}
+                  >
+                    {item.emoji ? `${item.emoji} ` : ""}
+                    {item.text}
                   </div>
+                  {item.quote ? (
+                    <div className="mt-1 truncate text-[12px] italic leading-snug text-text-muted">
+                      &ldquo;{item.quote}&rdquo;
+                    </div>
+                  ) : null}
                 </motion.div>
               ))}
             </AnimatePresence>
