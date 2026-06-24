@@ -547,7 +547,7 @@ impl Store {
                     WHERE a.session_id = s.id
                     ORDER BY a.created_at DESC
                     LIMIT 1) AS audit_json
-             FROM sessions s ORDER BY s.started_at DESC",
+             FROM sessions s WHERE s.status != 'planned' ORDER BY s.started_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             let audit_json: Option<String> = row.get(10)?;
