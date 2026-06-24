@@ -41,14 +41,16 @@ fn default_session_title(now_local: chrono::DateTime<chrono::Local>) -> String {
     now_local.format("%b %-d, %Y · %-I:%M %p").to_string()
 }
 
-/// Trim, drop empties, cap per-item at 300 chars and total count at 12.
-/// The UI doesn't strictly enforce these, so the backend does.
+/// Trim, drop empties, cap per-item at 300 chars and total count at 30.
+/// The UI doesn't strictly enforce these, so the backend does. The count
+/// cap is mirrored by `MAX_AGENDA_QUESTIONS` in the planner (Plan.tsx);
+/// keep the two in sync so the UI never accepts questions the backend drops.
 fn sanitize_call_plan(plan: Option<Vec<String>>) -> Vec<String> {
     plan.unwrap_or_default()
         .into_iter()
         .map(|q| q.trim().chars().take(300).collect::<String>())
         .filter(|q| !q.is_empty())
-        .take(12)
+        .take(30)
         .collect()
 }
 

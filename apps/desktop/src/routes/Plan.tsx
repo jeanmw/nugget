@@ -29,6 +29,11 @@ import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
 
+// Max agenda questions. Kept in sync with the backend cap in
+// `sanitize_call_plan` (commands.rs) — raising one without the other would
+// let the UI accept questions the backend then silently drops on save.
+const MAX_AGENDA_QUESTIONS = 30;
+
 function defaultSessionTitle(): string {
   try {
     return new Intl.DateTimeFormat(undefined, {
@@ -133,7 +138,7 @@ export default function Plan(): JSX.Element {
   }, []);
 
   function addRow(): void {
-    if (questions.length >= 12) return;
+    if (questions.length >= MAX_AGENDA_QUESTIONS) return;
     setQuestions((prev) => [...prev, ""]);
   }
 
@@ -539,7 +544,7 @@ export default function Plan(): JSX.Element {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
-                      if (q.trim().length > 0 && questions.length < 12) {
+                      if (q.trim().length > 0 && questions.length < MAX_AGENDA_QUESTIONS) {
                         const newIdx = questions.length;
                         addRow();
                         requestAnimationFrame(() => {
@@ -590,7 +595,7 @@ export default function Plan(): JSX.Element {
             <button
               type="button"
               onClick={addRow}
-              disabled={questions.length >= 12}
+              disabled={questions.length >= MAX_AGENDA_QUESTIONS}
               className="text-[11px] text-text-muted hover:text-text-primary disabled:opacity-40"
             >
               + Add another
