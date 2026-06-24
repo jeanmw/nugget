@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type {
   GuidanceCardRow,
@@ -144,13 +144,30 @@ export default function GuidancePanel({
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const scrollbackRef = useRef<HTMLDivElement>(null);
+  const latestAskRef = useRef<HTMLLIElement>(null);
   const askInputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Auto-scroll the scrollback when new asks land.
+  // The moment a question is submitted, drop the user at the pending question
+  // + skeleton (which renders at the bottom) so they see it accepted. Guarded
+  // to fire only on the true edge so it never overrides the answer anchor
+  // below when isAsking flips back to false.
   useEffect(() => {
+    if (!isAsking) return;
     const el = scrollbackRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [asks.length, isAsking]);
+  }, [isAsking]);
+
+  // When an answer lands, anchor the newest Q&A to the TOP of the scrollback
+  // so the response reads from its first line — not bottom-anchored, which
+  // dropped the user at the end of a long answer. useLayoutEffect runs before
+  // paint, so there's no scroll flash.
+  useLayoutEffect(() => {
+    const container = scrollbackRef.current;
+    const card = latestAskRef.current;
+    if (!container || !card) return;
+    container.scrollTop +=
+      card.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  }, [asks.length]);
 
   // Focus the ask input whenever the panel opens — lets the compact
   // overlay's "Ask" action land the user straight in the question box.
@@ -365,8 +382,12 @@ export default function GuidancePanel({
                     </p>
                   ) : (
                     <ul className="flex flex-col gap-3">
-                      {asks.map((a) => (
-                        <li key={a.id} className="flex flex-col gap-1.5">
+                      {asks.map((a, i) => (
+                        <li
+                          key={a.id}
+                          ref={i === asks.length - 1 ? latestAskRef : undefined}
+                          className="flex flex-col gap-1.5"
+                        >
                           <div className="text-[11px] font-semibold text-text-primary">
                             {a.question}
                           </div>
