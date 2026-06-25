@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { deleteSession, listSessions } from "@/lib/ipc";
+import { deleteSession, duplicatePlan, getSession, listSessions } from "@/lib/ipc";
 import type { SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
@@ -185,6 +185,18 @@ export default function Sessions(): JSX.Element {
       console.error("Failed to delete session:", e);
     } finally {
       setConfirmDelete(null);
+    }
+  }
+
+  // Reuse a finished call's setup as a fresh plan. The new planned session
+  // lands in Home's upcoming list, so navigate there to show the result.
+  async function handleDuplicate(id: string): Promise<void> {
+    try {
+      const detail = await getSession(id);
+      await duplicatePlan(detail);
+      navigate("/");
+    } catch (e) {
+      console.error("Failed to duplicate session:", e);
     }
   }
 
@@ -437,26 +449,45 @@ export default function Sessions(): JSX.Element {
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        className="flex-shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity hover:bg-surface-2 hover:text-signal-error group-hover:opacity-100"
-                        onClick={() => setConfirmDelete(s.id)}
-                        title="Delete session"
-                        aria-label="Delete session"
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          viewBox="0 0 16 16"
-                          fill="currentColor"
-                          className="h-3.5 w-3.5"
+                      <div className="flex flex-shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                        <button
+                          type="button"
+                          className="rounded p-1 text-text-faint hover:bg-surface-2 hover:text-text-primary"
+                          onClick={() => void handleDuplicate(s.id)}
+                          title="Duplicate as a new plan"
+                          aria-label="Duplicate session as a new plan"
                         >
-                          <path
-                            fillRule="evenodd"
-                            d="M5 3.25V4H2.75a.75.75 0 0 0 0 1.5h.3l.815 8.15A1.5 1.5 0 0 0 5.357 15h5.285a1.5 1.5 0 0 0 1.493-1.35l.815-8.15h.3a.75.75 0 0 0 0-1.5H11v-.75A2.25 2.25 0 0 0 8.75 1h-1.5A2.25 2.25 0 0 0 5 3.25Zm2.25-.75a.75.75 0 0 0-.75.75V4h3v-.75a.75.75 0 0 0-.75-.75h-1.5ZM6.05 6a.75.75 0 0 1 .787.713l.275 5.5a.75.75 0 0 1-1.498.075l-.275-5.5A.75.75 0 0 1 6.05 6Zm3.9 0a.75.75 0 0 1 .712.787l-.275 5.5a.75.75 0 0 1-1.498-.075l.275-5.5A.75.75 0 0 1 9.95 6Z"
-                            clipRule="evenodd"
-                          />
-                        </svg>
-                      </button>
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 16 16"
+                            fill="currentColor"
+                            className="h-3.5 w-3.5"
+                          >
+                            <path d="M4 2a2 2 0 0 0-2 2v7a1 1 0 1 0 2 0V4h7a1 1 0 1 0 0-2H4Z" />
+                            <path d="M7 5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h5a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H7Z" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded p-1 text-text-faint hover:bg-surface-2 hover:text-signal-error"
+                          onClick={() => setConfirmDelete(s.id)}
+                          title="Delete session"
+                          aria-label="Delete session"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 16 16"
+                            fill="currentColor"
+                            className="h-3.5 w-3.5"
+                          >
+                            <path
+                              fillRule="evenodd"
+                              d="M5 3.25V4H2.75a.75.75 0 0 0 0 1.5h.3l.815 8.15A1.5 1.5 0 0 0 5.357 15h5.285a1.5 1.5 0 0 0 1.493-1.35l.815-8.15h.3a.75.75 0 0 0 0-1.5H11v-.75A2.25 2.25 0 0 0 8.75 1h-1.5A2.25 2.25 0 0 0 5 3.25Zm2.25-.75a.75.75 0 0 0-.75.75V4h3v-.75a.75.75 0 0 0-.75-.75h-1.5ZM6.05 6a.75.75 0 0 1 .787.713l.275 5.5a.75.75 0 0 1-1.498.075l-.275-5.5A.75.75 0 0 1 6.05 6Zm3.9 0a.75.75 0 0 1 .712.787l-.275 5.5a.75.75 0 0 1-1.498-.075l.275-5.5A.75.75 0 0 1 9.95 6Z"
+                              clipRule="evenodd"
+                            />
+                          </svg>
+                        </button>
+                      </div>
                     )}
                   </motion.div>
                 ))}

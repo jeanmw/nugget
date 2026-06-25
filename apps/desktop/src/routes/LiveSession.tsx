@@ -191,6 +191,14 @@ function TranscriptDrawer({
                 {lines.map((line, i) => {
                   const lineNudges = nudgesByLineIdx.get(i) ?? [];
                   const lineGuidance = guidanceByLineIdx.get(i) ?? [];
+                  // Group a speaker's paragraphs under one label, like the
+                  // review surface: continuations drop the "You/Them" tag.
+                  const prevLine = i > 0 ? lines[i - 1]! : null;
+                  const isContinuation =
+                    prevLine !== null &&
+                    prevLine.speaker === line.speaker &&
+                    prevLine.is_final &&
+                    line.is_final;
                   return (
                     <div
                       key={i}
@@ -204,13 +212,20 @@ function TranscriptDrawer({
                             : ""
                         }`}
                       >
-                        <span className="mt-0.5 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
-                          {line.speaker === "founder"
-                            ? "You"
-                            : line.speaker === "prospect"
-                              ? "Them"
-                              : "—"}
-                        </span>
+                        {isContinuation ? (
+                          <span
+                            className="mt-0.5 w-10 flex-shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <span className="mt-0.5 w-10 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+                            {line.speaker === "founder"
+                              ? "You"
+                              : line.speaker === "prospect"
+                                ? "Them"
+                                : "—"}
+                          </span>
+                        )}
                         <p
                           className={`text-xs leading-relaxed ${
                             line.is_final
@@ -236,7 +251,7 @@ function TranscriptDrawer({
                 })}
                 {currentInterim && (
                   <div className="flex gap-3 px-2 opacity-50">
-                    <span className="mt-0.5 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
+                    <span className="mt-0.5 w-10 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
                       {currentInterim.speaker === "founder" ? "You" : "Them"}
                     </span>
                     <p className="text-xs italic leading-relaxed text-text-muted">
@@ -891,16 +906,18 @@ export default function LiveSession(): JSX.Element {
     setIsEditingTitle(false);
   }, [title]);
 
-  /** Display-side merged transcript: consecutive finalized utterances
-   *  from the same speaker collapse into one bubble so a single continuous
-   *  sentence doesn't get chopped into 4–5 separate cards. Raw `lines`
-   *  stays granular for coach windowing, nudge anchoring, and DB writes —
-   *  the merge is purely a rendering concern. A merged bubble carries the
-   *  earliest t_start, the latest t_end, OR-joined nudged flag, and the
-   *  concatenated text. A small inter-utterance gap cap prevents merging
-   *  across long pauses (where the speaker picked up an unrelated thread). */
+  /** Display-side segmented transcript: stitch the granular utterances into
+   *  readable paragraphs instead of one wall of text (mirrors the review
+   *  surface). A new paragraph starts on a speaker change, a pause past
+   *  PARA_PAUSE_SEC, or once the current paragraph would run past
+   *  SEG_SOFT_CHARS. Raw `lines` stays granular for coach windowing, nudge
+   *  anchoring, and DB writes — this is purely a rendering concern. Each
+   *  paragraph carries the earliest t_start, the latest t_end, OR-joined
+   *  nudged flag, and the concatenated text, so nudge anchoring still maps
+   *  each nudge to its exact paragraph. */
   const mergedLines = useMemo<TranscriptLine[]>(() => {
-    const GAP_MERGE_LIMIT_SEC = 4.0;
+    const PARA_PAUSE_SEC = 2.0;
+    const SEG_SOFT_CHARS = 250;
     const out: TranscriptLine[] = [];
     for (const l of lines) {
       const prev = out[out.length - 1];
@@ -909,18 +926,20 @@ export default function LiveSession(): JSX.Element {
         prev.is_final &&
         l.is_final &&
         prev.speaker === l.speaker &&
-        l.t_start - prev.t_end <= GAP_MERGE_LIMIT_SEC
+        l.t_start - prev.t_end < PARA_PAUSE_SEC
       ) {
         const joined = `${prev.text.trim()} ${l.text.trim()}`.replace(/\s+/g, " ");
-        out[out.length - 1] = {
-          ...prev,
-          text: joined,
-          t_end: l.t_end,
-          nudged: prev.nudged || l.nudged,
-        };
-      } else {
-        out.push({ ...l });
+        if (joined.length <= SEG_SOFT_CHARS) {
+          out[out.length - 1] = {
+            ...prev,
+            text: joined,
+            t_end: l.t_end,
+            nudged: prev.nudged || l.nudged,
+          };
+          continue;
+        }
       }
+      out.push({ ...l });
     }
     return out;
   }, [lines]);

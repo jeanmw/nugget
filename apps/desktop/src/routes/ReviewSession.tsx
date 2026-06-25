@@ -220,16 +220,18 @@ export default function ReviewSession(): JSX.Element {
     setIsEditingTitle(false);
   }, [title]);
 
-  /** Display-side merged transcript: consecutive finalized utterances
-   *  from the same speaker collapse into one bubble so a single continuous
-   *  sentence doesn't get chopped into 4–5 separate cards. Raw `lines`
-   *  stays granular for coach windowing, nudge anchoring, and DB writes —
-   *  the merge is purely a rendering concern. A merged bubble carries the
-   *  earliest t_start, the latest t_end, OR-joined nudged flag, and the
-   *  concatenated text. A small inter-utterance gap cap prevents merging
-   *  across long pauses (where the speaker picked up an unrelated thread). */
+  /** Display-side segmented transcript: stitch the granular utterances into
+   *  readable paragraphs instead of one wall of text. A new paragraph starts
+   *  on a speaker change, a pause past PARA_PAUSE_SEC (a natural beat), or once
+   *  the current paragraph would run past SEG_SOFT_CHARS (so a pause-less
+   *  monologue still breaks). Raw `lines` stays granular for coach windowing,
+   *  nudge anchoring, and DB writes — this is purely a rendering concern. Each
+   *  paragraph carries the earliest t_start, the latest t_end, OR-joined nudged
+   *  flag, and the concatenated text, so timestamp-based nudge anchoring still
+   *  maps each nudge to the exact paragraph it's about. */
   const mergedLines = useMemo<TranscriptLine[]>(() => {
-    const GAP_MERGE_LIMIT_SEC = 4.0;
+    const PARA_PAUSE_SEC = 2.0;
+    const SEG_SOFT_CHARS = 250;
     const out: TranscriptLine[] = [];
     for (const l of lines) {
       const prev = out[out.length - 1];
@@ -238,18 +240,20 @@ export default function ReviewSession(): JSX.Element {
         prev.is_final &&
         l.is_final &&
         prev.speaker === l.speaker &&
-        l.t_start - prev.t_end <= GAP_MERGE_LIMIT_SEC
+        l.t_start - prev.t_end < PARA_PAUSE_SEC
       ) {
         const joined = `${prev.text.trim()} ${l.text.trim()}`.replace(/\s+/g, " ");
-        out[out.length - 1] = {
-          ...prev,
-          text: joined,
-          t_end: l.t_end,
-          nudged: prev.nudged || l.nudged,
-        };
-      } else {
-        out.push({ ...l });
+        if (joined.length <= SEG_SOFT_CHARS) {
+          out[out.length - 1] = {
+            ...prev,
+            text: joined,
+            t_end: l.t_end,
+            nudged: prev.nudged || l.nudged,
+          };
+          continue;
+        }
       }
+      out.push({ ...l });
     }
     return out;
   }, [lines]);
@@ -402,6 +406,18 @@ export default function ReviewSession(): JSX.Element {
     [],
   );
 
+  // Stable identity: passed to CoachingReport's onAuditReady. An inline arrow
+  // here re-runs CoachingReport's load/generate effect on every parent render,
+  // cancelling an in-flight regenerate and orphaning its terminal state — which
+  // is how a failed audit could leave the report spinning forever.
+  const handleCoachingAuditReady = useCallback((a: AuditType | null) => {
+    if (a) {
+      setAudit(a);
+      setHasAudit(true);
+      setSummaryLoading(false);
+    }
+  }, []);
+
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
 
@@ -429,7 +445,7 @@ export default function ReviewSession(): JSX.Element {
 
   // ── Transcript lines shared renderer (used inside CollapsibleSection) ──
   const transcriptContent = (
-    <div className="space-y-3">
+    <div>
       {mergedLines.length === 0 && (
         <div className="py-8 text-center text-sm text-text-faint">
           No transcript data for this session.
@@ -439,14 +455,28 @@ export default function ReviewSession(): JSX.Element {
         const lineNudges = nudgesByLineIdx.get(i) ?? [];
         const lineGuidance = guidanceByLineIdx.get(i) ?? [];
         const hasGutter = lineNudges.length > 0 || lineGuidance.length > 0;
+        // Group a speaker's paragraphs under one label: continuation
+        // paragraphs (same speaker as the line above) drop the avatar + name
+        // and sit tight beneath the first, so a long turn reads as grouped
+        // paragraphs rather than repeated headers.
+        const prevLine = i > 0 ? mergedLines[i - 1]! : null;
+        const isContinuation =
+          prevLine !== null &&
+          prevLine.speaker === line.speaker &&
+          prevLine.is_final &&
+          line.is_final;
         return (
           <div
             key={i}
             id={`transcript-line-${i}`}
-            className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5"
+            className={`grid gap-2 lg:grid-cols-[minmax(0,1fr)_15rem] lg:gap-5 ${
+              i === 0 ? "" : isContinuation ? "mt-1" : "mt-4"
+            }`}
           >
             <div
-              className={`flex gap-3 rounded-lg px-3 py-2 transition-all duration-300 ${
+              className={`flex gap-3 rounded-lg px-3 transition-all duration-300 ${
+                isContinuation ? "py-1" : "py-2"
+              } ${
                 highlightedLineIdx === i
                   ? "bg-accent/25 ring-2 ring-accent shadow-[0_0_0_6px_rgba(230,242,104,0.18)]"
                   : line.nudged
@@ -454,23 +484,31 @@ export default function ReviewSession(): JSX.Element {
                     : ""
               }`}
             >
-              <div
-                className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
-                  line.speaker === "founder"
-                    ? "bg-accent/20 text-accent"
-                    : line.speaker === "prospect"
-                      ? "bg-surface-2 text-text-faint"
-                      : "bg-surface-1 text-text-faint"
-                }`}
-              >
-                {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-widest text-text-faint">
-                  {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+              {isContinuation ? (
+                <div className="h-6 w-6 flex-shrink-0" aria-hidden />
+              ) : (
+                <div
+                  className={`mt-1 h-6 w-6 flex-shrink-0 rounded-full text-center text-[10px] font-bold leading-6 ${
+                    line.speaker === "founder"
+                      ? "bg-accent/20 text-accent"
+                      : line.speaker === "prospect"
+                        ? "bg-surface-2 text-text-faint"
+                        : "bg-surface-1 text-text-faint"
+                  }`}
+                >
+                  {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
                 </div>
+              )}
+              <div className="min-w-0">
+                {!isContinuation && (
+                  <div className="text-[10px] uppercase tracking-widest text-text-faint">
+                    {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+                  </div>
+                )}
                 <p
-                  className={`mt-0.5 text-sm leading-relaxed ${
+                  className={`text-sm leading-relaxed ${
+                    isContinuation ? "" : "mt-0.5"
+                  } ${
                     line.is_final ? "text-text-primary" : "text-text-muted italic"
                   }`}
                 >
@@ -552,13 +590,7 @@ export default function ReviewSession(): JSX.Element {
         <div className="bg-surface-0">
           <CoachingReport
             sessionId={activeSessionId}
-            onAuditReady={(a) => {
-              if (a) {
-                setAudit(a);
-                setHasAudit(true);
-                setSummaryLoading(false);
-              }
-            }}
+            onAuditReady={handleCoachingAuditReady}
           />
         </div>
       ),

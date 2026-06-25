@@ -26,7 +26,7 @@ export default function Audit(): JSX.Element {
           <Breadcrumb
             items={[
               { label: "Home", to: "/" },
-              { label: "Reports", to: "/reports" },
+              { label: "Calls", to: "/sessions" },
               ...(sessionTitle && id
                 ? [{ label: sessionTitle, to: `/session/${id}` }]
                 : []),

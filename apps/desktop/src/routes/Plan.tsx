@@ -6,15 +6,22 @@ import {
   attachUrlToSession,
   createPlannedSession,
   listAttachments,
+  listCustomModes,
   listPlannedSessions,
   removeAttachment,
   startRecordingFromPlan,
   suggestCallPlan,
   updatePlannedSession,
 } from "@/lib/ipc";
-import type { AttachmentRow, BuiltinMode, SessionMode } from "@/lib/types";
+import type {
+  AttachmentRow,
+  BuiltinMode,
+  CustomMode,
+  SessionMode,
+} from "@/lib/types";
 import {
   DISCOVERY_MODE,
+  sessionModeEquals,
   sessionModeFromWire,
   sessionModeToWire,
 } from "@/lib/types";
@@ -22,6 +29,34 @@ import Button from "@/components/Button";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import AttachmentsSection, { type PendingFile } from "@/components/AttachmentsSection";
+
+// Built-in modes shown in the planner's mode picker, with the same emoji +
+// one-liner treatment as custom modes so the whole selector reads uniformly.
+const BUILTIN_MODE_META: { id: BuiltinMode; emoji: string; label: string; desc: string }[] = [
+  {
+    id: "discovery",
+    emoji: "🔍",
+    label: "Discovery",
+    desc: "Customer research — learn what matters before you build.",
+  },
+  {
+    id: "sales",
+    emoji: "💼",
+    label: "Sales",
+    desc: "Commercial conversation with a prospect you've already qualified for interest.",
+  },
+  {
+    id: "fundraising",
+    emoji: "💰",
+    label: "Fundraising",
+    desc: "Investor pitch — sharpen your narrative and field hard questions.",
+  },
+];
+
+// Max agenda questions. Kept in sync with the backend cap in
+// `sanitize_call_plan` (commands.rs) — raising one without the other would
+// let the UI accept questions the backend then silently drops on save.
+const MAX_AGENDA_QUESTIONS = 30;
 
 function defaultSessionTitle(): string {
   try {
@@ -55,6 +90,7 @@ export default function Plan(): JSX.Element {
   const [title, setTitle] = useState(defaultSessionTitle());
   const [questions, setQuestions] = useState<string[]>([""]);
   const [durationStr, setDurationStr] = useState("");
+  const [customModes, setCustomModes] = useState<CustomMode[]>([]);
 
   // Unified context state
   const [prospectNotes, setProspectNotes] = useState("");
@@ -118,8 +154,15 @@ export default function Plan(): JSX.Element {
       .catch(() => {});
   }, [editId]);
 
+  // User-created custom modes are selectable here alongside the built-ins.
+  useEffect(() => {
+    listCustomModes()
+      .then(setCustomModes)
+      .catch(() => setCustomModes([]));
+  }, []);
+
   function addRow(): void {
-    if (questions.length >= 12) return;
+    if (questions.length >= MAX_AGENDA_QUESTIONS) return;
     setQuestions((prev) => [...prev, ""]);
   }
 
@@ -130,6 +173,16 @@ export default function Plan(): JSX.Element {
   function deleteRow(idx: number): void {
     const next = questions.filter((_, i) => i !== idx);
     setQuestions(next.length > 0 ? next : [""]);
+  }
+
+  function moveRow(idx: number, dir: -1 | 1): void {
+    setQuestions((prev) => {
+      const j = idx + dir;
+      if (j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[j]] = [next[j]!, next[idx]!];
+      return next;
+    });
   }
 
   function clearAll(): void {
@@ -275,6 +328,24 @@ export default function Plan(): JSX.Element {
 
   const countText = contextCountText();
 
+  // Built-ins + custom modes as one uniform list so the selector renders the
+  // same chip treatment for every mode.
+  const modeOptions: { mode: SessionMode; emoji: string; label: string; desc: string }[] = [
+    ...BUILTIN_MODE_META.map((b) => ({
+      mode: { kind: "builtin", id: b.id } as SessionMode,
+      emoji: b.emoji,
+      label: b.label,
+      desc: b.desc,
+    })),
+    ...customModes.map((cm) => ({
+      mode: { kind: "custom", id: cm.id } as SessionMode,
+      emoji: cm.emoji,
+      label: cm.label,
+      desc: cm.one_liner,
+    })),
+  ];
+  const selectedMode = modeOptions.find((o) => sessionModeEquals(o.mode, mode)) ?? null;
+
   return (
     <>
       <PageHeader
@@ -298,40 +369,42 @@ export default function Plan(): JSX.Element {
         className="w-full max-w-lg"
       >
 
-        {/* Mode selector — built-ins only for now; custom modes are
-            authored separately in Settings and selected via the picker. */}
+        {/* Mode selector — built-ins and custom modes share one chip
+            treatment; the description below names the selected mode so the
+            two are unmistakably tied even when the chips wrap. */}
         <div className="mt-6">
           <label className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
             Session type
           </label>
-          <div className="mt-2 inline-flex rounded-lg border border-border-subtle bg-surface-1 p-0.5">
-            {(["discovery", "sales", "fundraising"] as const satisfies readonly BuiltinMode[]).map((m) => {
-              const isActive = mode.kind === "builtin" && mode.id === m;
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {modeOptions.map((opt) => {
+              const isActive = sessionModeEquals(mode, opt.mode);
               return (
                 <button
-                  key={m}
+                  key={`${opt.mode.kind}:${opt.mode.id}`}
                   type="button"
-                  onClick={() => setMode({ kind: "builtin", id: m })}
-                  className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+                  onClick={() => setMode(opt.mode)}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                     isActive
-                      ? "bg-accent/15 text-accent shadow-sm"
-                      : "text-text-muted hover:text-text-primary"
+                      ? "border-accent bg-accent/10 text-accent"
+                      : "border-border-subtle text-text-muted hover:bg-surface-1 hover:text-text-primary"
                   }`}
                 >
-                  {m === "discovery" ? "Discovery" : m === "sales" ? "Sales" : "Fundraising"}
+                  <span aria-hidden="true">{opt.emoji}</span>
+                  <span className="max-w-[12rem] truncate">{opt.label}</span>
                 </button>
               );
             })}
           </div>
-          <p className="mt-1.5 text-[11px] text-text-faint">
-            {mode.kind === "builtin" && mode.id === "discovery"
-              ? "Customer research — learn what matters before you build."
-              : mode.kind === "builtin" && mode.id === "sales"
-                ? "Commercial conversation with a prospect you've already qualified for interest."
-                : mode.kind === "builtin" && mode.id === "fundraising"
-                  ? "Investor pitch — sharpen your narrative and field hard questions."
-                  : "Custom mode."}
-          </p>
+          {selectedMode && (
+            <p className="mt-2 text-[11px] text-text-faint">
+              <span className="font-semibold text-text-muted">
+                {selectedMode.label}
+              </span>
+              {" — "}
+              {selectedMode.desc}
+            </p>
+          )}
         </div>
 
         {/* Title */}
@@ -491,7 +564,7 @@ export default function Plan(): JSX.Element {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
-                      if (q.trim().length > 0 && questions.length < 12) {
+                      if (q.trim().length > 0 && questions.length < MAX_AGENDA_QUESTIONS) {
                         const newIdx = questions.length;
                         addRow();
                         requestAnimationFrame(() => {
@@ -502,6 +575,30 @@ export default function Plan(): JSX.Element {
                   }}
                   className="flex-1 rounded-md border border-border-subtle bg-surface-1 px-3 py-1.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />
+                {questions.length > 1 && (
+                  <div className="flex flex-shrink-0 items-center">
+                    <button
+                      type="button"
+                      onClick={() => moveRow(idx, -1)}
+                      disabled={idx === 0}
+                      className="px-1 leading-none text-text-faint transition-colors hover:text-text-primary disabled:opacity-30 disabled:hover:text-text-faint"
+                      title="Move up"
+                      aria-label="Move question up"
+                    >
+                      &#x2191;
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveRow(idx, 1)}
+                      disabled={idx === questions.length - 1}
+                      className="px-1 leading-none text-text-faint transition-colors hover:text-text-primary disabled:opacity-30 disabled:hover:text-text-faint"
+                      title="Move down"
+                      aria-label="Move question down"
+                    >
+                      &#x2193;
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => deleteRow(idx)}
@@ -518,7 +615,7 @@ export default function Plan(): JSX.Element {
             <button
               type="button"
               onClick={addRow}
-              disabled={questions.length >= 12}
+              disabled={questions.length >= MAX_AGENDA_QUESTIONS}
               className="text-[11px] text-text-muted hover:text-text-primary disabled:opacity-40"
             >
               + Add another
