@@ -1,0 +1,79 @@
+name: CI
+
+# Compile + test gate for pull requests and pushes to main.
+#
+# The Release workflow only runs on `v*` tags, so before this nothing
+# compiled the Rust crate or the Swift audio helper on a PR — a compile
+# error would only surface at release time. This closes that gap:
+#   - node job: backend + desktop typecheck / lint / unit tests (cheap, ubuntu)
+#   - rust job: builds the Swift helper and compiles + unit-tests the Rust
+#     crate on macOS (the audio path is macOS-specific, and build.rs only
+#     compiles the helper on a macOS host)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node (backend + desktop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # pnpm before setup-node: setup-node@v5 resolves the packageManager
+      # field during its own setup and errors if pnpm isn't on PATH yet.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nugget/backend typecheck
+      - run: pnpm --filter @nugget/backend lint
+      - run: pnpm --filter @nugget/backend test
+      - run: pnpm --filter @nugget/desktop typecheck
+      - run: pnpm --filter @nugget/desktop lint
+      - run: pnpm --filter @nugget/desktop test
+
+  rust:
+    name: Rust + Swift helper (macOS)
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+
+      # generate_context! embeds the frontend at compile time, so ../dist
+      # must exist before cargo touches the crate.
+      - name: Build frontend (creates apps/desktop/dist)
+        run: pnpm --filter @nugget/desktop vite:build
+
+      # build.rs swallows Swift failures into cargo warnings (so the app can
+      # degrade to mic-only), which means a Swift compile error would slip
+      # past `cargo`. Build the helper explicitly here to actually gate it.
+      - name: Build Swift audio helper
+        run: swift build -c release --arch arm64 --arch x86_64 --package-path apps/desktop/src-tauri/helpers/audio-capture
+
+      - name: Compile all targets
+        run: cargo check -p nugget --all-targets --locked
+
+      - name: Unit tests
+        run: cargo test -p nugget --lib --locked
