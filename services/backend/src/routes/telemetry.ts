@@ -51,6 +51,14 @@ const eventSchema = z.discriminatedUnion('type', [
       nudge_count: z.number().int().nonnegative().max(10_000),
       dismissed_count: z.number().int().nonnegative().max(10_000),
       completed: z.boolean(),
+      // Added later — optional so clients predating audio-channel health
+      // still validate. Live stereo sessions only: sys_channel_silent=true
+      // means the system-audio channel (remote party) carried no audio while
+      // the founder's mic did, i.e. the other side was missing from the
+      // transcript. sys_active_pct is the share of frames (0–100) the system
+      // channel was active. Both content-free.
+      sys_channel_silent: z.boolean().optional(),
+      sys_active_pct: z.number().int().min(0).max(100).optional(),
     }),
   }),
   baseEvent.extend({

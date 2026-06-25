@@ -631,3 +631,49 @@ later cleanup once all desktops are updated.
 commands + the "Deepgram missing" banner) — vestigial once the key is
 backend-managed — and a one-time launch cleanup deletes any stale plaintext
 `api_key_deepgram` from existing installs' `api_keys.json`.
+
+## Why we detect (and report) a silent system-audio channel on macOS — 2026-06-25
+
+**Symptom:** a founder's macOS Teams call transcribed only his own voice; the
+remote party was entirely missing. Telemetry showed a clean session
+(`audio_layout=stereo_mic_system`, `platform_audio_fallback=false`), so nothing
+looked wrong from the backend.
+
+**Root cause:** the macOS capture path declared a session healthy stereo the
+moment the ScreenCaptureKit helper reported a sample rate — and the helper
+emitted `SAMPLE_RATE:` *before* `startCapture()` even ran. "Helper started" is
+not "system audio is flowing." When the SCK tap is silently dead (a stale
+Screen Recording grant, a routing/Space quirk, the activation-policy hazard the
+helper already documents), the system channel (the remote party) is pure
+silence for the whole call while `system_ok` stays `true`. Worse, the only
+signals that would reveal it (`sys_rms`, `sys_starved`) were `tracing::debug!`
+to the local log file, so the condition was invisible to the backend — there
+was no way to diagnose it remotely.
+
+**Fix — observability only (this PR); recovery deferred.** This change does
+*not* recover the lost audio; it makes the failure visible so it stops being
+undiagnosable, handled the same way we surface other errors (logs + telemetry).
+Deliberately no UX change.
+1. **Runtime detection** (`audio/channel_health.rs` + the stereo forwarder in
+   `commands.rs`): tally each channel's RMS per 100 ms frame. If the system
+   channel produces no audio for 25 s while the founder's mic clearly does, log
+   it once at warn level (`event = "audio.system_channel.silent"`).
+2. **Telemetry visibility**: `session_ended` now carries content-free optional
+   `sys_channel_silent` / `sys_active_pct`, surfaced on the admin dashboard
+   ("Silent system channel"). This is the gap `platform_audio_fallback` can't
+   see — capture that *started* but never carried the far end.
+3. **Helper diagnostic** (`helpers/audio-capture/Sources/main.swift`): a 5 s
+   first-buffer watchdog that logs when the tap delivers nothing. Log-only — it
+   does not change readiness signalling or capture behaviour.
+
+**The actual root cause is not yet identified** — "the SCK tap delivered no
+audio" is a symptom class (stale Screen-Recording permission needing a relaunch;
+an output-device/route change the tap didn't follow; a display-scoped
+`SCContentFilter` missing a full-screen meeting app). They're indistinguishable
+without the founder's local log or a Mac repro, and the real fix differs per
+cause. **The follow-up** is a startup readiness gate: verify the system channel
+delivers frames within a few seconds and, if not, fall back to mono+diarization
+(never worse than today's silent-stereo call; recovers the prospect on speakers)
+rather than record a one-sided call. That gate's no-regression property depends
+on SCK delivering buffers promptly even during silence — which this PR's
+watchdog logs will confirm in the field before we promote it.

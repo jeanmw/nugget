@@ -10,6 +10,11 @@ func log(_ msg: String) {
 class AudioCapture: NSObject, SCStreamOutput {
     private var stream: SCStream?
     private let sampleRate: Int = 48000
+    // Set on the first audio buffer that actually carries data. Used by the
+    // post-start watchdog to tell "tap started" apart from "tap delivering
+    // audio" — startCapture() can succeed while the system-audio tap stays
+    // silent, which silently drops the remote party from the transcript.
+    private var receivedFirstBuffer = false
 
     func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -42,6 +47,17 @@ class AudioCapture: NSObject, SCStreamOutput {
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global(qos: .userInteractive))
         try await stream.startCapture()
         log("STATUS:capturing")
+
+        // Diagnostic only: ScreenCaptureKit delivers audio buffers continuously
+        // once the tap is live (silence included), so the absence of ANY buffer
+        // within 5s means the tap is dead despite startCapture succeeding. We
+        // only log it — never block or exit — so this changes no capture
+        // behavior; promoting it into a readiness gate/fallback is a follow-up.
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.receivedFirstBuffer != true {
+                log("WARN: no system-audio frames within 5s of startCapture — tap appears silent/dead")
+            }
+        }
     }
 
     func stop() async {
@@ -58,6 +74,8 @@ class AudioCapture: NSObject, SCStreamOutput {
         guard let blockBuffer = sampleBuffer.dataBuffer else { return }
         let length = blockBuffer.dataLength
         guard length > 0 else { return }
+
+        receivedFirstBuffer = true
 
         var dataPointer: UnsafeMutablePointer<Int8>?
         var lengthAtOffset: Int = 0

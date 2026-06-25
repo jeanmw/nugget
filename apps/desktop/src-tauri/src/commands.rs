@@ -1168,6 +1168,10 @@ struct ActiveSession {
     /// input — a soft pause that keeps the session (and the Deepgram
     /// stream) alive, unlike Stop.
     paused: Arc<AtomicBool>,
+    /// Per-channel capture tally for live stereo sessions. Read at stop to
+    /// flag a silently-dead system channel (the other party missing) in
+    /// `session_ended` telemetry. Stays zero on mono/replay sessions.
+    audio_health: Arc<crate::audio::channel_health::AudioChannelHealth>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
@@ -1584,6 +1588,7 @@ pub async fn start_file_session(
                 started_at: now,
                 mic_muted: Arc::new(AtomicBool::new(false)),
                 paused: Arc::new(AtomicBool::new(false)),
+                audio_health: Arc::new(crate::audio::channel_health::AudioChannelHealth::default()),
             },
         );
     }
@@ -1877,11 +1882,14 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or((0, 0));
+            // Replay sessions are mono — no system channel to judge.
             t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
                 duration_sec: duration_sec.max(0) as u32,
                 nudge_count: counts.0,
                 dismissed_count: counts.1,
                 completed: true,
+                sys_channel_silent: None,
+                sys_active_pct: None,
             }));
         }
 
@@ -2087,6 +2095,8 @@ async fn run_live_recording(
     let mic_muted_for_audio = Arc::clone(&mic_muted);
     let paused = Arc::new(AtomicBool::new(false));
     let paused_for_audio = Arc::clone(&paused);
+    let audio_health = Arc::new(crate::audio::channel_health::AudioChannelHealth::default());
+    let audio_health_for_audio = Arc::clone(&audio_health);
 
     let session_map = get_session_map(app);
     {
@@ -2098,6 +2108,7 @@ async fn run_live_recording(
                 started_at: now,
                 mic_muted,
                 paused,
+                audio_health,
             },
         );
     }
@@ -2211,6 +2222,11 @@ async fn run_live_recording(
             AudioLayout::StereoMicSystem => {
                 const FRAME_SAMPLES: usize = 1_600; // 100ms @ 16 kHz
                 const EMIT_MS: u64 = 100;
+
+                // Logs once if the system-audio channel stays silent while the
+                // founder is clearly talking — the "other side missing from the
+                // transcript" failure. See audio::channel_health.
+                let mut other_side_silent_logged = false;
 
                 let mut mic_buf: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
                 let mut sys_buf: VecDeque<f32> = VecDeque::with_capacity(FRAME_SAMPLES * 4);
@@ -2377,6 +2393,30 @@ async fn run_live_recording(
 
                             let paused_now = paused_for_audio.load(Ordering::Relaxed);
                             let muted_now = mic_muted_for_audio.load(Ordering::Relaxed);
+
+                            // Capture-health tally (skip paused frames, which are
+                            // intentionally silent). A system channel that never
+                            // crosses the active floor while the mic does means the
+                            // remote party isn't being captured at all.
+                            if !paused_now {
+                                audio_health_for_audio.record_frame(mic_rms, sys_rms);
+                            }
+                            // Log-only (no UX): record the condition once so it
+                            // lands in the local log alongside our other errors;
+                            // the durable signal is sys_channel_silent in
+                            // session_ended telemetry. A user-facing recovery
+                            // gate is deferred to a follow-up.
+                            if !other_side_silent_logged
+                                && tick_count % 10 == 0
+                                && audio_health_for_audio.should_warn_other_side_silent()
+                            {
+                                other_side_silent_logged = true;
+                                tracing::warn!(
+                                    event = "audio.system_channel.silent",
+                                    "system-audio channel produced no audio while the founder spoke — the other party isn't being captured"
+                                );
+                            }
+
                             let (best_echo_corr, best_echo_delay_ms) =
                                 echo_leak_estimate(&mic, &sys_history, FRAME_SAMPLES);
                             let mic_to_sys_rms = if sys_rms > 0.000_001 {
@@ -2872,11 +2912,17 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
             .ok()
             .and_then(|r| r.ok())
             .unwrap_or((0, 0));
+            let (sys_channel_silent, sys_active_pct) = match session.audio_health.verdict() {
+                Some((silent, pct)) => (Some(silent), Some(pct)),
+                None => (None, None),
+            };
             t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
                 duration_sec: duration_sec.max(0) as u32,
                 nudge_count: counts.0,
                 dismissed_count: counts.1,
                 completed: true,
+                sys_channel_silent,
+                sys_active_pct,
             }));
         }
 

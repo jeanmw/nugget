@@ -42,6 +42,7 @@ pub trait AudioSource: Send + Sync {
     async fn stop(&mut self);
 }
 
+pub mod channel_health;
 pub mod echo_gate;
 pub mod file_source;
 

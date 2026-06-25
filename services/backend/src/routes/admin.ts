@@ -51,6 +51,16 @@ interface AudioLayoutRow {
   n: number;
 }
 
+interface SilentChannelRow {
+  os: string;
+  // Live stereo sessions with enough audio to judge (reported the field).
+  judged: number;
+  // Of those, how many had the system-audio channel (remote party) silent
+  // the whole call — the "other side missing from the transcript" failure
+  // that a healthy-looking stereo session otherwise hides.
+  silent: number;
+}
+
 interface AuditRow {
   model: string;
   success: number;
@@ -267,6 +277,7 @@ interface MetricsSummary {
   sessionDuration: { avgSec: number; p50Sec: number; p95Sec: number; n: number };
   audioLayout: AudioLayoutRow[];
   audioLayoutDaily: Array<{ day: string; os: string; layout: string; n: number }>;
+  silentChannel: SilentChannelRow[];
   audit: Array<{
     model: string;
     n: number;
@@ -384,6 +395,25 @@ function buildSummary(db: DB): MetricsSummary {
        WHERE event_type = 'session_started'
        GROUP BY os, audio_layout
        ORDER BY os, audio_layout`,
+    )
+    .all();
+
+  // Silent system channel: a live stereo session that *looked* healthy
+  // (audio_layout=stereo_mic_system, fallback=false) but whose system-audio
+  // channel — the remote party — never carried audio, so they're missing
+  // from the transcript. The fallback rate above can't see this; only
+  // session_ended.sys_channel_silent (added beta.51) does. Field is absent
+  // on older clients, so `judged` counts only sessions that reported it.
+  const silentChannel = db
+    .prepare<[], SilentChannelRow>(
+      `SELECT os,
+              SUM(CASE WHEN json_extract(attrs_json, '$.sys_channel_silent') IS NOT NULL THEN 1 ELSE 0 END) AS judged,
+              SUM(CASE WHEN json_extract(attrs_json, '$.sys_channel_silent') = 1 THEN 1 ELSE 0 END) AS silent
+       FROM telemetry_events
+       WHERE event_type = 'session_ended'
+       GROUP BY os
+       HAVING judged > 0
+       ORDER BY os`,
     )
     .all();
 
@@ -723,6 +753,7 @@ function buildSummary(db: DB): MetricsSummary {
     },
     audioLayout,
     audioLayoutDaily,
+    silentChannel,
     audit,
     coachEngagement: {
       sessions: coachSessions,
@@ -757,6 +788,13 @@ function renderHtml(s: MetricsSummary): string {
     (r) =>
       `<tr><td>${escapeHtml(r.os)}</td><td>${escapeHtml(r.audio_layout)}</td><td>${r.n}</td><td>${
         r.n ? fmtPct(r.fallback / r.n) : '-'
+      }</td></tr>`,
+  );
+
+  const rowsSilentChannel = s.silentChannel.map(
+    (r) =>
+      `<tr><td>${escapeHtml(r.os)}</td><td>${r.judged}</td><td>${r.silent}</td><td>${
+        r.judged ? fmtPct(r.silent / r.judged) : '-'
       }</td></tr>`,
   );
 
@@ -930,6 +968,10 @@ ${renderAdminTopbar('metrics', 'Nugget telemetry')}
 <p class="desc">Time series of the same data above. Trending toward more <code>stereo_mic_system</code> on Windows means the eCommunications loopback fix is holding up in the wild.</p>
 <table><tr><th>day</th><th>os</th><th>layout</th><th>sessions</th></tr>${collapsible(rowsAudioDaily, 4, 14)}</table>
 
+<h2>Silent system channel</h2>
+<p class="desc">Live stereo sessions that looked healthy (<code>stereo_mic_system</code>, no fallback) but where the system-audio channel — the other party — never carried audio, so they were missing from the transcript. This is the failure the fallback rate above can't see. <em>judged</em> = sessions that reported the signal (clients ≥ beta.51); <em>silent</em> = of those, how many lost the other side. A non-zero rate here means real calls are being half-recorded.</p>
+<table><tr><th>os</th><th>judged</th><th>silent</th><th>silent rate</th></tr>${rowsSilentChannel.join('') || '<tr><td colspan="4">no data yet</td></tr>'}</table>
+
 <h2>Audit by model</h2>
 <p class="desc">Post-call methodology audit reliability per model. Latency stats include only successful runs (failed audits fail fast on auth/network and would skew p50/p95 toward zero). <strong>${s.auditRegenerations}</strong> manual regenerations recorded (users re-running the audit by hand — a proxy for the first audit not landing).</p>
 <table><tr><th>model</th><th>n</th><th>success</th><th>p50 ms</th><th>p95 ms</th></tr>${collapsible(rowsAudit, 5)}</table>
@@ -1006,6 +1048,7 @@ ${
     <dt>session_started.source</dt><dd><code>live</code> = real call recording; <code>file</code> = MP3/WAV replay against the same coach pipeline (used for testing and dogfooding regressions).</dd>
     <dt>audio_layout</dt><dd><code>stereo_mic_system</code> means mic + system audio were both captured, giving Deepgram clean L/R channels for per-speaker attribution. <code>mono</code> means we fell back to a single mixed stream and Deepgram is running diarisation. Watch fallback rate on Windows.</dd>
     <dt>platform_audio_fallback</dt><dd>True on a live session whenever the platform-native audio stack didn't fully succeed (cpal mic + WASAPI loopback on Windows, or the Swift helper on macOS). Equivalent to layout=mono on a live session.</dd>
+    <dt>sys_channel_silent</dt><dd>Set on <code>session_ended</code> for live stereo calls (clients ≥ beta.51). True when the system-audio channel (the remote party) produced no audio for the whole call while the founder's mic did — i.e. the other side was silently dropped even though the session reported a healthy <code>stereo_mic_system</code> layout. This is the gap <code>platform_audio_fallback</code> misses: the capture <em>started</em> but never carried the far end.</dd>
     <dt>nudge</dt><dd>An in-call coach flag (e.g. "leading question", "fluff answer"). The count is sent; the text never is.</dd>
     <dt>dismissed</dt><dd>Guidance cards the user explicitly closed. Signals nudge noise / false-positive rate.</dd>
     <dt>audit</dt><dd>The post-call Methodology Audit. Fires once per session after stop. <em>success</em> means the model returned valid JSON we could parse and persist.</dd>

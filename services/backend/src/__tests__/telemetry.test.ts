@@ -139,6 +139,59 @@ describe('POST /telemetry/events', () => {
     db.close();
   });
 
+  it('accepts session_ended with optional audio-channel health fields', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'session_ended',
+            attrs: {
+              duration_sec: 1347,
+              nudge_count: 0,
+              dismissed_count: 0,
+              completed: true,
+              sys_channel_silent: true,
+              sys_active_pct: 0,
+            },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    const row = db
+      .prepare('SELECT attrs_json FROM telemetry_events')
+      .get() as { attrs_json: string } | undefined;
+    expect(JSON.parse(row?.attrs_json ?? '{}').sys_channel_silent).toBe(true);
+    db.close();
+  });
+
+  it('rejects session_ended with an out-of-range sys_active_pct', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'session_ended',
+            attrs: {
+              duration_sec: 600,
+              nudge_count: 0,
+              dismissed_count: 0,
+              completed: true,
+              sys_active_pct: 150,
+            },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
   it('caps batch size', async () => {
     const { db, app } = makeApp();
     const events = Array.from({ length: 101 }, () => makeEvent());

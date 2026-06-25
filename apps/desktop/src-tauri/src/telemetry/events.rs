@@ -72,6 +72,18 @@ pub struct SessionEndedAttrs {
     pub nudge_count: u32,
     pub dismissed_count: u32,
     pub completed: bool,
+    /// Live stereo (mic + system) sessions only: `true` when the system-audio
+    /// channel (the remote party) never carried audio while the founder's mic
+    /// did — i.e. the other side was silently missing from the transcript.
+    /// `None` for replay/mono sessions and for sessions with too little audio
+    /// to judge. Content-free by construction (a single bool).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sys_channel_silent: Option<bool>,
+    /// Share of forwarded frames (0–100) on which the system channel carried
+    /// audio — a coarse capture-health proxy. `None` in the same cases as
+    /// `sys_channel_silent`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sys_active_pct: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -372,6 +384,35 @@ mod tests {
         let v = json_of(&ev);
         assert_eq!(v["attrs"]["surface"], "transcribe");
         assert_eq!(v["attrs"]["code"], "rate_limited");
+    }
+
+    #[test]
+    fn session_ended_omits_audio_health_when_absent() {
+        let v = json_of(&Event::SessionEnded(SessionEndedAttrs {
+            duration_sec: 600,
+            nudge_count: 4,
+            dismissed_count: 1,
+            completed: true,
+            sys_channel_silent: None,
+            sys_active_pct: None,
+        }));
+        assert_eq!(v["type"], "session_ended");
+        assert!(v["attrs"].get("sys_channel_silent").is_none());
+        assert!(v["attrs"].get("sys_active_pct").is_none());
+    }
+
+    #[test]
+    fn session_ended_carries_silent_system_channel() {
+        let v = json_of(&Event::SessionEnded(SessionEndedAttrs {
+            duration_sec: 1347,
+            nudge_count: 0,
+            dismissed_count: 0,
+            completed: true,
+            sys_channel_silent: Some(true),
+            sys_active_pct: Some(0),
+        }));
+        assert_eq!(v["attrs"]["sys_channel_silent"], true);
+        assert_eq!(v["attrs"]["sys_active_pct"], 0);
     }
 
     #[test]
