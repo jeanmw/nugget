@@ -677,3 +677,44 @@ delivers frames within a few seconds and, if not, fall back to mono+diarization
 rather than record a one-sided call. That gate's no-regression property depends
 on SCK delivering buffers promptly even during silence — which this PR's
 watchdog logs will confirm in the field before we promote it.
+
+## Startup readiness gate for the macOS system-audio tap + a CI compile gate — 2026-06-25
+
+Follow-up to the silent-system-audio observability work above. Two changes:
+
+**1. Readiness gate (the recovery fix).** `MacOSAudioSource::start_system_audio_into`
+no longer declares the system channel live on `SAMPLE_RATE:` alone (which only
+proves the ScreenCaptureKit tap *started*). The stdout reader signals on the
+first non-empty frame, and the function waits up to 5s for it; if no frame
+arrives it kills the helper and returns `Err`, which the existing `start()`
+match already turns into mic-only mono + diarization. So a silently-dead tap now
+degrades to a recorded (mono) call — on speakers the prospect is recovered via
+diarization; on headphones still lost, but never worse than the prior
+silent-stereo outcome — and it surfaces as `platform_audio_fallback=true` rather
+than a fake-stereo session.
+
+This relies on SCK delivering audio buffers continuously once live (silence
+included), so a healthy tap signals within ~100ms and start latency is
+unaffected; only the rare dead-tap path waits the full 5s. **Validate on a real
+macOS call before moving the version floor** — the merged channel-health
+watchdog logs (a healthy call must never log `no system-audio frames within
+5s`) are the field confirmation. We log-and-fall-back rather than block the user
+with a modal, to keep the false-positive cost (a healthy-but-slow tap downgraded
+to mono) bounded and reversible.
+
+The Swift helper also logs first-frame latency and mid-session buffer gaps
+(local log only, no content, no UI) so one call's log discriminates the failure
+mode: no first-frame line = tap never delivered (permission/spawn); a gap
+warning = tap stalled mid-call (route/Space change); first-frame present +
+continuous but the forwarder reports ~0 RMS = tap captured the wrong/silent
+source (filter/display scoping). The precise root cause of the original report
+is still pending one of those logs or a repro.
+
+**2. CI compile gate (`.github/workflows/ci.yml`).** The Release workflow only
+runs on `v*` tags, so nothing compiled the Rust crate or the Swift helper on a
+PR — a compile error only surfaced at release time. The new workflow runs on PRs
++ pushes to main: a cheap ubuntu job (backend + desktop typecheck/lint/test) and
+a macOS job that builds the Swift helper explicitly (build.rs swallows Swift
+failures into warnings, so `cargo` alone wouldn't catch them) and compiles +
+unit-tests the Rust crate. macOS because the audio path is macOS-specific and
+build.rs only compiles the helper on a macOS host.

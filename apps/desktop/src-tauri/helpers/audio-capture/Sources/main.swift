@@ -15,6 +15,12 @@ class AudioCapture: NSObject, SCStreamOutput {
     // audio" — startCapture() can succeed while the system-audio tap stays
     // silent, which silently drops the remote party from the transcript.
     private var receivedFirstBuffer = false
+    // Diagnostics for root-causing a silent/dead tap from one call's log:
+    // when the tap went live, and the arrival time of the previous buffer so we
+    // can flag a mid-session stall (e.g. an audio-route change the tap didn't
+    // follow). DispatchTime is monotonic — safe across wall-clock changes.
+    private var captureStart: DispatchTime?
+    private var lastBufferTime: DispatchTime?
 
     func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -46,13 +52,15 @@ class AudioCapture: NSObject, SCStreamOutput {
 
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global(qos: .userInteractive))
         try await stream.startCapture()
+        captureStart = DispatchTime.now()
         log("STATUS:capturing")
 
-        // Diagnostic only: ScreenCaptureKit delivers audio buffers continuously
-        // once the tap is live (silence included), so the absence of ANY buffer
-        // within 5s means the tap is dead despite startCapture succeeding. We
-        // only log it — never block or exit — so this changes no capture
-        // behavior; promoting it into a readiness gate/fallback is a follow-up.
+        // ScreenCaptureKit delivers audio buffers continuously once the tap is
+        // live (silence included), so the absence of ANY buffer within 5s means
+        // the tap is dead despite startCapture succeeding. The parent enforces
+        // the matching readiness gate (start_system_audio_into kills this helper
+        // and falls back to mic-only when no frame arrives); this is the
+        // helper-side diagnostic counterpart and never blocks or exits.
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [weak self] in
             if self?.receivedFirstBuffer != true {
                 log("WARN: no system-audio frames within 5s of startCapture — tap appears silent/dead")
@@ -75,7 +83,25 @@ class AudioCapture: NSObject, SCStreamOutput {
         let length = blockBuffer.dataLength
         guard length > 0 else { return }
 
-        receivedFirstBuffer = true
+        // Diagnostics (one line per session + anomaly-only) — local log, no
+        // content, no audio retained, no UI. Discriminates the failure modes:
+        // a missing first_audio line = tap never delivered; a gap warning =
+        // tap stalled mid-call; first_audio present + continuous but the
+        // forwarder reports ~0 RMS = tap captured the wrong/silent source.
+        let now = DispatchTime.now()
+        if !receivedFirstBuffer {
+            receivedFirstBuffer = true
+            if let start = captureStart {
+                let ms = Double(now.uptimeNanoseconds &- start.uptimeNanoseconds) / 1_000_000
+                log(String(format: "STATUS:first_audio_after_%.0fms", ms))
+            }
+        } else if let last = lastBufferTime {
+            let gapMs = Double(now.uptimeNanoseconds &- last.uptimeNanoseconds) / 1_000_000
+            if gapMs > 2000 {
+                log(String(format: "WARN: system-audio gap of %.0fms — tap may have stalled mid-session", gapMs))
+            }
+        }
+        lastBufferTime = now
 
         var dataPointer: UnsafeMutablePointer<Int8>?
         var lengthAtOffset: Int = 0

@@ -121,10 +121,14 @@ impl MacOSAudioSource {
         let ratio = sample_rate as f64 / target_rate as f64;
         let needs_resample = (ratio - 1.0).abs() > 0.001;
 
-        // Read stdout in a blocking thread — raw f32 PCM bytes
+        // Read stdout in a blocking thread — raw f32 PCM bytes. Signals
+        // `first_audio_tx` on the first non-empty frame so the readiness gate
+        // below can tell a live tap from a silently-dead one.
+        let (first_audio_tx, first_audio_rx) = std_mpsc::channel::<()>();
         std::thread::spawn(move || {
             let mut reader = std::io::BufReader::with_capacity(16 * 1024, stdout);
             let mut buf = [0u8; 4 * 1024]; // 1024 f32 samples
+            let mut signaled_first = false;
             loop {
                 let n = match reader.read(&mut buf) {
                     Ok(0) => break, // EOF
@@ -154,6 +158,11 @@ impl MacOSAudioSource {
                     continue;
                 }
 
+                if !signaled_first {
+                    signaled_first = true;
+                    let _ = first_audio_tx.send(());
+                }
+
                 if chunk_tx
                     .try_send(AudioChunk {
                         pcm,
@@ -168,8 +177,39 @@ impl MacOSAudioSource {
             tracing::info!("audio helper stdout reader exited");
         });
 
-        self.child = Some(child);
-        Ok(())
+        // Readiness gate. SAMPLE_RATE only proves the tap *started*, not that it
+        // delivers audio: a silently-dead tap (stale Screen-Recording grant, a
+        // routing/Space quirk, the activation-policy hazard the helper
+        // documents) starts but produces pure silence, which today becomes a
+        // fake-stereo call with the remote party missing from the transcript.
+        // Wait for the first actual frame before declaring the system channel
+        // live; if it never comes, fail so `start()` falls back to mic-only
+        // mono + diarization instead.
+        //
+        // ScreenCaptureKit streams audio buffers continuously once the tap is
+        // live (silence included), so a healthy tap signals within ~100ms and
+        // adds no meaningful start latency; the generous timeout only delays the
+        // (rare) dead-tap fallback path. This relies on that continuous-delivery
+        // behaviour — validate on a real macOS call before moving the version
+        // floor (the merged channel-health watchdog logs confirm it in the wild).
+        const FIRST_AUDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+        match first_audio_rx.recv_timeout(FIRST_AUDIO_TIMEOUT) {
+            Ok(()) => {
+                tracing::info!("system audio confirmed flowing");
+                self.child = Some(child);
+                Ok(())
+            }
+            Err(_) => {
+                tracing::warn!(
+                    event = "audio.mac.system_channel.no_first_frame",
+                    timeout_secs = FIRST_AUDIO_TIMEOUT.as_secs(),
+                    "system-audio tap started but delivered no frames — falling back to mic-only"
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("system audio tap delivered no frames within {FIRST_AUDIO_TIMEOUT:?}")
+            }
+        }
     }
 
     /// Spawn cpal microphone capture into `chunk_tx` tagged as Microphone.
