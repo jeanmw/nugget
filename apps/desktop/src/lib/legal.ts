@@ -1,5 +1,10 @@
 // Bump these when the TOS or Privacy Policy text changes. On next
 // launch the acceptance gate re-appears and the user must re-accept.
+//
+// SINGLE SOURCE OF TRUTH: the public marketing-site pages
+// (site/privacy.html, site/terms.html) are generated from TOS_TEXT /
+// PP_TEXT below. After ANY edit here, run `pnpm legal:generate` and commit
+// the regenerated pages — CI fails the PR otherwise (.github/workflows/ci.yml).
 export const CURRENT_TOS_VERSION = "2026-06-04-v8";
 export const CURRENT_PP_VERSION = "2026-06-04-v8";
 

@@ -165,6 +165,16 @@ DNS lives in the same Cloudflare zone as `releases.nugget.rocks` (R2) and `api.n
 
 Edit `site/index.html` (or anything under `site/assets/`) and push to whichever branch Pages is wired to — Pages auto-deploys on push. There's no separate workflow; the regular `git push` is the deploy. Verify with `curl -sI https://nugget.rocks` after a minute; the `cf-ray` header confirms it served from Cloudflare.
 
+### Legal pages (`/privacy`, `/terms`)
+
+`site/privacy.html` and `site/terms.html` are **generated**, not hand-written — they're the public mirror of the exact legal text the desktop app shows in its acceptance gate. The single source of truth is `apps/desktop/src/lib/legal.ts` (`TOS_TEXT` / `PP_TEXT` + the `CURRENT_*_VERSION` constants). To regenerate:
+
+```bash
+pnpm legal:generate      # reads legal.ts → writes site/privacy.html + site/terms.html
+```
+
+**After any edit to `legal.ts`, run this and commit the regenerated pages.** CI enforces it: the `Node` job in `.github/workflows/ci.yml` re-runs the generator and fails the PR if the committed pages drifted (`git diff --exit-code`), so the site can never disagree with the in-app legal text. Because the pages are committed static files, Cloudflare Pages still deploys them with no build step. Cloudflare serves them at both `/privacy` and `/privacy.html` (clean URLs); use `/privacy` for the Google OAuth consent-screen privacy-policy URL. The footer of `index.html` links to both.
+
 ### Request-access form
 
 The "Stake your claim" CTA opens a modal that POSTs to **`https://api.nugget.rocks/v1/beta-request`** (the Hono backend on Fly). The backend validates with Zod, applies a per-IP rate limit (5 requests/hour), and uses Resend to send an email **from `howdy@nugget.rocks`** to a hardcoded recipient list (`services/backend/src/lib/mailer.ts` → `BETA_REQUEST_RECIPIENTS`), with `Reply-To` set to the submitter so a reply lands in their inbox directly.
