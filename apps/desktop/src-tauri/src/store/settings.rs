@@ -204,6 +204,13 @@ pub struct GoogleCalendarConfig {
     pub google_email: Option<String>,
     #[serde(default = "default_reminder_lead_seconds")]
     pub reminder_lead_seconds: u32,
+    /// "Don't show again" — permanently suppresses the connect-prompt banner.
+    #[serde(default)]
+    pub connect_prompt_dismissed: bool,
+    /// Epoch ms until which the connect-prompt banner is snoozed (the ✕
+    /// action). None → not snoozed.
+    #[serde(default)]
+    pub connect_prompt_snooze_until: Option<i64>,
 }
 
 fn default_reminder_lead_seconds() -> u32 {
@@ -217,6 +224,8 @@ impl Default for GoogleCalendarConfig {
             connected: false,
             google_email: None,
             reminder_lead_seconds: default_reminder_lead_seconds(),
+            connect_prompt_dismissed: false,
+            connect_prompt_snooze_until: None,
         }
     }
 }

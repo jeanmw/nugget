@@ -196,6 +196,15 @@ export async function disconnectGoogleCalendar(): Promise<void> {
   await invoke("disconnect_google_calendar");
 }
 
+/// Record that the user dismissed the connect-Google-Calendar banner
+/// (permanent = "Don't show again"; false = the ✕ snooze). Best-effort
+/// telemetry only — the dismissal state is persisted via updateSettings.
+export async function recordCalendarPromptDismissed(
+  permanent: boolean,
+): Promise<void> {
+  await invoke("record_calendar_prompt_dismissed", { permanent });
+}
+
 /// Record that the user finished onboarding (fires an anonymous
 /// `onboarding_completed` telemetry event from the Rust side). Best-effort
 /// — never block the navigation out of onboarding on it.

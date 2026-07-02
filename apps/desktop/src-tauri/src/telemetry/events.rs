@@ -286,6 +286,12 @@ pub enum Event {
     /// calendar event. Carries only the configured lead time — never the
     /// event title, time, or any calendar content.
     CalendarReminderShown(CalendarReminderShownAttrs),
+    /// The user dismissed the "connect Google Calendar" banner without
+    /// connecting. `permanent` distinguishes "Don't show again" (true) from
+    /// the ✕ snooze (false). No content.
+    CalendarConnectPromptDismissed {
+        permanent: bool,
+    },
 }
 
 #[cfg(test)]
@@ -310,6 +316,10 @@ mod tests {
         }));
         assert_eq!(v["type"], "calendar_reminder_shown");
         assert_eq!(v["attrs"]["lead_seconds"], 120);
+
+        let v = json_of(&Event::CalendarConnectPromptDismissed { permanent: true });
+        assert_eq!(v["type"], "calendar_connect_prompt_dismissed");
+        assert_eq!(v["attrs"]["permanent"], true);
     }
 
     #[test]

@@ -185,6 +185,10 @@ const eventSchema = z.discriminatedUnion('type', [
     // lead_seconds is a configured duration, not content. Capped at a day.
     attrs: z.object({ lead_seconds: z.number().int().nonnegative().max(86_400) }),
   }),
+  baseEvent.extend({
+    type: z.literal('calendar_connect_prompt_dismissed'),
+    attrs: z.object({ permanent: z.boolean() }),
+  }),
 ]);
 
 const batchSchema = z.object({
