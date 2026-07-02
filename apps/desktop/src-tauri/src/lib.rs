@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod audit;
 pub mod backend;
+pub mod calendar;
 pub mod coach;
 pub mod commands;
 pub mod meeting_detector;
@@ -381,6 +382,14 @@ pub fn run() {
                 });
             }
 
+            // Google Calendar reminder poller. Always spawned — it gates
+            // internally on the settings flag, so connecting the calendar
+            // mid-session arms it within one poll interval (no restart).
+            let calendar_handle = Arc::new(handle.clone());
+            tauri::async_runtime::spawn(async move {
+                calendar::run_calendar_poller(calendar_handle).await;
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -405,6 +414,9 @@ pub fn run() {
             commands::get_activation_status,
             commands::activate_with_code,
             commands::clear_activation,
+            commands::google_calendar_start,
+            commands::get_google_calendar_status,
+            commands::disconnect_google_calendar,
             commands::mark_onboarding_complete,
             commands::record_update_accepted,
             commands::record_update_downloaded,

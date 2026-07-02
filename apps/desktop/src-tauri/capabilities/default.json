@@ -25,7 +25,10 @@
     "process:allow-restart",
     {
       "identifier": "shell:allow-open",
-      "allow": [{ "url": "https://releases.nugget.rocks/**" }]
+      "allow": [
+        { "url": "https://releases.nugget.rocks/**" },
+        { "url": "https://accounts.google.com/**" }
+      ]
     }
   ]
 }

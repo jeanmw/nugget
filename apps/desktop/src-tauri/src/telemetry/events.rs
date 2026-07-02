@@ -211,6 +211,13 @@ pub struct SessionModeSwitchedAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CalendarReminderShownAttrs {
+    /// Configured lead time in seconds for this reminder. A number only —
+    /// never the event title, time, or any calendar content.
+    pub lead_seconds: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "attrs", rename_all = "snake_case")]
 pub enum Event {
     AppLaunched(AppLaunchedAttrs),
@@ -269,6 +276,16 @@ pub enum Event {
     UpdateFailed(UpdateFailedAttrs),
     /// The coaching mode was changed mid-session.
     SessionModeSwitched(SessionModeSwitchedAttrs),
+    /// The user connected Google Calendar (opt-in integration). Fired on
+    /// the not-connected → connected transition.
+    GoogleCalendarConnected {},
+    /// The user disconnected Google Calendar (or the token was revoked
+    /// upstream and the desktop self-healed to disconnected).
+    GoogleCalendarDisconnected {},
+    /// A pre-meeting reminder notification was shown for an upcoming
+    /// calendar event. Carries only the configured lead time — never the
+    /// event title, time, or any calendar content.
+    CalendarReminderShown(CalendarReminderShownAttrs),
 }
 
 #[cfg(test)]
@@ -277,6 +294,22 @@ mod tests {
 
     fn json_of<T: Serialize>(v: &T) -> serde_json::Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn google_calendar_events_serialise_with_typed_attrs() {
+        let v = json_of(&Event::GoogleCalendarConnected {});
+        assert_eq!(v["type"], "google_calendar_connected");
+        assert_eq!(v["attrs"], serde_json::json!({}));
+
+        let v = json_of(&Event::GoogleCalendarDisconnected {});
+        assert_eq!(v["type"], "google_calendar_disconnected");
+
+        let v = json_of(&Event::CalendarReminderShown(CalendarReminderShownAttrs {
+            lead_seconds: 120,
+        }));
+        assert_eq!(v["type"], "calendar_reminder_shown");
+        assert_eq!(v["attrs"]["lead_seconds"], 120);
     }
 
     #[test]
