@@ -133,7 +133,11 @@ export default function UpdateBanner(): JSX.Element | null {
   }, [required]);
 
   const handleBrowserDownload = useCallback(async (): Promise<void> => {
-    const version = status?.min_required ?? updateRef.current?.version ?? null;
+    // Prefer the latest version the manifest advertised; fall back to the
+    // backend floor only when the manifest was unreachable (updateRef unset).
+    // The reverse order sent a below-floor user to the *minimum* build even
+    // when a newer one was known, which re-prompts them on next launch.
+    const version = updateRef.current?.version ?? status?.min_required ?? null;
     if (!version) {
       setError("No version to download yet — try again in a moment.");
       return;
@@ -147,10 +151,17 @@ export default function UpdateBanner(): JSX.Element | null {
     }
   }, [status]);
 
-  // Required builds can't dismiss; optional "ready" can.
+  // Required builds can't dismiss; optional "ready"/"fallback" can.
   const showReady = phase === "ready" && (required || !dismissed);
+  // "fallback" means the in-place path actually failed after an update was
+  // found — offer the manual download for optional updates too, or an optional
+  // update that can't self-install strands the user silently on the old build.
+  // "idle" only warrants the manual path when required (below the floor); for
+  // optional builds "idle" just means "nothing found / still checking".
   const showFallback =
-    required && (phase === "idle" || phase === "fallback") && !showReady;
+    (phase === "fallback" || (required && phase === "idle")) &&
+    (required || !dismissed) &&
+    !showReady;
   const showDownloading = phase === "downloading" && required;
 
   if (
@@ -227,8 +238,9 @@ export default function UpdateBanner(): JSX.Element | null {
       {showFallback && (
         <>
           <span>
-            Update available — this build ({status?.current}) is below the
-            required version{status?.min_required ? ` (${status.min_required})` : ""}.
+            {urgent
+              ? `Update available — this build (${status?.current}) is below the required version${status?.min_required ? ` (${status.min_required})` : ""}.`
+              : `Update available${updateRef.current?.version ? ` (${updateRef.current.version})` : ""} — download to update.`}
           </span>
           <button
             type="button"
@@ -237,6 +249,15 @@ export default function UpdateBanner(): JSX.Element | null {
           >
             Download update
           </button>
+          {!urgent && (
+            <button
+              type="button"
+              onClick={() => setDismissed(true)}
+              className="rounded px-2 py-1 text-xs text-text-muted hover:text-text-primary"
+            >
+              Later
+            </button>
+          )}
         </>
       )}
 
