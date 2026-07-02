@@ -13,6 +13,7 @@ import PillWindow from "./routes/PillWindow";
 import LiveSession from "./routes/LiveSession";
 import ReviewSession from "./routes/ReviewSession";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
+import CalendarReminderToast from "./components/CalendarReminderToast";
 import TosAcceptanceGate from "./components/TosAcceptanceGate";
 import ActivationGate from "./components/ActivationGate";
 import WelcomeGate, { WELCOME_FLAG_KEY } from "./components/WelcomeGate";
@@ -175,6 +176,7 @@ export default function App(): JSX.Element {
         <Route path="/pill" element={<PillWindow />} />
       </Routes>
       {showDetector && <MeetingDetectedToast />}
+      {showDetector && <CalendarReminderToast />}
       {/* UpdateBanner is mounted at the top of AppShell so it flows
           above the nav rather than overlaying it. The pill window and
           pre-activation gates don't render AppShell, which is fine —

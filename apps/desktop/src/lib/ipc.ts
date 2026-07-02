@@ -175,6 +175,27 @@ export async function clearActivation(): Promise<void> {
   await invoke("clear_activation");
 }
 
+export interface GoogleCalendarStatus {
+  enabled: boolean;
+  connected: boolean;
+  email: string | null;
+}
+
+/// Begin connecting Google Calendar. Returns the Google consent URL to
+/// open in the system browser; then poll `getGoogleCalendarStatus` until
+/// `connected` flips true (the OAuth callback lands on the backend).
+export async function googleCalendarStart(): Promise<string> {
+  return invoke<string>("google_calendar_start");
+}
+
+export async function getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
+  return invoke<GoogleCalendarStatus>("get_google_calendar_status");
+}
+
+export async function disconnectGoogleCalendar(): Promise<void> {
+  await invoke("disconnect_google_calendar");
+}
+
 /// Record that the user finished onboarding (fires an anonymous
 /// `onboarding_completed` telemetry event from the Rust side). Best-effort
 /// — never block the navigation out of onboarding on it.

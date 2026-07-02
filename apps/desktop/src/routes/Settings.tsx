@@ -8,6 +8,7 @@ import Card from "@/components/Card";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import { PermissionsSection } from "@/components/Permissions";
+import GoogleCalendarSection from "@/components/GoogleCalendarSection";
 import { getSettings, updateSettings } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
@@ -235,6 +236,8 @@ export default function Settings(): JSX.Element {
             </div>
           </Card>
         </section>
+
+        <GoogleCalendarSection />
 
         <section className="mt-10">
           <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
