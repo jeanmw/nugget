@@ -1403,6 +1403,21 @@ pub async fn disconnect_google_calendar(app: tauri::AppHandle) -> Result<(), Str
     Ok(())
 }
 
+/// Record that the user dismissed the connect-Google-Calendar banner. The
+/// dismissal state itself is persisted in settings by the frontend; this
+/// only emits the telemetry signal. `permanent` = "Don't show again" vs the
+/// ✕ snooze.
+#[tauri::command]
+pub async fn record_calendar_prompt_dismissed(
+    app: tauri::AppHandle,
+    permanent: bool,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CalendarConnectPromptDismissed { permanent });
+    }
+    Ok(())
+}
+
 /// Record that the user finished the first-launch onboarding flow.
 /// Invoked from the frontend when the final onboarding step writes
 /// `nugget.onboardingSeen`. Telemetry is Rust-only, so the webview

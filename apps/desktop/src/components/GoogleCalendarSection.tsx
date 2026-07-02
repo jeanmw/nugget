@@ -1,15 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-shell";
+import { useEffect, useState } from "react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
-import {
-  disconnectGoogleCalendar,
-  getGoogleCalendarStatus,
-  getSettings,
-  googleCalendarStart,
-  updateSettings,
-  type GoogleCalendarStatus,
-} from "@/lib/ipc";
+import { getSettings, updateSettings } from "@/lib/ipc";
+import { useGoogleCalendar } from "@/lib/useGoogleCalendar";
 
 const LEAD_OPTIONS = [
   { label: "1 min", seconds: 60 },
@@ -17,33 +10,15 @@ const LEAD_OPTIONS = [
   { label: "5 min", seconds: 300 },
 ];
 
-const CONNECT_TIMEOUT_MS = 3 * 60 * 1000;
-const POLL_MS = 2000;
-
-/// Settings card for the opt-in Google Calendar integration. Manages its
-/// own connect/disconnect/status via the dedicated commands (the OAuth
-/// callback lands on the backend, so "Connect" opens the consent URL then
-/// polls status until connected). Lead time persists through the generic
-/// settings patch.
+/// Settings card for the opt-in Google Calendar integration. Connect /
+/// disconnect / status come from the shared `useGoogleCalendar` hook (also
+/// used by the connect banner); this card additionally owns the reminder
+/// lead-time control, persisted through the generic settings patch.
 export default function GoogleCalendarSection(): JSX.Element {
-  const [status, setStatus] = useState<GoogleCalendarStatus | null>(null);
-  const [connecting, setConnecting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { status, connecting, error, connect, disconnect } = useGoogleCalendar();
   const [leadSeconds, setLeadSeconds] = useState(120);
-  const pollRef = useRef<number | null>(null);
-
-  const refresh = useCallback(async (): Promise<GoogleCalendarStatus | null> => {
-    try {
-      const s = await getGoogleCalendarStatus();
-      setStatus(s);
-      return s;
-    } catch {
-      return null;
-    }
-  }, []);
 
   useEffect(() => {
-    void refresh();
     getSettings()
       .then((raw) => {
         const gc = (
@@ -56,47 +31,7 @@ export default function GoogleCalendarSection(): JSX.Element {
         }
       })
       .catch(() => {});
-    return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
-    };
-  }, [refresh]);
-
-  const handleConnect = useCallback(async (): Promise<void> => {
-    setError(null);
-    setConnecting(true);
-    try {
-      const authUrl = await googleCalendarStart();
-      await open(authUrl);
-      const started = Date.now();
-      if (pollRef.current) window.clearInterval(pollRef.current);
-      pollRef.current = window.setInterval(() => {
-        void refresh().then((s) => {
-          const timedOut = Date.now() - started > CONNECT_TIMEOUT_MS;
-          if (s?.connected || timedOut) {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            pollRef.current = null;
-            setConnecting(false);
-            if (!s?.connected && timedOut) {
-              setError("Connection timed out — try again.");
-            }
-          }
-        });
-      }, POLL_MS);
-    } catch (e) {
-      setConnecting(false);
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [refresh]);
-
-  const handleDisconnect = useCallback(async (): Promise<void> => {
-    setError(null);
-    try {
-      await disconnectGoogleCalendar();
-      await refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [refresh]);
+  }, []);
 
   function setLead(seconds: number): void {
     setLeadSeconds(seconds);
@@ -134,7 +69,7 @@ export default function GoogleCalendarSection(): JSX.Element {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => void handleDisconnect()}
+                onClick={() => void disconnect()}
               >
                 Disconnect
               </Button>
@@ -143,7 +78,7 @@ export default function GoogleCalendarSection(): JSX.Element {
                 size="sm"
                 variant="primary"
                 disabled={connecting}
-                onClick={() => void handleConnect()}
+                onClick={() => void connect()}
               >
                 {connecting ? "Connecting…" : "Connect"}
               </Button>

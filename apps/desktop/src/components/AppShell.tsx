@@ -2,6 +2,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import { useShortcut } from "@/lib/useShortcut";
 import Button from "@/components/Button";
 import UpdateBanner from "@/components/UpdateBanner";
+import GoogleCalendarConnectBanner from "@/components/GoogleCalendarConnectBanner";
 
 const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/sessions", label: "Calls" },
@@ -40,6 +41,10 @@ export default function AppShell(): JSX.Element {
           pending, so this row collapses to zero height the rest of the
           time. */}
       <UpdateBanner />
+      {/* Google Calendar connect nudge — self-renders null unless the
+          integration is disconnected and undismissed. Suppressed during a
+          live recording so it never intrudes on the call view. */}
+      {!inLiveSession && <GoogleCalendarConnectBanner />}
       {!inLiveSession && (
         <nav className="sticky top-0 z-40 border-b border-border-subtle bg-surface-0/85 backdrop-blur">
           <div className="mx-auto flex max-w-6xl items-center gap-6 px-8 py-3">
