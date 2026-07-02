@@ -37,6 +37,19 @@ jobs:
           node-version: '22'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The public legal pages (site/privacy.html, site/terms.html) are
+      # generated from apps/desktop/src/lib/legal.ts — the single source of
+      # truth the app's acceptance gate also reads. Re-generate and fail if
+      # the committed pages drifted, so the site can never disagree with the
+      # in-app legal text.
+      - name: Legal pages in sync with legal.ts
+        run: |
+          pnpm legal:generate
+          if ! git diff --quiet -- site/privacy.html site/terms.html; then
+            echo "::error::site/privacy.html or site/terms.html is stale. Run 'pnpm legal:generate' and commit the result."
+            git --no-pager diff -- site/privacy.html site/terms.html
+            exit 1
+          fi
       - run: pnpm --filter @nugget/backend typecheck
       - run: pnpm --filter @nugget/backend lint
       - run: pnpm --filter @nugget/backend test

@@ -12,6 +12,7 @@
     "dev": "pnpm --filter @nugget/desktop dev",
     "dev:local": "node scripts/dev-local.mjs",
     "backend:dev": "pnpm --filter @nugget/backend dev",
+  "legal:generate": "node scripts/generate-legal-pages.mjs",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",
