@@ -49,6 +49,10 @@ Validated by `services/backend/src/config.ts` (Zod). The server fails to boot if
 | `NUGGET_PROXY_SECRET` | no | HMAC envelope shared secret. When set, every `/v1/proxy/*` call must carry a matching `X-Nugget-Sig` + `X-Nugget-Ts`. Same value is baked into release-build desktops at compile time. Leave unset for dogfood. ≥ 32 chars. |
 | `DEEPGRAM_GRANT_KEY` | no | Dedicated Deepgram key used solely to mint short-lived grant tokens at `/v1/deepgram/token` (Deepgram token-based auth). Must be **Member-or-higher** — the grant endpoint rejects Default/usage-only keys. Kept separate from the `provider_keys` `deepgram` key (set via `/admin/keys/deepgram`) that the legacy `/deepgram/key` endpoint serves, so this higher-privilege key never reaches a desktop. When unset, `/v1/deepgram/token` returns `503`; the legacy key path is unaffected. |
 | `APP_BASE_URL`, `WEB_BASE_URL` | no, dev defaults provided | CORS allowlist + magic-link URL composition. |
+| `GOOGLE_OAUTH_CLIENT_ID` | no (**all-or-none**) | Google OAuth **Web** client id for the Calendar integration. Must be set together with the secret **and** token key, or the server refuses to boot (no half-configured state). Unset → `/v1/integrations/google/*` are not mounted and the feature is off. |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | no (**all-or-none**) | Matching OAuth client secret. |
+| `GOOGLE_OAUTH_REDIRECT_URL` | no, defaults to prod callback | Authorized redirect URI registered on the OAuth client. Defaults to `https://api.nugget.rocks/v1/integrations/google/callback`; override for local (`http://localhost:8787/...`). |
+| `GOOGLE_TOKEN_ENCRYPTION_KEY` | no (**all-or-none**) | Dedicated base64 32-byte key encrypting stored Google refresh tokens, **separate** from `ARTIFACT_ENCRYPTION_KEY` (key separation — an artifact-key compromise must not also expose calendar access). |
 | `MAGIC_LINK_TTL_MINUTES`, `INVITE_TOKEN_TTL_HOURS`, `FROM_EMAIL`, `NODE_ENV`, `PORT` | no | Sensible defaults. |
 
 Generators:
@@ -87,6 +91,21 @@ fly deploy
 Save the generated `ADMIN_TOKEN` — you'll need it to read metrics or rotate keys.
 
 **Wiring Resend.** Before setting `RESEND_API_KEY`, verify the sending domain in Resend (dashboard → Domains → Add `nugget.rocks`). It returns 3 DNS records (SPF + DKIM + DMARC) to add on the Cloudflare zone — keep them **DNS-only** (gray cloud), since proxied records break mail auth. Then create an API key scoped to the verified domain (dashboard → API Keys → `Sending access`) and paste it into the secret above. Without this the backend boots fine but logs `RESEND_API_KEY not set — falling back to ConsoleMailer (dev only)` and the marketing-site request-access form returns 200 without ever sending mail.
+
+## Google Calendar OAuth setup
+
+Powers the opt-in pre-meeting reminders (`/v1/integrations/google/*`). Token stored backend-side, encrypted with a dedicated key; calendar reads are proxied, never stored. See `docs/DECISIONS.md` (2026-07-02) for the design rationale. One-time console setup (on the `jean@nugget.rocks` Workspace):
+
+1. Google Cloud Console → create/choose a project → **enable the Google Calendar API**.
+2. **OAuth consent screen** → User type **External** (not Internal — testers are external Google accounts). App name + support email; app homepage `https://nugget.rocks`; **privacy policy URL** (required for the sensitive scope); authorized domain `nugget.rocks` (verify ownership); add scope `.../auth/calendar.events.readonly`. **Publish → Production** and accept the unverified state (any user can then connect with a one-time warning, ~100-user cap, no 7-day token expiry). Submit for verification in parallel to drop the warning + cap.
+3. **Credentials → Create OAuth client ID → Web application.** Authorized redirect URI = `https://api.nugget.rocks/v1/integrations/google/callback` (must equal `GOOGLE_OAUTH_REDIRECT_URL`). Copy the client id + secret.
+4. Generate the dedicated token key and set all three secrets:
+   ```bash
+   openssl rand -base64 32   # → GOOGLE_TOKEN_ENCRYPTION_KEY
+   fly secrets set -a discovery-backend \
+     GOOGLE_OAUTH_CLIENT_ID="…" GOOGLE_OAUTH_CLIENT_SECRET="…" GOOGLE_TOKEN_ENCRYPTION_KEY="…"
+   ```
+   Setting only some of the three fails boot on purpose. Kill switch: per-user `POST /v1/integrations/google/disconnect` revokes at Google + deletes the row; an admin revoke-all is a follow-up.
 
 Smoke test:
 

@@ -69,6 +69,12 @@ Surface a native notification ("Meeting detected — start a Nugget
 session?") when both signals agree. Defer (3) until there's PMF signal
 strong enough to justify the OAuth-verification slog.
 
+**Update 2026-07-02: (3) shipped** as an opt-in integration — backend-mediated
+token (encrypted at rest under a dedicated key, not the keychain), External +
+production-unverified OAuth, a 60s desktop poller firing a pre-meeting reminder.
+See `docs/DECISIONS.md` (2026-07-02) and `docs/BACKEND.md` → "Google Calendar
+OAuth setup". Full OAuth verification is the remaining follow-up.
+
 ### Cold-start detection (call is already in progress)
 
 The approaches above are framed as event-driven ("watch for Zoom launching"
@@ -130,11 +136,13 @@ Settings toggle under "Meeting detection". See `meeting_detector/`,
   Cuts false positives when Teams is running but you're just chatting,
   and when a Meet tab is open in a background window. Not needed yet —
   the 15s stability gate plus dismiss cooldown handles the worst of it.
-- **Phase 5: Google Calendar integration.** Covers the proactive
-  "before the call even starts" case that no local signal can hit.
-  Requires OAuth verification (4–8 week queue), keychain-backed refresh
-  token storage, a revocation UX. Worth doing once PMF is clearer; the
-  local detector covers the immediate value prop.
+- **Phase 5: Google Calendar integration. [Shipped 2026-07-02]** Covers the
+  proactive "before the call even starts" case that no local signal can hit.
+  Landed as an opt-in integration with a **backend-mediated** (not keychain)
+  encrypted token and production-unverified OAuth; see `docs/DECISIONS.md`.
+  Remaining follow-ups: full OAuth verification (to drop the unverified-app
+  screen + 100-user cap), and an optional "video-call events only" reminder
+  filter.
 
 ---
 
