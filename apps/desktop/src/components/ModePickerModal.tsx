@@ -154,13 +154,13 @@ export default function ModePickerModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.98, y: 4 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            className="w-full max-w-sm rounded-2xl border border-border-subtle bg-surface-1 shadow-2xl shadow-black/40"
+            className="flex max-h-[85vh] w-full max-w-sm flex-col rounded-2xl border border-border-subtle bg-surface-1 shadow-2xl shadow-black/40"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label="Choose session mode"
           >
-            <div className="px-6 py-5">
+            <div className="px-6 pt-5 pb-4">
               <h2 className="font-serif text-xl text-text-primary">
                 Start a session
               </h2>
@@ -173,8 +173,10 @@ export default function ModePickerModal({
                   Choose a coaching mode for this call.
                 </p>
               )}
+            </div>
 
-              <div className="mt-5 flex flex-col gap-2" role="listbox">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pb-5">
+              <div className="flex flex-col gap-2" role="listbox">
                 {allOptions.map((opt, idx) => {
                   const isCurrent = currentMode
                     ? sessionModeEquals(currentMode, opt.mode)
