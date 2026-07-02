@@ -63,6 +63,28 @@ struct DgWord {
 
 // ── Public API ────────────────────────────────────────────────────────
 
+/// Build the Deepgram streaming URL for a model + channel layout.
+///
+/// `mip_opt_out=true` excludes our audio from Deepgram's Model Improvement
+/// Program (i.e. training on request content). It is a *separate* control from
+/// the `dg-retention: none` header, which only governs post-processing storage
+/// — retention=none alone does not opt out of training. Both are required for
+/// the no-training / zero-retention posture; don't drop either.
+fn build_listen_url(model: &str, layout: ChannelLayout) -> String {
+    match layout {
+        ChannelLayout::Mono => format!(
+            "{}?model={}&diarize=true&interim_results=true&punctuate=true\
+             &encoding=linear16&sample_rate=16000&channels=1&mip_opt_out=true",
+            DEEPGRAM_WS_BASE, model
+        ),
+        ChannelLayout::Stereo => format!(
+            "{}?model={}&multichannel=true&interim_results=true&punctuate=true\
+             &encoding=linear16&sample_rate=16000&channels=2&mip_opt_out=true",
+            DEEPGRAM_WS_BASE, model
+        ),
+    }
+}
+
 pub struct DeepgramStream {
     /// Send PCM i16 frames here; they'll be forwarded over the WebSocket.
     /// In `Stereo` layout the samples must already be L/R interleaved.
@@ -73,30 +95,12 @@ pub struct DeepgramStream {
 
 impl DeepgramStream {
     /// Open a streaming connection to Deepgram with the given channel layout.
-    pub async fn connect(
-        token: &SecretString,
-        model: &str,
-        layout: ChannelLayout,
-    ) -> Result<Self> {
-        let url = match layout {
-            ChannelLayout::Mono => format!(
-                "{}?model={}&diarize=true&interim_results=true&punctuate=true\
-                 &encoding=linear16&sample_rate=16000&channels=1",
-                DEEPGRAM_WS_BASE, model
-            ),
-            ChannelLayout::Stereo => format!(
-                "{}?model={}&multichannel=true&interim_results=true&punctuate=true\
-                 &encoding=linear16&sample_rate=16000&channels=2",
-                DEEPGRAM_WS_BASE, model
-            ),
-        };
+    pub async fn connect(token: &SecretString, model: &str, layout: ChannelLayout) -> Result<Self> {
+        let url = build_listen_url(model, layout);
 
         let request = Request::builder()
             .uri(&url)
-            .header(
-                "Authorization",
-                format!("Bearer {}", token.expose_secret()),
-            )
+            .header("Authorization", format!("Bearer {}", token.expose_secret()))
             .header("dg-retention", "none")
             .header(
                 "Sec-WebSocket-Key",
@@ -450,6 +454,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn listen_url_opts_out_of_model_improvement_program() {
+        // Compliance guard: both layouts must carry mip_opt_out=true so our
+        // audio is excluded from Deepgram model training. dg-retention: none
+        // (a header) is a separate control and does not cover training.
+        for layout in [ChannelLayout::Mono, ChannelLayout::Stereo] {
+            let url = build_listen_url("nova-3", layout);
+            assert!(
+                url.contains("mip_opt_out=true"),
+                "missing MIP opt-out for {layout:?}: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn listen_url_sets_expected_channel_params() {
+        let mono = build_listen_url("nova-3", ChannelLayout::Mono);
+        assert!(mono.contains("channels=1") && mono.contains("diarize=true"));
+        let stereo = build_listen_url("nova-3", ChannelLayout::Stereo);
+        assert!(stereo.contains("channels=2") && stereo.contains("multichannel=true"));
+    }
+
+    #[test]
     fn interleave_lr_basic() {
         let l = [0.1_f32, 0.2, 0.3];
         let r = [0.4_f32, 0.5, 0.6];
@@ -525,7 +551,12 @@ mod tests {
             {"word": "thanks", "punctuated_word": "Thanks.", "start": 1.3, "end": 1.8, "speaker": 1},
             {"word": "so", "punctuated_word": "So", "start": 2.0, "end": 2.2, "speaker": 0},
         ]);
-        let json = results_json(true, serde_json::json!(null), "Hey, Dana. Hi. Thanks. So", words);
+        let json = results_json(
+            true,
+            serde_json::json!(null),
+            "Hey, Dana. Hi. Thanks. So",
+            words,
+        );
         let out = utterances_from_message(&json, ChannelLayout::Mono);
         assert_eq!(out.len(), 3);
 
@@ -608,11 +639,7 @@ mod tests {
 
     #[test]
     fn non_results_and_empty_messages_yield_nothing() {
-        assert!(utterances_from_message(
-            r#"{"type":"Metadata"}"#,
-            ChannelLayout::Mono
-        )
-        .is_empty());
+        assert!(utterances_from_message(r#"{"type":"Metadata"}"#, ChannelLayout::Mono).is_empty());
         assert!(utterances_from_message("not json", ChannelLayout::Mono).is_empty());
         let empty = results_json(true, serde_json::json!(null), "", serde_json::json!([]));
         assert!(utterances_from_message(&empty, ChannelLayout::Mono).is_empty());

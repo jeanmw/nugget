@@ -189,6 +189,11 @@ We ship a `ModelProvider` trait with Anthropic/OpenAI/Google impls so flipping a
 
 Append dated entries below whenever you make a decision that reverses, amends, or meaningfully extends any of the above.
 
+### 2026-07-02 — Deepgram: opt out of the Model Improvement Program (`mip_opt_out=true`), not just retention
+The transcription privacy story above rested entirely on the `dg-retention: none` header. That header only governs whether Deepgram *stores* request content after processing — it is a separate control from the **Model Improvement Program (MIP)**, which governs whether Deepgram may *train* on request content. Retention=none does not, on its face, exclude our audio from training use (the same distinction that AU-compliance guidance calls out). We were sending neither the param nor carrying a contractual training-exclusion, so every stream ran at the account's MIP default.
+
+**Change:** both stream URLs (mono + stereo) now carry `mip_opt_out=true`, built in one place via `build_listen_url()` in `transcribe/deepgram.rs` with a unit-test regression guard so nobody drops it in a refactor (mirrors the retention-header care). This is the belt; the suspenders — a written no-training / model-improvement-exclusion commitment in the Deepgram DPA — is still an open action item and the enforceable guarantee we'd show for compliance. Note `lib/legal.ts`'s "we don't train" language is scoped to the LLM completion providers ("models we own or control"); Deepgram is covered only by generic third-party language, so the param is currently our only technical control over transcription-side training.
+
 <!-- Example:
 ### 2026-05-12 — swapped Haiku → Gemini 2.5 Flash for live nudges
 On the eval set, Gemini 2.5 Flash hit 94% precision vs Haiku's 91% at half the per-call cost.
