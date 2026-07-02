@@ -214,7 +214,7 @@ pub struct GoogleCalendarConfig {
 }
 
 fn default_reminder_lead_seconds() -> u32 {
-    120
+    300
 }
 
 impl Default for GoogleCalendarConfig {

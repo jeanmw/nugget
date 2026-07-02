@@ -16,7 +16,7 @@ const LEAD_OPTIONS = [
 /// lead-time control, persisted through the generic settings patch.
 export default function GoogleCalendarSection(): JSX.Element {
   const { status, connecting, error, connect, disconnect } = useGoogleCalendar();
-  const [leadSeconds, setLeadSeconds] = useState(120);
+  const [leadSeconds, setLeadSeconds] = useState(300);
 
   useEffect(() => {
     getSettings()
