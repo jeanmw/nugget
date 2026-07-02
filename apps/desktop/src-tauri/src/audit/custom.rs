@@ -196,7 +196,13 @@ pub async fn generate_custom_audit(
     );
 
     let system_prompt = build_system_prompt(mode);
-    let user_prompt = crate::audit::build_user_prompt(utterances, nudges, ctx);
+    let user_prompt = crate::audit::build_user_prompt_with_labels(
+        utterances,
+        nudges,
+        ctx,
+        mode.user_label_or_default(),
+        mode.counterpart_label_or_default(),
+    );
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
@@ -285,7 +291,7 @@ pub async fn generate_custom_audit(
 mod tests {
     use super::*;
     use crate::coach::custom_mode::{
-        MethodologyRule, ModeSource, RuleExample, RuleFamily, SharedTrigger,
+        MethodologyRule, ModeSource, RuleExample, RuleFamily, RuleTarget, SharedTrigger,
     };
 
     fn vc_mode() -> CustomMode {
@@ -309,6 +315,7 @@ mod tests {
                     }],
                     nudge_action: "Ask where the number comes from.".into(),
                     emoji_default: "🔍".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -319,12 +326,15 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask the starting base.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![],

@@ -254,13 +254,14 @@ pub fn build_user_prompt(
     nudges: &[NudgeRow],
     ctx: &AuditContext,
 ) -> String {
-    build_user_prompt_with_label(utterances, nudges, ctx, "PROSPECT")
+    build_user_prompt_with_labels(utterances, nudges, ctx, "FOUNDER", "PROSPECT")
 }
 
-pub fn build_user_prompt_with_label(
+pub fn build_user_prompt_with_labels(
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
     ctx: &AuditContext,
+    user_label: &str,
     prospect_label: &str,
 ) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
@@ -312,7 +313,7 @@ pub fn build_user_prompt_with_label(
 
     for u in utterances {
         let label = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
+            "founder" => user_label,
             "prospect" => prospect_label,
             _ => "UNKNOWN",
         };
@@ -386,8 +387,15 @@ pub async fn generate_audit(
 
     let (raw_text, usage) = match provider {
         "anthropic" => {
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
-                .await?
+            call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                SYSTEM_PROMPT,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
         }
         "deepseek" => {
             deepseek::complete_audit_text(
@@ -405,8 +413,15 @@ pub async fn generate_audit(
                 provider = other,
                 "audit provider not wired yet, falling back to anthropic"
             );
-            call_anthropic_audit(client, install_id, model, SYSTEM_PROMPT, &user_prompt, AUDIT_MAX_TOKENS)
-                .await?
+            call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                SYSTEM_PROMPT,
+                &user_prompt,
+                AUDIT_MAX_TOKENS,
+            )
+            .await?
         }
     };
 

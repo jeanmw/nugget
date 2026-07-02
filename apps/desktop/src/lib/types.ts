@@ -108,6 +108,11 @@ export type SharedTrigger =
   | "leading_by_framing"
   | "generic_activity_claims";
 
+/** Which side of the call a rule fires on. `user` = the person being
+ *  coached (mic), `counterpart` = the other party. Mirrors the Rust
+ *  RuleTarget; absent in legacy modes (treated as `user`). */
+export type RuleTarget = "user" | "counterpart" | "any";
+
 export interface MethodologyRule {
   id: string;
   name: string;
@@ -116,6 +121,9 @@ export interface MethodologyRule {
   examples: RuleExample[];
   nudge_action: string;
   emoji_default: string;
+  /** Which speaker this rule watches. Optional for back-compat; the
+   *  desktop defaults a missing value to `user`. */
+  target?: RuleTarget;
   /** Present only for deterministic "avoid these words/phrases" rules;
    *  the live coach matches these literally per utterance. */
   lexical_match?: LexicalMatch;
@@ -161,6 +169,10 @@ export interface CustomMode {
   shared_triggers: SharedTrigger[];
   /** 1 (fewest nudges) – 5 (most nudges). Default 3. */
   nudge_level: number;
+  /** Seat label for the user's own (mic) channel. Absent → FOUNDER. */
+  user_label?: string;
+  /** Seat label for the counterpart channel. Absent → PROSPECT. */
+  counterpart_label?: string;
   source: ModeSource;
   version: number;
   /** Set only on subscriber rows. Authors and detached rows omit. */
@@ -181,6 +193,9 @@ export interface CompiledMode {
   shared_triggers: SharedTrigger[];
   /** 1 (fewest nudges) – 5 (most nudges). Default 3. */
   nudge_level: number;
+  /** Seat labels emitted by the compiler. Absent → FOUNDER/PROSPECT. */
+  user_label?: string;
+  counterpart_label?: string;
 }
 
 /** Returned by `shareCustomMode`. `share_url` is the canonical link the

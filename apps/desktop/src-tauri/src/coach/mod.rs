@@ -37,6 +37,20 @@ pub enum SessionMode {
     Custom(String),
 }
 
+impl BuiltinMode {
+    /// `(user_label, counterpart_label)` for the transcript rendering of a
+    /// built-in mode. The user is always the founder/performer on the mic;
+    /// fundraising labels the counterpart `INVESTOR` (as it always has),
+    /// the rest use `PROSPECT`.
+    pub fn seat_labels(self) -> (&'static str, &'static str) {
+        use crate::coach::custom_mode::{DEFAULT_COUNTERPART_LABEL, DEFAULT_USER_LABEL};
+        match self {
+            BuiltinMode::Fundraising => (DEFAULT_USER_LABEL, "INVESTOR"),
+            _ => (DEFAULT_USER_LABEL, DEFAULT_COUNTERPART_LABEL),
+        }
+    }
+}
+
 impl Default for SessionMode {
     fn default() -> Self {
         SessionMode::Builtin(BuiltinMode::Discovery)
@@ -154,6 +168,20 @@ pub fn compose_system_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_seat_labels_match_historical_tokens() {
+        assert_eq!(
+            BuiltinMode::Discovery.seat_labels(),
+            ("FOUNDER", "PROSPECT")
+        );
+        assert_eq!(BuiltinMode::Sales.seat_labels(), ("FOUNDER", "PROSPECT"));
+        // Fundraising keeps the INVESTOR counterpart label it has always used.
+        assert_eq!(
+            BuiltinMode::Fundraising.seat_labels(),
+            ("FOUNDER", "INVESTOR")
+        );
+    }
 
     #[test]
     fn from_wire_parses_builtins() {

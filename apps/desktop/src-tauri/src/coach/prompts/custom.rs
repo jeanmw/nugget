@@ -1,4 +1,7 @@
-use crate::coach::custom_mode::{CustomMode, MethodologyRule, RuleFamily, SharedTrigger};
+use crate::coach::custom_mode::{
+    CustomMode, MethodologyRule, RuleFamily, RuleTarget, SharedTrigger, DEFAULT_COUNTERPART_LABEL,
+    DEFAULT_USER_LABEL,
+};
 use crate::coach::prompts::shared;
 use std::fmt::Write;
 
@@ -12,6 +15,15 @@ use std::fmt::Write;
 
 pub fn coach_system_prompt(mode: &CustomMode) -> String {
     let level = mode.nudge_level.clamp(1, 5);
+    let user_label = mode.user_label_or_default();
+    let counterpart_label = mode.counterpart_label_or_default();
+    // The seat-aware path activates when a rule targets the counterpart, or
+    // when the mode renames either seat. Performer-seat modes with the
+    // historical FOUNDER/PROSPECT labels render exactly as before.
+    let seat_aware = mode.has_counterpart_rules()
+        || user_label != DEFAULT_USER_LABEL
+        || counterpart_label != DEFAULT_COUNTERPART_LABEL;
+
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -19,6 +31,14 @@ pub fn coach_system_prompt(mode: &CustomMode) -> String {
         persona = mode.persona.trim(),
         one_liner = mode.one_liner.trim().trim_end_matches('.'),
     );
+    if seat_aware {
+        let _ = writeln!(
+            out,
+            "You are coaching {user_label}; the other party on the call is {counterpart_label}. \
+             Each rule names which of them it watches — flag a line ONLY when it matches a rule \
+             AND is spoken by that rule's target speaker."
+        );
+    }
     out.push('\n');
 
     out.push_str(SKEPTICAL_STANCE);
@@ -32,7 +52,7 @@ pub fn coach_system_prompt(mode: &CustomMode) -> String {
 
     out.push_str("## What to flag\n\n");
     for rule in &mode.coach_rules {
-        write_rule(&mut out, rule);
+        write_rule(&mut out, rule, seat_aware, user_label, counterpart_label);
     }
 
     if !mode.shared_triggers.is_empty() {
@@ -47,10 +67,18 @@ pub fn coach_system_prompt(mode: &CustomMode) -> String {
         }
     }
 
-    out.push_str(shared::TONE_RULES);
+    out.push_str(if seat_aware {
+        shared::TONE_RULES_SEATED
+    } else {
+        shared::TONE_RULES
+    });
     out.push_str("\n\n");
 
-    out.push_str(shared::OUTPUT_FORMAT);
+    out.push_str(if seat_aware {
+        shared::OUTPUT_FORMAT_SEATED
+    } else {
+        shared::OUTPUT_FORMAT
+    });
     out
 }
 
@@ -136,10 +164,24 @@ Flag any plausible violation — surface issues early and often so the user can 
     }
 }
 
-fn write_rule(out: &mut String, rule: &MethodologyRule) {
+fn write_rule(
+    out: &mut String,
+    rule: &MethodologyRule,
+    seat_aware: bool,
+    user_label: &str,
+    counterpart_label: &str,
+) {
     let _ = writeln!(out, "### {id} — {name}", id = rule.id, name = rule.name);
     out.push_str(rule.trigger.trim());
     out.push_str("\n");
+    if seat_aware {
+        let watch = match rule.target {
+            RuleTarget::User => format!("{user_label} (the person you're coaching)"),
+            RuleTarget::Counterpart => format!("{counterpart_label} (the other party)"),
+            RuleTarget::Any => "either speaker".to_string(),
+        };
+        let _ = writeln!(out, "Watch: {watch}");
+    }
     let _ = writeln!(out, "Action: {}", rule.nudge_action.trim());
     let label = if rule.name.len() <= 24 {
         rule.name.clone()
@@ -199,7 +241,7 @@ mod tests {
     use super::*;
     use crate::coach::custom_mode::{
         IngestedUrl, LexicalMatch, LexicalSpeaker, MethodologyRule, ModeSource, RuleExample,
-        RuleFamily, SharedTrigger,
+        RuleFamily, RuleTarget, SharedTrigger,
     };
 
     fn vc_mode() -> CustomMode {
@@ -223,6 +265,7 @@ mod tests {
                     }],
                     nudge_action: "Ask where the number comes from.".into(),
                     emoji_default: "🔍".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -233,6 +276,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask the starting base.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -243,12 +287,15 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Ask which portfolio they've spoken to.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into(), "moat".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![IngestedUrl {
@@ -263,6 +310,70 @@ mod tests {
             },
             version: 1,
         }
+    }
+
+    // ── Seat orientation ──
+
+    #[test]
+    fn performer_mode_renders_legacy_guardrails_byte_for_byte() {
+        // All rules target the user + default labels = the historical
+        // performer seat. This MUST render exactly as before seat support
+        // existed, so every shipped mode is untouched.
+        let mut m = vc_mode();
+        for r in &mut m.coach_rules {
+            r.target = RuleTarget::User;
+        }
+        m.user_label = None;
+        m.counterpart_label = None;
+        let p = coach_system_prompt(&m);
+        // Legacy guardrails present verbatim.
+        assert!(p.contains("Do not flag a FOUNDER line for something the PROSPECT said"));
+        assert!(p.contains("Critique the founder's *move*, not the prospect's character"));
+        // No seat-aware additions leak into the performer path.
+        assert!(!p.contains("Watch:"));
+        assert!(!p.contains("the other party on the call"));
+    }
+
+    #[test]
+    fn counterpart_rule_switches_to_seat_aware_guardrails() {
+        let mut m = vc_mode();
+        m.coach_rules[0].target = RuleTarget::Counterpart;
+        let p = coach_system_prompt(&m);
+        // The prohibitive "don't flag the counterpart" instruction is gone.
+        assert!(!p.contains("Do not flag a FOUNDER line for something the PROSPECT said"));
+        assert!(!p.contains("Critique the founder's *move*, not the prospect's character"));
+        // Per-rule target annotation is present.
+        assert!(p.contains("Watch:"));
+        // Output schema still intact.
+        assert!(p.contains("Return ONLY valid JSON"));
+    }
+
+    #[test]
+    fn seat_aware_header_and_watch_lines_use_mode_labels() {
+        let mut m = vc_mode();
+        m.coach_rules[0].target = RuleTarget::Counterpart;
+        m.user_label = Some("YOU".into());
+        m.counterpart_label = Some("FOUNDER".into());
+        let p = coach_system_prompt(&m);
+        assert!(p.contains("You are coaching YOU"));
+        assert!(p.contains("the other party on the call is FOUNDER"));
+        // The counterpart-targeted rule names FOUNDER as the watched speaker.
+        assert!(p.contains("Watch: FOUNDER"));
+    }
+
+    #[test]
+    fn custom_labels_alone_trigger_seat_aware_path() {
+        // Even with all user-targeted rules, non-default labels must render
+        // the seat-aware header so the labels are explained to the model.
+        let mut m = vc_mode();
+        for r in &mut m.coach_rules {
+            r.target = RuleTarget::User;
+        }
+        m.user_label = Some("INTERVIEWER".into());
+        m.counterpart_label = Some("CANDIDATE".into());
+        let p = coach_system_prompt(&m);
+        assert!(p.contains("You are coaching INTERVIEWER"));
+        assert!(p.contains("Watch: INTERVIEWER"));
     }
 
     #[test]
@@ -348,6 +459,7 @@ mod tests {
             examples: vec![],
             nudge_action: "Ask when that last happened.".into(),
             emoji_default: "💡".into(),
+            target: RuleTarget::User,
             lexical_match: None,
         });
         let prompt = coach_system_prompt(&m);
@@ -430,6 +542,7 @@ mod tests {
                 ],
                 nudge_action: "Rephrase without the word synergy.".into(),
                 emoji_default: "🚫".into(),
+                target: RuleTarget::User,
                 lexical_match: Some(LexicalMatch {
                     patterns: vec!["synergy".into(), "synergies".into(), "synergistic".into()],
                     speaker: LexicalSpeaker::User,
@@ -438,6 +551,8 @@ mod tests {
             guidance_focus: vec![],
             shared_triggers: vec![],
             nudge_level: level,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "Don't say synergy.".into(),
                 ingested_urls: vec![],
@@ -469,6 +584,7 @@ mod tests {
                     }],
                     nudge_action: "Reframe as a past-behavior question.".into(),
                     emoji_default: "🔔".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -482,6 +598,7 @@ mod tests {
                     }],
                     nudge_action: "Ask an open-ended question instead.".into(),
                     emoji_default: "🛑".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
                 MethodologyRule {
@@ -492,6 +609,7 @@ mod tests {
                     examples: vec![],
                     nudge_action: "Stop pitching — ask about their current workflow.".into(),
                     emoji_default: "🛑".into(),
+                    target: RuleTarget::User,
                     lexical_match: None,
                 },
             ],
@@ -505,6 +623,8 @@ mod tests {
                 SharedTrigger::LeadingByFraming,
             ],
             nudge_level: level,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "Product manager user interview — stay on real behavior.".into(),
                 ingested_urls: vec![],

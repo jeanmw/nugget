@@ -79,7 +79,12 @@ pub struct TranscriptBuffer {
     utterances: Vec<Utterance>,
     last_coached_len: usize,
     context: SessionContext,
-    prospect_label: &'static str,
+    /// Display token for the user's own (mic) channel. Defaults to the
+    /// historical `FOUNDER`; evaluator-seat custom modes override it.
+    founder_label: String,
+    /// Display token for the counterpart channel. Defaults to `PROSPECT`;
+    /// fundraising uses `INVESTOR`, custom modes use their own label.
+    prospect_label: String,
 }
 
 impl TranscriptBuffer {
@@ -88,12 +93,17 @@ impl TranscriptBuffer {
             utterances: Vec::new(),
             last_coached_len: 0,
             context: SessionContext::default(),
-            prospect_label: "PROSPECT",
+            founder_label: "FOUNDER".to_string(),
+            prospect_label: "PROSPECT".to_string(),
         }
     }
 
-    pub fn set_prospect_label(&mut self, label: &'static str) {
-        self.prospect_label = label;
+    pub fn set_founder_label(&mut self, label: impl Into<String>) {
+        self.founder_label = label.into();
+    }
+
+    pub fn set_prospect_label(&mut self, label: impl Into<String>) {
+        self.prospect_label = label.into();
     }
 
     pub fn set_context(&mut self, context: SessionContext) {
@@ -198,8 +208,8 @@ impl TranscriptBuffer {
 
         for u in &window {
             let label = match u.speaker {
-                SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => self.prospect_label,
+                SpeakerId::Founder => self.founder_label.as_str(),
+                SpeakerId::Prospect => self.prospect_label.as_str(),
                 SpeakerId::Unknown => "UNKNOWN",
             };
             lines.push(format!(
@@ -286,8 +296,8 @@ impl TranscriptBuffer {
                 continue;
             }
             let label = match u.speaker {
-                SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => self.prospect_label,
+                SpeakerId::Founder => self.founder_label.as_str(),
+                SpeakerId::Prospect => self.prospect_label.as_str(),
                 SpeakerId::Unknown => "UNKNOWN",
             };
             let line = format!("[{:.1}s-{:.1}s] {}: {}", u.t_start, u.t_end, label, u.text);
@@ -386,8 +396,8 @@ impl TranscriptBuffer {
                 continue;
             }
             let label = match u.speaker {
-                SpeakerId::Founder => "FOUNDER",
-                SpeakerId::Prospect => self.prospect_label,
+                SpeakerId::Founder => self.founder_label.as_str(),
+                SpeakerId::Prospect => self.prospect_label.as_str(),
                 SpeakerId::Unknown => "UNKNOWN",
             };
             lines.push(format!("[{:.1}s] {}: {}", u.t_end, label, u.text));
@@ -749,6 +759,41 @@ mod tests {
         assert!(block.contains("## Questions the founder wants to cover"));
         assert!(block.contains("1. Walk me through the last time you did X."));
         assert!(block.contains("2. What broke when it happened?"));
+    }
+
+    #[test]
+    fn coach_prompt_uses_configured_seat_labels() {
+        let mut buf = TranscriptBuffer::new();
+        buf.set_founder_label("YOU");
+        buf.set_prospect_label("FOUNDER");
+        buf.push(sample_utterance(
+            0.0,
+            2.0,
+            SpeakerId::Founder,
+            "we 3x'd revenue",
+        ));
+        buf.push(sample_utterance(
+            2.0,
+            4.0,
+            SpeakerId::Prospect,
+            "the market is $40B",
+        ));
+        let split = buf.build_coach_prompt();
+        assert!(split.user_prompt.contains("YOU: we 3x'd revenue"));
+        assert!(split.user_prompt.contains("FOUNDER: the market is $40B"));
+        // The historical FOUNDER token must NOT be applied to the user's
+        // own line once relabeled.
+        assert!(!split.user_prompt.contains("FOUNDER: we 3x'd revenue"));
+    }
+
+    #[test]
+    fn seat_labels_default_to_founder_prospect() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 2.0, SpeakerId::Founder, "hi"));
+        buf.push(sample_utterance(2.0, 4.0, SpeakerId::Prospect, "hey"));
+        let split = buf.build_coach_prompt();
+        assert!(split.user_prompt.contains("FOUNDER: hi"));
+        assert!(split.user_prompt.contains("PROSPECT: hey"));
     }
 
     #[test]

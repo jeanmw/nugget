@@ -187,6 +187,35 @@ describe('/v1/modes/compile', () => {
     expect(plan.calls[0]?.url).toBe('https://api.anthropic.com/v1/messages');
   });
 
+  it('passes through seat labels and per-rule target', async () => {
+    const fixture = {
+      ...compiledModeFixture(),
+      user_label: 'YOU',
+      counterpart_label: 'FOUNDER',
+      coach_rules: [{ id: 'VC-01', name: 'TAM handwave', target: 'counterpart' }],
+    };
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [() => anthropicJson({ content: [{ text: JSON.stringify(fixture) }] })],
+    };
+    const { db, app } = makeApp({ fetchImpl: makeFetchImpl(plan) });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/modes/compile', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ description: 'I am a seed VC; catch the founder hype.' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      compiled: { user_label: string; counterpart_label: string; coach_rules: { target: string }[] };
+    };
+    expect(body.compiled.user_label).toBe('YOU');
+    expect(body.compiled.counterpart_label).toBe('FOUNDER');
+    expect(body.compiled.coach_rules[0]?.target).toBe('counterpart');
+  });
+
   it('strips ```json fences from Anthropic content', async () => {
     const fixture = compiledModeFixture();
     const plan: FetchPlan = {

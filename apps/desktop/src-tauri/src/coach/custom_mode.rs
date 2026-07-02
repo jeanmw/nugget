@@ -18,6 +18,15 @@ pub struct CompiledMode {
     pub shared_triggers: Vec<SharedTrigger>,
     #[serde(default = "default_nudge_level")]
     pub nudge_level: u8,
+    /// Display token for the user's own (mic) channel. `None` falls back to
+    /// the historical `FOUNDER`. Evaluator-seat modes set `YOU`.
+    #[serde(default)]
+    pub user_label: Option<String>,
+    /// Display token for the counterpart (system-audio) channel. `None`
+    /// falls back to the historical `PROSPECT`. Set to a domain label
+    /// (`FOUNDER`, `CANDIDATE`, `SOURCE`…) by the compiler.
+    #[serde(default)]
+    pub counterpart_label: Option<String>,
 }
 
 /// Model identifier reported in `ModeSource.compiler_model` when the
@@ -43,12 +52,48 @@ pub struct CustomMode {
     pub shared_triggers: Vec<SharedTrigger>,
     #[serde(default = "default_nudge_level")]
     pub nudge_level: u8,
+    /// See `CompiledMode::user_label`. `None` → `FOUNDER`.
+    #[serde(default)]
+    pub user_label: Option<String>,
+    /// See `CompiledMode::counterpart_label`. `None` → `PROSPECT`.
+    #[serde(default)]
+    pub counterpart_label: Option<String>,
     pub source: ModeSource,
     pub version: u32,
 }
 
 fn default_nudge_level() -> u8 {
     3
+}
+
+/// Historical defaults — the tokens every surface rendered before per-mode
+/// seat labels existed. Resolving through these keeps legacy/built-in modes
+/// byte-identical.
+pub const DEFAULT_USER_LABEL: &str = "FOUNDER";
+pub const DEFAULT_COUNTERPART_LABEL: &str = "PROSPECT";
+
+impl CustomMode {
+    /// Effective label for the user's (mic) channel — the mode's
+    /// `user_label` or the historical `FOUNDER` fallback.
+    pub fn user_label_or_default(&self) -> &str {
+        self.user_label.as_deref().unwrap_or(DEFAULT_USER_LABEL)
+    }
+
+    /// Effective label for the counterpart (system-audio) channel — the
+    /// mode's `counterpart_label` or the historical `PROSPECT` fallback.
+    pub fn counterpart_label_or_default(&self) -> &str {
+        self.counterpart_label
+            .as_deref()
+            .unwrap_or(DEFAULT_COUNTERPART_LABEL)
+    }
+
+    /// True when any coach rule watches the counterpart (or either side) —
+    /// the runtime uses this to switch on the seat-aware coach guardrails.
+    pub fn has_counterpart_rules(&self) -> bool {
+        self.coach_rules
+            .iter()
+            .any(|r| matches!(r.target, RuleTarget::Counterpart | RuleTarget::Any))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -61,6 +106,11 @@ pub struct MethodologyRule {
     pub examples: Vec<RuleExample>,
     pub nudge_action: String,
     pub emoji_default: String,
+    /// Which side of the call this rule watches. Defaults to `User` so
+    /// legacy rules (and performer-seat modes) keep firing on the mic
+    /// channel. The compiler sets `Counterpart` for evaluator-seat modes.
+    #[serde(default)]
+    pub target: RuleTarget,
     /// Present only for deterministic "avoid these words/phrases" rules.
     /// When set, the coach matches these literal patterns against each
     /// finalized utterance in real time (count-aware), bypassing the 12s
@@ -91,6 +141,35 @@ pub enum LexicalSpeaker {
     User,
     Counterpart,
     Any,
+}
+
+/// Which side of the call a coach rule fires on. Defaults to `User` (the
+/// person on the mic running the call) so legacy rules and performer-seat
+/// modes keep today's behavior. `Counterpart` lets evaluator-seat modes
+/// (a VC taking a pitch, a recruiter screening a candidate) flag the OTHER
+/// party's claims. Kept distinct from `LexicalSpeaker` — they happen to
+/// share a shape today but model different axes (a rule's subject vs. a
+/// literal matcher's scan target) and may diverge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleTarget {
+    #[default]
+    User,
+    Counterpart,
+    Any,
+}
+
+impl RuleTarget {
+    /// True when a rule with this target may fire on the given speaker.
+    /// Mirrors `lexical::speaker_matches`: User→Founder, Counterpart→Prospect.
+    pub fn matches(self, speaker: crate::transcribe::SpeakerId) -> bool {
+        use crate::transcribe::SpeakerId;
+        match self {
+            RuleTarget::User => speaker == SpeakerId::Founder,
+            RuleTarget::Counterpart => speaker == SpeakerId::Prospect,
+            RuleTarget::Any => speaker == SpeakerId::Founder || speaker == SpeakerId::Prospect,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -185,10 +264,13 @@ mod tests {
                 }],
                 nudge_action: "Ask where the $40B number comes from.".into(),
                 emoji_default: "🔍".into(),
+                target: RuleTarget::Counterpart,
                 lexical_match: None,            }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
             source: ModeSource {
                 free_form_description: "I'm a seed VC...".into(),
                 ingested_urls: vec![],
@@ -231,6 +313,8 @@ mod tests {
             guidance_focus: vec!["traction".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         let back: CompiledMode = serde_json::from_str(&json).unwrap();
@@ -260,6 +344,83 @@ mod tests {
         }"##;
         let mode: CustomMode = serde_json::from_str(json).unwrap();
         assert_eq!(mode.nudge_level, 3);
+    }
+
+    #[test]
+    fn rule_target_defaults_to_user_for_legacy_rules() {
+        let json = r##"{
+            "id": "R1",
+            "name": "x",
+            "family": "pin-to-past",
+            "trigger": "t",
+            "nudge_action": "a",
+            "emoji_default": "X"
+        }"##;
+        let r: MethodologyRule = serde_json::from_str(json).unwrap();
+        assert_eq!(r.target, RuleTarget::User);
+    }
+
+    #[test]
+    fn rule_target_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&RuleTarget::Counterpart).unwrap(),
+            "\"counterpart\""
+        );
+    }
+
+    #[test]
+    fn rule_target_matches_speaker_like_lexical() {
+        use crate::transcribe::SpeakerId;
+        assert!(RuleTarget::User.matches(SpeakerId::Founder));
+        assert!(!RuleTarget::User.matches(SpeakerId::Prospect));
+        assert!(RuleTarget::Counterpart.matches(SpeakerId::Prospect));
+        assert!(!RuleTarget::Counterpart.matches(SpeakerId::Founder));
+        assert!(RuleTarget::Any.matches(SpeakerId::Founder));
+        assert!(RuleTarget::Any.matches(SpeakerId::Prospect));
+        // Unknown channel is never the target of a seat-specific rule.
+        assert!(!RuleTarget::User.matches(SpeakerId::Unknown));
+        assert!(!RuleTarget::Counterpart.matches(SpeakerId::Unknown));
+    }
+
+    #[test]
+    fn seat_labels_absent_in_legacy_modes_resolve_to_defaults() {
+        let json = r##"{
+            "id": "01HK000000000000000000000",
+            "slug": "vc-pitch-coach",
+            "label": "VC Pitch Coach",
+            "emoji": "M",
+            "accent_color": "#7c3aed",
+            "persona": "VC",
+            "one_liner": "Catch hype",
+            "coach_rules": [],
+            "guidance_focus": [],
+            "shared_triggers": [],
+            "source": {
+                "free_form_description": "legacy mode",
+                "ingested_urls": [],
+                "compiled_at": 1700000000000,
+                "compiler_model": "claude-sonnet-4-6"
+            },
+            "version": 1
+        }"##;
+        let mode: CustomMode = serde_json::from_str(json).unwrap();
+        assert_eq!(mode.user_label, None);
+        assert_eq!(mode.counterpart_label, None);
+        // The runtime always reads through the resolvers, which fall back to
+        // the historical FOUNDER/PROSPECT tokens so legacy modes are byte-identical.
+        assert_eq!(mode.user_label_or_default(), "FOUNDER");
+        assert_eq!(mode.counterpart_label_or_default(), "PROSPECT");
+    }
+
+    #[test]
+    fn seat_labels_round_trip_when_present() {
+        let mut m = fixture();
+        m.user_label = Some("YOU".into());
+        m.counterpart_label = Some("FOUNDER".into());
+        let json = serde_json::to_string(&m).unwrap();
+        let back: CustomMode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.user_label_or_default(), "YOU");
+        assert_eq!(back.counterpart_label_or_default(), "FOUNDER");
     }
 
     #[test]

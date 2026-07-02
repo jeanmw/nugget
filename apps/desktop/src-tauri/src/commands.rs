@@ -110,6 +110,31 @@ pub(crate) fn load_custom_mode_sync(
     }
 }
 
+/// Resolve the `(user_label, counterpart_label)` transcript tokens for a
+/// session. Built-ins use their fixed mapping; custom modes use their own
+/// labels, falling back to the historical FOUNDER/PROSPECT when a mode
+/// predates seat labels or can't be loaded.
+pub(crate) fn resolve_seat_labels(
+    app: &tauri::AppHandle,
+    mode: &crate::coach::SessionMode,
+) -> (String, String) {
+    use crate::coach::SessionMode;
+    match mode {
+        SessionMode::Builtin(b) => {
+            let (u, c) = b.seat_labels();
+            (u.to_string(), c.to_string())
+        }
+        SessionMode::Custom(id) => load_custom_mode_sync(app, id)
+            .map(|cm| {
+                (
+                    cm.user_label_or_default().to_string(),
+                    cm.counterpart_label_or_default().to_string(),
+                )
+            })
+            .unwrap_or_else(|| ("FOUNDER".to_string(), "PROSPECT".to_string())),
+    }
+}
+
 /// Validate that a `mode` string from the frontend resolves to a known
 /// builtin or to a locally-stored CustomMode. Returns the canonical wire
 /// form on success. Used by `start_live_session` and `switch_session_mode`
@@ -1556,7 +1581,9 @@ pub async fn start_file_session(
     let dg_key = SecretString::from(
         backend::fetch_deepgram_token(&install_id_str)
             .await
-            .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?,
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
     );
     let mut dg = DeepgramStream::connect(&dg_key, "nova-3", ChannelLayout::Mono)
         .await
@@ -1601,9 +1628,9 @@ pub async fn start_file_session(
 
     // Shared transcript buffer for the coach
     let mut buf = TranscriptBuffer::new();
-    if session_mode == "fundraising" {
-        buf.set_prospect_label("INVESTOR");
-    }
+    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
+    buf.set_founder_label(user_label);
+    buf.set_prospect_label(counterpart_label);
     let buffer = Arc::new(Mutex::new(buf));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
@@ -1629,9 +1656,9 @@ pub async fn start_file_session(
     // Source-tiered floor (see coach::gate): critical nudges clear a short
     // gap, high guidance the full floor, everything else the per-mode
     // interval. Hardcoded Phase-1 values; Phase 3 drives them from the level.
-    let surface_gate = Arc::new(std::sync::Mutex::new(
-        crate::coach::gate::SurfaceGate::new(crate::coach::gate::GateConfig::for_mode(session_mode)),
-    ));
+    let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
+        crate::coach::gate::GateConfig::for_mode(session_mode),
+    )));
 
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
@@ -1923,7 +1950,9 @@ async fn run_live_recording(
     let dg_key = SecretString::from(
         backend::fetch_deepgram_token(&install_id_str)
             .await
-            .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?,
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
     );
     let snapshot = surface_models(app).await;
     let coach_model = backend::assignment_for(&snapshot, "live").model;
@@ -2120,9 +2149,9 @@ async fn run_live_recording(
     }
 
     let mut initial_buffer = TranscriptBuffer::new();
-    if mode == "fundraising" {
-        initial_buffer.set_prospect_label("INVESTOR");
-    }
+    let (user_label, counterpart_label) = resolve_seat_labels(app, &parsed_mode);
+    initial_buffer.set_founder_label(user_label);
+    initial_buffer.set_prospect_label(counterpart_label);
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
         session_start: Some(std::time::Instant::now()),
@@ -2151,9 +2180,9 @@ async fn run_live_recording(
 
     // Cross-stream cadence gate shared by the nudge + guidance emit loops
     // (see coach::gate). Source-tiered floor; hardcoded Phase-1 values.
-    let surface_gate = Arc::new(std::sync::Mutex::new(
-        crate::coach::gate::SurfaceGate::new(crate::coach::gate::GateConfig::for_mode(mode)),
-    ));
+    let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
+        crate::coach::gate::GateConfig::for_mode(mode),
+    )));
 
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
@@ -3574,12 +3603,23 @@ pub async fn ask_session(
         return Err("session has no transcript yet".to_string());
     }
 
+    let db_for_mode = Arc::clone(&db);
+    let sid_for_mode = session_id.clone();
+    let mode = tokio::task::spawn_blocking(move || db_for_mode.get_session_mode(&sid_for_mode))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+    let parsed_mode = crate::coach::SessionMode::from_wire(&mode);
+    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
+
     let answer = crate::coach::ask::answer_question(
         &provider,
         &model,
         &install_id_str,
         &utterances,
         &trimmed_q,
+        &user_label,
+        &counterpart_label,
     )
     .await
     .map_err(|e| format!("ask failed: {e}"))?;
@@ -3851,7 +3891,15 @@ async fn render_session_export(
             .map_err(|e| ExportError::Db(e.to_string()))?
     };
 
-    render_export_content(&session_data, audit_json.as_deref(), &format)
+    let parsed_mode = crate::coach::SessionMode::from_wire(&session_data.session.mode);
+    let (user_label, counterpart_label) = resolve_seat_labels(app, &parsed_mode);
+    render_export_content(
+        &session_data,
+        audit_json.as_deref(),
+        &format,
+        &user_label,
+        &counterpart_label,
+    )
 }
 
 /// Pure rendering core for `render_session_export` — everything after the
@@ -3860,14 +3908,20 @@ fn render_export_content(
     session: &store::SessionDetail,
     audit_json: Option<&str>,
     format: &str,
+    user_label: &str,
+    counterpart_label: &str,
 ) -> Result<Vec<u8>, ExportError> {
     let parse_audit = || -> Result<ParsedAudit, ExportError> {
         parse_stored_audit(audit_json.ok_or(ExportError::AuditMissing)?)
     };
 
     match format {
-        "transcript_md" => Ok(render_transcript_md(session).into_bytes()),
-        "transcript_txt" => Ok(render_transcript_txt(session).into_bytes()),
+        "transcript_md" => {
+            Ok(render_transcript_md(session, user_label, counterpart_label).into_bytes())
+        }
+        "transcript_txt" => {
+            Ok(render_transcript_txt(session, user_label, counterpart_label).into_bytes())
+        }
         "audit_md" => Ok(render_parsed_audit_md(&parse_audit()?).into_bytes()),
         "audit_pdf" => render_parsed_audit_pdf(&parse_audit()?)
             .map_err(|e| ExportError::PdfRender(e.to_string())),
@@ -3881,7 +3935,11 @@ fn render_export_content(
                 out.push_str(&render_parsed_audit_md(&parse_stored_audit(json)?));
                 out.push_str("\n\n---\n\n");
             }
-            out.push_str(&render_transcript_md(session));
+            out.push_str(&render_transcript_md(
+                session,
+                user_label,
+                counterpart_label,
+            ));
             Ok(out.into_bytes())
         }
         other => Err(ExportError::UnknownFormat(other.to_string())),
@@ -3986,7 +4044,11 @@ async fn copy_session_export_inner(
     String::from_utf8(bytes).map_err(|e| ExportError::Utf8(e.to_string()))
 }
 
-fn render_transcript_md(session: &store::SessionDetail) -> String {
+fn render_transcript_md(
+    session: &store::SessionDetail,
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", session.session.title));
     out.push_str(&format!(
@@ -4001,8 +4063,8 @@ fn render_transcript_md(session: &store::SessionDetail) -> String {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "founder" => user_label,
+            "prospect" => counterpart_label,
             _ => "UNKNOWN",
         };
         out.push_str(&format!(
@@ -4111,7 +4173,11 @@ fn push_highlights_md(out: &mut String, highlights: &[audit::AuditHighlight]) {
     }
     out.push_str("## Highlights\n\n");
     for h in highlights {
-        out.push_str(&format!("### {}: {}\n\n", highlight_tag(&h.kind), h.headline));
+        out.push_str(&format!(
+            "### {}: {}\n\n",
+            highlight_tag(&h.kind),
+            h.headline
+        ));
         out.push_str(&format!("> {}\n\n", h.quote));
         out.push_str(&format!("{}\n\n", h.commentary));
     }
@@ -4176,8 +4242,14 @@ fn render_sales_audit_md(audit: &audit::sales::SalesAudit) -> String {
     let f = &audit.spin_flow;
     out.push_str(&format!("- Situation: {}\n", f.situation_question_count));
     out.push_str(&format!("- Problem: {}\n", f.problem_question_count));
-    out.push_str(&format!("- Implication: {}\n", f.implication_question_count));
-    out.push_str(&format!("- Need-payoff: {}\n", f.need_payoff_question_count));
+    out.push_str(&format!(
+        "- Implication: {}\n",
+        f.implication_question_count
+    ));
+    out.push_str(&format!(
+        "- Need-payoff: {}\n",
+        f.need_payoff_question_count
+    ));
     if f.skipped_implication_instances > 0 {
         out.push_str(&format!(
             "- Skipped implications: {}\n",
@@ -4191,7 +4263,11 @@ fn render_sales_audit_md(audit: &audit::sales::SalesAudit) -> String {
 
     out.push_str("## MEDDPICC coverage\n\n");
     for (label, el) in meddic_rows(&audit.meddic_coverage) {
-        out.push_str(&format!("- **{}** — {}", label, meddic_status_label(&el.status)));
+        out.push_str(&format!(
+            "- **{}** — {}",
+            label,
+            meddic_status_label(&el.status)
+        ));
         if !el.evidence.is_empty() {
             out.push_str(&format!(". {}", el.evidence));
         }
@@ -4279,7 +4355,12 @@ fn render_fundraising_audit_md(audit: &audit::fundraising::FundraisingAudit) -> 
     if !audit.unvoiced_concerns.is_empty() {
         out.push_str("## Concerns they likely have but didn't voice\n\n");
         for (i, uc) in audit.unvoiced_concerns.iter().enumerate() {
-            out.push_str(&format!("{}. **{}** — {}\n", i + 1, uc.concern, uc.reasoning));
+            out.push_str(&format!(
+                "{}. **{}** — {}\n",
+                i + 1,
+                uc.concern,
+                uc.reasoning
+            ));
         }
         out.push('\n');
     }
@@ -4346,7 +4427,11 @@ fn render_custom_audit_md(audit: &audit::custom::CustomAudit) -> String {
 /// Plain-text transcript — paste-friendly, no markdown syntax. Used by
 /// `transcript_txt` exports for email-style sharing where bold/italic
 /// markup would just show up as literal asterisks.
-fn render_transcript_txt(session: &store::SessionDetail) -> String {
+fn render_transcript_txt(
+    session: &store::SessionDetail,
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("{}\n", session.session.title));
     out.push_str(&format!(
@@ -4360,8 +4445,8 @@ fn render_transcript_txt(session: &store::SessionDetail) -> String {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "founder" => user_label,
+            "prospect" => counterpart_label,
             _ => "UNKNOWN",
         };
         out.push_str(&format!(
@@ -4443,7 +4528,8 @@ fn render_pdf_doc(doc_title: &str, blocks: &[PdfBlock]) -> anyhow::Result<Vec<u8
     const TOP_Y: f32 = PH_MM - MARGIN_MM;
     const BOT_Y: f32 = MARGIN_MM;
 
-    let (doc, first_page, first_layer) = PdfDocument::new(doc_title, Mm(PW_MM), Mm(PH_MM), "layer 1");
+    let (doc, first_page, first_layer) =
+        PdfDocument::new(doc_title, Mm(PW_MM), Mm(PH_MM), "layer 1");
     let regular = doc
         .add_builtin_font(BuiltinFont::Helvetica)
         .map_err(|e| anyhow::anyhow!("add helvetica: {e}"))?;
@@ -4555,14 +4641,20 @@ fn push_bullet_list_blocks(b: &mut Vec<PdfBlock>, label: &str, items: &[String])
     }
 }
 
-fn push_plan_coverage_blocks(b: &mut Vec<PdfBlock>, entries: Option<&Vec<audit::PlanCoverageEntry>>) {
+fn push_plan_coverage_blocks(
+    b: &mut Vec<PdfBlock>,
+    entries: Option<&Vec<audit::PlanCoverageEntry>>,
+) {
     let Some(entries) = entries.filter(|e| !e.is_empty()) else {
         return;
     };
     b.push(PdfBlock::Section("PLAN COVERAGE".into()));
     b.push(PdfBlock::Gap(2.0));
     for e in entries {
-        b.push(PdfBlock::BodyBold(format!("[{}] {}", e.covered, e.question)));
+        b.push(PdfBlock::BodyBold(format!(
+            "[{}] {}",
+            e.covered, e.question
+        )));
         if !e.note.is_empty() {
             b.push(PdfBlock::NoteIndent(e.note.clone()));
         }
@@ -4813,7 +4905,10 @@ fn custom_pdf_blocks(audit: &audit::custom::CustomAudit) -> Vec<PdfBlock> {
         "Founder talk ratio: {:.0}%",
         audit.vitals.founder_talk_ratio * 100.0
     )));
-    b.push(Line(format!("Questions asked: {}", audit.vitals.question_count)));
+    b.push(Line(format!(
+        "Questions asked: {}",
+        audit.vitals.question_count
+    )));
     b.push(Gap(7.0));
 
     if !audit.rule_assessments.is_empty() {
@@ -5786,7 +5881,10 @@ pub async fn draft_followup_email(
         .map_err(|e| format!("db join: {e}"))?
         .map_err(|e| format!("load audit: {e}"))?;
 
-    let transcript = render_transcript_for_email(&session_data.utterances);
+    let parsed_mode = crate::coach::SessionMode::from_wire(&session_data.session.mode);
+    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
+    let transcript =
+        render_transcript_for_email(&session_data.utterances, &user_label, &counterpart_label);
     let user_prompt = build_followup_user_prompt(
         &intent_block,
         &session_data.call_plan,
@@ -5985,13 +6083,17 @@ Output RAW JSON ONLY (no markdown fences):
 /// for the follow-up email prompt, capped so a very long call doesn't
 /// blow the Haiku context window. 60k chars ≈ ~15k tokens — leaves
 /// plenty of room for the system + instruction blocks.
-fn render_transcript_for_email(utterances: &[store::UtteranceRow]) -> String {
+fn render_transcript_for_email(
+    utterances: &[store::UtteranceRow],
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
     const CAP: usize = 60_000;
     let mut out = String::new();
     for u in utterances.iter().filter(|u| u.is_final) {
         let label = match u.speaker.as_str() {
-            "founder" => "FOUNDER",
-            "prospect" => "PROSPECT",
+            "founder" => user_label,
+            "prospect" => counterpart_label,
             _ => "UNKNOWN",
         };
         let line = format!("{label}: {}\n", u.text);
@@ -6362,6 +6464,17 @@ pub async fn get_custom_mode(
     }
 }
 
+/// Content-free count of how many coach rules watch the counterpart seat.
+/// Feeds the `custom_mode_saved` telemetry so we can see whether the
+/// seat-orientation capability is used — never the rule text or labels.
+fn count_counterpart_rules(mode: &crate::coach::custom_mode::CustomMode) -> u32 {
+    use crate::coach::custom_mode::RuleTarget;
+    mode.coach_rules
+        .iter()
+        .filter(|r| matches!(r.target, RuleTarget::Counterpart))
+        .count() as u32
+}
+
 #[tauri::command]
 pub async fn save_custom_mode(
     app: tauri::AppHandle,
@@ -6393,6 +6506,8 @@ pub async fn save_custom_mode(
         guidance_focus: compiled.guidance_focus,
         shared_triggers: compiled.shared_triggers,
         nudge_level: compiled.nudge_level,
+        user_label: compiled.user_label,
+        counterpart_label: compiled.counterpart_label,
         source: ModeSource {
             free_form_description: description,
             ingested_urls: Vec::new(),
@@ -6424,9 +6539,13 @@ pub async fn save_custom_mode(
     let saved: CustomMode = backend_json(resp, "save custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
     if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::CustomModeSaved(tel::CustomModeSavedAttrs {
-            created: true,
-        }));
+        t.emit(telemetry::Event::CustomModeSaved(
+            tel::CustomModeSavedAttrs {
+                created: true,
+                rule_count: saved.coach_rules.len() as u32,
+                counterpart_rule_count: count_counterpart_rules(&saved),
+            },
+        ));
     }
     Ok(saved)
 }
@@ -6465,9 +6584,13 @@ pub async fn update_custom_mode(
         backend_json(resp, "update custom mode").await?;
     upsert_cache(data_dir, saved.clone()).await;
     if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::CustomModeSaved(tel::CustomModeSavedAttrs {
-            created: false,
-        }));
+        t.emit(telemetry::Event::CustomModeSaved(
+            tel::CustomModeSavedAttrs {
+                created: false,
+                rule_count: saved.coach_rules.len() as u32,
+                counterpart_rule_count: count_counterpart_rules(&saved),
+            },
+        ));
     }
     Ok(saved)
 }
@@ -7056,14 +7179,26 @@ mod export_tests {
     use super::*;
     use crate::audit::custom::{CustomAudit, CustomVitals, RuleAssessment};
     use crate::audit::fundraising::{
-        BehavioralObservation, FundraisingAudit, FundraisingFollowupEmailContext,
-        InvestorResponse, UnvoicedConcern,
+        BehavioralObservation, FundraisingAudit, FundraisingFollowupEmailContext, InvestorResponse,
+        UnvoicedConcern,
     };
     use crate::audit::sales::{
         CommitmentSecured, FollowupEmailContext, MeddicCoverage, MeddicElement, NextStepCaptured,
         SalesAudit, SalesQualityScorecard, SpinFlow,
     };
     use crate::audit::{AuditHighlight, MissedFollowup, Scorecard};
+
+    /// Shadows `super::render_export_content` with the historical default
+    /// seat labels so the existing format/parse assertions stay focused on
+    /// content, not labels. Seat-label rendering is covered by dedicated
+    /// tests below.
+    fn render_export_content(
+        session: &store::SessionDetail,
+        audit_json: Option<&str>,
+        format: &str,
+    ) -> Result<Vec<u8>, ExportError> {
+        super::render_export_content(session, audit_json, format, "FOUNDER", "PROSPECT")
+    }
 
     fn session_detail() -> store::SessionDetail {
         store::SessionDetail {
@@ -7413,6 +7548,21 @@ mod export_tests {
         let err = render_export_content(&session_detail(), None, "carrier_pigeon")
             .expect_err("should reject unknown formats");
         assert!(err.to_string().contains("carrier_pigeon"));
+    }
+
+    #[test]
+    fn transcript_export_substitutes_seat_labels() {
+        // Calls the real (5-arg) renderer to confirm the founder channel
+        // takes the mode's user_label rather than the hardcoded FOUNDER.
+        let out = md(super::render_export_content(
+            &session_detail(),
+            None,
+            "transcript_md",
+            "VC",
+            "FOUNDER",
+        ));
+        assert!(out.contains("VC:"), "user_label not applied: {out}");
+        assert!(!out.contains("FOUNDER:"), "stale FOUNDER token: {out}");
     }
 
     #[test]

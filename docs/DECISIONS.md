@@ -723,3 +723,21 @@ a macOS job that builds the Swift helper explicitly (build.rs swallows Swift
 failures into warnings, so `cargo` alone wouldn't catch them) and compiles +
 unit-tests the Rust crate. macOS because the audio path is macOS-specific and
 build.rs only compiles the helper on a macOS host.
+
+## Custom-mode seat orientation — `target` + per-mode seat labels (2026-06-23)
+
+**Problem.** Nugget's coach was architected around a single seat: the user is the performer on the mic (`FOUNDER`), and the counterpart's words are evidence, never flagged. The custom-mode compiler advertised evaluator-seat use cases (VC taking pitches, recruiter screening candidates, journalist vetting sources) but had an internal contradiction — its instruction said "FOUNDER is the user running the call" while its own seed-VC worked example keyed every rule to `FOUNDER cites a TAM figure…`. At runtime `FOUNDER → mic`, so those rules watched the wrong person. A real dogfood session (`[redacted]`) confirmed it: 27s of user (VC) speech vs 824s of the actual founder pitching, 62 silent coach ticks, the two nudges that fired landed on the VC's mic. The runtime shared prompt also hard-forbade flagging the counterpart (`OUTPUT_FORMAT`/`TONE_RULES`/`NOT_A_VIOLATION`).
+
+**Decision.** Make seat a first-class, compiler-inferred property, additively:
+- **`MethodologyRule.target`** (`user`|`counterpart`|`any`, default `user`) — which channel a rule fires on. Reuses the existing user/counterpart→Founder/Prospect mapping from the lexical path.
+- **`user_label`/`counterpart_label`** on the mode — display tokens threaded through every transcript-rendering surface (coach, guidance, Ask, audit, export). Default `None` → historical `FOUNDER`/`PROSPECT`.
+- The compiler detects performer vs evaluator seat from the description, sets each rule's `target`, and emits `user_label = "YOU"` + a domain `counterpart_label`. Two worked examples (one per seat) anchor it.
+- The runtime coach prompt switches to seat-aware guardrails (permitting counterpart critique) only when a mode has counterpart/any rules or non-default labels.
+
+**Why not rename the `FOUNDER` token globally.** It's woven through hand-tuned built-in prompts (discovery/sales/fundraising/state-extraction) and the Mom Test framing; a global rename forces re-tuning all of them — high regression surface, per CLAUDE.md's "don't remove these in simplification refactors." Per-mode labels with current defaults leave built-ins byte-identical.
+
+**Why `YOU` for the user seat (not a domain role).** Every surface that names the user's seat addresses them directly — Ask ("*you* asked… the *founder* claimed…"), audit ("*you* accepted…"), nudges (second-person imperatives). `YOU` reads better than "the VC" and removes a failure mode (the compiler can't pick a bad/colliding label for a seat it never labels). The counterpart is the only token carrying domain meaning, so it's the only one the compiler must get right.
+
+**Back-compat / rollout.** Everything defaults to today's behavior; built-in and pre-existing custom modes render byte-identical. The compiler change is server-side (no desktop release) but only takes effect once a desktop that honors `target`/labels ships — older clients ignore the fields and behave as today. **Existing custom modes must be regenerated to gain counterpart targeting.** No eval harness exists; validation is unit tests (deterministic prompt assembly + back-compat snapshot), a backend passthrough test, and replay of the new Seed VC mode over the real `[redacted]` transcript via the ReplayPanel.
+
+**Telemetry.** No new event in this change. Custom-mode usage is already captured via `SessionStarted`'s `mode_kind` / `custom_mode_id`, and seat orientation is a mode attribute (derivable from stored modes), not a new user action. A counts-only "counterpart-targeting adoption" metric is a clean fast-follow if the breakdown is wanted.

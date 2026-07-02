@@ -156,6 +156,13 @@ pub struct CustomModeSavedAttrs {
     /// `true` on first save of a brand-new mode, `false` on an edit to an
     /// existing one.
     pub created: bool,
+    /// Total coach-rule count for the saved mode. A count only — never the
+    /// rule text or the mode's labels.
+    pub rule_count: u32,
+    /// How many of those rules watch the counterpart seat (`0` for a pure
+    /// performer-seat mode). Lets us see whether the seat-orientation
+    /// capability is actually used, without carrying any mode content.
+    pub counterpart_rule_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -316,9 +323,15 @@ mod tests {
         assert_eq!(v["attrs"]["success"], true);
         assert_eq!(v["attrs"]["source_count"], 2);
 
-        let v = json_of(&Event::CustomModeSaved(CustomModeSavedAttrs { created: true }));
+        let v = json_of(&Event::CustomModeSaved(CustomModeSavedAttrs {
+            created: true,
+            rule_count: 7,
+            counterpart_rule_count: 2,
+        }));
         assert_eq!(v["type"], "custom_mode_saved");
         assert_eq!(v["attrs"]["created"], true);
+        assert_eq!(v["attrs"]["rule_count"], 7);
+        assert_eq!(v["attrs"]["counterpart_rule_count"], 2);
 
         let v = json_of(&Event::CustomModeShared {});
         assert_eq!(v["type"], "custom_mode_shared");
