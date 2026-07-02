@@ -7,18 +7,23 @@ import {
 import { useGoogleCalendar } from "@/lib/useGoogleCalendar";
 
 const SNOOZE_MS = 14 * 24 * 60 * 60 * 1000;
+const CONFIRM_MS = 4000;
 
 /** Calm top-of-app banner nudging the user to connect Google Calendar.
  *  Shows only when the integration is not connected and the user hasn't
  *  dismissed it — the ✕ snoozes it ~2 weeks (it comes back), "Don't show
  *  again" hides it permanently. Both persist in settings. Connect reuses
  *  the shared `useGoogleCalendar` hook, so it's identical to the Settings
- *  flow. Mounted in AppShell above the nav; self-renders null when it
- *  shouldn't appear (connected, dismissed, snoozed, or still loading). */
+ *  flow. When a banner-initiated connect succeeds it briefly shows a
+ *  confirmation before disappearing, so the user gets clear feedback
+ *  instead of the banner silently vanishing. Mounted in AppShell above the
+ *  nav; self-renders null when it shouldn't appear. */
 export default function GoogleCalendarConnectBanner(): JSX.Element | null {
   const { status, connecting, connect } = useGoogleCalendar();
   const [gateReady, setGateReady] = useState(false);
   const [suppressed, setSuppressed] = useState(true);
+  const [connectClicked, setConnectClicked] = useState(false);
+  const [justConnected, setJustConnected] = useState(false);
 
   useEffect(() => {
     getSettings()
@@ -45,6 +50,18 @@ export default function GoogleCalendarConnectBanner(): JSX.Element | null {
       .finally(() => setGateReady(true));
   }, []);
 
+  // When a connect started from THIS banner lands, show a brief "connected"
+  // confirmation, then fade out.
+  useEffect(() => {
+    if (connectClicked && status?.connected) {
+      setConnectClicked(false);
+      setJustConnected(true);
+      const t = window.setTimeout(() => setJustConnected(false), CONFIRM_MS);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [connectClicked, status?.connected]);
+
   function snooze(): void {
     setSuppressed(true);
     void updateSettings({
@@ -63,8 +80,22 @@ export default function GoogleCalendarConnectBanner(): JSX.Element | null {
     void recordCalendarPromptDismissed(true);
   }
 
+  if (justConnected) {
+    return (
+      <div
+        role="status"
+        className="flex items-center justify-center gap-2 border-b border-border-subtle bg-surface-2 px-4 py-2 text-sm text-text-primary"
+      >
+        <span className="text-base leading-none">✅</span>
+        <span>
+          Google Calendar connected. You&apos;ll get a heads-up before your calls.
+        </span>
+      </div>
+    );
+  }
+
   // Wait until we know both the dismiss state and the connection status;
-  // never show when already connected.
+  // never show the prompt when already connected.
   if (!gateReady || suppressed || status === null || status.connected) {
     return null;
   }
@@ -75,10 +106,13 @@ export default function GoogleCalendarConnectBanner(): JSX.Element | null {
       className="flex items-center justify-center gap-3 border-b border-border-subtle bg-surface-2 px-4 py-2 text-sm text-text-primary"
     >
       <span className="text-base leading-none">📅</span>
-      <span>Connect Google Calendar — get a heads-up before every call.</span>
+      <span>Connect Google Calendar to get a heads-up before every call.</span>
       <button
         type="button"
-        onClick={() => void connect()}
+        onClick={() => {
+          setConnectClicked(true);
+          void connect();
+        }}
         disabled={connecting}
         className="rounded bg-brand px-3 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
       >
