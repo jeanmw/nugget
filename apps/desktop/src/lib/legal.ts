@@ -6,7 +6,7 @@
 // PP_TEXT below. After ANY edit here, run `pnpm legal:generate` and commit
 // the regenerated pages — CI fails the PR otherwise (.github/workflows/ci.yml).
 export const CURRENT_TOS_VERSION = "2026-06-04-v8";
-export const CURRENT_PP_VERSION = "2026-06-04-v8";
+export const CURRENT_PP_VERSION = "2026-07-02-v9";
 
 export const TOS_TEXT = `NUGGET
 TERMS OF SERVICE
@@ -198,7 +198,7 @@ The Service is operated by Nugget Technologies Incorporated, a Delaware corporat
 
 export const PP_TEXT = `NUGGET
 PRIVACY POLICY
-Last Updated: June 4, 2026 (v8)
+Last Updated: July 2, 2026 (v9)
 This Privacy Policy describes how Nugget Technologies Incorporated, a Delaware corporation ("Company," "we," "us," or "our"), collects, uses, discloses, and handles information in connection with the Nugget application (the "Service"). This Privacy Policy is incorporated into and subject to our Terms of Service.
 
 1. Information We Collect
@@ -220,6 +220,12 @@ This Privacy Policy describes how Nugget Technologies Incorporated, a Delaware c
 • Device and Environment Information: Operating system, OS version, and application version.
 • Error and Diagnostic Data: Crash reports, error logs, and performance data.
 • Meeting Detection Data: The Service may scan window titles of active applications and active application processes on your device to detect whether a meeting application is active. This data is used solely for meeting detection, is processed locally, and is not stored or transmitted to our servers.
+1.4 Information from Connected Services (Google Calendar)
+If you choose to connect your Google Calendar, you authorize the Service, through Google OAuth, to access a read-only view of your calendar events (including event titles, times, and associated video-conferencing links) using a read-only calendar scope (https://www.googleapis.com/auth/calendar.events.readonly). This integration is optional and is off by default. It is used solely to notify you shortly before an upcoming calendar event so that you can choose to start a session. We access your calendar events only while the integration is connected, and only to provide this feature.
+• Storage of Google Data: The OAuth refresh token issued when you connect is stored on our server infrastructure, encrypted at rest with a dedicated encryption key that is kept separate from the keys used for other data. Short-lived access tokens are generated on demand and are not persisted. The content of your calendar events is retrieved on demand to generate reminders and is not stored on our servers; it is not used for any purpose other than displaying reminders to you.
+• Sharing of Google Data: We do not sell, rent, transfer, or share your Google Calendar data with any third party, and we do not use it for advertising or to train any model.
+• Revocation: You may disconnect the integration at any time within the Service, which revokes the token with Google and deletes the stored token from our server. You may also revoke access directly at https://myaccount.google.com/permissions.
+Google API Services Limited Use. Nugget's use and transfer of information received from Google APIs to any other application will adhere to the Google API Services User Data Policy, including the Limited Use requirements.
 
 2. How We Use Your Information
 We use the information we collect for the following purposes:
