@@ -27,6 +27,12 @@ import { createProxyRoutes } from './routes/proxy.js';
 import { createActivateRoutes } from './routes/activate.js';
 import { createBetaRequestRoutes } from './routes/beta_request.js';
 import { createModesRoutes, createModesPreviewRoute } from './routes/modes.js';
+import { createGoogleTokenService } from './services/google_token.service.js';
+import {
+  createGoogleCallbackRoute,
+  createGoogleIntegrationRoutes,
+  type GoogleIntegrationConfig,
+} from './routes/integrations_google.js';
 import { loadMasterKey } from './lib/crypto.js';
 
 export interface AppDeps {
@@ -67,6 +73,25 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const activationService = createActivationService(db);
   const backendErrorService = createBackendErrorService(db);
   const customModeService = createCustomModeService(db);
+
+  // Google Calendar integration is optional; config validation guarantees
+  // client id + secret + token key are all-or-none, so this is on iff the
+  // dedicated token key is present.
+  const googleTokenService = config.GOOGLE_TOKEN_ENCRYPTION_KEY
+    ? createGoogleTokenService({
+        db,
+        masterKey: loadMasterKey(config.GOOGLE_TOKEN_ENCRYPTION_KEY),
+      })
+    : null;
+  const googleConfig: GoogleIntegrationConfig | null =
+    config.GOOGLE_OAUTH_CLIENT_ID && config.GOOGLE_OAUTH_CLIENT_SECRET
+      ? {
+          clientId: config.GOOGLE_OAUTH_CLIENT_ID,
+          clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET,
+          redirectUrl: config.GOOGLE_OAUTH_REDIRECT_URL,
+          stateSecret: config.SESSION_SECRET,
+        }
+      : null;
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
@@ -159,6 +184,15 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   // middleware doesn't reject anonymous callers.
   app.route('/', createModesPreviewRoute({ customModes: customModeService }));
 
+  // Google OAuth redirect callback is hit by a browser after consent, with
+  // no install headers — must also mount before the install-auth group.
+  if (googleTokenService && googleConfig) {
+    app.route(
+      '/',
+      createGoogleCallbackRoute({ tokens: googleTokenService, config: googleConfig, log }),
+    );
+  }
+
   // /v1/modes uses install-bearer auth (X-Install-Id + activation
   // Authorization: Bearer <token>) — same gate as /v1/proxy. Mounted
   // separately from the JWT-based `authed` group below, which serves
@@ -179,6 +213,12 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       ...(modesOverrides?.dnsLookup ? { dnsLookup: modesOverrides.dnsLookup } : {}),
     }),
   );
+  if (googleTokenService && googleConfig) {
+    installAuthed.route(
+      '/v1/integrations/google',
+      createGoogleIntegrationRoutes({ tokens: googleTokenService, config: googleConfig, log }),
+    );
+  }
   app.route('/', installAuthed);
 
   const authed = new Hono<{ Variables: AuthVariables }>();
