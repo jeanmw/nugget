@@ -6464,6 +6464,17 @@ pub async fn get_custom_mode(
     }
 }
 
+/// Content-free count of how many coach rules watch the counterpart seat.
+/// Feeds the `custom_mode_saved` telemetry so we can see whether the
+/// seat-orientation capability is used — never the rule text or labels.
+fn count_counterpart_rules(mode: &crate::coach::custom_mode::CustomMode) -> u32 {
+    use crate::coach::custom_mode::RuleTarget;
+    mode.coach_rules
+        .iter()
+        .filter(|r| matches!(r.target, RuleTarget::Counterpart))
+        .count() as u32
+}
+
 #[tauri::command]
 pub async fn save_custom_mode(
     app: tauri::AppHandle,
@@ -6529,7 +6540,11 @@ pub async fn save_custom_mode(
     upsert_cache(data_dir, saved.clone()).await;
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::CustomModeSaved(
-            tel::CustomModeSavedAttrs { created: true },
+            tel::CustomModeSavedAttrs {
+                created: true,
+                rule_count: saved.coach_rules.len() as u32,
+                counterpart_rule_count: count_counterpart_rules(&saved),
+            },
         ));
     }
     Ok(saved)
@@ -6570,7 +6585,11 @@ pub async fn update_custom_mode(
     upsert_cache(data_dir, saved.clone()).await;
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::CustomModeSaved(
-            tel::CustomModeSavedAttrs { created: false },
+            tel::CustomModeSavedAttrs {
+                created: false,
+                rule_count: saved.coach_rules.len() as u32,
+                counterpart_rule_count: count_counterpart_rules(&saved),
+            },
         ));
     }
     Ok(saved)
