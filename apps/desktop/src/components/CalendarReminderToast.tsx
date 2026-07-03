@@ -92,7 +92,7 @@ export default function CalendarReminderToast(): JSX.Element {
             <div className="mt-0.5 text-2xl leading-none">📅</div>
             <div className="flex-1">
               <div className="text-sm font-semibold text-text-primary">
-                Upcoming call — want to record it?
+                Upcoming call, want to record it?
               </div>
               {visible.title && (
                 <p className="mt-1 truncate text-xs text-text-primary">
