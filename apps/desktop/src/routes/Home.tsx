@@ -16,7 +16,9 @@ import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
 import ModePickerModal from "@/components/ModePickerModal";
 import UpcomingSessionCard from "@/components/UpcomingSessionCard";
+import { UpcomingCallsList } from "@/components/UpcomingCalls";
 import { PermissionBanner } from "@/components/Permissions";
+import { useUpcomingEvents } from "@/lib/useUpcomingEvents";
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -40,6 +42,7 @@ function relativeTime(iso: string): string {
 export default function Home(): JSX.Element {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const upcoming = useUpcomingEvents();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [planned, setPlanned] = useState<PlannedSessionSummary[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -184,15 +187,23 @@ export default function Home(): JSX.Element {
         </div>
       </motion.div>
 
-      {/* Upcoming planned sessions */}
-      {planned.length > 0 && (
+      {/* Upcoming: calendar meetings (time-anchored) + planned prep */}
+      {(planned.length > 0 ||
+        (upcoming.connected && upcoming.events.length > 0)) && (
         <div className="mt-10 w-full max-w-md">
           <div className="mb-3">
             <h2 className="text-xs uppercase tracking-[0.12em] text-text-faint">
               Upcoming
             </h2>
           </div>
-          <div className="space-y-2">
+          {upcoming.connected && upcoming.events.length > 0 && (
+            <UpcomingCallsList
+              events={upcoming.events}
+              variant="preview"
+              onSeeAll={() => navigate("/sessions")}
+            />
+          )}
+          <div className="mt-3 space-y-2">
             <AnimatePresence>
               {planned.map((s) => (
                 <motion.div

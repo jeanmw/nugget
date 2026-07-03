@@ -1418,6 +1418,30 @@ pub async fn record_calendar_prompt_dismissed(
     Ok(())
 }
 
+/// Fetch upcoming calendar events for the "Upcoming" list. Returns the
+/// backend `{ connected, events }` shape; not-connected / empty is not an
+/// error (the UI just shows the connect prompt or nothing).
+#[tauri::command]
+pub async fn get_upcoming_calendar_events(
+    app: tauri::AppHandle,
+    window_minutes: u32,
+) -> Result<crate::backend::GoogleEvents, String> {
+    let install_id = google_install_id(&app);
+    crate::backend::google_calendar_events(&install_id, window_minutes)
+        .await
+        .map_err(|e| format!("upcoming events fetch failed: {e}"))
+}
+
+/// The user hit "Start now" on an event in the Upcoming list. Emits the
+/// telemetry signal so we can tell whether the surface drives recordings.
+#[tauri::command]
+pub async fn record_upcoming_call_started(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::UpcomingCallStarted {});
+    }
+    Ok(())
+}
+
 /// Record that the user finished the first-launch onboarding flow.
 /// Invoked from the frontend when the final onboarding step writes
 /// `nugget.onboardingSeen`. Telemetry is Rust-only, so the webview

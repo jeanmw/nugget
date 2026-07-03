@@ -367,6 +367,8 @@ pub fn run() {
             commands::get_google_calendar_status,
             commands::disconnect_google_calendar,
             commands::record_calendar_prompt_dismissed,
+            commands::get_upcoming_calendar_events,
+            commands::record_upcoming_call_started,
             commands::mark_onboarding_complete,
             commands::record_update_accepted,
             commands::record_update_downloaded,
