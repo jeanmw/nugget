@@ -292,6 +292,8 @@ pub enum Event {
     CalendarConnectPromptDismissed {
         permanent: bool,
     },
+    /// The user hit "Start now" on an event in the Upcoming list. No content.
+    UpcomingCallStarted {},
 }
 
 #[cfg(test)]
@@ -320,6 +322,9 @@ mod tests {
         let v = json_of(&Event::CalendarConnectPromptDismissed { permanent: true });
         assert_eq!(v["type"], "calendar_connect_prompt_dismissed");
         assert_eq!(v["attrs"]["permanent"], true);
+
+        let v = json_of(&Event::UpcomingCallStarted {});
+        assert_eq!(v["type"], "upcoming_call_started");
     }
 
     #[test]

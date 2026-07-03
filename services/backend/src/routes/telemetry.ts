@@ -189,6 +189,10 @@ const eventSchema = z.discriminatedUnion('type', [
     type: z.literal('calendar_connect_prompt_dismissed'),
     attrs: z.object({ permanent: z.boolean() }),
   }),
+  baseEvent.extend({
+    type: z.literal('upcoming_call_started'),
+    attrs: z.object({}),
+  }),
 ]);
 
 const batchSchema = z.object({

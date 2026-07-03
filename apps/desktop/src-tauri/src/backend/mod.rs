@@ -23,7 +23,7 @@
 
 use anyhow::{Context, Result};
 use hmac::{Hmac, Mac};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -639,7 +639,7 @@ pub fn assignment_for(
 
 /// One upcoming calendar event, minimal shape mirrored from the backend
 /// (which filters to timed, non-declined events). Times are epoch ms.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CalendarEvent {
     pub id: String,
     pub title: String,
@@ -656,7 +656,7 @@ pub struct GoogleStatus {
     pub email: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GoogleEvents {
     pub connected: bool,
     #[serde(default)]

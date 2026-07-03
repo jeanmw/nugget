@@ -240,7 +240,7 @@ export async function fetchUpcomingEvents(
   url.searchParams.set('timeMax', args.timeMax);
   url.searchParams.set('singleEvents', 'true');
   url.searchParams.set('orderBy', 'startTime');
-  url.searchParams.set('maxResults', String(args.maxResults ?? 15));
+  url.searchParams.set('maxResults', String(args.maxResults ?? 50));
 
   let res: Response;
   try {

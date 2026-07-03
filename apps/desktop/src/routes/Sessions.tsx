@@ -6,6 +6,7 @@ import type { SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
 import PageHeader from "@/components/PageHeader";
+import UpcomingCalls from "@/components/UpcomingCalls";
 import Breadcrumb from "@/components/Breadcrumb";
 
 type SortMode =
@@ -255,6 +256,9 @@ export default function Sessions(): JSX.Element {
             </div>
           </div>
         )}
+
+        {/* Calendar "Upcoming" — next 24h of meetings, above the history. */}
+        <UpcomingCalls />
 
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="relative flex-1">
