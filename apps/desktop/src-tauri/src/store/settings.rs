@@ -75,6 +75,14 @@ pub struct UiConfig {
     /// intended default experience; users can switch to "full" in Settings.
     #[serde(default = "default_coaching_window_mode")]
     pub coaching_window_mode: String,
+    /// When true, the OS relaunches Nugget at login (hidden, straight to
+    /// the tray) so the calendar + meeting-detector pollers keep running
+    /// and pre-meeting reminders survive a reboot. Off by default —
+    /// opt-in in Settings. Never auto-starts a recording. Registered via
+    /// tauri-plugin-autostart; the OS login-item state is reconciled to
+    /// this flag on every launch (see `lib.rs` setup).
+    #[serde(default)]
+    pub start_at_login: bool,
 }
 
 fn default_coaching_window_mode() -> String {
@@ -87,6 +95,7 @@ impl Default for UiConfig {
             theme: "dark".into(),
             pill_position: "top-right".into(),
             coaching_window_mode: default_coaching_window_mode(),
+            start_at_login: false,
         }
     }
 }

@@ -156,6 +156,16 @@ export async function updateSettings(
   await invoke("update_settings", { patch });
 }
 
+/**
+ * Toggle launch-at-login. Registers/removes the OS login item and
+ * persists `ui.start_at_login` in one shot — distinct from
+ * `updateSettings` because the change has an OS-level side effect that
+ * the generic settings patch path doesn't perform.
+ */
+export async function setLaunchAtLogin(enabled: boolean): Promise<void> {
+  await invoke("set_launch_at_login", { enabled });
+}
+
 export interface ActivationStatus {
   activated: boolean;
 }

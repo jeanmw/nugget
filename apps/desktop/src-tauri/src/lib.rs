@@ -112,7 +112,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        // Launch-at-login. A login launch is tagged with `--minimized`
+        // so setup() can boot straight to the tray with no window (the
+        // pollers still run; reminders survive a reboot). macOS uses a
+        // LaunchAgent, Windows a per-user registry Run key — neither
+        // needs elevated permission. Driven entirely from Rust
+        // (`set_launch_at_login` command + setup reconciliation), so no
+        // JS-facing capability is required.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ));
 
     // tauri-nspanel only compiles on macOS; it holds the panel-handle state
     // that `pill_panel::convert_pill_to_panel` registers into during setup.
@@ -174,6 +185,24 @@ pub fn run() {
                 commands::assert_overlay_topmost(&pill);
             }
 
+            // ── Startup visibility ───────────────────────────────────
+            // The main window is created hidden (tauri.conf.json
+            // `visible: false`). A normal launch shows it here; a
+            // login relaunch (tagged `--minimized` by
+            // tauri-plugin-autostart) leaves it hidden so we boot
+            // straight to the tray — the calendar / meeting-detector
+            // pollers still run, so pre-meeting reminders survive a
+            // reboot, but we never steal focus or auto-start a
+            // recording. The tray "Open Nugget" item and the dock/
+            // Reopen handlers surface the window on demand.
+            let launched_minimized = std::env::args().any(|a| a == "--minimized");
+            if !launched_minimized {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+
             // ── SQLite store ─────────────────────────────────────────
             let data_dir = handle.path().app_data_dir()?;
             // One-time migration from the pre-rebrand com.discovery.app
@@ -222,6 +251,28 @@ pub fn run() {
             // prompt. Gated on settings.meeting_detection.enabled.
             let mut settings =
                 store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
+
+            // ── Launch-at-login reconciliation ───────────────────────
+            // settings.ui.start_at_login is the source of truth; make
+            // the OS login-item registration match it on every launch
+            // so a reinstall or update that dropped the registration
+            // self-heals. Best-effort — a failure here must never block
+            // startup.
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                let mgr = app.autolaunch();
+                let want = settings.ui.start_at_login;
+                match mgr.is_enabled() {
+                    Ok(is_on) if is_on != want => {
+                        let res = if want { mgr.enable() } else { mgr.disable() };
+                        if let Err(e) = res {
+                            tracing::warn!(error = %e, "failed to reconcile launch-at-login");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "failed to read launch-at-login state"),
+                }
+            }
 
             // ── Install identity reconciliation ──────────────────────
             // The activation install_id lives in the OS keychain and
@@ -405,6 +456,7 @@ pub fn run() {
             commands::expand_to_full,
             commands::collapse_to_overlay,
             commands::set_coaching_overlay_visible,
+            commands::set_launch_at_login,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

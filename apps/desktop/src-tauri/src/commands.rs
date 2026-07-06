@@ -5431,6 +5431,57 @@ fn emit_settings_changes(t: &TelemetryClient, patch: &serde_json::Value) {
     walk(t, "", patch);
 }
 
+/// Enable or disable launch-at-login and persist the choice.
+///
+/// Registers or removes the OS login item via tauri-plugin-autostart —
+/// a per-user registry Run key on Windows, a LaunchAgent on macOS,
+/// neither needing elevated permission — and mirrors the state into
+/// `settings.ui.start_at_login`, which `lib.rs` setup treats as the
+/// source of truth and reconciles against on every launch. Autostart
+/// only keeps the background pollers alive across a reboot so reminders
+/// still fire; it never starts a recording (that always requires a
+/// click). A login relaunch is tagged `--minimized`, so the app boots
+/// hidden to the tray.
+#[tauri::command]
+pub async fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| format!("enable autostart: {e}"))?;
+    } else {
+        mgr.disable()
+            .map_err(|e| format!("disable autostart: {e}"))?;
+    }
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("no app data dir: {e}"))?;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut settings = crate::store::settings::load_or_default(data_dir.clone())?;
+        settings.ui.start_at_login = enabled;
+        crate::store::settings::save(&data_dir, &settings)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("persist launch-at-login: {e}"))?;
+
+    // Reuse the generic settings_changed instrumentation so the admin
+    // dashboard picks this up with no backend change (value is the
+    // boolean state, never content).
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::SettingsChanged(
+            tel::SettingsChangedAttrs {
+                key: "ui.start_at_login".to_string(),
+                has_value: enabled,
+            },
+        ));
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct SuggestCallPlanResult {
     pub questions: Vec<String>,

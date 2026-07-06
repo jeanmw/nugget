@@ -741,3 +741,20 @@ build.rs only compiles the helper on a macOS host.
 **Back-compat / rollout.** Everything defaults to today's behavior; built-in and pre-existing custom modes render byte-identical. The compiler change is server-side (no desktop release) but only takes effect once a desktop that honors `target`/labels ships — older clients ignore the fields and behave as today. **Existing custom modes must be regenerated to gain counterpart targeting.** No eval harness exists; validation is unit tests (deterministic prompt assembly + back-compat snapshot), a backend passthrough test, and replay of the new Seed VC mode over the real `[redacted]` transcript via the ReplayPanel.
 
 **Telemetry.** No new event in this change. Custom-mode usage is already captured via `SessionStarted`'s `mode_kind` / `custom_mode_id`, and seat orientation is a mode attribute (derivable from stored modes), not a new user action. A counts-only "counterpart-targeting adoption" metric is a clean fast-follow if the breakdown is wanted.
+
+## Launch-at-login so reminders survive a reboot (2026-07-06)
+
+**Problem.** Pre-meeting reminders (and the meeting detector) run off in-process pollers spawned in `lib.rs` setup, so they only fire while Nugget is running. Closing the window is already fine — the app hides-to-tray and keeps polling — but a full quit or a reboot kills the process, so the user gets no reminder for the next call until they manually relaunch. That undercuts the Google Calendar reminder feature's whole point.
+
+**Decision.** Add an **off-by-default** "Start at login" toggle via `tauri-plugin-autostart` (v2). When on, the OS relaunches Nugget at login **hidden, straight to the tray**, so the pollers resume with no window and no stolen focus.
+
+- **Not a scary permission on either platform.** Windows writes a per-user `HKCU\…\Run` key (no admin/UAC); macOS registers a LaunchAgent / login item (a one-time "added as a login item" system notice, toggleable in System Settings → Login Items). Neither is a TCC-style prompt like mic/screen-recording.
+- **Boot-hidden mechanism.** The plugin tags login launches with `--minimized`. The main window is now created `visible: false` (`tauri.conf.json`); setup shows it on a normal launch and leaves it hidden when `--minimized` is present. This reuses the already-supported "running in tray, no window" state (hide-to-tray), so we're not inventing background-running — just triggering it at login.
+- **Source of truth + reconciliation.** `settings.ui.start_at_login` is authoritative. The `set_launch_at_login` command flips the OS registration and persists the flag together; setup reconciles the OS login-item state to the stored flag on every launch, so a reinstall/update that dropped the registration self-heals.
+- **Driven from Rust only.** The toggle calls a custom command that uses `ManagerExt::autolaunch()`; no JS-facing autostart capability is declared.
+
+**Consent stays intact.** Autostart only keeps the background pollers alive — it never starts a recording. Recording still requires an explicit click, per the consent-first stance elsewhere in this log.
+
+**Telemetry.** No new event type. The command emits the existing `settings_changed` with key `ui.start_at_login` (boolean state, no content), so the admin dashboard picks up adoption with zero backend change.
+
+**Scope.** This closes the "reboot / quit" gap only. Reminders when the machine is **asleep or off** need a backend push/email path (the backend already holds the Calendar refresh token) — deliberately deferred; it's an order of magnitude more work (per-platform push entitlements or an email surface) and not needed for the dogfooding goal.
