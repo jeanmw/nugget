@@ -367,6 +367,21 @@ URL pattern (stable since beta.1, baked into the `Upload to Cloudflare R2` step'
 
 > **First-build hop:** installs at ≤beta.46 predate the updater, so they take the browser-redirect path *once* to reach the first updater-enabled build; auto-update works from there on. That's why the browser-redirect banner stays.
 
+### Internal test channel (`-internal` tags)
+
+To hand a signed, notarized build to a handful of testers **without** auto-updating the whole fleet, tag it with an `-internal` suffix (e.g. `v0.2.0-internal.1`). The publish job's three manifest steps — *Compose updater manifest*, *Upload latest.json to R2 bucket root*, *Purge latest.json* — are guarded with `if: ${{ !contains(github.ref_name, '-internal') }}`, so an internal tag:
+
+- **still** builds, signs, notarizes, and uploads artifacts to `releases.nugget.rocks/v<tag>/…` (Gatekeeper/SmartScreen-clean, directly installable), and creates a GitHub **prerelease** (private repo → maintainers only);
+- **does not** overwrite the global `latest.json`, so no installed client auto-updates to it and no one else sees the build.
+
+Testers install from the direct R2 URL (or the prerelease's attached assets); they must already be in `install_allowlist` to activate. This is deliberately *narrower* than a `-beta.N` tag, which contains a `-` (so it's a GitHub prerelease too) **but still promotes to `latest.json`** — i.e. betas reach the full activated fleet, internal builds reach only whoever you send the link to.
+
+Two guardrails:
+- **The internal build won't downgrade itself.** It polls the stable `latest.json`; by semver an `-internal` version outranks the stable release it's built past, so `check()` offers no update.
+- **Don't raise `min_version` above the internal version.** The floor is global — a floor above the tester's build shows the non-dismissible "update required" banner with nothing in `latest.json` to satisfy it.
+
+There is no separate updater endpoint or second manifest — the single static `latest.json` remains the only broadcast switch; the `-internal` guard simply declines to flip it.
+
 ### Threat model
 
 The minisign-on-update layer is now in place. Full coverage:
