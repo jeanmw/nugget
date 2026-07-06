@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { getUpcomingCalendarEvents, type UpcomingEvent } from "@/lib/ipc";
 
-/** 24-hour horizon for the Upcoming list (server clamps to ≤24h). */
-const WINDOW_MINUTES = 24 * 60;
+/** 7-day horizon for the Upcoming list (server clamps to ≤7d). Seven days is
+ *  the natural cap: within a week each weekday label ("Wednesday", …) is
+ *  unambiguous, so the day-grouped list stays readable without dated headers. */
+const WINDOW_MINUTES = 7 * 24 * 60;
 
 export interface UseUpcomingEvents {
   connected: boolean;
@@ -11,7 +13,7 @@ export interface UseUpcomingEvents {
   refresh: () => Promise<void>;
 }
 
-/// Fetches the next 24h of calendar events for the Upcoming surfaces
+/// Fetches the next 7 days of calendar events for the Upcoming surfaces
 /// (Calls + Home). Refreshes on mount and whenever the window regains
 /// focus — matching how Sessions/Home already re-fetch — so the list stays
 /// current without a poller. Events are ephemeral (never stored).
