@@ -6606,6 +6606,47 @@ pub struct FollowupEmailDraft {
     pub body: String,
 }
 
+/// Readable failure for the draft button — shown verbatim in the UI.
+const EMAIL_DRAFT_REFUSAL: &str = "Couldn't draft an email from this call — there may not be \
+     enough of a real conversation to work from.";
+
+/// Parse the model's follow-up email response. Tolerant of markdown
+/// fences, of trailing prose after the JSON, and of prose BEFORE the JSON
+/// (the model prepends or appends an explanation when it declines to
+/// draft — same failure class `parse_nudge_text` guards against). A
+/// response with no parseable draft, or an empty one, is treated as a
+/// refusal and surfaced as a readable error rather than a parse failure.
+fn parse_email_draft(content_text: &str) -> Result<FollowupEmailDraft, String> {
+    let trimmed = content_text.trim();
+    let cleaned = trimmed
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+
+    // Read only the first JSON value (ignore trailing prose); if the
+    // response opens with prose instead, retry from the first '{'.
+    let candidates = [Some(cleaned), cleaned.find('{').map(|i| &cleaned[i..])];
+    let mut draft: Option<FollowupEmailDraft> = None;
+    for c in candidates.into_iter().flatten() {
+        let mut stream = serde_json::Deserializer::from_str(c).into_iter::<serde_json::Value>();
+        if let Some(Ok(value)) = stream.next() {
+            if let Ok(d) = serde_json::from_value::<FollowupEmailDraft>(value) {
+                draft = Some(d);
+                break;
+            }
+        }
+    }
+
+    match draft {
+        Some(d) if d.subject.trim().is_empty() && d.body.trim().is_empty() => {
+            Err(EMAIL_DRAFT_REFUSAL.to_string())
+        }
+        Some(d) => Ok(d),
+        None => Err(EMAIL_DRAFT_REFUSAL.to_string()),
+    }
+}
+
 /// Persisted email draft stored in `sessions.last_email_draft`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EmailDraftPersisted {
@@ -6938,14 +6979,9 @@ Output RAW JSON ONLY (no markdown fences):
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .trim();
-    let cleaned = content_text
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    let draft: FollowupEmailDraft = serde_json::from_str(cleaned).map_err(|e| {
-        tracing::error!("[email parse] failed: {e}\nraw response: {content_text}");
-        "email_parse_failure".to_string()
+    let draft = parse_email_draft(content_text).map_err(|e| {
+        tracing::warn!("[email parse] no usable draft\nraw response: {content_text}");
+        e
     })?;
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::FollowupEmailDrafted(
@@ -7977,6 +8013,48 @@ mod resume_tests {
         // 'recording' status.
         assert!(!resume_eligible(&meta("planned", None), now, true));
         assert!(resume_eligible(&meta("recording", None), now, true));
+    }
+}
+
+#[cfg(test)]
+mod email_draft_tests {
+    use super::*;
+
+    #[test]
+    fn parses_clean_json() {
+        let d = parse_email_draft(r#"{"subject":"Following up","body":"Hi — sending the specs."}"#)
+            .expect("clean JSON must parse");
+        assert_eq!(d.subject, "Following up");
+    }
+
+    #[test]
+    fn tolerates_fences_and_trailing_prose() {
+        // Verbatim shape of the dogfood failure: fenced empty draft, then
+        // an explanation. Must surface as a readable refusal, not a
+        // parse failure.
+        let raw = "```json\n{\"subject\":\"\",\"body\":\"\"}\n```\n\nI cannot draft a follow-up email from this transcript.";
+        let err = parse_email_draft(raw).expect_err("empty draft is a refusal");
+        assert_eq!(err, EMAIL_DRAFT_REFUSAL);
+
+        // Same tolerance, but with a real draft inside.
+        let raw = "```json\n{\"subject\":\"Specs\",\"body\":\"As promised.\"}\n```\n\nNote: kept it brief.";
+        let d = parse_email_draft(raw).expect("fenced draft with trailing prose must parse");
+        assert_eq!(d.subject, "Specs");
+    }
+
+    #[test]
+    fn prose_refusal_is_readable_error() {
+        // The second dogfood failure: pure prose, no JSON at all.
+        let raw = "I cannot draft this email.\n\nThe transcript shows no actual conversation.";
+        let err = parse_email_draft(raw).expect_err("prose refusal is an error");
+        assert_eq!(err, EMAIL_DRAFT_REFUSAL);
+    }
+
+    #[test]
+    fn recovers_json_after_prose_preamble() {
+        let raw = "Here is the draft you asked for:\n{\"subject\":\"Hello\",\"body\":\"Thanks for the chat.\"}";
+        let d = parse_email_draft(raw).expect("JSON after a preamble must parse");
+        assert_eq!(d.body, "Thanks for the chat.");
     }
 }
 
