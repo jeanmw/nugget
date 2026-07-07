@@ -14,12 +14,14 @@ const BUILTIN_STYLE: Record<BuiltinMode, { bg: string; text: string; emoji: stri
   discovery: { bg: "bg-teal-500", text: "text-white", emoji: "🔍" },
   sales: { bg: "bg-purple-500", text: "text-white", emoji: "💼" },
   fundraising: { bg: "bg-amber-500", text: "text-gray-900", emoji: "💰" },
+  general: { bg: "bg-slate-500", text: "text-white", emoji: "🎧" },
 };
 
 const BUILTIN_LABEL: Record<BuiltinMode, string> = {
   discovery: "DISCOVERY MODE",
   sales: "SALES MODE",
   fundraising: "FUNDRAISING MODE",
+  general: "GENERAL — LISTENING",
 };
 
 /** Pick black or white text for a solid hex background by relative

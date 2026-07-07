@@ -25,6 +25,7 @@ pub enum SessionModeKind {
     Discovery,
     Sales,
     Fundraising,
+    General,
     Custom,
 }
 

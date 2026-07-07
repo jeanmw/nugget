@@ -6,6 +6,7 @@ import type { CustomMode, SessionMode } from "@/lib/types";
 import {
   DISCOVERY_MODE,
   FUNDRAISING_MODE,
+  GENERAL_MODE,
   SALES_MODE,
   sessionModeEquals,
 } from "@/lib/types";
@@ -60,6 +61,15 @@ const BUILTIN_OPTIONS: ModeOption[] = [
     subtitle: "Investor pitch",
     accent: "border-l-amber-500",
     hoverBg: "hover:bg-amber-500/10",
+    disabled: false,
+  },
+  {
+    mode: GENERAL_MODE,
+    emoji: "🎧",
+    title: "General",
+    subtitle: "Listening — neutral observations, no coaching",
+    accent: "border-l-slate-500",
+    hoverBg: "hover:bg-slate-500/10",
     disabled: false,
   },
 ];

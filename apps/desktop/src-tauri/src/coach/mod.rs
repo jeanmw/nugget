@@ -8,6 +8,7 @@ pub mod coach_loop;
 pub mod context;
 pub mod custom_mode;
 pub mod gate;
+pub mod general;
 pub mod guidance;
 pub mod lexical;
 pub mod prompts;
@@ -16,13 +17,18 @@ pub mod replay;
 pub mod state;
 
 /// Built-in modes ship with hand-tuned prompts (discovery, sales,
-/// fundraising). Adding one means adding a prompts module under
+/// fundraising, general). Adding one means adding a prompts module under
 /// `coach::prompts` and a match arm in the runtime selector.
+///
+/// `General` is the observation-only "Listening" mode: it reports
+/// structural facts about the conversation and by design has no
+/// guidance pipeline and no post-call audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuiltinMode {
     Discovery,
     Sales,
     Fundraising,
+    General,
 }
 
 /// Open-set session mode. Built-ins are matched by enum; custom modes
@@ -46,6 +52,9 @@ impl BuiltinMode {
         use crate::coach::custom_mode::{DEFAULT_COUNTERPART_LABEL, DEFAULT_USER_LABEL};
         match self {
             BuiltinMode::Fundraising => (DEFAULT_USER_LABEL, "INVESTOR"),
+            // General assumes nothing about the call type, so no
+            // founder/prospect framing — neutral seats.
+            BuiltinMode::General => ("YOU", "THEM"),
             _ => (DEFAULT_USER_LABEL, DEFAULT_COUNTERPART_LABEL),
         }
     }
@@ -63,6 +72,7 @@ impl SessionMode {
             "discovery" => SessionMode::Builtin(BuiltinMode::Discovery),
             "sales" => SessionMode::Builtin(BuiltinMode::Sales),
             "fundraising" => SessionMode::Builtin(BuiltinMode::Fundraising),
+            "general" => SessionMode::Builtin(BuiltinMode::General),
             other => {
                 if let Some(id) = other.strip_prefix("custom:") {
                     let id = id.trim();
@@ -81,6 +91,7 @@ impl SessionMode {
             SessionMode::Builtin(BuiltinMode::Discovery) => "discovery".to_string(),
             SessionMode::Builtin(BuiltinMode::Sales) => "sales".to_string(),
             SessionMode::Builtin(BuiltinMode::Fundraising) => "fundraising".to_string(),
+            SessionMode::Builtin(BuiltinMode::General) => "general".to_string(),
             SessionMode::Custom(id) => format!("custom:{id}"),
         }
     }
@@ -181,6 +192,8 @@ mod tests {
             BuiltinMode::Fundraising.seat_labels(),
             ("FOUNDER", "INVESTOR")
         );
+        // General is call-type-agnostic — neutral seats, no founder framing.
+        assert_eq!(BuiltinMode::General.seat_labels(), ("YOU", "THEM"));
     }
 
     #[test]
@@ -196,6 +209,10 @@ mod tests {
         assert_eq!(
             SessionMode::from_wire("fundraising"),
             SessionMode::Builtin(BuiltinMode::Fundraising)
+        );
+        assert_eq!(
+            SessionMode::from_wire("general"),
+            SessionMode::Builtin(BuiltinMode::General)
         );
     }
 
@@ -226,7 +243,13 @@ mod tests {
 
     #[test]
     fn to_wire_round_trip() {
-        for wire in ["discovery", "sales", "fundraising", "custom:abc123"] {
+        for wire in [
+            "discovery",
+            "sales",
+            "fundraising",
+            "general",
+            "custom:abc123",
+        ] {
             let mode = SessionMode::from_wire(wire);
             assert_eq!(mode.to_wire(), wire);
         }

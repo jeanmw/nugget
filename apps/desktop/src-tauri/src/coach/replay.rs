@@ -143,8 +143,10 @@ pub(crate) fn resolve_coach_system_prompt(
             crate::coach::prompts::sales::coach_system_prompt()
         }
         SessionMode::Builtin(BuiltinMode::Fundraising) => {
-            tracing::warn!("replay: fundraising has no prompts; falling back to discovery");
-            coach_loop::SYSTEM_PROMPT.to_string()
+            crate::coach::prompts::fundraising::coach_system_prompt()
+        }
+        SessionMode::Builtin(BuiltinMode::General) => {
+            crate::coach::prompts::general::coach_system_prompt()
         }
         SessionMode::Custom(id) => {
             let cm = crate::commands::load_custom_mode_sync(app, id)

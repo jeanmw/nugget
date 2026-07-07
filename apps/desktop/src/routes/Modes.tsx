@@ -65,6 +65,13 @@ const BUILTIN_MODES: BuiltinModeInfo[] = [
     accentColor: "#f59e0b",
     disabled: true,
   },
+  {
+    emoji: "🎧",
+    label: "General",
+    oneLiner:
+      "Listening mode: neutral, factual observations about the shape of any call — talk ratio, open questions, wind-down. No methodology, no advice.",
+    accentColor: "#64748b",
+  },
 ];
 
 function BuiltinModeCard({ info }: { info: BuiltinModeInfo }): JSX.Element {
