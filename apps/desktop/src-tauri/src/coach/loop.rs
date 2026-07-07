@@ -386,6 +386,37 @@ impl TranscriptBuffer {
         }
     }
 
+    /// Question-age facts for the General-mode dwell backstop
+    /// (`coach::general::dwell_backstop_ok`). Computed under the same lock
+    /// as `build_coach_prompt` so "now" matches what the model evaluated.
+    pub(crate) fn question_recency(&self) -> crate::coach::general::QuestionRecency {
+        let mut latest_t_end = 0.0_f64;
+        let mut counterpart_q: Option<f64> = None;
+        let mut user_q: Option<f64> = None;
+        for u in &self.utterances {
+            if !u.is_final {
+                continue;
+            }
+            latest_t_end = latest_t_end.max(u.t_end);
+            if u.text.contains('?') {
+                match u.speaker {
+                    SpeakerId::Prospect => {
+                        counterpart_q = Some(counterpart_q.map_or(u.t_end, |t| t.max(u.t_end)));
+                    }
+                    SpeakerId::Founder => {
+                        user_q = Some(user_q.map_or(u.t_end, |t| t.max(u.t_end)));
+                    }
+                    SpeakerId::Unknown => {}
+                }
+            }
+        }
+        crate::coach::general::QuestionRecency {
+            latest_t_end,
+            last_counterpart_question_t: counterpart_q,
+            last_user_question_t: user_q,
+        }
+    }
+
     /// Snapshot for the General-mode deterministic observer. Everything is
     /// keyed to TRANSCRIPT time (`latest_t_end`), not wall clock, so a
     /// file-replay session behaves identically to a live one.
@@ -548,7 +579,7 @@ pub async fn run_coach_loop(
         let now = std::time::Instant::now();
         recent_nudges.retain(|n| now.duration_since(n.timestamp).as_secs_f64() < DEBOUNCE_SECS);
 
-        let (user_prompt, stats, new_utterances, fallback_anchor) = {
+        let (user_prompt, stats, new_utterances, fallback_anchor, question_recency) = {
             let mut buf = buffer.lock().await;
             if !buf.has_new_content() {
                 continue;
@@ -581,7 +612,13 @@ pub async fn run_coach_loop(
 
             let stats = buf.compute_stats();
             buf.mark_coached();
-            (prompt, stats, split.new_utterances, split.anchor_t_end)
+            (
+                prompt,
+                stats,
+                split.new_utterances,
+                split.anchor_t_end,
+                buf.question_recency(),
+            )
         };
 
         if user_prompt.is_empty() {
@@ -592,6 +629,20 @@ pub async fn run_coach_loop(
 
         match call_anthropic(&client, &install_id, &model, &system_prompt, &user_prompt).await {
             Ok(Some(mut nudge)) => {
+                // General-mode dwell backstop: the prompt asks the model to
+                // verify a question's age before flagging it, but it fires
+                // prematurely anyway. Enforce the arithmetic here; a dropped
+                // nudge is NOT recorded as recently-fired, so the model can
+                // re-flag the same question once it has genuinely aged.
+                if !crate::coach::general::dwell_backstop_ok(&nudge.rule, &question_recency) {
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        text = %nudge.text,
+                        "dwell backstop: dropped premature question nudge (may re-fire once aged)"
+                    );
+                    continue;
+                }
+
                 // Anchor the nudge to a specific transcript position. Prefer
                 // the utterance whose text contains the evidence_quote (case-
                 // insensitive); fall back to the latest new-section utterance
@@ -787,6 +838,48 @@ mod tests {
     #[test]
     fn parse_nudge_garbage_is_none() {
         assert!(parse_nudge_text("I don't think anything is wrong here.").is_none());
+    }
+
+    #[test]
+    fn question_recency_tracks_newest_question_per_speaker() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Founder, "how are you?"));
+        buf.push(sample_utterance(
+            5.0,
+            9.0,
+            SpeakerId::Prospect,
+            "good. what does it cost?",
+        ));
+        buf.push(sample_utterance(
+            10.0,
+            14.0,
+            SpeakerId::Founder,
+            "let me get to that later",
+        ));
+        buf.push(sample_utterance(
+            15.0,
+            19.0,
+            SpeakerId::Prospect,
+            "and how long is onboarding?",
+        ));
+        // Non-final utterances never count.
+        buf.push(Utterance {
+            speaker: SpeakerId::Prospect,
+            text: "interim question?".into(),
+            t_start: 20.0,
+            t_end: 24.0,
+            is_final: false,
+        });
+
+        let r = buf.question_recency();
+        assert_eq!(r.latest_t_end, 19.0);
+        assert_eq!(r.last_counterpart_question_t, Some(19.0));
+        assert_eq!(r.last_user_question_t, Some(3.0));
+
+        let empty = TranscriptBuffer::new().question_recency();
+        assert_eq!(empty.latest_t_end, 0.0);
+        assert!(empty.last_counterpart_question_t.is_none());
+        assert!(empty.last_user_question_t.is_none());
     }
 
     #[test]

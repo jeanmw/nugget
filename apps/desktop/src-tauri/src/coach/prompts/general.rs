@@ -46,7 +46,8 @@ Fire at most once per distinct question, ever.
 
 ### GEN-03 — YOUR question left hanging (cooldown: 120s)
 Trigger: YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond.
-Timing gate — check the timestamps: flag ONLY when at least 20 seconds have passed since the question's utterance ended AND YOU have completed at least one further full utterance beyond it. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
+A question often spans several utterances. Examples, options, and clarifications appended to it are STILL the question — "When did you last use one? That could be for buying something, or redeeming travel..." is one question, not a question followed by moving on. The question ends at the LAST question-related utterance.
+Timing gate — check the timestamps: flag ONLY when at least 20 seconds have passed since the END of the last question-related utterance AND YOU have completed at least one further utterance that is clearly not part of the question. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
 Text template: "You asked [X] and moved on before they answered."
 Label: "Hanging question"
 Fire at most once per distinct question, ever.
@@ -175,6 +176,12 @@ mod tests {
             prompt.contains("MAY sit in the Context section"),
             "missing the context-anchor allowance — without it the dwell \
              gates make both rules structurally unfireable"
+        );
+        // Dogfood round 2: examples appended to a question were treated as
+        // "moving on" and GEN-03 fired mid-question.
+        assert!(
+            prompt.contains("STILL the question"),
+            "missing the multi-utterance question elaboration clause"
         );
     }
 

@@ -106,6 +106,52 @@ const WRAP_CUE_PATTERNS: &[&str] = &[
 ];
 const WRAP_NOTIFY_DEBOUNCE: Duration = Duration::from_secs(30);
 
+// ── GEN-02/03 dwell backstop ────────────────────────────────────────
+//
+// The General coach prompt instructs the model to verify, from the
+// transcript timestamps, that a question has had time to be answered
+// before flagging it (45s for GEN-02, 20s for GEN-03). Dogfooding showed
+// the model fires immediately anyway — timestamp arithmetic is a
+// deterministic fact, and this mode's own design principle is that
+// deterministic facts don't get delegated to a model. `run_coach_loop`
+// calls this before surfacing a GEN-02/03 nudge; a premature one is
+// dropped WITHOUT being recorded as recently-fired, so the model can
+// legitimately re-flag the same question once it has aged.
+//
+// Conservative bias, accepted for the quietest mode: the check anchors on
+// the NEWEST '?'-utterance by the relevant speaker, so when two questions
+// are in flight a valid nudge about the older one may be suppressed; and
+// a question Deepgram failed to punctuate drops the nudge entirely
+// (nothing verifiable to anchor it to).
+
+pub(crate) const GEN02_MIN_QUESTION_AGE: f64 = 45.0;
+pub(crate) const GEN03_MIN_QUESTION_AGE: f64 = 20.0;
+
+/// Computed by `TranscriptBuffer::question_recency()` under the same lock
+/// as the coach prompt build, so "now" matches what the model saw.
+pub(crate) struct QuestionRecency {
+    /// t_end of the latest finalized utterance.
+    pub latest_t_end: f64,
+    /// t_end of the newest finalized counterpart utterance containing '?'.
+    pub last_counterpart_question_t: Option<f64>,
+    /// t_end of the newest finalized user utterance containing '?'.
+    pub last_user_question_t: Option<f64>,
+}
+
+/// True when a nudge may surface. Rules other than GEN-02/GEN-03 pass
+/// through untouched (their prompts don't make question-age claims).
+pub(crate) fn dwell_backstop_ok(rule: &str, r: &QuestionRecency) -> bool {
+    let (question_t, min_age) = match rule {
+        "GEN-02" => (r.last_counterpart_question_t, GEN02_MIN_QUESTION_AGE),
+        "GEN-03" => (r.last_user_question_t, GEN03_MIN_QUESTION_AGE),
+        _ => return true,
+    };
+    match question_t {
+        None => false,
+        Some(qt) => r.latest_t_end - qt >= min_age,
+    }
+}
+
 struct EpisodeState {
     last_fired_t: Option<f64>,
     armed: bool,
@@ -956,6 +1002,57 @@ mod tests {
         assert_eq!(newest_wrap_cue_t(&utts, 0.0), Some(204.0));
         assert_eq!(newest_wrap_cue_t(&utts, 150.0), Some(204.0));
         assert_eq!(newest_wrap_cue_t(&utts, 204.0), None);
+    }
+
+    // ── GEN-02/03 dwell backstop ──
+
+    #[test]
+    fn dwell_backstop_enforces_question_age() {
+        // The dogfood misfire: GEN-02 emitted immediately after their
+        // question — zero elapsed. Must be dropped.
+        let fresh = QuestionRecency {
+            latest_t_end: 302.0,
+            last_counterpart_question_t: Some(300.0),
+            last_user_question_t: Some(100.0),
+        };
+        assert!(!dwell_backstop_ok("GEN-02", &fresh));
+        // Same question 45s later: allowed.
+        let aged = QuestionRecency {
+            latest_t_end: 346.0,
+            last_counterpart_question_t: Some(300.0),
+            last_user_question_t: Some(100.0),
+        };
+        assert!(dwell_backstop_ok("GEN-02", &aged));
+
+        // GEN-03 keys on the USER's newest question with a 20s floor.
+        let fresh_user = QuestionRecency {
+            latest_t_end: 110.0,
+            last_counterpart_question_t: None,
+            last_user_question_t: Some(100.0),
+        };
+        assert!(!dwell_backstop_ok("GEN-03", &fresh_user));
+        let aged_user = QuestionRecency {
+            latest_t_end: 121.0,
+            last_counterpart_question_t: None,
+            last_user_question_t: Some(100.0),
+        };
+        assert!(dwell_backstop_ok("GEN-03", &aged_user));
+    }
+
+    #[test]
+    fn dwell_backstop_drops_unverifiable_and_ignores_other_rules() {
+        let no_questions = QuestionRecency {
+            latest_t_end: 500.0,
+            last_counterpart_question_t: None,
+            last_user_question_t: None,
+        };
+        // No '?' on record from the relevant speaker → nothing verifiable
+        // to anchor the claim to → quiet bias, drop.
+        assert!(!dwell_backstop_ok("GEN-02", &no_questions));
+        assert!(!dwell_backstop_ok("GEN-03", &no_questions));
+        // Every other mode's rules pass through untouched.
+        assert!(dwell_backstop_ok("pitching", &no_questions));
+        assert!(dwell_backstop_ok("VC-01", &no_questions));
     }
 
     // ── observation shape ──
