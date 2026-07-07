@@ -31,13 +31,14 @@ impl ModelProvider for OpenAIProvider {
 }
 
 /// Non-streaming text completion via OpenAI's Chat Completions API,
-/// routed through the backend proxy.
+/// routed through the backend proxy. Returns the text plus token usage for
+/// `ask`-surface COGS telemetry.
 pub async fn complete_text(
     install_id: &str,
     model: &str,
     system: &str,
     user: &str,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let client = reqwest::Client::new();
     let body = serde_json::json!({
         "model": model,
@@ -76,5 +77,16 @@ pub async fn complete_text(
         .unwrap_or("")
         .to_string();
 
-    Ok(text)
+    let u = resp_json.get("usage");
+    let field = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let usage = crate::telemetry::events::ModelUsage {
+        prompt_tokens: field(u.and_then(|u| u.get("prompt_tokens"))),
+        completion_tokens: field(u.and_then(|u| u.get("completion_tokens"))),
+        cached_tokens: field(
+            u.and_then(|u| u.get("prompt_tokens_details"))
+                .and_then(|d| d.get("cached_tokens")),
+        ),
+    };
+
+    Ok((text, usage))
 }

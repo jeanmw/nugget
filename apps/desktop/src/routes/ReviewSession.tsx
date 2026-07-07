@@ -392,6 +392,7 @@ export default function ReviewSession(): JSX.Element {
       const row = await askSession({
         sessionId,
         question,
+        origin: "review",
       });
       setAsks((prev) => [...prev, row]);
     },

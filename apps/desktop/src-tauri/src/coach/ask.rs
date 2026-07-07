@@ -15,22 +15,26 @@ use anyhow::{anyhow, Result};
 use crate::coach::providers::{anthropic, google, openai};
 use crate::store::UtteranceRow;
 
-/// Build the analyst system prompt for a session. Mode-aware: the two
-/// parties are named by their seat labels (`user_label` is the person the
-/// answer is addressed to; `counterpart_label` is the other party), so an
-/// evaluator-seat mode no longer calls the user "the founder".
+/// Build the analyst system prompt for a session. Mode-aware: `user_label`
+/// is the person the answer is addressed to and `counterpart_label` is the
+/// other party. The labels tag the transcript for grounding, but the prompt
+/// instructs the model to address the user as "you" and name the counterpart
+/// naturally rather than echoing the raw (often ALL-CAPS) labels into prose —
+/// otherwise a Discovery-mode answer literally calls the other person
+/// "PROSPECT", which reads like a CRM on a non-sales call.
 fn system_prompt(user_label: &str, counterpart_label: &str) -> String {
     format!(
-        r#"You are a call analyst. The person you're advising ({user_label}) just finished (or is in the middle of) a call and wants a grounded answer about the transcript. The transcript labels the two parties {user_label} (the person you're advising) and {counterpart_label} (the other party).
+        r#"You are a call analyst. You're advising the person labeled {user_label} in the transcript below; they just finished (or are in the middle of) a call and want a grounded answer about what was said. The transcript tags the two parties {user_label} (the person you're advising) and {counterpart_label} (the other party). Those tags are internal transcript markers — never repeat them in your answer.
 
 ## Rules
 - Answer ONLY from the transcript. If the transcript doesn't support a definitive answer, say so explicitly — don't speculate.
+- Write to the person you're advising in the second person ("you"). Refer to the other party by name if the transcript makes it clear; otherwise use a natural term — "they" (or "she"/"he" only if the transcript makes the person's gender clear), or a role like "the designer" if that's evident from context. Never write the raw labels {user_label} or {counterpart_label} in prose. For example: "You asked her about the timeline [03:12]" — not "{user_label} asked {counterpart_label} about the timeline".
 - Cite specific moments inline as [mm:ss] timestamps tied to the utterance you're referencing. Prefer multiple short citations over one big block quote.
-- Quote {user_label} or {counterpart_label} verbatim (in double quotes) when the exact wording matters.
-- Refer to each party by their label ({user_label} / {counterpart_label}); don't assume either side's role beyond what the transcript shows.
+- Quote either party verbatim (in double quotes) when the exact wording matters.
+- Don't assume either side's role beyond what the transcript shows.
 - Be concise. 2–5 sentences is usually enough; use short paragraphs or a tight bullet list when it genuinely helps.
-- Never give generic methodology lectures — {user_label} gets those elsewhere. Answer the specific question asked.
-- If the question is about what to do next, ground the recommendation in something {counterpart_label} actually said."#
+- Never give generic methodology lectures — you get those elsewhere. Answer the specific question asked.
+- If the question is about what to do next, ground the recommendation in something the other party actually said."#
     )
 }
 
@@ -44,7 +48,7 @@ pub async fn answer_question(
     question: &str,
     user_label: &str,
     counterpart_label: &str,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     if question.trim().is_empty() {
         return Err(anyhow!("question is empty"));
     }
@@ -141,8 +145,20 @@ mod tests {
 
     #[test]
     fn system_prompt_names_both_seat_labels() {
+        // The model still needs to know which transcript tag is which party,
+        // so both labels appear in the prompt...
         let sp = system_prompt("YOU", "FOUNDER");
         assert!(sp.contains("YOU"));
         assert!(sp.contains("FOUNDER"));
+    }
+
+    #[test]
+    fn system_prompt_forces_natural_second_person_output() {
+        // ...but the answer must read naturally: address the user as "you"
+        // and never echo the raw labels into prose. Guards the anti-CRM
+        // framing against a future "simplification".
+        let sp = system_prompt("FOUNDER", "PROSPECT");
+        assert!(sp.contains("second person"));
+        assert!(sp.contains("Never write the raw labels"));
     }
 }

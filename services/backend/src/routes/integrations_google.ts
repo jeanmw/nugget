@@ -32,9 +32,9 @@ export interface GoogleIntegrationRouteDeps {
 
 const STATE_TTL_SECONDS = 600;
 const DEFAULT_WINDOW_MINUTES = 15;
-// Up to 24h so the desktop "Upcoming" list can show the day ahead; the
+// Up to 7 days so the desktop "Upcoming" list can show the week ahead; the
 // poller still requests a short window for reminders.
-const MAX_WINDOW_MINUTES = 24 * 60;
+const MAX_WINDOW_MINUTES = 7 * 24 * 60;
 
 function resultPage(title: string, body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0b0b0f;color:#e7e7ea;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}.card{max-width:420px;padding:2rem;text-align:center}h1{font-size:1.25rem;margin:0 0 .5rem}p{color:#a1a1aa;line-height:1.5}</style></head><body><div class="card"><h1>${title}</h1><p>${body}</p></div></body></html>`;

@@ -3826,11 +3826,61 @@ pub async fn get_session(
 /// users land — UI bugs or over-eager founders could otherwise burn
 /// through an API budget fast. For now we trust the UI and the
 /// underlying provider to throttle.
+/// Parse the UI-origin string sent by the frontend. Unknown/absent values
+/// fall back to `full` (the main-window live ask).
+fn parse_ask_origin(s: &str) -> tel::AskOrigin {
+    match s {
+        "pill" => tel::AskOrigin::Pill,
+        "review" => tel::AskOrigin::Review,
+        _ => tel::AskOrigin::Full,
+    }
+}
+
+/// Emit the paired telemetry for one ad-hoc ask: the product-level
+/// `AskAsked` (which surface, did it answer) plus the COGS-level
+/// `ModelCallCompleted{surface: ask}`, and a `ProviderError` when the call
+/// itself failed. Content-free — counts, enums, and token totals only.
+fn emit_ask_telemetry(
+    app: &tauri::AppHandle,
+    origin: tel::AskOrigin,
+    success: bool,
+    model: &str,
+    usage: tel::ModelUsage,
+    latency_ms: u32,
+    error_code: Option<String>,
+) {
+    let Some(t) = telemetry_client(app) else {
+        return;
+    };
+    t.emit(telemetry::Event::AskAsked(tel::AskAskedAttrs {
+        origin,
+        success,
+    }));
+    if let Some(code) = error_code {
+        t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
+            surface: tel::ProviderSurface::Ask,
+            code,
+        }));
+    }
+    t.emit(telemetry::Event::ModelCallCompleted(
+        tel::ModelCallCompletedAttrs {
+            surface: tel::ProviderSurface::Ask,
+            model: model.to_string(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            cached_tokens: usage.cached_tokens,
+            latency_ms,
+            success,
+        },
+    ));
+}
+
 #[tauri::command]
 pub async fn ask_session(
     app: tauri::AppHandle,
     session_id: String,
     question: String,
+    origin: String,
 ) -> Result<store::SessionAskRow, String> {
     let trimmed_q = question.trim().to_string();
     if trimmed_q.is_empty() {
@@ -3870,7 +3920,9 @@ pub async fn ask_session(
     let parsed_mode = crate::coach::SessionMode::from_wire(&mode);
     let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
 
-    let answer = crate::coach::ask::answer_question(
+    let origin_enum = parse_ask_origin(&origin);
+    let call_started = std::time::Instant::now();
+    let result = crate::coach::ask::answer_question(
         &provider,
         &model,
         &install_id_str,
@@ -3879,12 +3931,34 @@ pub async fn ask_session(
         &user_label,
         &counterpart_label,
     )
-    .await
-    .map_err(|e| format!("ask failed: {e}"))?;
+    .await;
+    let latency_ms = call_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
-    if answer.trim().is_empty() {
-        return Err("model returned an empty answer".to_string());
-    }
+    let (answer, usage) = match result {
+        Ok((answer, usage)) if !answer.trim().is_empty() => (answer, usage),
+        Ok((_, usage)) => {
+            // The call succeeded but the model returned nothing — tokens were
+            // still spent, so report them with success=false. No ProviderError:
+            // the provider didn't fail, the completion was just empty.
+            emit_ask_telemetry(&app, origin_enum, false, &model, usage, latency_ms, None);
+            return Err("model returned an empty answer".to_string());
+        }
+        Err(e) => {
+            let reason = e.to_string();
+            emit_ask_telemetry(
+                &app,
+                origin_enum,
+                false,
+                &model,
+                tel::ModelUsage::default(),
+                latency_ms,
+                Some(classify_error(&reason)),
+            );
+            return Err(format!("ask failed: {reason}"));
+        }
+    };
+
+    emit_ask_telemetry(&app, origin_enum, true, &model, usage, latency_ms, None);
 
     let created_at = chrono::Utc::now().to_rfc3339();
     let db_for_insert = Arc::clone(&db);
@@ -3909,14 +3983,22 @@ pub async fn ask_session(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    Ok(store::SessionAskRow {
+    let row = store::SessionAskRow {
         id: new_id,
         question: trimmed_q,
         answer,
         provider,
         model,
         created_at,
-    })
+    };
+
+    // Broadcast so every window's ask list stays in sync during a live call —
+    // an ask fired from the pill overlay shows up in the main window's list
+    // and vice versa. Listeners dedupe by id (the asking window also appends
+    // locally for instant feedback).
+    let _ = app.emit("coach:ask", row.clone());
+
+    Ok(row)
 }
 
 #[tauri::command]
@@ -5598,6 +5680,21 @@ pub async fn has_active_session(app: tauri::AppHandle) -> bool {
     !guard.is_empty()
 }
 
+/// The id of the currently-active live session, if any. Lets the pill
+/// overlay (a separate window that never sees the main window's React
+/// state) resolve which session to ask about, without threading the id
+/// through every overlay lifecycle path. Returns the most-recently-started
+/// session when more than one is somehow active.
+#[tauri::command]
+pub async fn active_session_id(app: tauri::AppHandle) -> Option<String> {
+    let map = get_session_map(&app);
+    let guard = map.lock().await;
+    guard
+        .iter()
+        .max_by_key(|(_, s)| s.started_at)
+        .map(|(id, _)| id.clone())
+}
+
 #[tauri::command]
 pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app
@@ -5694,6 +5791,57 @@ fn emit_settings_changes(t: &TelemetryClient, patch: &serde_json::Value) {
         }
     }
     walk(t, "", patch);
+}
+
+/// Enable or disable launch-at-login and persist the choice.
+///
+/// Registers or removes the OS login item via tauri-plugin-autostart —
+/// a per-user registry Run key on Windows, a LaunchAgent on macOS,
+/// neither needing elevated permission — and mirrors the state into
+/// `settings.ui.start_at_login`, which `lib.rs` setup treats as the
+/// source of truth and reconciles against on every launch. Autostart
+/// only keeps the background pollers alive across a reboot so reminders
+/// still fire; it never starts a recording (that always requires a
+/// click). A login relaunch is tagged `--minimized`, so the app boots
+/// hidden to the tray.
+#[tauri::command]
+pub async fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| format!("enable autostart: {e}"))?;
+    } else {
+        mgr.disable()
+            .map_err(|e| format!("disable autostart: {e}"))?;
+    }
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("no app data dir: {e}"))?;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut settings = crate::store::settings::load_or_default(data_dir.clone())?;
+        settings.ui.start_at_login = enabled;
+        crate::store::settings::save(&data_dir, &settings)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("persist launch-at-login: {e}"))?;
+
+    // Reuse the generic settings_changed instrumentation so the admin
+    // dashboard picks this up with no backend change (value is the
+    // boolean state, never content).
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::SettingsChanged(
+            tel::SettingsChangedAttrs {
+                key: "ui.start_at_login".to_string(),
+                has_value: enabled,
+            },
+        ));
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]

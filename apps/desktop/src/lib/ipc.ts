@@ -72,14 +72,26 @@ export async function acknowledgeMeeting(app: string): Promise<void> {
   await invoke("acknowledge_meeting", { appSlug: app });
 }
 
+/** Which UI surface the ask came from — telemetry only (no content). */
+export type AskOrigin = "pill" | "full" | "review";
+
 export async function askSession(params: {
   sessionId: SessionId;
   question: string;
+  origin: AskOrigin;
 }): Promise<SessionAskRow> {
   return invoke<SessionAskRow>("ask_session", {
     sessionId: params.sessionId,
     question: params.question,
+    origin: params.origin,
   });
+}
+
+/** The active live session's id, or null. Used by the pill overlay to
+ *  resolve which session to ask about (it has no access to the main
+ *  window's React state). */
+export async function activeSessionId(): Promise<SessionId | null> {
+  return invoke<SessionId | null>("active_session_id");
 }
 
 /**
@@ -154,6 +166,16 @@ export async function updateSettings(
   patch: Record<string, unknown>,
 ): Promise<void> {
   await invoke("update_settings", { patch });
+}
+
+/**
+ * Toggle launch-at-login. Registers/removes the OS login item and
+ * persists `ui.start_at_login` in one shot — distinct from
+ * `updateSettings` because the change has an OS-level side effect that
+ * the generic settings patch path doesn't perform.
+ */
+export async function setLaunchAtLogin(enabled: boolean): Promise<void> {
+  await invoke("set_launch_at_login", { enabled });
 }
 
 export interface ActivationStatus {

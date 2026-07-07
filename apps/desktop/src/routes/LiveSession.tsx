@@ -1088,8 +1088,11 @@ export default function LiveSession(): JSX.Element {
       const row = await askSession({
         sessionId,
         question,
+        origin: "full",
       });
-      setAsks((prev) => [...prev, row]);
+      // Dedupe by id: the coach:ask broadcast (below) also delivers this row,
+      // and we append here too for instant feedback.
+      setAsks((prev) => (prev.some((a) => a.id === row.id) ? prev : [...prev, row]));
     },
     [sessionId],
   );
@@ -1149,6 +1152,19 @@ export default function LiveSession(): JSX.Element {
 
     listen("coaching:focus_ask", () => {
       setIsGuidanceOpen(true);
+    }).then((u) => {
+      if (cancelled) u();
+      else unlisteners.push(u);
+    });
+
+    // Keep the full window's ask list in sync with asks fired from the pill
+    // overlay (a separate window). Dedupe by id so the locally-appended row
+    // from this window's own handleAsk isn't duplicated.
+    listen<SessionAskRow>("coach:ask", (e) => {
+      const row = e.payload;
+      setAsks((prev) =>
+        prev.some((a) => a.id === row.id) ? prev : [...prev, row],
+      );
     }).then((u) => {
       if (cancelled) u();
       else unlisteners.push(u);

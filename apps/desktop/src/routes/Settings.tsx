@@ -9,7 +9,7 @@ import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import { PermissionsSection } from "@/components/Permissions";
 import GoogleCalendarSection from "@/components/GoogleCalendarSection";
-import { getSettings, updateSettings } from "@/lib/ipc";
+import { getSettings, updateSettings, setLaunchAtLogin } from "@/lib/ipc";
 
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
@@ -26,6 +26,7 @@ export default function Settings(): JSX.Element {
     void emit("theme:changed", t);
   }
   const [nudgeStyle, setNudgeStyle] = useState<"emoji_and_text" | "emoji_only">("emoji_and_text");
+  const [startAtLogin, setStartAtLogin] = useState(false);
   const [meetingDetectionEnabled, setMeetingDetectionEnabled] = useState(true);
   const [autoStopOnEnd, setAutoStopOnEnd] = useState(true);
   const [maxSessionHoursEnabled, setMaxSessionHoursEnabled] = useState(true);
@@ -60,6 +61,20 @@ export default function Settings(): JSX.Element {
     }
   }
 
+  // Launch-at-login has an OS-level side effect (registering the login
+  // item), so it goes through its own command on user action rather
+  // than the generic settings-persist effect. Optimistic; reverts on
+  // failure so the toggle never lies about the real OS state.
+  async function handleStartAtLoginChange(next: boolean): Promise<void> {
+    setStartAtLogin(next);
+    try {
+      await setLaunchAtLogin(next);
+    } catch (e) {
+      console.error("failed to set launch at login", e);
+      setStartAtLogin(!next);
+    }
+  }
+
   useEffect(() => {
     getSettings()
       .then((raw) => {
@@ -88,9 +103,14 @@ export default function Settings(): JSX.Element {
         if (coach && typeof coach.use_call_context_for_coaching === "boolean") {
           setUseCallContextForCoaching(coach.use_call_context_for_coaching);
         }
-        const ui = (raw as { ui?: { coaching_window_mode?: string } }).ui;
+        const ui = (raw as {
+          ui?: { coaching_window_mode?: string; start_at_login?: boolean };
+        }).ui;
         if (ui && (ui.coaching_window_mode === "full" || ui.coaching_window_mode === "compact")) {
           setCoachingWindowMode(ui.coaching_window_mode);
+        }
+        if (ui && typeof ui.start_at_login === "boolean") {
+          setStartAtLogin(ui.start_at_login);
         }
         const founder = (raw as {
           founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
@@ -299,6 +319,46 @@ export default function Settings(): JSX.Element {
                   size="sm"
                   variant={!maxSessionHoursEnabled ? "primary" : "ghost"}
                   onClick={() => setMaxSessionHoursEnabled(false)}
+                >
+                  Off
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </section>
+
+        <section className="mt-10">
+          <h2 className="text-xs uppercase tracking-[0.16em] text-text-faint">
+            Startup
+          </h2>
+          <p className="mt-1 text-xs text-text-faint">
+            Keep pre-meeting reminders working even after you restart your
+            computer. Nugget starts with your login, hidden in the menu bar
+            / tray — it never opens a window or starts recording on its own.
+          </p>
+          <Card className="mt-3">
+            <div className="flex items-center justify-between px-6 py-4">
+              <div>
+                <div className="text-sm text-text-primary">
+                  Start Nugget at login
+                </div>
+                <div className="text-xs text-text-faint">
+                  Runs quietly in the background so calendar and meeting
+                  reminders fire after a reboot. Off by default.
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={startAtLogin ? "primary" : "ghost"}
+                  onClick={() => handleStartAtLoginChange(true)}
+                >
+                  On
+                </Button>
+                <Button
+                  size="sm"
+                  variant={!startAtLogin ? "primary" : "ghost"}
+                  onClick={() => handleStartAtLoginChange(false)}
                 >
                   Off
                 </Button>

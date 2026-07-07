@@ -221,7 +221,14 @@ jobs:
       # Skipping upload" every release). Both darwin keys point at the
       # same universal bundle. Fails LOUD if a .sig is missing — never
       # publish a half-built manifest.
+      # Internal channel: `-internal` tags (e.g. v0.2.0-internal.1) still
+      # build, sign, notarize, and land at /v<tag>/ in R2 for direct-download
+      # testing, but must NOT touch latest.json — otherwise every installed
+      # client would auto-update to an unreleased build. Skip the three
+      # manifest steps (compose / upload / purge) for them. See
+      # docs/DISTRIBUTION.md → "Internal test channel".
       - name: Compose updater manifest (latest.json)
+        if: ${{ !contains(github.ref_name, '-internal') }}
         uses: actions/github-script@v8
         with:
           script: |
@@ -268,6 +275,7 @@ jobs:
       # aws-cli v2 is preinstalled on ubuntu-latest; the CHECKSUM env vars
       # disable the default integrity checksums that R2 rejects.
       - name: Upload latest.json to R2 bucket root
+        if: ${{ !contains(github.ref_name, '-internal') }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -285,6 +293,7 @@ jobs:
       # version. Per-version artifacts under /v<version>/ are immutable
       # and never need purging.
       - name: Purge latest.json from Cloudflare cache
+        if: ${{ !contains(github.ref_name, '-internal') }}
         run: |
           curl -sS -X POST \
             "https://api.cloudflare.com/client/v4/zones/${{ secrets.CLOUDFLARE_ZONE_ID }}/purge_cache" \

@@ -73,9 +73,19 @@ const eventSchema = z.discriminatedUnion('type', [
     }),
   }),
   baseEvent.extend({
+    type: z.literal('ask_asked'),
+    // Product-level counterpart to model_call_completed{surface:ask}: which
+    // UI surface the ad-hoc ask came from and whether it answered. Never the
+    // question or answer text.
+    attrs: z.object({
+      origin: z.enum(['pill', 'full', 'review']),
+      success: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
     type: z.literal('provider_error'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask']),
       code: shortCode,
     }),
   }),
@@ -86,7 +96,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('model_call_completed'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask']),
       model: shortCode,
       prompt_tokens: z.number().int().nonnegative().max(2_000_000),
       completion_tokens: z.number().int().nonnegative().max(2_000_000),
