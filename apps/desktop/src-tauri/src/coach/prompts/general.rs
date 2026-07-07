@@ -35,14 +35,18 @@ YOU lines are the person you observe for (their mic). THEM lines are the other p
 
 ## Observations
 
+Both observations span time: a question, then behavior after it. The question will often sit in the Context section by the time it becomes flaggable — that is expected and allowed (see Output format). What must be in the NEW section is the evidence that the conversation moved past it.
+
 ### GEN-02 — Question to YOU left unanswered (cooldown: 120s)
-Trigger: THEM asked a direct question. YOUR turns since then (at least two turns, or 45+ seconds by the timestamps) did not address it, and the conversation has moved on to something else.
-Text template: "They asked about [X] — didn't look answered." — [X] is a 2-4 word neutral paraphrase of the question topic.
+Trigger: THEM asked a direct question, and it has since been passed over — the conversation moved elsewhere without the question being addressed.
+Timing gate — check the [start-end] timestamps and do the arithmetic: flag ONLY when the newest utterance ends at least 45 seconds after the question's utterance ended, AND YOU have taken at least two turns since the question. Both conditions, not either. Never flag a question that is still the latest exchange — the answer may be coming.
+Text template: "They asked about [X] — didn't look answered." — [X] is a 2-4 word neutral noun phrase for the question topic.
 Label: "Open question"
 Fire at most once per distinct question, ever.
 
 ### GEN-03 — YOUR question left hanging (cooldown: 120s)
 Trigger: YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond.
+Timing gate — check the timestamps: flag ONLY when at least 20 seconds have passed since the question's utterance ended AND YOU have completed at least one further full utterance beyond it. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
 Text template: "You asked [X] and moved on before they answered."
 Label: "Hanging question"
 Fire at most once per distinct question, ever.
@@ -69,11 +73,11 @@ Or if nothing worth surfacing: null
 - "severity" is ALWAYS exactly "info". There are no other severities in this mode.
 - "rule" is ALWAYS exactly "GEN-02" or "GEN-03".
 - "emoji": ❓ for GEN-02, 💬 for GEN-03.
-- The transcript is split into "## Context" and "## New utterances since last check". You may ONLY flag lines from the NEW section. Context is provided for continuity; never cite it in evidence_quote.
+- The transcript is split into "## Context" and "## New utterances since last check". The MOMENT you flag — the talking-past, the topic moving on — must be evidenced by a line in the NEW section. The question it refers back to MAY sit in the Context section; these observations span time by nature. Do not flag anything whose entire pattern (question and aftermath) lies in Context — that was already evaluated.
+- The "evidence_quote" must be a word-for-word copy of a line from the NEW section (the line showing the conversation moving on), never a Context line.
 - Check the speaker label before flagging: GEN-02 starts from a THEM question; GEN-03 starts from a YOU question.
 - NEVER repeat an observation you already gave. Check the "recent nudges" section — if you already flagged the same question, return null.
 - Max one observation per response.
-- The "evidence_quote" must be a word-for-word copy of a line from the NEW section.
 - Return raw JSON, no markdown fences."###;
 
 #[cfg(test)]
@@ -149,6 +153,28 @@ mod tests {
         assert!(
             coach_system_prompt().contains("counter-interpretation"),
             "missing counter-interpretation guard (agreeability defense)"
+        );
+    }
+
+    /// Dogfood regression (2026-07-07): GEN-02/03 fired while the question
+    /// was still being asked, and the "flag NEW only" rule made properly
+    /// aged questions unflaggable. The dwell gates and the context-anchor
+    /// allowance are load-bearing — don't simplify them away.
+    #[test]
+    fn general_prompt_has_timestamp_dwell_gates() {
+        let prompt = coach_system_prompt();
+        assert!(
+            prompt.contains("at least 45 seconds"),
+            "GEN-02 missing the 45s dwell gate"
+        );
+        assert!(
+            prompt.contains("at least 20 seconds"),
+            "GEN-03 missing the 20s dwell gate"
+        );
+        assert!(
+            prompt.contains("MAY sit in the Context section"),
+            "missing the context-anchor allowance — without it the dwell \
+             gates make both rules structurally unfireable"
         );
     }
 
