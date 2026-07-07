@@ -70,6 +70,17 @@ const eventSchema = z.discriminatedUnion('type', [
       // Optional for back-compat with clients predating manual
       // regeneration tracking. true = user re-ran the audit by hand.
       regenerated: z.boolean().optional(),
+      // Pass 2 report routing — what the post-call classification decided.
+      // All optional (older clients, custom-mode sessions, failures) and
+      // all closed enums/bools; the classifier's free-text label and
+      // reasoning never leave the device.
+      classified_type: z
+        .enum(['discovery', 'sales', 'fundraising', 'other', 'unclear', 'not_a_call'])
+        .optional(),
+      confidence: z.enum(['high', 'medium', 'low']).optional(),
+      frame: z.enum(['typed', 'structural', 'not_a_call']).optional(),
+      matched_live_mode: z.boolean().optional(),
+      mode_overridden: z.boolean().optional(),
     }),
   }),
   baseEvent.extend({
@@ -85,7 +96,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('provider_error'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify']),
       code: shortCode,
     }),
   }),
@@ -96,7 +107,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('model_call_completed'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify']),
       model: shortCode,
       prompt_tokens: z.number().int().nonnegative().max(2_000_000),
       completion_tokens: z.number().int().nonnegative().max(2_000_000),
