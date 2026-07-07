@@ -1833,6 +1833,8 @@ pub async fn start_file_session(
 
     // General only: deterministic observer (GEN-01/04/05/06) emits into
     // the same nudge channel as the coach loop, like the lexical matcher.
+    // File replays are diarized recordings of real calls, so the
+    // counterpart is always "captured" for the talk-ratio guard.
     if let (Some(state), Some(cancel_rx_obs)) = (call_state.clone(), cancel_rx_observer) {
         tokio::spawn(crate::coach::general::run_general_observer(
             Arc::clone(&buffer),
@@ -1840,6 +1842,7 @@ pub async fn start_file_session(
             nudge_tx.clone(),
             Arc::clone(&wrap_cue_notify),
             cancel_rx_obs,
+            true,
         ));
     }
 
@@ -2403,6 +2406,9 @@ async fn run_live_recording(
 
     // General only: deterministic observer (GEN-01/04/05/06) emits into
     // the same nudge channel as the coach loop, like the lexical matcher.
+    // Stereo = the counterpart's channel is captured, so their silence is
+    // a reportable fact; mono fallback = mic-only, so the talk-ratio rule
+    // stays silent unless they show up in the transcript anyway.
     if let (Some(state), Some(cancel_rx_obs)) = (call_state.clone(), cancel_rx_observer) {
         tokio::spawn(crate::coach::general::run_general_observer(
             Arc::clone(&buffer),
@@ -2410,6 +2416,7 @@ async fn run_live_recording(
             nudge_tx.clone(),
             Arc::clone(&wrap_cue_notify),
             cancel_rx_obs,
+            matches!(audio_layout, AudioLayout::StereoMicSystem),
         ));
     }
 

@@ -83,6 +83,16 @@ const WRAP_CUE_PATTERNS: &[&str] = &[
     "gotta run",
     "got to run",
     "have to run",
+    "have to go",
+    "got to go",
+    "gotta go",
+    "need to go",
+    "have to head",
+    "need to head",
+    "should head",
+    "another meeting",
+    "next meeting",
+    "running late",
     "out of time",
     "last thing before",
     "one last thing",
@@ -141,12 +151,19 @@ impl ObserverState {
     }
 }
 
+/// `counterpart_captured`: whether the session's audio layout actually
+/// captures the other party (stereo system-audio channel, or a diarized
+/// file replay). When true, GEN-01a treats counterpart *silence* as the
+/// reportable fact it is; when false (mic-only fallback), the rule stays
+/// structurally silent unless the counterpart shows up in the transcript
+/// anyway — otherwise every solo recording would be "a monologue".
 pub async fn run_general_observer(
     buffer: Arc<Mutex<TranscriptBuffer>>,
     state: Arc<RwLock<AnyCallState>>,
     nudge_tx: mpsc::UnboundedSender<Nudge>,
     wrap_cue_notify: Arc<Notify>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    counterpart_captured: bool,
 ) {
     let mut st = ObserverState::new();
 
@@ -204,7 +221,7 @@ pub async fn run_general_observer(
             continue;
         }
 
-        if let Some(obs) = select_observation(&snap, &gstate, &mut st) {
+        if let Some(obs) = select_observation(&snap, &gstate, &mut st, counterpart_captured) {
             tracing::info!(rule = %obs.rule, text = %obs.text, "general observation");
             st.last_emit_wall = Some(Instant::now());
             let _ = nudge_tx.send(obs);
@@ -218,6 +235,7 @@ fn select_observation(
     snap: &GeneralSnapshot,
     gstate: &GeneralCallState,
     st: &mut ObserverState,
+    counterpart_captured: bool,
 ) -> Option<Nudge> {
     if let Some(n) = check_gen06(snap, gstate, st) {
         return Some(n);
@@ -225,7 +243,7 @@ fn select_observation(
     if let Some(n) = check_gen05(snap, gstate, st) {
         return Some(n);
     }
-    if let Some(n) = check_gen01_monologue(snap, &mut st.mono) {
+    if let Some(n) = check_gen01_monologue(snap, &mut st.mono, counterpart_captured) {
         return Some(n);
     }
     if let Some(n) = check_gen01_quiet(snap, &mut st.quiet) {
@@ -314,10 +332,17 @@ fn update_rearms(snap: &GeneralSnapshot, st: &mut ObserverState) {
 }
 
 /// GEN-01a: the user has held the floor for ~the whole window while the
-/// other party said almost nothing.
-fn check_gen01_monologue(snap: &GeneralSnapshot, st: &mut EpisodeState) -> Option<Nudge> {
+/// other party said almost nothing. Requires the counterpart to be
+/// capturable (stereo/replay) OR to have already appeared on the
+/// transcript — a counterpart who is captured but silent is exactly what
+/// this rule reports; one who isn't captured at all must not be.
+fn check_gen01_monologue(
+    snap: &GeneralSnapshot,
+    st: &mut EpisodeState,
+    counterpart_captured: bool,
+) -> Option<Nudge> {
     let t = snap.latest_t_end;
-    if t < MONO_WINDOW || !snap.has_prospect_ever || !st.armed {
+    if t < MONO_WINDOW || !(counterpart_captured || snap.has_prospect_ever) || !st.armed {
         return None;
     }
     if st.last_fired_t.is_some_and(|last| t - last < MONO_MIN_GAP) {
@@ -583,7 +608,7 @@ mod tests {
     fn gen01a_fires_on_monologue_with_backchannel_tolerance() {
         let snap = monologue_snapshot(8.0); // 8s of "mm-hmm" doesn't save it
         let mut st = EpisodeState::new();
-        let n = check_gen01_monologue(&snap, &mut st).expect("should fire");
+        let n = check_gen01_monologue(&snap, &mut st, false).expect("should fire");
         assert_eq!(n.rule, "GEN-01");
         assert_eq!(n.severity, "info");
         assert!(!st.armed, "episode consumed");
@@ -595,12 +620,12 @@ mod tests {
         snap.recent
             .push(utt(250.0, 270.0, SpeakerId::Prospect, "well let me explain"));
         let mut st = EpisodeState::new();
-        assert!(check_gen01_monologue(&snap, &mut st).is_none());
+        assert!(check_gen01_monologue(&snap, &mut st, true).is_none());
     }
 
     #[test]
-    fn gen01a_blocked_before_window_and_without_counterpart() {
-        // Too early in the call.
+    fn gen01a_counterpart_guard_is_layout_aware() {
+        // Too early in the call — blocked regardless of layout.
         let early = snapshot(
             vec![
                 utt(0.0, 5.0, SpeakerId::Prospect, "hi"),
@@ -609,21 +634,33 @@ mod tests {
             None,
         );
         let mut st = EpisodeState::new();
-        assert!(check_gen01_monologue(&early, &mut st).is_none());
+        assert!(check_gen01_monologue(&early, &mut st, true).is_none());
 
-        // Mic-only mono: counterpart never on the transcript → structurally
-        // silent, however long the user talks.
+        // A counterpart who is CAPTURED but has said nothing all call is
+        // exactly what GEN-01a reports — the dogfood regression: a 5-min
+        // opening monologue on a stereo call must fire even though the
+        // other side hasn't produced a single utterance yet.
         let mut solo = monologue_snapshot(0.0);
         solo.recent.retain(|u| u.speaker != SpeakerId::Prospect);
         solo.has_prospect_ever = false;
-        assert!(check_gen01_monologue(&solo, &mut st).is_none());
+        let mut st = EpisodeState::new();
+        assert!(
+            check_gen01_monologue(&solo, &mut st, true).is_some(),
+            "stereo: silent counterpart must not suppress the monologue fact"
+        );
+
+        // Mic-only capture (counterpart never on the transcript AND not
+        // capturable): structurally silent, however long the user talks —
+        // a solo recording is not a monologue at anyone.
+        let mut st = EpisodeState::new();
+        assert!(check_gen01_monologue(&solo, &mut st, false).is_none());
     }
 
     #[test]
     fn gen01a_rearms_only_after_counterpart_speech_and_min_gap() {
         let snap = monologue_snapshot(0.0);
         let mut st = ObserverState::new();
-        assert!(check_gen01_monologue(&snap, &mut st.mono).is_some());
+        assert!(check_gen01_monologue(&snap, &mut st.mono, true).is_some());
         assert!(!st.mono.armed);
 
         // Counterpart speaks 25s after the fire → re-arms.
@@ -636,7 +673,7 @@ mod tests {
         assert!(st.mono.armed, "20s+ of counterpart speech re-arms");
 
         // But the 300s min gap still blocks an immediate second fire.
-        assert!(check_gen01_monologue(&snap2, &mut st.mono).is_none());
+        assert!(check_gen01_monologue(&snap2, &mut st.mono, true).is_none());
     }
 
     // ── GEN-01b quiet ──
@@ -825,7 +862,7 @@ mod tests {
         );
         let mut st = ObserverState::new();
         let gstate = general_state(vec![(OpenLoopKind::Request, "pricing")], false, true);
-        let n = select_observation(&snap, &gstate, &mut st).expect("should fire");
+        let n = select_observation(&snap, &gstate, &mut st, true).expect("should fire");
         assert_eq!(n.rule, "GEN-06", "GEN-06 outranks GEN-05 on the same tick");
         assert!(st.gen06_fired);
         assert!(
@@ -847,7 +884,7 @@ mod tests {
             Some(1800.0),
         );
         assert_eq!(
-            select_observation(&snap, &gstate, &mut st).map(|n| n.rule),
+            select_observation(&snap, &gstate, &mut st, false).map(|n| n.rule),
             Some("GEN-05".to_string())
         );
 
@@ -877,7 +914,8 @@ mod tests {
         // bare GEN-05 cue nudge fires instead.
         let mut gstate = general_state(vec![(OpenLoopKind::Request, "pricing")], true, true);
         gstate.open_loops[0].resolved = true;
-        let n = select_observation(&snap, &gstate, &mut st).expect("GEN-05 should still fire");
+        let n =
+            select_observation(&snap, &gstate, &mut st, true).expect("GEN-05 should still fire");
         assert_eq!(n.rule, "GEN-05");
     }
 
@@ -890,6 +928,12 @@ mod tests {
             "I've got a hard stop at 2.",
             "Thanks for your time today!",
             "Let's wrap up here.",
+            // The dogfood miss: this exact phrasing waited out the 60s
+            // state tick because the lexicon only knew "run"/"jump".
+            "I kinda have to go right now.",
+            "I have another meeting.",
+            "I need to go in a minute.",
+            "Sorry, I'm running late for my next thing.",
         ] {
             assert!(matches_wrap_cue(cue), "should match: {cue}");
         }
@@ -897,6 +941,7 @@ mod tests {
             "Could you send over the deck?",
             "We spend a lot of time on this.",
             "Let me walk you through the timeline.",
+            "We should go deeper on that point.",
         ] {
             assert!(!matches_wrap_cue(not_cue), "should not match: {not_cue}");
         }

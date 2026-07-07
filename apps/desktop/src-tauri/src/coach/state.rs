@@ -630,7 +630,7 @@ You receive the current state (with loop ids "l1", "l2", ...) and a batch of new
    The same phrases mid-call as in-context requests do not count. When in doubt, false.
 
 ## Rules
-- Loop "text" is a neutral paraphrase, 6 words or fewer, no advice or judgment words.
+- Loop "text" is a short NOUN PHRASE naming the thing asked for or promised — "what the device does", "document with device specs", "intro to Sam" — 6 words or fewer, no advice or judgment words, never a verb-first clause. It must read naturally after "they asked about ..." or "you promised ...".
 - Add at most 2 loops per response. The list is capped — when it looks full, prefer resolving over adding.
 - Never re-add a loop that already exists or was resolved.
 - Base everything ONLY on what was said in the transcript. When in doubt, change nothing.
