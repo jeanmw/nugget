@@ -1,12 +1,12 @@
 # Design: In-pill "Ask Nugget" + naturalize Ask answers
 
 Date: 2026-07-07
-Status: implemented on `main` (Parts 1 & 2 + cross-window sync). Two items open:
-(a) on-device focus validation (macOS panel key-focus over fullscreen Meet; Windows
-typing + capture-invisibility), (b) telemetry — deferred, needs a backend Zod change so
-pending user decision per "talk before backend changes". Ask was never instrumented, so
-this would be net-new (an `Ask` provider surface and/or a UI-origin `pill|full|review`
-attribute).
+Status: DONE — shipped in `v0.2.0-beta.2`. Parts 1 & 2 + cross-window sync + telemetry all
+on `main`. Focus behavior validated on-device by the user ("tested it, seems good").
+Telemetry landed (backend deployed first, then the build cut): `AskAsked{origin}` +
+`ModelCallCompleted{surface:ask}` + provider `complete_text` usage plumbing, plus the admin
+"Ask usage by surface" panel. `min_version` floor intentionally NOT bumped yet — gated on
+the auto-update end-to-end check per the release checklist.
 
 ## Problem
 
