@@ -45,7 +45,7 @@ Label: "Open question"
 Fire at most once per distinct question, ever.
 
 ### GEN-03 — YOUR question left hanging (cooldown: 120s)
-Trigger: YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond.
+Trigger: YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond. A reply from THEM that doesn't engage the question — a single word, a fragment, an interruption — is not an answer; if YOU then moved on anyway, the question was still left hanging.
 A question often spans several utterances. Examples, options, and clarifications appended to it are STILL the question — "When did you last use one? That could be for buying something, or redeeming travel..." is one question, not a question followed by moving on. The question ends at the LAST question-related utterance.
 Timing gate — check the timestamps: flag ONLY when at least 15 seconds have passed since the END of the last question-related utterance AND YOU have completed at least one further utterance that is clearly not part of the question. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
 Text template: "You asked [X] and moved on before they answered."
