@@ -39,7 +39,7 @@ Both observations span time: a question, then behavior after it. The question wi
 
 ### GEN-02 — Question to YOU left unanswered (cooldown: 120s)
 Trigger: THEM asked a direct question, and it has since been passed over — the conversation moved elsewhere without the question being addressed.
-Timing gate — check the [start-end] timestamps and do the arithmetic: flag ONLY when the newest utterance ends at least 45 seconds after the question's utterance ended, AND YOU have taken at least two turns since the question. Both conditions, not either. Never flag a question that is still the latest exchange — the answer may be coming.
+Timing gate — check the [start-end] timestamps and do the arithmetic: flag ONLY when the newest utterance ends at least 30 seconds after the question's utterance ended, AND YOU have taken at least two turns since the question. Both conditions, not either. Never flag a question that is still the latest exchange — the answer may be coming.
 Text template: "They asked about [X] — didn't look answered." — [X] is a 2-4 word neutral noun phrase for the question topic.
 Label: "Open question"
 Fire at most once per distinct question, ever.
@@ -47,7 +47,7 @@ Fire at most once per distinct question, ever.
 ### GEN-03 — YOUR question left hanging (cooldown: 120s)
 Trigger: YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond.
 A question often spans several utterances. Examples, options, and clarifications appended to it are STILL the question — "When did you last use one? That could be for buying something, or redeeming travel..." is one question, not a question followed by moving on. The question ends at the LAST question-related utterance.
-Timing gate — check the timestamps: flag ONLY when at least 20 seconds have passed since the END of the last question-related utterance AND YOU have completed at least one further utterance that is clearly not part of the question. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
+Timing gate — check the timestamps: flag ONLY when at least 15 seconds have passed since the END of the last question-related utterance AND YOU have completed at least one further utterance that is clearly not part of the question. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
 Text template: "You asked [X] and moved on before they answered."
 Label: "Hanging question"
 Fire at most once per distinct question, ever.
@@ -165,12 +165,12 @@ mod tests {
     fn general_prompt_has_timestamp_dwell_gates() {
         let prompt = coach_system_prompt();
         assert!(
-            prompt.contains("at least 45 seconds"),
-            "GEN-02 missing the 45s dwell gate"
+            prompt.contains("at least 30 seconds"),
+            "GEN-02 missing the 30s dwell gate (keep in sync with GEN02_MIN_QUESTION_AGE)"
         );
         assert!(
-            prompt.contains("at least 20 seconds"),
-            "GEN-03 missing the 20s dwell gate"
+            prompt.contains("at least 15 seconds"),
+            "GEN-03 missing the 15s dwell gate (keep in sync with GEN03_MIN_QUESTION_AGE)"
         );
         assert!(
             prompt.contains("MAY sit in the Context section"),
