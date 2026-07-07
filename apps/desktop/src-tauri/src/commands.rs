@@ -3788,14 +3788,22 @@ pub async fn ask_session(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
-    Ok(store::SessionAskRow {
+    let row = store::SessionAskRow {
         id: new_id,
         question: trimmed_q,
         answer,
         provider,
         model,
         created_at,
-    })
+    };
+
+    // Broadcast so every window's ask list stays in sync during a live call —
+    // an ask fired from the pill overlay shows up in the main window's list
+    // and vice versa. Listeners dedupe by id (the asking window also appends
+    // locally for instant feedback).
+    let _ = app.emit("coach:ask", row.clone());
+
+    Ok(row)
 }
 
 #[tauri::command]
