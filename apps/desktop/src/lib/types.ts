@@ -422,6 +422,7 @@ export interface DiscoveryAudit {
   missedFollowups: { prompt: string; rationale: string }[];
   recommendedNextQuestions: string[];
   planCoverage?: PlanCoverageEntry[] | null;
+  classification?: Classification;
 }
 
 // ── Sales audit ──
@@ -503,6 +504,7 @@ export interface SalesAudit {
   recommendedNextQuestions: string[];
   followupEmailContext: FollowupEmailContext;
   planCoverage?: PlanCoverageEntry[] | null;
+  classification?: Classification;
 }
 
 // ── Fundraising audit ──
@@ -551,6 +553,7 @@ export interface FundraisingAudit {
   recommendedNextQuestions: string[];
   followupEmailContext: FundraisingFollowupEmailContext;
   planCoverage?: PlanCoverageEntry[] | null;
+  classification?: Classification;
 }
 
 // ── Custom-mode audit ──
@@ -592,9 +595,87 @@ export interface CustomAudit {
   ruleAssessments: RuleAssessment[];
   highlights: AuditHighlight[];
   recommendedNextSteps: string[];
+  /** Note-only for custom sessions: classification never reroutes an
+   *  explicitly chosen rubric, but a strong mismatch surfaces a
+   *  "Generate {X} report instead" affordance. */
+  classification?: Classification;
+}
+
+// ── Post-call classification (Pass 2 report routing) ──
+
+/** The end-of-call classification that routed this report. Present on
+ *  flex audits natively and injected into methodology/custom audits;
+ *  absent on audits generated before Pass 2. */
+export interface Classification {
+  callType:
+    | "discovery"
+    | "sales"
+    | "fundraising"
+    | "other"
+    | "unclear"
+    | "not_a_call";
+  /** Human phrase for the frame, e.g. "vendor evaluation". */
+  callTypeLabel: string;
+  confidence: "low" | "medium" | "high";
+  realCall: boolean;
+  /** 1-2 sentences of classifier rationale. Local artifact only. */
+  reasoning: string;
+  /** True when the user forced the frame via "Generate {X} report instead". */
+  overridden?: boolean;
+}
+
+export type FlexFrame = "typed" | "structural" | "not_a_call";
+
+/** Deterministic (Rust-computed) stats — context, never grades. */
+export interface FlexVitals {
+  talkRatio: number;
+  userQuestionCount: number;
+  counterpartQuestionCount: number;
+  durationSec: number;
+  /** Model-assessed; absent when it couldn't judge. */
+  unansweredQuestionCount?: number;
+}
+
+export interface FlexObservation {
+  timestamp: string;
+  kind: "win" | "miss" | "neutral";
+  headline: string;
+  quote: string;
+  commentary: string;
+}
+
+export interface FlexOpenLoop {
+  text: string;
+  resolved: boolean;
+}
+
+/** The confidence-degraded report shape (typed / structural / not-a-call
+ *  frames). Carries NO rubric and NO numeric scores by design. */
+export interface FlexAudit {
+  id: AuditId;
+  sessionId: SessionId;
+  createdAt: string;
+  mode: "flex";
+  frame: FlexFrame;
+  /** Present on the typed frame ("vendor evaluation"). */
+  callTypeLabel?: string;
+  callSummary?: CallSummary | null;
+  headline: string;
+  summary: string;
+  vitals: FlexVitals;
+  observations: FlexObservation[];
+  openLoops?: FlexOpenLoop[];
+  nextStepsAssessment?: string;
+  recommendedNextSteps: string[];
+  classification: Classification;
 }
 
 // ── Discriminated union ──
 
-export type Audit = DiscoveryAudit | SalesAudit | FundraisingAudit | CustomAudit;
+export type Audit =
+  | DiscoveryAudit
+  | SalesAudit
+  | FundraisingAudit
+  | CustomAudit
+  | FlexAudit;
 

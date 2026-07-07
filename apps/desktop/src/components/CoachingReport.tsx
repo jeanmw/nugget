@@ -6,6 +6,7 @@ import QuoteBlock from "@/components/QuoteBlock";
 import SalesReport from "@/components/SalesReport";
 import FundraisingReport from "@/components/FundraisingReport";
 import CustomReport from "@/components/CustomReport";
+import FlexReport from "@/components/FlexReport";
 import SummaryBullets from "@/components/SummaryBullets";
 import Button from "@/components/Button";
 import type { Audit as AuditType } from "@/lib/types";
@@ -15,7 +16,6 @@ type LoadState =
   | "ready"
   | "generating"
   | "no_transcript"
-  | "general_mode"
   | "error";
 
 interface CoachingReportProps {
@@ -65,13 +65,6 @@ export default function CoachingReport({
         if (cancelled) return;
         return getSession(sessionId).then((session) => {
           if (cancelled) return;
-          // General (listening) sessions never generate a coaching
-          // report — without this gate the auto-regenerate below would
-          // silently produce a Discovery audit for a methodology-less mode.
-          if (session.mode === "general") {
-            setLoadState("general_mode");
-            return;
-          }
           const hasTranscript = session.utterances.some((u) => u.isFinal);
           if (!hasTranscript) {
             setLoadState("no_transcript");
@@ -109,12 +102,7 @@ export default function CoachingReport({
   // the in-flight regenerate hasn't already finished.
   useEffect(() => {
     if (!sessionId) return;
-    if (
-      loadState === "ready" ||
-      loadState === "no_transcript" ||
-      loadState === "general_mode"
-    )
-      return;
+    if (loadState === "ready" || loadState === "no_transcript") return;
 
     const unlisteners: UnlistenFn[] = [];
 
@@ -133,11 +121,9 @@ export default function CoachingReport({
       "session:audit_skipped",
       (event) => {
         if (event.payload.session_id === sessionId) {
-          setLoadState(
-            event.payload.reason === "general_mode"
-              ? "general_mode"
-              : "no_transcript",
-          );
+          // The only skip reason left post-Pass-2 is an empty transcript —
+          // every session with content gets a report.
+          setLoadState("no_transcript");
         }
       },
     ).then((u) => unlisteners.push(u));
@@ -168,6 +154,23 @@ export default function CoachingReport({
       onAuditReady?.(data);
     } catch (err) {
       console.error("CoachingReport: regenerate failed", err);
+    } finally {
+      setRegenerating(false);
+    }
+  }
+
+  // "Generate {X} report instead" — the user asserts the call's type, so
+  // classification is bypassed and the curated report is generated.
+  async function handleRegenerateAs(
+    mode: "discovery" | "sales" | "fundraising",
+  ): Promise<void> {
+    setRegenerating(true);
+    try {
+      const data = await regenerateAudit(sessionId, mode);
+      setAudit(data);
+      onAuditReady?.(data);
+    } catch (err) {
+      console.error("CoachingReport: regenerate-as failed", err);
     } finally {
       setRegenerating(false);
     }
@@ -205,23 +208,6 @@ export default function CoachingReport({
           <h2 className="text-lg font-medium text-text-primary">
             No transcript captured — nothing to summarize.
           </h2>
-        </div>
-      </div>
-    );
-  }
-
-  if (loadState === "general_mode") {
-    return (
-      <div className="flex flex-col items-center justify-center px-8 py-24">
-        <div className="max-w-md text-center">
-          <h2 className="text-lg font-medium text-text-primary">
-            This was a General (listening) session
-          </h2>
-          <p className="mt-2 text-sm text-text-muted">
-            General mode observes without coaching, so no coaching report is
-            generated. The transcript and any observations are on the call
-            review.
-          </p>
         </div>
       </div>
     );
@@ -265,8 +251,22 @@ export default function CoachingReport({
     reportBody = <SalesReport audit={audit} />;
   } else if (audit.mode === "fundraising") {
     reportBody = <FundraisingReport audit={audit} />;
+  } else if (audit.mode === "flex") {
+    reportBody = (
+      <FlexReport
+        audit={audit}
+        onRegenerateAs={(mode) => void handleRegenerateAs(mode)}
+        regenerating={regenerating}
+      />
+    );
   } else if (audit.mode === "custom") {
-    reportBody = <CustomReport audit={audit} />;
+    reportBody = (
+      <CustomReport
+        audit={audit}
+        onRegenerateAs={(mode) => void handleRegenerateAs(mode)}
+        regenerating={regenerating}
+      />
+    );
   } else {
     const discoveryAudit = audit;
     reportBody = (
