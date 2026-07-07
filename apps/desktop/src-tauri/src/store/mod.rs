@@ -477,6 +477,22 @@ impl Store {
         Ok(())
     }
 
+    /// `None` when the session id doesn't exist (unlike `get_session_mode`,
+    /// which errors) — used by `get_active_session` where a missing row
+    /// just means "fall back to the discovery default" rather than a fault.
+    pub fn session_mode(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let result = conn
+            .query_row(
+                "SELECT mode FROM sessions WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(result)
+    }
+
     pub fn set_session_state_json(&self, id: &str, state_json: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(

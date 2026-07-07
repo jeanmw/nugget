@@ -427,6 +427,7 @@ pub fn run() {
             commands::record_update_failed,
             commands::has_active_session,
             commands::active_session_id,
+            commands::get_active_session,
             commands::request_onboarding_permissions,
             commands::start_file_session,
             commands::stop_file_session,

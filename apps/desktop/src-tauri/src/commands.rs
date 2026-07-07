@@ -3150,6 +3150,50 @@ pub async fn set_session_paused(
     }
 }
 
+// ── Cross-route session continuity ─────────────────────────────────────
+//
+// Lets the frontend ask "is a call live, and which one" independent of the
+// current route, so a persistent session bar can render outside the live
+// call screen. `ActiveSession` (the in-memory session-map entry) has no
+// `mode`, so the mode is fetched from the session's DB row.
+
+#[derive(serde::Serialize)]
+pub struct ActiveSessionInfo {
+    pub session_id: String,
+    pub mode: String,
+    pub started_at: String,
+    pub paused: bool,
+}
+
+/// Pure lookup, separated from the command so it's testable without a
+/// `tauri::AppHandle`. By product invariant at most one session is ever
+/// active, so the first (only) map entry is authoritative.
+fn active_session_info(
+    map: &std::collections::HashMap<String, ActiveSession>,
+    mode_lookup: impl Fn(&str) -> Option<String>,
+) -> Option<ActiveSessionInfo> {
+    let (id, sess) = map.iter().next()?;
+    Some(ActiveSessionInfo {
+        session_id: id.clone(),
+        mode: mode_lookup(id).unwrap_or_else(|| "discovery".to_string()),
+        started_at: sess.started_at.to_rfc3339(),
+        paused: sess.paused.load(Ordering::Relaxed),
+    })
+}
+
+#[tauri::command]
+pub async fn get_active_session(
+    app: tauri::AppHandle,
+) -> Result<Option<ActiveSessionInfo>, String> {
+    let session_map = get_session_map(&app);
+    let map = session_map.lock().await;
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    Ok(active_session_info(&map, |id| {
+        db.session_mode(id).ok().flatten()
+    }))
+}
+
 // ── Screen Recording permission (system audio = the other person) ────
 //
 // System audio (the counterpart's voice) is captured via ScreenCaptureKit,
@@ -7456,6 +7500,39 @@ mod custom_mode_tests {
         // A later remember advances the buffer's expiry clock past 14s.
         g.remember_prospect(20.0, "unrelated later utterance here");
         assert!(!g.is_prospect_echo(20.5, "premier sponsors of the event"));
+    }
+}
+
+#[cfg(test)]
+mod active_session_tests {
+    use super::*;
+
+    #[test]
+    fn active_session_info_reports_single_session() {
+        let mut map = std::collections::HashMap::new();
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        map.insert(
+            "sid-1".to_string(),
+            ActiveSession {
+                cancel_tx: tx,
+                started_at: chrono::Utc::now(),
+                mic_muted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                audio_health: std::sync::Arc::new(
+                    crate::audio::channel_health::AudioChannelHealth::default(),
+                ),
+            },
+        );
+        let info = active_session_info(&map, |_| Some("sales".into())).unwrap();
+        assert_eq!(info.session_id, "sid-1");
+        assert_eq!(info.mode, "sales");
+        assert!(info.paused);
+    }
+
+    #[test]
+    fn active_session_info_none_when_empty() {
+        let map = std::collections::HashMap::new();
+        assert!(active_session_info(&map, |_| None).is_none());
     }
 }
 

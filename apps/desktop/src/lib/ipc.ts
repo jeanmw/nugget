@@ -94,6 +94,20 @@ export async function activeSessionId(): Promise<SessionId | null> {
   return invoke<SessionId | null>("active_session_id");
 }
 
+/** Full snapshot of the currently-live session (id, mode, start time,
+ *  paused state), or null when no call is in flight. Lets the frontend
+ *  render a persistent session bar outside the live call route. */
+export interface ActiveSessionInfo {
+  session_id: string;
+  mode: string;
+  started_at: string;
+  paused: boolean;
+}
+
+export async function getActiveSession(): Promise<ActiveSessionInfo | null> {
+  return invoke<ActiveSessionInfo | null>("get_active_session");
+}
+
 /**
  * Export a session in one of the supported formats.
  *   - "transcript_md"  — markdown transcript, bold speaker + [mm:ss]
