@@ -1,4 +1,6 @@
+pub mod classify;
 pub mod custom;
+pub mod flex;
 pub mod fundraising;
 pub mod sales;
 
@@ -249,6 +251,129 @@ pub struct AuditContext {
     pub actual_duration_sec: Option<i64>,
 }
 
+/// Strip a leading/trailing markdown code fence from an LLM response.
+/// Shared by every generator + the classifier — models intermittently
+/// wrap their JSON despite instructions.
+pub(crate) fn strip_json_fences(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("```") {
+        trimmed
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+    } else {
+        trimmed
+    }
+}
+
+/// Deterministic per-side facts computed from the stored transcript.
+/// Fed to the classifier (strongest not-a-call signals) and into the
+/// flex report as ground truth the model interprets but never overrides.
+#[derive(Debug, Clone, Default)]
+pub struct TranscriptStats {
+    pub user_secs: f64,
+    pub counterpart_secs: f64,
+    pub user_utterances: u32,
+    pub counterpart_utterances: u32,
+    pub user_questions: u32,
+    pub counterpart_questions: u32,
+    /// t_end of the last finalized utterance.
+    pub duration_sec: u32,
+}
+
+impl TranscriptStats {
+    /// User's share of voiced time, 0..1. 0.0 on an empty transcript.
+    pub fn talk_ratio(&self) -> f32 {
+        let total = self.user_secs + self.counterpart_secs;
+        if total > 0.0 {
+            (self.user_secs / total) as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// The "## Measured stats" block injected into classify/flex prompts.
+    pub fn format_block(&self) -> String {
+        format!(
+            "## Measured stats (computed from the audio — ground truth, not estimates)\n\
+             - YOU: {:.0}s voiced across {} utterances, {} question(s) asked\n\
+             - THEM: {:.0}s voiced across {} utterances, {} question(s) asked\n\
+             - YOU spoke {:.0}% of the voiced time\n\
+             - call length: {} min {} sec",
+            self.user_secs,
+            self.user_utterances,
+            self.user_questions,
+            self.counterpart_secs,
+            self.counterpart_utterances,
+            self.counterpart_questions,
+            self.talk_ratio() * 100.0,
+            self.duration_sec / 60,
+            self.duration_sec % 60,
+        )
+    }
+}
+
+pub fn transcript_stats(utterances: &[UtteranceRow]) -> TranscriptStats {
+    let mut s = TranscriptStats::default();
+    for u in utterances {
+        if !u.is_final {
+            continue;
+        }
+        let dur = (u.t_end - u.t_start).max(0.0);
+        let is_question = u.text.contains('?');
+        match u.speaker.as_str() {
+            "founder" => {
+                s.user_secs += dur;
+                s.user_utterances += 1;
+                if is_question {
+                    s.user_questions += 1;
+                }
+            }
+            "prospect" => {
+                s.counterpart_secs += dur;
+                s.counterpart_utterances += 1;
+                if is_question {
+                    s.counterpart_questions += 1;
+                }
+            }
+            _ => {}
+        }
+        s.duration_sec = s.duration_sec.max(u.t_end as u32);
+    }
+    s
+}
+
+pub(crate) fn format_mmss(t_seconds: f64) -> String {
+    let total = t_seconds.max(0.0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// Neutral-seat whole-transcript render (`[mm:ss] YOU/THEM: text`) for the
+/// classifier and the flex report. Deliberately carries NO pre-call
+/// context, NO nudges, NO mode framing — surfaces that consume it must
+/// stay independent of the live session mode.
+pub(crate) fn render_transcript_neutral(utterances: &[UtteranceRow]) -> String {
+    let mut out = String::new();
+    for u in utterances {
+        if !u.is_final {
+            continue;
+        }
+        let label = match u.speaker.as_str() {
+            "founder" => "YOU",
+            "prospect" => "THEM",
+            _ => "UNKNOWN",
+        };
+        out.push_str(&format!(
+            "[{}] {}: {}\n",
+            format_mmss(u.t_start),
+            label,
+            u.text.trim()
+        ));
+    }
+    out
+}
+
 pub fn build_user_prompt(
     utterances: &[UtteranceRow],
     nudges: &[NudgeRow],
@@ -425,16 +550,7 @@ pub async fn generate_audit(
         }
     };
 
-    let trimmed = raw_text.trim();
-    let cleaned = if trimmed.starts_with("```") {
-        trimmed
-            .trim_start_matches("```json")
-            .trim_start_matches("```")
-            .trim_end_matches("```")
-            .trim()
-    } else {
-        trimmed
-    };
+    let cleaned = strip_json_fences(&raw_text);
 
     let llm_resp: AuditLlmResponse = serde_json::from_str(cleaned).map_err(|e| {
         tracing::error!(

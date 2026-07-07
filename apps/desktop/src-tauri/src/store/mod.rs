@@ -599,11 +599,15 @@ impl Store {
         Ok(())
     }
 
-    /// `None` when the column is unset (never written by the state loop, e.g.
-    /// a Discovery-mode session) or when the session row doesn't exist.
+    /// The live state-loop checkpoint for a session, if any. The column
+    /// holds a different JSON shape per mode (sales/fundraising/general
+    /// state loops all write it) — callers must gate parsing on the
+    /// session's mode. Used by the post-call flex report to feed the
+    /// General open-loops tracker in as ground truth. `None` when the
+    /// column is unset (e.g. a Discovery-mode session) or the row is absent.
     pub fn get_session_state_json(&self, id: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
-        let result = conn
+        let json = conn
             .query_row(
                 "SELECT session_state_json FROM sessions WHERE id = ?1",
                 rusqlite::params![id],
@@ -611,7 +615,7 @@ impl Store {
             )
             .optional()?
             .flatten();
-        Ok(result)
+        Ok(json)
     }
 
     pub fn insert_utterance(
@@ -1504,5 +1508,23 @@ mod tests {
         assert_eq!(recording[0].id, "sess-recording");
         assert_eq!(recording[0].title, "Still going");
         assert_eq!(recording[0].started_at, "2026-07-07T00:00:00Z");
+    }
+
+    /// Pass 2 injects a `classification` key into stored tier-1 audit
+    /// JSON. The composite score shown on session lists reads the stored
+    /// blob through a Value getter chain — an extra top-level key must
+    /// stay invisible to it, and scoreless flex reports must simply yield
+    /// no composite rather than erroring.
+    #[test]
+    fn composite_survives_injected_classification_key() {
+        let with_key = r#"{"scorecard":{"specificityScore":0.8,"pastEvidenceScore":0.6,"leadingQuestionRate":0.1,"hypotheticalAcceptanceRate":0.1},"classification":{"callType":"discovery","callTypeLabel":"discovery call","confidence":"high","realCall":true,"reasoning":"r"}}"#;
+        let score = composite_from_audit_json(with_key).expect("scorecard still readable");
+        assert!((0.0..=100.0).contains(&score));
+
+        let flex = r#"{"mode":"flex","headline":"x","classification":{"callType":"other"}}"#;
+        assert!(
+            composite_from_audit_json(flex).is_none(),
+            "scoreless flex reports have no composite score"
+        );
     }
 }

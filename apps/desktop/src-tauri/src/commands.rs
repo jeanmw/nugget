@@ -923,6 +923,477 @@ fn spawn_cap_watchdog(
     });
 }
 
+// ── Classification-routed report generation (Pass 2) ─────────────────
+
+fn tel_classified_type(s: audit::classify::CallTypeSlug) -> tel::ClassifiedCallType {
+    use audit::classify::CallTypeSlug as S;
+    use tel::ClassifiedCallType as T;
+    match s {
+        S::Discovery => T::Discovery,
+        S::Sales => T::Sales,
+        S::Fundraising => T::Fundraising,
+        S::Other => T::Other,
+        S::Unclear => T::Unclear,
+        S::NotACall => T::NotACall,
+    }
+}
+
+fn tel_confidence(c: audit::classify::Confidence) -> tel::ClassifyConfidence {
+    use audit::classify::Confidence as C;
+    use tel::ClassifyConfidence as T;
+    match c {
+        C::Low => T::Low,
+        C::Medium => T::Medium,
+        C::High => T::High,
+    }
+}
+
+fn tel_frame(f: audit::classify::FlexFrame) -> tel::ReportFrame {
+    use audit::classify::FlexFrame as F;
+    use tel::ReportFrame as T;
+    match f {
+        F::Typed => T::Typed,
+        F::Structural => T::Structural,
+        F::NotACall => T::NotACall,
+    }
+}
+
+/// What the routed generation decided — spread into the `AuditGenerated`
+/// telemetry attrs by both dispatch sites. Enums/bools only; the
+/// classifier's free-text label and reasoning stay in the audit JSON.
+#[derive(Debug, Default)]
+struct AuditGenMeta {
+    classified_type: Option<tel::ClassifiedCallType>,
+    confidence: Option<tel::ClassifyConfidence>,
+    frame: Option<tel::ReportFrame>,
+    matched_live_mode: Option<bool>,
+    mode_overridden: Option<bool>,
+}
+
+impl audit::classify::CuratedKind {
+    fn wire(self) -> &'static str {
+        match self {
+            audit::classify::CuratedKind::Discovery => "discovery",
+            audit::classify::CuratedKind::Sales => "sales",
+            audit::classify::CuratedKind::Fundraising => "fundraising",
+        }
+    }
+}
+
+/// Run one curated methodology generator and serialize the result.
+async fn run_curated_generator(
+    kind: audit::classify::CuratedKind,
+    provider: &str,
+    install_id: &str,
+    client: &reqwest::Client,
+    model: &str,
+    session_id: &str,
+    session_data: &store::SessionDetail,
+    ctx: &audit::AuditContext,
+) -> Result<(String, crate::telemetry::events::ModelUsage), anyhow::Error> {
+    use audit::classify::CuratedKind as K;
+    match kind {
+        K::Sales => {
+            let (a, usage) = audit::sales::generate_sales_audit(
+                provider,
+                install_id,
+                client,
+                model,
+                session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                ctx,
+            )
+            .await?;
+            Ok((serde_json::to_string(&a)?, usage))
+        }
+        K::Fundraising => {
+            let (a, usage) = audit::fundraising::generate_fundraising_audit(
+                provider,
+                install_id,
+                client,
+                model,
+                session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                ctx,
+            )
+            .await?;
+            Ok((serde_json::to_string(&a)?, usage))
+        }
+        K::Discovery => {
+            let (a, usage) = audit::generate_audit(
+                provider,
+                install_id,
+                client,
+                model,
+                session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                ctx,
+            )
+            .await?;
+            Ok((serde_json::to_string(&a)?, usage))
+        }
+    }
+}
+
+/// Inject the classification verdict into a serialized audit so the report
+/// UI can show its footing (and the "rerun as X" affordance). Read-side is
+/// safe: no audit struct uses `deny_unknown_fields`, stored blobs are never
+/// round-tripped through typed structs, and `composite_from_audit_json`
+/// reads only `scorecard` — pinned by the export regression tests.
+fn inject_classification(
+    audit_json: &str,
+    classification: &audit::classify::Classification,
+) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(audit_json) else {
+        return audit_json.to_string();
+    };
+    let Ok(c) = serde_json::to_value(classification) else {
+        return audit_json.to_string();
+    };
+    value["classification"] = c;
+    value.to_string()
+}
+
+/// The persisted GeneralCallState for a general-wire session, if any. The
+/// `session_state_json` column carries a different shape per mode's state
+/// loop, so parsing is gated on the wire mode.
+fn load_general_state(
+    db: &Arc<Store>,
+    session_id: &str,
+    wire_mode: &str,
+) -> Option<crate::coach::state::GeneralCallState> {
+    if wire_mode != "general" {
+        return None;
+    }
+    let json = db.get_session_state_json(session_id).ok().flatten()?;
+    match serde_json::from_str(&json) {
+        Ok(state) => Some(state),
+        Err(e) => {
+            tracing::debug!(session_id, error = %e, "general state unparseable — flex report proceeds without it");
+            None
+        }
+    }
+}
+
+/// Classification-routed report generation — the single path both the
+/// post-stop pipeline and `regenerate_audit` run through (Pass 2).
+///
+/// Every completed session gets a report; classification confidence sets
+/// the report's FRAME, never whether it exists:
+/// - user override ("Generate {X} report instead") → that curated audit
+/// - custom-mode session → the user's own rubric audit, classification
+///   attached note-only (never rerouted — their explicit choice wins)
+/// - otherwise ONE classification pass routes: curated methodology audit /
+///   typed flex / structural flex / honest not-a-call flex
+/// - classification failure → fallback to live-session-mode routing so a
+///   report is NEVER lost (general-wire falls back to a structural flex)
+async fn generate_audit_routed(
+    app_handle: &tauri::AppHandle,
+    db: &Arc<Store>,
+    install_id_str: &str,
+    client: &reqwest::Client,
+    snapshot: &std::collections::HashMap<String, backend::SurfaceAssignment>,
+    session_id: &str,
+    session_data: &store::SessionDetail,
+    mode_override: Option<audit::classify::CuratedKind>,
+) -> Result<(String, crate::telemetry::events::ModelUsage, AuditGenMeta), anyhow::Error> {
+    use audit::classify::{self as cls, FlexFrame, ReportRoute};
+
+    let audit_assignment = backend::assignment_for(snapshot, "audit");
+    let audit_provider = audit_assignment.provider;
+    let audit_model = audit_assignment.model;
+
+    let ctx = audit::AuditContext {
+        prospect_context: session_data.prospect_context.clone(),
+        call_context: session_data.call_context.clone(),
+        call_plan: session_data.call_plan.clone(),
+        planned_duration_sec: session_data.planned_duration_sec,
+        actual_duration_sec: Some(session_data.session.duration_sec),
+    };
+    let wire_mode = session_data.session.mode.as_str();
+
+    // User override: "Generate {X} report instead". Skips classification;
+    // carries the prior verdict forward marked `overridden` so the report
+    // is honest that its frame was chosen by the user.
+    if let Some(kind) = mode_override {
+        tracing::info!(session_id, kind = kind.wire(), "audit.routing: user override");
+        let (json, usage) = run_curated_generator(
+            kind,
+            &audit_provider,
+            install_id_str,
+            client,
+            &audit_model,
+            session_id,
+            session_data,
+            &ctx,
+        )
+        .await?;
+        let prior = db
+            .get_audit(session_id)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+            .and_then(|v| v.get("classification").cloned())
+            .and_then(|c| serde_json::from_value::<cls::Classification>(c).ok());
+        let meta = AuditGenMeta {
+            classified_type: prior.as_ref().map(|c| tel_classified_type(c.call_type)),
+            confidence: prior.as_ref().map(|c| tel_confidence(c.confidence)),
+            mode_overridden: Some(true),
+            ..Default::default()
+        };
+        let json = match prior {
+            Some(mut c) => {
+                c.overridden = true;
+                inject_classification(&json, &c)
+            }
+            None => json,
+        };
+        return Ok((json, usage, meta));
+    }
+
+    // Custom-mode sessions keep their user-authored rubric — classification
+    // runs note-only so the report can surface a mismatch + the rerun
+    // affordance, but it never reroutes an explicit choice.
+    let parsed_mode = crate::coach::SessionMode::from_wire(wire_mode);
+    if let crate::coach::SessionMode::Custom(id) = &parsed_mode {
+        if let Some(cm) = load_custom_mode_sync(app_handle, id) {
+            let (a, usage) = audit::custom::generate_custom_audit(
+                &audit_provider,
+                install_id_str,
+                client,
+                &audit_model,
+                session_id,
+                &session_data.utterances,
+                &session_data.nudges,
+                &ctx,
+                &cm,
+            )
+            .await?;
+            let json = serde_json::to_string(&a)?;
+            let (json, meta) = match run_classification(
+                app_handle,
+                install_id_str,
+                client,
+                snapshot,
+                session_id,
+                session_data,
+            )
+            .await
+            {
+                Some(c) => (
+                    inject_classification(&json, &c),
+                    AuditGenMeta {
+                        classified_type: Some(tel_classified_type(c.call_type)),
+                        confidence: Some(tel_confidence(c.confidence)),
+                        ..Default::default()
+                    },
+                ),
+                None => (json, AuditGenMeta::default()),
+            };
+            return Ok((json, usage, meta));
+        }
+        tracing::warn!(
+            session_id,
+            mode_id = %id,
+            "custom mode not found for audit; falling through to classification routing"
+        );
+    }
+
+    // The one classification pass, then route.
+    match run_classification(
+        app_handle,
+        install_id_str,
+        client,
+        snapshot,
+        session_id,
+        session_data,
+    )
+    .await
+    {
+        Some(classification) => {
+            let route = cls::route_report(&classification);
+            tracing::info!(
+                session_id,
+                call_type = ?classification.call_type,
+                confidence = ?classification.confidence,
+                ?route,
+                "audit.routing: classified"
+            );
+            match route {
+                ReportRoute::Curated(kind) => {
+                    let (json, usage) = run_curated_generator(
+                        kind,
+                        &audit_provider,
+                        install_id_str,
+                        client,
+                        &audit_model,
+                        session_id,
+                        session_data,
+                        &ctx,
+                    )
+                    .await?;
+                    let meta = AuditGenMeta {
+                        classified_type: Some(tel_classified_type(classification.call_type)),
+                        confidence: Some(tel_confidence(classification.confidence)),
+                        matched_live_mode: Some(kind.wire() == wire_mode),
+                        ..Default::default()
+                    };
+                    Ok((inject_classification(&json, &classification), usage, meta))
+                }
+                ReportRoute::Flex(frame) => {
+                    let general_state = load_general_state(db, session_id, wire_mode);
+                    let (a, usage) = audit::flex::generate_flex_audit(
+                        &audit_provider,
+                        install_id_str,
+                        client,
+                        &audit_model,
+                        session_id,
+                        &session_data.utterances,
+                        &ctx,
+                        &classification,
+                        frame,
+                        general_state.as_ref(),
+                    )
+                    .await?;
+                    let meta = AuditGenMeta {
+                        classified_type: Some(tel_classified_type(classification.call_type)),
+                        confidence: Some(tel_confidence(classification.confidence)),
+                        frame: Some(tel_frame(frame)),
+                        // A curated live mode landing in flex is a divergence
+                        // worth counting; general wire had no report before.
+                        matched_live_mode: matches!(
+                            wire_mode,
+                            "discovery" | "sales" | "fundraising"
+                        )
+                        .then_some(false),
+                        ..Default::default()
+                    };
+                    Ok((serde_json::to_string(&a)?, usage, meta))
+                }
+            }
+        }
+        // Classification unavailable → today's session-mode routing. The
+        // report must never be lost to a classification failure.
+        None => {
+            tracing::warn!(session_id, "audit.routing: classification failed — session-mode fallback");
+            if wire_mode == "general" {
+                let synthetic = cls::normalize(cls::Classification {
+                    call_type: cls::CallTypeSlug::Unclear,
+                    call_type_label: String::new(),
+                    confidence: cls::Confidence::Low,
+                    real_call: true,
+                    reasoning: "classification unavailable".to_string(),
+                    overridden: false,
+                });
+                let general_state = load_general_state(db, session_id, wire_mode);
+                let (a, usage) = audit::flex::generate_flex_audit(
+                    &audit_provider,
+                    install_id_str,
+                    client,
+                    &audit_model,
+                    session_id,
+                    &session_data.utterances,
+                    &ctx,
+                    &synthetic,
+                    FlexFrame::Structural,
+                    general_state.as_ref(),
+                )
+                .await?;
+                let meta = AuditGenMeta {
+                    frame: Some(tel::ReportFrame::Structural),
+                    ..Default::default()
+                };
+                return Ok((serde_json::to_string(&a)?, usage, meta));
+            }
+            let kind = match wire_mode {
+                "sales" => audit::classify::CuratedKind::Sales,
+                "fundraising" => audit::classify::CuratedKind::Fundraising,
+                _ => audit::classify::CuratedKind::Discovery,
+            };
+            let (json, usage) = run_curated_generator(
+                kind,
+                &audit_provider,
+                install_id_str,
+                client,
+                &audit_model,
+                session_id,
+                session_data,
+                &ctx,
+            )
+            .await?;
+            Ok((json, usage, AuditGenMeta::default()))
+        }
+    }
+}
+
+/// The ONE classification call per report generation, with its telemetry.
+/// `None` on any failure — callers fall back to session-mode routing.
+async fn run_classification(
+    app_handle: &tauri::AppHandle,
+    install_id_str: &str,
+    client: &reqwest::Client,
+    snapshot: &std::collections::HashMap<String, backend::SurfaceAssignment>,
+    session_id: &str,
+    session_data: &store::SessionDetail,
+) -> Option<audit::classify::Classification> {
+    let assignment = backend::assignment_for(snapshot, "classify");
+    let started = std::time::Instant::now();
+    let result = audit::classify::classify_call(
+        &assignment.provider,
+        install_id_str,
+        client,
+        &assignment.model,
+        session_id,
+        &session_data.utterances,
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+
+    match result {
+        Ok((classification, usage)) => {
+            if let Some(t) = telemetry_client(app_handle) {
+                t.emit(telemetry::Event::ModelCallCompleted(
+                    tel::ModelCallCompletedAttrs {
+                        surface: tel::ProviderSurface::Classify,
+                        model: assignment.model.clone(),
+                        prompt_tokens: usage.prompt_tokens,
+                        completion_tokens: usage.completion_tokens,
+                        cached_tokens: usage.cached_tokens,
+                        latency_ms,
+                        success: true,
+                    },
+                ));
+            }
+            Some(classification)
+        }
+        Err(e) => {
+            let reason = e.to_string();
+            tracing::warn!(session_id, error = %reason, "classification failed");
+            if let Some(t) = telemetry_client(app_handle) {
+                t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
+                    surface: tel::ProviderSurface::Classify,
+                    code: classify_error(&reason),
+                }));
+                t.emit(telemetry::Event::ModelCallCompleted(
+                    tel::ModelCallCompletedAttrs {
+                        surface: tel::ProviderSurface::Classify,
+                        model: assignment.model.clone(),
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        cached_tokens: 0,
+                        latency_ms,
+                        success: false,
+                    },
+                ));
+            }
+            None
+        }
+    }
+}
+
 /// Spawn background audit generation after a session stops.
 /// Polls `count` until it is unchanged across one `poll` interval (the
 /// transcript has settled) or `max_polls` elapse. On Stop, Deepgram finalizes
@@ -964,9 +1435,6 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
 
     tokio::spawn(async move {
         let snapshot = surface_models(&app_handle_for_models).await;
-        let audit_assignment = backend::assignment_for(&snapshot, "audit");
-        let audit_provider = audit_assignment.provider;
-        let audit_model = audit_assignment.model;
         // Wait for the transcript to settle before snapshotting it: on Stop the
         // last utterance(s) are finalized a beat later on the Deepgram receiver
         // and land in SQLite tens of ms after the stop signal, so reading
@@ -994,6 +1462,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             .await;
         }
 
+        let audit_model = backend::assignment_for(&snapshot, "audit").model;
         // Load utterances and nudges from SQLite
         let db_for_load = Arc::clone(&db);
         let sid_for_load = session_id.clone();
@@ -1022,130 +1491,28 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             return;
         }
 
-        let audit_ctx = audit::AuditContext {
-            prospect_context: session_data.prospect_context.clone(),
-            call_context: session_data.call_context.clone(),
-            call_plan: session_data.call_plan.clone(),
-            planned_duration_sec: session_data.planned_duration_sec,
-            actual_duration_sec: Some(session_data.session.duration_sec),
-        };
         let client = reqwest::Client::new();
         let audit_started_at = std::time::Instant::now();
-        let session_mode = session_data.session.mode.as_str();
-        let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
 
-        // General ("Listening") sessions produce no coaching report by
-        // design: the mode has no methodology, and a rubric-less session
-        // must never fall through to the discovery scorecard below. The
-        // review UI renders the skipped state gracefully.
-        if session_mode == "general" {
-            tracing::info!(session_id = %session_id, reason = "general_mode", "audit.skipped");
-            let _ = app_handle.emit(
-                "session:audit_skipped",
-                serde_json::json!({ "session_id": session_id, "reason": "general_mode" }),
-            );
-            return;
-        }
-
-        // Custom modes audit against their own coach_rules rubric; fall
-        // back to the discovery audit (with a warn) if the mode can't be
-        // loaded so we never lose the call's report.
-        let custom_mode_for_audit = match &parsed_audit_mode {
-            crate::coach::SessionMode::Custom(id) => match load_custom_mode_sync(&app_handle, id) {
-                Some(cm) => Some(cm),
-                None => {
-                    tracing::warn!(
-                        session_id = %session_id,
-                        mode_id = %id,
-                        "custom mode not found for audit; falling back to discovery audit"
-                    );
-                    None
-                }
-            },
-            _ => None,
-        };
-
-        let audit_json_result: Result<
-            (String, crate::telemetry::events::ModelUsage),
-            anyhow::Error,
-        > = if session_mode == "sales" {
-            match audit::sales::generate_sales_audit(
-                &audit_provider,
-                &install_id_str,
-                &client,
-                &audit_model,
-                &session_id,
-                &session_data.utterances,
-                &session_data.nudges,
-                &audit_ctx,
-            )
-            .await
-            {
-                Ok((sales_audit, usage)) => serde_json::to_string(&sales_audit)
-                    .map(|json| (json, usage))
-                    .map_err(|e| anyhow::anyhow!("failed to serialize sales audit: {e}")),
-                Err(e) => Err(e),
-            }
-        } else if session_mode == "fundraising" {
-            match audit::fundraising::generate_fundraising_audit(
-                &audit_provider,
-                &install_id_str,
-                &client,
-                &audit_model,
-                &session_id,
-                &session_data.utterances,
-                &session_data.nudges,
-                &audit_ctx,
-            )
-            .await
-            {
-                Ok((fundraising_audit, usage)) => serde_json::to_string(&fundraising_audit)
-                    .map(|json| (json, usage))
-                    .map_err(|e| anyhow::anyhow!("failed to serialize fundraising audit: {e}")),
-                Err(e) => Err(e),
-            }
-        } else if let Some(cm) = &custom_mode_for_audit {
-            match audit::custom::generate_custom_audit(
-                &audit_provider,
-                &install_id_str,
-                &client,
-                &audit_model,
-                &session_id,
-                &session_data.utterances,
-                &session_data.nudges,
-                &audit_ctx,
-                cm,
-            )
-            .await
-            {
-                Ok((custom_audit, usage)) => serde_json::to_string(&custom_audit)
-                    .map(|json| (json, usage))
-                    .map_err(|e| anyhow::anyhow!("failed to serialize custom audit: {e}")),
-                Err(e) => Err(e),
-            }
-        } else {
-            match audit::generate_audit(
-                &audit_provider,
-                &install_id_str,
-                &client,
-                &audit_model,
-                &session_id,
-                &session_data.utterances,
-                &session_data.nudges,
-                &audit_ctx,
-            )
-            .await
-            {
-                Ok((discovery_audit, usage)) => serde_json::to_string(&discovery_audit)
-                    .map(|json| (json, usage))
-                    .map_err(|e| anyhow::anyhow!("failed to serialize audit: {e}")),
-                Err(e) => Err(e),
-            }
-        };
+        // Classification-routed generation (Pass 2): every session with a
+        // transcript gets a report — including General sessions, whose
+        // Pass 1 skip is gone. The report's frame follows the post-call
+        // classification, not the live mode.
+        let audit_json_result = generate_audit_routed(
+            &app_handle,
+            &db,
+            &install_id_str,
+            &client,
+            &snapshot,
+            &session_id,
+            &session_data,
+            None,
+        )
+        .await;
         let audit_elapsed_ms = audit_started_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
         match audit_json_result {
-            Ok((audit_json, usage)) => {
+            Ok((audit_json, usage, meta)) => {
                 let db_for_insert = Arc::clone(&db);
                 let sid_for_insert = session_id.clone();
                 let json_for_insert = audit_json.clone();
@@ -1169,6 +1536,11 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                         model: audit_model.clone(),
                         success: true,
                         regenerated: false,
+                        classified_type: meta.classified_type,
+                        confidence: meta.confidence,
+                        frame: meta.frame,
+                        matched_live_mode: meta.matched_live_mode,
+                        mode_overridden: meta.mode_overridden,
                     }));
                     t.emit(telemetry::Event::ModelCallCompleted(
                         tel::ModelCallCompletedAttrs {
@@ -1208,6 +1580,11 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                         model: audit_model.clone(),
                         success: false,
                         regenerated: false,
+                        classified_type: None,
+                        confidence: None,
+                        frame: None,
+                        matched_live_mode: None,
+                        mode_overridden: None,
                     }));
                     t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
                         surface: tel::ProviderSurface::Audit,
@@ -4619,6 +4996,7 @@ enum ParsedAudit {
     Sales(Box<audit::sales::SalesAudit>),
     Fundraising(Box<audit::fundraising::FundraisingAudit>),
     Custom(Box<audit::custom::CustomAudit>),
+    Flex(Box<audit::flex::FlexAudit>),
 }
 
 fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
@@ -4646,6 +5024,9 @@ fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
             .map_err(parse_failed),
         "custom" => serde_json::from_str(json)
             .map(|a| ParsedAudit::Custom(Box::new(a)))
+            .map_err(parse_failed),
+        "flex" => serde_json::from_str(json)
+            .map(|a| ParsedAudit::Flex(Box::new(a)))
             .map_err(parse_failed),
         _ => {
             tracing::warn!(mode = %mode, "stored audit has unrecognized mode");
@@ -4750,6 +5131,7 @@ fn render_parsed_audit_md(audit: &ParsedAudit) -> String {
         ParsedAudit::Sales(a) => render_sales_audit_md(a),
         ParsedAudit::Fundraising(a) => render_fundraising_audit_md(a),
         ParsedAudit::Custom(a) => render_custom_audit_md(a),
+        ParsedAudit::Flex(a) => render_flex_audit_md(a),
     }
 }
 
@@ -4761,8 +5143,180 @@ fn render_parsed_audit_pdf(audit: &ParsedAudit) -> anyhow::Result<Vec<u8>> {
             ("Nugget — Fundraising Call Audit", fundraising_pdf_blocks(a))
         }
         ParsedAudit::Custom(a) => ("Nugget — Call Audit", custom_pdf_blocks(a)),
+        ParsedAudit::Flex(a) => ("Nugget — Call Report", flex_pdf_blocks(a)),
     };
     render_pdf_doc(title, &blocks)
+}
+
+fn classify_confidence_label(c: crate::audit::classify::Confidence) -> &'static str {
+    use crate::audit::classify::Confidence as C;
+    match c {
+        C::Low => "low",
+        C::Medium => "medium",
+        C::High => "high",
+    }
+}
+
+/// One plain-text stat line — context for the reader, deliberately not a
+/// scorecard (flex reports carry no grades by design).
+fn flex_vitals_line(v: &audit::flex::FlexVitals) -> String {
+    let mut line = format!(
+        "You spoke {:.0}% of the time · asked {} question(s) · received {} question(s)",
+        v.talk_ratio * 100.0,
+        v.user_question_count,
+        v.counterpart_question_count
+    );
+    if let Some(u) = v.unanswered_question_count {
+        line.push_str(&format!(" · {u} went unanswered"));
+    }
+    line.push_str(&format!(
+        " · {} min {} sec",
+        v.duration_sec / 60,
+        v.duration_sec % 60
+    ));
+    line
+}
+
+fn flex_classification_footer(a: &audit::flex::FlexAudit) -> String {
+    format!(
+        "Classified as {} · {} confidence{}",
+        a.classification.call_type_label,
+        classify_confidence_label(a.classification.confidence),
+        if a.classification.overridden {
+            " · frame chosen by you"
+        } else {
+            ""
+        }
+    )
+}
+
+fn render_flex_audit_md(a: &audit::flex::FlexAudit) -> String {
+    use crate::audit::classify::FlexFrame;
+    let mut out = String::new();
+    match a.frame {
+        FlexFrame::Typed => out.push_str(&format!(
+            "# Call Report — {}\n\n",
+            a.call_type_label.as_deref().unwrap_or("Call")
+        )),
+        FlexFrame::Structural => out.push_str("# Call Report\n\n"),
+        FlexFrame::NotACall => out.push_str("# Call Report — not a real call\n\n"),
+    }
+    out.push_str(&format!("## {}\n\n", a.headline));
+    out.push_str(&a.summary);
+    out.push_str("\n\n");
+    out.push_str(&format!("_{}_\n\n", flex_vitals_line(&a.vitals)));
+
+    if !a.observations.is_empty() {
+        out.push_str("## Observations\n\n");
+        for o in &a.observations {
+            let tag = match o.kind.as_str() {
+                "win" => "✓",
+                "miss" => "✗",
+                _ => "·",
+            };
+            out.push_str(&format!("**[{}] {} {}**\n\n", o.timestamp, tag, o.headline));
+            if !o.quote.is_empty() {
+                out.push_str(&format!("> {}\n\n", o.quote));
+            }
+            if !o.commentary.is_empty() {
+                out.push_str(&format!("{}\n\n", o.commentary));
+            }
+        }
+    }
+
+    if !a.open_loops.is_empty() {
+        out.push_str("## Open loops\n\n");
+        for l in &a.open_loops {
+            out.push_str(&format!(
+                "- [{}] {}\n",
+                if l.resolved { "x" } else { " " },
+                l.text
+            ));
+        }
+        out.push('\n');
+    }
+
+    if let Some(n) = a.next_steps_assessment.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str("## Next steps\n\n");
+        out.push_str(n);
+        out.push_str("\n\n");
+    }
+
+    push_bullet_list_md(&mut out, "Do next time", &a.recommended_next_steps);
+
+    out.push_str(&format!("---\n\n_{}_\n", flex_classification_footer(a)));
+    out
+}
+
+fn flex_pdf_blocks(a: &audit::flex::FlexAudit) -> Vec<PdfBlock> {
+    use crate::audit::classify::FlexFrame;
+    use PdfBlock::*;
+    let mut b: Vec<PdfBlock> = Vec::new();
+
+    b.push(Headline(a.headline.clone()));
+    b.push(Gap(3.0));
+    match a.frame {
+        FlexFrame::Typed => {
+            if let Some(label) = a.call_type_label.as_deref() {
+                b.push(Line(format!("Frame: {label}")));
+            }
+        }
+        FlexFrame::Structural => b.push(Line("Frame: structural call report".into())),
+        FlexFrame::NotACall => b.push(BodyBold("This doesn't look like a real call.".into())),
+    }
+    b.push(Gap(5.0));
+
+    for bullet in a.summary.lines().filter(|l| !l.trim().is_empty()) {
+        b.push(Body(bullet.trim_start_matches("- ").to_string()));
+        b.push(Gap(2.0));
+    }
+    b.push(Gap(3.0));
+    b.push(Line(flex_vitals_line(&a.vitals)));
+    b.push(Gap(7.0));
+
+    if !a.observations.is_empty() {
+        b.push(Section("OBSERVATIONS".into()));
+        b.push(Gap(2.0));
+        for o in &a.observations {
+            b.push(BodyBold(format!("[{}] {}", o.timestamp, o.headline)));
+            if !o.quote.is_empty() {
+                b.push(Gap(1.0));
+                b.push(Quote(format!("\"{}\"", o.quote)));
+            }
+            if !o.commentary.is_empty() {
+                b.push(Gap(1.0));
+                b.push(Note(o.commentary.clone()));
+            }
+            b.push(Gap(5.0));
+        }
+    }
+
+    if !a.open_loops.is_empty() {
+        b.push(Section("OPEN LOOPS".into()));
+        b.push(Gap(2.0));
+        for l in &a.open_loops {
+            b.push(Body(format!(
+                "{} {}",
+                if l.resolved { "[resolved]" } else { "[open]" },
+                l.text
+            )));
+            b.push(Gap(2.0));
+        }
+        b.push(Gap(5.0));
+    }
+
+    if let Some(n) = a.next_steps_assessment.as_deref().filter(|s| !s.is_empty()) {
+        b.push(Section("NEXT STEPS".into()));
+        b.push(Gap(2.0));
+        b.push(Body(n.to_string()));
+        b.push(Gap(5.0));
+    }
+
+    push_bullet_list_blocks(&mut b, "DO NEXT TIME", &a.recommended_next_steps);
+
+    b.push(Gap(5.0));
+    b.push(Note(flex_classification_footer(a)));
+    b
 }
 
 /// Emit the success/failure telemetry for one export attempt. Success
@@ -5781,8 +6335,19 @@ pub async fn get_audit(app: tauri::AppHandle, id: String) -> Result<serde_json::
 pub async fn regenerate_audit(
     app: tauri::AppHandle,
     session_id: String,
+    mode_override: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let result = regenerate_audit_run(app.clone(), session_id.clone()).await;
+    // The "Generate {X} report instead" affordance: a curated wire mode the
+    // user asserts, bypassing classification. Curated values only — flex
+    // frames are classification-chosen, never user-forced.
+    let override_kind = match mode_override.as_deref() {
+        None => None,
+        Some("discovery") => Some(audit::classify::CuratedKind::Discovery),
+        Some("sales") => Some(audit::classify::CuratedKind::Sales),
+        Some("fundraising") => Some(audit::classify::CuratedKind::Fundraising),
+        Some(other) => return Err(format!("unknown mode override: {other}")),
+    };
+    let result = regenerate_audit_run(app.clone(), session_id.clone(), override_kind).await;
     match &result {
         Ok(val) => {
             let _ = app.emit(
@@ -5806,124 +6371,46 @@ pub async fn regenerate_audit(
 async fn regenerate_audit_run(
     app: tauri::AppHandle,
     session_id: String,
+    mode_override: Option<audit::classify::CuratedKind>,
 ) -> Result<serde_json::Value, String> {
     let install_id_str = install_id(&app);
     let snapshot = surface_models(&app).await;
-    let audit_assignment = backend::assignment_for(&snapshot, "audit");
-    let audit_provider = audit_assignment.provider;
-    let audit_model = audit_assignment.model;
+    let audit_model = backend::assignment_for(&snapshot, "audit").model;
     let regen_started = std::time::Instant::now();
 
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
+    let db_for_load = Arc::clone(&db);
     let sid = session_id.clone();
-    let session_data = tokio::task::spawn_blocking(move || db.get_session_with_data(&sid))
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("load session: {e}"))?;
+    let session_data =
+        tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid))
+            .await
+            .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+            .map_err(|e| format!("load session: {e}"))?;
 
     if session_data.utterances.is_empty() {
         return Err("no transcript to summarize".to_string());
     }
 
-    let audit_ctx = audit::AuditContext {
-        prospect_context: session_data.prospect_context.clone(),
-        call_context: session_data.call_context.clone(),
-        call_plan: session_data.call_plan.clone(),
-        planned_duration_sec: session_data.planned_duration_sec,
-        actual_duration_sec: Some(session_data.session.duration_sec),
-    };
-
     let client = reqwest::Client::new();
-    let session_mode = session_data.session.mode.as_str();
-    let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
 
-    // Same guard as the post-stop pipeline: General sessions never get a
-    // coaching report — without this, the report tab's auto-regenerate
-    // would silently produce a discovery scorecard for a rubric-less mode.
-    if session_mode == "general" {
-        return Err("General (listening) sessions don't generate a coaching report".to_string());
-    }
+    // Same classification-routed path as the post-stop pipeline; a manual
+    // regenerate re-classifies from scratch (a fresh read is the point),
+    // unless the user asserted a frame via mode_override.
+    let (audit_json, usage, meta) = generate_audit_routed(
+        &app,
+        &db,
+        &install_id_str,
+        &client,
+        &snapshot,
+        &session_id,
+        &session_data,
+        mode_override,
+    )
+    .await
+    .map_err(|e| format!("audit generation failed: {e}"))?;
 
-    // Four-way, mirroring the post-session pipeline: custom modes audit
-    // against their own rubric; a missing mode warns and falls through to
-    // the discovery audit so regeneration never hard-fails.
-    let custom_mode_for_audit = match &parsed_audit_mode {
-        crate::coach::SessionMode::Custom(id) => match load_custom_mode_sync(&app, id) {
-            Some(cm) => Some(cm),
-            None => {
-                tracing::warn!(
-                    session_id = %session_id,
-                    mode_id = %id,
-                    "custom mode not found for audit regeneration; falling back to discovery audit"
-                );
-                None
-            }
-        },
-        _ => None,
-    };
-
-    let audit_json = if session_mode == "sales" {
-        let (sales_audit, _usage) = audit::sales::generate_sales_audit(
-            &audit_provider,
-            &install_id_str,
-            &client,
-            &audit_model,
-            &session_id,
-            &session_data.utterances,
-            &session_data.nudges,
-            &audit_ctx,
-        )
-        .await
-        .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&sales_audit).map_err(|e| format!("serialize audit: {e}"))?
-    } else if session_mode == "fundraising" {
-        let (fundraising_audit, _usage) = audit::fundraising::generate_fundraising_audit(
-            &audit_provider,
-            &install_id_str,
-            &client,
-            &audit_model,
-            &session_id,
-            &session_data.utterances,
-            &session_data.nudges,
-            &audit_ctx,
-        )
-        .await
-        .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&fundraising_audit).map_err(|e| format!("serialize audit: {e}"))?
-    } else if let Some(cm) = &custom_mode_for_audit {
-        let (custom_audit, _usage) = audit::custom::generate_custom_audit(
-            &audit_provider,
-            &install_id_str,
-            &client,
-            &audit_model,
-            &session_id,
-            &session_data.utterances,
-            &session_data.nudges,
-            &audit_ctx,
-            cm,
-        )
-        .await
-        .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&custom_audit).map_err(|e| format!("serialize audit: {e}"))?
-    } else {
-        let (audit, _usage) = audit::generate_audit(
-            &audit_provider,
-            &install_id_str,
-            &client,
-            &audit_model,
-            &session_id,
-            &session_data.utterances,
-            &session_data.nudges,
-            &audit_ctx,
-        )
-        .await
-        .map_err(|e| format!("audit generation failed: {e}"))?;
-        serde_json::to_string(&audit).map_err(|e| format!("serialize audit: {e}"))?
-    };
-
-    let db2 = app.state::<Arc<Store>>();
-    let db2 = Arc::clone(&db2);
+    let db2 = Arc::clone(&db);
     let sid2 = session_id.clone();
     let json_for_insert = audit_json.clone();
     tokio::task::spawn_blocking(move || db2.insert_audit(&sid2, &json_for_insert))
@@ -5936,13 +6423,33 @@ async fn regenerate_audit_run(
     if val.get("mode").is_none() {
         val["mode"] = serde_json::Value::String("discovery".to_string());
     }
+    let regen_elapsed_ms = regen_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::AuditGenerated(tel::AuditGeneratedAttrs {
-            duration_ms: regen_started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+            duration_ms: regen_elapsed_ms,
             model: audit_model.clone(),
             success: true,
             regenerated: true,
+            classified_type: meta.classified_type,
+            confidence: meta.confidence,
+            frame: meta.frame,
+            matched_live_mode: meta.matched_live_mode,
+            mode_overridden: meta.mode_overridden,
         }));
+        // Regenerations were previously invisible in COGS telemetry while
+        // their new classify sibling call would have been visible —
+        // symmetric emission keeps the audit surface's numbers honest.
+        t.emit(telemetry::Event::ModelCallCompleted(
+            tel::ModelCallCompletedAttrs {
+                surface: tel::ProviderSurface::Audit,
+                model: audit_model.clone(),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                cached_tokens: usage.cached_tokens,
+                latency_ms: regen_elapsed_ms,
+                success: true,
+            },
+        ));
     }
     Ok(val)
 }
@@ -8677,5 +9184,123 @@ mod export_tests {
         // regression re-enables Copy for PDF, it must not surface as an
         // unexplained `unknown` spike.
         assert_eq!(ExportError::NotCopyable.code(), "not_copyable");
+    }
+
+    // ── Pass 2: flex reports + classification injection ──────────────
+
+    fn test_classification() -> crate::audit::classify::Classification {
+        crate::audit::classify::Classification {
+            call_type: crate::audit::classify::CallTypeSlug::Other,
+            call_type_label: "vendor evaluation".into(),
+            confidence: crate::audit::classify::Confidence::High,
+            real_call: true,
+            reasoning: "THEM is selling to YOU.".into(),
+            overridden: false,
+        }
+    }
+
+    fn flex_audit_json(frame: crate::audit::classify::FlexFrame) -> String {
+        serde_json::to_string(&crate::audit::flex::FlexAudit {
+            id: "aud_f".into(),
+            session_id: "sess_1".into(),
+            created_at: "2026-06-01T11:00:00Z".into(),
+            mode: "flex".into(),
+            frame,
+            call_type_label: Some("vendor evaluation".into()),
+            call_summary: None,
+            headline: "You ran the demo well but never asked about their rollout timeline.".into(),
+            summary: "- They run bake-offs\n- Security review is the gate".into(),
+            vitals: crate::audit::flex::FlexVitals {
+                talk_ratio: 0.62,
+                user_question_count: 4,
+                counterpart_question_count: 2,
+                duration_sec: 1800,
+                unanswered_question_count: Some(1),
+            },
+            observations: vec![crate::audit::flex::FlexObservation {
+                timestamp: "12:04".into(),
+                kind: "neutral".into(),
+                headline: "Their SLA question went unanswered".into(),
+                quote: "what's your SLA?".into(),
+                commentary: "The topic moved to pricing before this landed.".into(),
+            }],
+            open_loops: vec![crate::audit::flex::FlexOpenLoop {
+                text: "send the security docs".into(),
+                resolved: false,
+            }],
+            next_steps_assessment: Some("No concrete next step was set.".into()),
+            recommended_next_steps: vec!["Send the security docs today".into()],
+            classification: test_classification(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn flex_audit_md_renders_without_any_scorecard() {
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&flex_audit_json(crate::audit::classify::FlexFrame::Typed)),
+            "audit_md",
+        ));
+        assert!(out.contains("# Call Report — vendor evaluation"));
+        assert!(out.contains("You spoke 62% of the time"));
+        assert!(out.contains("1 went unanswered"));
+        assert!(out.contains("send the security docs"));
+        assert!(out.contains("Classified as vendor evaluation · high confidence"));
+        // The hard guardrail, verified at the export surface: no grades.
+        for forbidden in ["Scorecard", "MEDDIC", "SPIN", "/10", "score:"] {
+            assert!(!out.contains(forbidden), "flex export contains {forbidden}");
+        }
+    }
+
+    #[test]
+    fn flex_not_a_call_md_is_honest() {
+        let out = md(render_export_content(
+            &session_detail(),
+            Some(&flex_audit_json(crate::audit::classify::FlexFrame::NotACall)),
+            "audit_md",
+        ));
+        assert!(out.contains("not a real call"));
+    }
+
+    #[test]
+    fn flex_audit_pdf_renders() {
+        let bytes = render_export_content(
+            &session_detail(),
+            Some(&flex_audit_json(crate::audit::classify::FlexFrame::Structural)),
+            "audit_pdf",
+        )
+        .expect("flex pdf should render");
+        assert!(bytes.starts_with(b"%PDF"));
+    }
+
+    /// The Pass 2 injection regression (verified against every real read
+    /// path): tier-1 audits get a `classification` key injected into their
+    /// stored JSON. This must stay invisible to the typed export parse —
+    /// if a future struct gains `deny_unknown_fields` or a consumer starts
+    /// round-tripping stored blobs, this fails loudly.
+    #[test]
+    fn tier1_audits_with_injected_classification_still_parse_and_render() {
+        let c = test_classification();
+        for (json, expect_md) in [
+            (discovery_audit_json(), "Strong specificity"),
+            (sales_audit_json(), "Qualified pain"),
+            (fundraising_audit_json(), "investor"),
+            (custom_audit_json(), "Call Audit"),
+        ] {
+            let injected = inject_classification(&json, &c);
+            assert!(
+                injected.contains("\"classification\""),
+                "injection must add the key"
+            );
+            let parsed = parse_stored_audit(&injected)
+                .expect("injected classification must not break the typed parse");
+            // The exact same render path the export UI hits.
+            let out = render_parsed_audit_md(&parsed);
+            assert!(
+                out.to_lowercase().contains(&expect_md.to_lowercase()),
+                "render lost content after injection: wanted {expect_md}"
+            );
+        }
     }
 }
