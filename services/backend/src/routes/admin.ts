@@ -330,6 +330,10 @@ interface MetricsSummary {
   customModeActions: LabelCountRow[];
   /// Post-call export/copy actions grouped by format.
   auditExports: LabelCountRow[];
+  /// Ad-hoc "ask a question" actions grouped by UI origin (pill / full /
+  /// review) — shows whether the in-pill ask is actually used. Token/latency
+  /// detail rides on tokenUsage's surface=ask row.
+  askByOrigin: LabelCountRow[];
   onboardingCompleted: number;
   /// Count of audit_generated events with regenerated=true — how often
   /// users manually re-ran the post-call audit (a proxy for first-audit
@@ -704,6 +708,17 @@ function buildSummary(db: DB): MetricsSummary {
     )
     .all();
 
+  const askByOrigin = db
+    .prepare<[], LabelCountRow>(
+      `SELECT COALESCE(json_extract(attrs_json, '$.origin'), 'unknown') AS label,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'ask_asked'
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
   const onboardingCompleted = db
     .prepare<[], CountRow>(
       "SELECT COUNT(*) AS n FROM telemetry_events WHERE event_type = 'onboarding_completed'",
@@ -772,6 +787,7 @@ function buildSummary(db: DB): MetricsSummary {
     sessionsByMode,
     customModeActions,
     auditExports,
+    askByOrigin,
     onboardingCompleted,
     auditRegenerations,
     featureUsage,
@@ -829,6 +845,7 @@ function renderHtml(s: MetricsSummary): string {
   const rowsByMode = labelRows(s.sessionsByMode);
   const rowsCustomModes = labelRows(s.customModeActions);
   const rowsAuditExports = labelRows(s.auditExports);
+  const rowsAskByOrigin = labelRows(s.askByOrigin);
   const rowsFeatureUsage = labelRows(s.featureUsage);
 
   const rowsSessions = s.sessionsPerDay.map(
@@ -1018,6 +1035,10 @@ ${
 <h2>Audit exports</h2>
 <p class="desc">Post-call export/copy actions, grouped by format. Signals whether founders actually take the audit out of the app.</p>
 <table><tr><th>format</th><th>n</th></tr>${collapsible(rowsAuditExports, 2)}</table>
+
+<h2>Ask usage by surface</h2>
+<p class="desc">Ad-hoc "ask a question" actions, grouped by where they were fired from — <code>pill</code> (floating overlay, mid-call), <code>full</code> (main window during a live call), <code>review</code> (completed session). Token cost + success rate for these are in "Token usage by surface + model" under <code>ask</code>.</p>
+<table><tr><th>origin</th><th>n</th></tr>${collapsible(rowsAskByOrigin, 3)}</table>
 
 <h2>Other feature usage</h2>
 <p class="desc"><code>followup_email_drafted</code> = post-call email drafts generated; <code>update_accepted</code> = users who clicked through to install an offered update; <code>session_mode_switched</code> = mid-call coaching-mode changes.</p>
