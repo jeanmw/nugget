@@ -1086,6 +1086,7 @@ export default function LiveSession(): JSX.Element {
       const row = await askSession({
         sessionId,
         question,
+        origin: "full",
       });
       // Dedupe by id: the coach:ask broadcast (below) also delivers this row,
       // and we append here too for instant feedback.

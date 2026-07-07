@@ -48,7 +48,7 @@ pub async fn answer_question(
     question: &str,
     user_label: &str,
     counterpart_label: &str,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     if question.trim().is_empty() {
         return Err(anyhow!("question is empty"));
     }

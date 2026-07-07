@@ -72,13 +72,18 @@ export async function acknowledgeMeeting(app: string): Promise<void> {
   await invoke("acknowledge_meeting", { appSlug: app });
 }
 
+/** Which UI surface the ask came from — telemetry only (no content). */
+export type AskOrigin = "pill" | "full" | "review";
+
 export async function askSession(params: {
   sessionId: SessionId;
   question: string;
+  origin: AskOrigin;
 }): Promise<SessionAskRow> {
   return invoke<SessionAskRow>("ask_session", {
     sessionId: params.sessionId,
     question: params.question,
+    origin: params.origin,
   });
 }
 

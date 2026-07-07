@@ -3705,11 +3705,61 @@ pub async fn get_session(
 /// users land — UI bugs or over-eager founders could otherwise burn
 /// through an API budget fast. For now we trust the UI and the
 /// underlying provider to throttle.
+/// Parse the UI-origin string sent by the frontend. Unknown/absent values
+/// fall back to `full` (the main-window live ask).
+fn parse_ask_origin(s: &str) -> tel::AskOrigin {
+    match s {
+        "pill" => tel::AskOrigin::Pill,
+        "review" => tel::AskOrigin::Review,
+        _ => tel::AskOrigin::Full,
+    }
+}
+
+/// Emit the paired telemetry for one ad-hoc ask: the product-level
+/// `AskAsked` (which surface, did it answer) plus the COGS-level
+/// `ModelCallCompleted{surface: ask}`, and a `ProviderError` when the call
+/// itself failed. Content-free — counts, enums, and token totals only.
+fn emit_ask_telemetry(
+    app: &tauri::AppHandle,
+    origin: tel::AskOrigin,
+    success: bool,
+    model: &str,
+    usage: tel::ModelUsage,
+    latency_ms: u32,
+    error_code: Option<String>,
+) {
+    let Some(t) = telemetry_client(app) else {
+        return;
+    };
+    t.emit(telemetry::Event::AskAsked(tel::AskAskedAttrs {
+        origin,
+        success,
+    }));
+    if let Some(code) = error_code {
+        t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
+            surface: tel::ProviderSurface::Ask,
+            code,
+        }));
+    }
+    t.emit(telemetry::Event::ModelCallCompleted(
+        tel::ModelCallCompletedAttrs {
+            surface: tel::ProviderSurface::Ask,
+            model: model.to_string(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            cached_tokens: usage.cached_tokens,
+            latency_ms,
+            success,
+        },
+    ));
+}
+
 #[tauri::command]
 pub async fn ask_session(
     app: tauri::AppHandle,
     session_id: String,
     question: String,
+    origin: String,
 ) -> Result<store::SessionAskRow, String> {
     let trimmed_q = question.trim().to_string();
     if trimmed_q.is_empty() {
@@ -3749,7 +3799,9 @@ pub async fn ask_session(
     let parsed_mode = crate::coach::SessionMode::from_wire(&mode);
     let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
 
-    let answer = crate::coach::ask::answer_question(
+    let origin_enum = parse_ask_origin(&origin);
+    let call_started = std::time::Instant::now();
+    let result = crate::coach::ask::answer_question(
         &provider,
         &model,
         &install_id_str,
@@ -3758,12 +3810,34 @@ pub async fn ask_session(
         &user_label,
         &counterpart_label,
     )
-    .await
-    .map_err(|e| format!("ask failed: {e}"))?;
+    .await;
+    let latency_ms = call_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
-    if answer.trim().is_empty() {
-        return Err("model returned an empty answer".to_string());
-    }
+    let (answer, usage) = match result {
+        Ok((answer, usage)) if !answer.trim().is_empty() => (answer, usage),
+        Ok((_, usage)) => {
+            // The call succeeded but the model returned nothing — tokens were
+            // still spent, so report them with success=false. No ProviderError:
+            // the provider didn't fail, the completion was just empty.
+            emit_ask_telemetry(&app, origin_enum, false, &model, usage, latency_ms, None);
+            return Err("model returned an empty answer".to_string());
+        }
+        Err(e) => {
+            let reason = e.to_string();
+            emit_ask_telemetry(
+                &app,
+                origin_enum,
+                false,
+                &model,
+                tel::ModelUsage::default(),
+                latency_ms,
+                Some(classify_error(&reason)),
+            );
+            return Err(format!("ask failed: {reason}"));
+        }
+    };
+
+    emit_ask_telemetry(&app, origin_enum, true, &model, usage, latency_ms, None);
 
     let created_at = chrono::Utc::now().to_rfc3339();
     let db_for_insert = Arc::clone(&db);

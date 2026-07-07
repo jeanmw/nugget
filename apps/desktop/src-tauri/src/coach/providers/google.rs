@@ -39,7 +39,7 @@ pub async fn complete_text(
     model: &str,
     system: &str,
     user: &str,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let client = reqwest::Client::new();
 
     let body = serde_json::json!({
@@ -93,5 +93,17 @@ pub async fn complete_text(
         })
         .unwrap_or_default();
 
-    Ok(text)
+    let u = resp_json.get("usageMetadata");
+    let field = |name: &str| {
+        u.and_then(|u| u.get(name))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32
+    };
+    let usage = crate::telemetry::events::ModelUsage {
+        prompt_tokens: field("promptTokenCount"),
+        completion_tokens: field("candidatesTokenCount"),
+        cached_tokens: field("cachedContentTokenCount"),
+    };
+
+    Ok((text, usage))
 }

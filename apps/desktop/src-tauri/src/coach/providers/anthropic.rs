@@ -32,12 +32,15 @@ impl ModelProvider for AnthropicProvider {
 
 /// Non-streaming text completion used by the ad-hoc "ask a question" feature.
 /// Routed through the backend proxy — desktop never sees the Anthropic key.
+/// Returns the completion text plus token usage (for COGS telemetry on the
+/// `ask` surface — the transcript is re-sent on every ask, so cache-hit
+/// visibility matters here).
 pub async fn complete_text(
     install_id: &str,
     model: &str,
     system: &str,
     user: &str,
-) -> Result<String> {
+) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     let client = reqwest::Client::new();
     let body = serde_json::json!({
         "model": model,
@@ -75,5 +78,17 @@ pub async fn complete_text(
         .unwrap_or("")
         .to_string();
 
-    Ok(text)
+    let u = resp_json.get("usage");
+    let field = |name: &str| {
+        u.and_then(|u| u.get(name))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32
+    };
+    let usage = crate::telemetry::events::ModelUsage {
+        prompt_tokens: field("input_tokens"),
+        completion_tokens: field("output_tokens"),
+        cached_tokens: field("cache_read_input_tokens"),
+    };
+
+    Ok((text, usage))
 }

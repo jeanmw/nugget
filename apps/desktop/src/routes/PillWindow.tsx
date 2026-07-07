@@ -139,7 +139,11 @@ export default function PillWindow(): JSX.Element {
         setQuestion(q); // restore so the user can retry without retyping
         return;
       }
-      const row = await askSession({ sessionId: sid, question: q });
+      const row = await askSession({
+        sessionId: sid,
+        question: q,
+        origin: "pill",
+      });
       setAnswer(row);
     } catch (err) {
       setAskError(err instanceof Error ? err.message : String(err));

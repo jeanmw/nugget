@@ -35,6 +35,20 @@ pub enum ProviderSurface {
     LiveCoach,
     Guidance,
     Audit,
+    Ask,
+}
+
+/// Which UI surface an ad-hoc ask was fired from. A product signal (are the
+/// in-pill asks actually used vs the full window?), never any question text.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskOrigin {
+    /// The floating compact overlay, mid-call.
+    Pill,
+    /// The main window's Ask panel during a live call.
+    Full,
+    /// The main window's Ask panel on a completed session.
+    Review,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -218,12 +232,25 @@ pub struct CalendarReminderShownAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct AskAskedAttrs {
+    /// Which UI surface the ask came from.
+    pub origin: AskOrigin,
+    /// Whether the ask returned an answer. The COGS/token detail rides on
+    /// the paired `ModelCallCompleted{surface: ask}`; this is the
+    /// product-level counterpart (like `AuditGenerated`).
+    pub success: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "attrs", rename_all = "snake_case")]
 pub enum Event {
     AppLaunched(AppLaunchedAttrs),
     SessionStarted(SessionStartedAttrs),
     SessionEnded(SessionEndedAttrs),
     AuditGenerated(AuditGeneratedAttrs),
+    /// The user asked an ad-hoc question about a session. Product-level
+    /// counterpart to the paired `ModelCallCompleted{surface: ask}`.
+    AskAsked(AskAskedAttrs),
     ProviderError(ProviderErrorAttrs),
     SettingsChanged(SettingsChangedAttrs),
     /// One per LLM call (live coach, guidance, audit, ask). Carries
