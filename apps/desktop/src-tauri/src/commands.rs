@@ -1902,6 +1902,7 @@ pub async fn start_file_session(
             Arc::clone(&wrap_cue_notify),
             cancel_rx_obs,
             true,
+            Arc::clone(&surface_gate),
         ));
     }
 
@@ -2539,6 +2540,7 @@ async fn run_live_recording(
             Arc::clone(&wrap_cue_notify),
             cancel_rx_obs,
             matches!(audio_layout, AudioLayout::StereoMicSystem),
+            Arc::clone(&surface_gate),
         ));
     }
 

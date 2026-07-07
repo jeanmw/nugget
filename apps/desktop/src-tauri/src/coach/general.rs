@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 
 use crate::coach::coach_loop::{GeneralSnapshot, Nudge, TranscriptBuffer};
+use crate::coach::gate::{SurfaceGate, SurfaceTier};
 use crate::coach::state::{AnyCallState, GeneralCallState, OpenLoopKind};
 use crate::transcribe::{SpeakerId, Utterance};
 
@@ -124,8 +125,13 @@ const WRAP_NOTIFY_DEBOUNCE: Duration = Duration::from_secs(30);
 // a question Deepgram failed to punctuate drops the nudge entirely
 // (nothing verifiable to anchor it to).
 
-pub(crate) const GEN02_MIN_QUESTION_AGE: f64 = 45.0;
-pub(crate) const GEN03_MIN_QUESTION_AGE: f64 = 20.0;
+// Lowered 45/20 → 30/15 after dogfood round 3: the longer gates cleared
+// answers-in-progress fine but felt sluggish live, and the mid-question
+// protection now rests on the prompt's elaboration clause plus the
+// clock-reset-on-new-question behavior, not on the constant. Keep these
+// in sync with the numbers stated in the GEN-02/GEN-03 prompt sections.
+pub(crate) const GEN02_MIN_QUESTION_AGE: f64 = 30.0;
+pub(crate) const GEN03_MIN_QUESTION_AGE: f64 = 15.0;
 
 /// Computed by `TranscriptBuffer::question_recency()` under the same lock
 /// as the coach prompt build, so "now" matches what the model saw.
@@ -210,6 +216,7 @@ pub async fn run_general_observer(
     wrap_cue_notify: Arc<Notify>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     counterpart_captured: bool,
+    surface_gate: Arc<std::sync::Mutex<SurfaceGate>>,
 ) {
     let mut st = ObserverState::new();
 
@@ -264,6 +271,22 @@ pub async fn run_general_observer(
             .last_emit_wall
             .is_some_and(|last| last.elapsed() < MIN_EMIT_SPACING)
         {
+            continue;
+        }
+
+        // Cross-stream deferral: MIN_EMIT_SPACING only spaces our own
+        // emissions — a coach GEN-02/03 that surfaced seconds ago also
+        // resets the shared gate, and emitting into a closed window DROPS
+        // the nudge at the forwarder (dogfood: a fire-once GEN-06 was lost
+        // exactly this way). Peek without recording; the forwarder's
+        // admit_at stays authoritative. A nudge admitted between this peek
+        // and our send could still shred us, but that window is sub-second
+        // against a 20s floor.
+        let gate_open = surface_gate
+            .lock()
+            .expect("surface gate mutex poisoned")
+            .would_admit(SurfaceTier::Normal, Instant::now());
+        if !gate_open {
             continue;
         }
 
@@ -1016,15 +1039,21 @@ mod tests {
             last_user_question_t: Some(100.0),
         };
         assert!(!dwell_backstop_ok("GEN-02", &fresh));
-        // Same question 45s later: allowed.
+        // Just under the 30s floor: still dropped. At the floor: allowed.
+        let almost = QuestionRecency {
+            latest_t_end: 329.0,
+            last_counterpart_question_t: Some(300.0),
+            last_user_question_t: Some(100.0),
+        };
+        assert!(!dwell_backstop_ok("GEN-02", &almost));
         let aged = QuestionRecency {
-            latest_t_end: 346.0,
+            latest_t_end: 330.0,
             last_counterpart_question_t: Some(300.0),
             last_user_question_t: Some(100.0),
         };
         assert!(dwell_backstop_ok("GEN-02", &aged));
 
-        // GEN-03 keys on the USER's newest question with a 20s floor.
+        // GEN-03 keys on the USER's newest question with a 15s floor.
         let fresh_user = QuestionRecency {
             latest_t_end: 110.0,
             last_counterpart_question_t: None,
@@ -1032,7 +1061,7 @@ mod tests {
         };
         assert!(!dwell_backstop_ok("GEN-03", &fresh_user));
         let aged_user = QuestionRecency {
-            latest_t_end: 121.0,
+            latest_t_end: 115.0,
             last_counterpart_question_t: None,
             last_user_question_t: Some(100.0),
         };

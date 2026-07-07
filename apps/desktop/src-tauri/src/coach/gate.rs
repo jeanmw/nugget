@@ -104,14 +104,23 @@ impl SurfaceGate {
     /// a marginal item that just went out delays the next *normal* item — but
     /// a critical nudge only ever waits the short critical floor.
     pub fn admit_at(&mut self, tier: SurfaceTier, now: Instant) -> bool {
-        let ok = match self.last_surfaced {
-            None => true,
-            Some(prev) => now.saturating_duration_since(prev) >= self.config.floor(tier),
-        };
+        let ok = self.would_admit(tier, now);
         if ok {
             self.last_surfaced = Some(now);
         }
         ok
+    }
+
+    /// Non-mutating peek: whether an item of `tier` WOULD be admitted at
+    /// `now`, without recording a surface. The General observer checks this
+    /// before consuming a one-shot episode (GEN-05/06 fire once per call) so
+    /// it can defer to its next tick instead of emitting into a drop — the
+    /// forwarder's `admit_at` stays the single authoritative admission.
+    pub fn would_admit(&self, tier: SurfaceTier, now: Instant) -> bool {
+        match self.last_surfaced {
+            None => true,
+            Some(prev) => now.saturating_duration_since(prev) >= self.config.floor(tier),
+        }
     }
 }
 
@@ -163,6 +172,22 @@ mod tests {
         let d = GateConfig::for_mode("discovery");
         assert!(f.normal_interval > d.normal_interval);
         assert!(f.high_floor > d.high_floor);
+    }
+
+    #[test]
+    fn would_admit_peeks_without_recording() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(g.would_admit(SurfaceTier::Normal, t0));
+        // Peeking never resets the clock — a subsequent admit still counts
+        // as the first surfaced item.
+        assert!(g.would_admit(SurfaceTier::Normal, t0));
+        assert!(g.admit_at(SurfaceTier::Normal, t0));
+        // Inside the floor the peek says no; at the floor it says yes, and
+        // saying yes still didn't record anything.
+        assert!(!g.would_admit(SurfaceTier::Normal, t0 + Duration::from_secs(10)));
+        assert!(g.would_admit(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
+        assert!(g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
     }
 
     #[test]
