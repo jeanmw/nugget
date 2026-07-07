@@ -1,7 +1,12 @@
 # Design: In-pill "Ask Nugget" + naturalize Ask answers
 
 Date: 2026-07-07
-Status: approved (direction), pending spec review
+Status: implemented on `main` (Parts 1 & 2 + cross-window sync). Two items open:
+(a) on-device focus validation (macOS panel key-focus over fullscreen Meet; Windows
+typing + capture-invisibility), (b) telemetry — deferred, needs a backend Zod change so
+pending user decision per "talk before backend changes". Ask was never instrumented, so
+this would be net-new (an `Ask` provider surface and/or a UI-origin `pill|full|review`
+attribute).
 
 ## Problem
 
