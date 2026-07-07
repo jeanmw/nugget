@@ -185,6 +185,67 @@ export async function clearActivation(): Promise<void> {
   await invoke("clear_activation");
 }
 
+export interface GoogleCalendarStatus {
+  enabled: boolean;
+  connected: boolean;
+  email: string | null;
+}
+
+/// Begin connecting Google Calendar. Returns the Google consent URL to
+/// open in the system browser; then poll `getGoogleCalendarStatus` until
+/// `connected` flips true (the OAuth callback lands on the backend).
+export async function googleCalendarStart(): Promise<string> {
+  return invoke<string>("google_calendar_start");
+}
+
+export async function getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
+  return invoke<GoogleCalendarStatus>("get_google_calendar_status");
+}
+
+export async function disconnectGoogleCalendar(): Promise<void> {
+  await invoke("disconnect_google_calendar");
+}
+
+/// Record that the user dismissed the connect-Google-Calendar banner
+/// (permanent = "Don't show again"; false = the ✕ snooze). Best-effort
+/// telemetry only — the dismissal state is persisted via updateSettings.
+export async function recordCalendarPromptDismissed(
+  permanent: boolean,
+): Promise<void> {
+  await invoke("record_calendar_prompt_dismissed", { permanent });
+}
+
+export interface UpcomingEvent {
+  id: string;
+  title: string;
+  /** Epoch ms. */
+  start_ts: number;
+  /** Epoch ms. */
+  end_ts: number;
+  join_url: string | null;
+}
+
+export interface UpcomingEventsResult {
+  connected: boolean;
+  events: UpcomingEvent[];
+}
+
+/// Fetch upcoming calendar events for the "Upcoming" list. `window_minutes`
+/// is clamped server-side (≤24h). Not-connected returns `{connected:false,
+/// events:[]}` rather than throwing.
+export async function getUpcomingCalendarEvents(
+  windowMinutes: number,
+): Promise<UpcomingEventsResult> {
+  return invoke<UpcomingEventsResult>("get_upcoming_calendar_events", {
+    windowMinutes,
+  });
+}
+
+/// Best-effort telemetry: the user hit "Start now" on an upcoming event.
+export async function recordUpcomingCallStarted(): Promise<void> {
+  await invoke("record_upcoming_call_started");
+}
+
 /// Record that the user finished onboarding (fires an anonymous
 /// `onboarding_completed` telemetry event from the Rust side). Best-effort
 /// — never block the navigation out of onboarding on it.

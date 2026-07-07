@@ -25,7 +25,15 @@
     "process:allow-restart",
     {
       "identifier": "shell:allow-open",
-      "allow": [{ "url": "https://releases.nugget.rocks/**" }]
+      "allow": [
+        { "url": "https://releases.nugget.rocks/**" },
+        { "url": "https://accounts.google.com/**" },
+        { "url": "https://meet.google.com/**" },
+        { "url": "https://*.zoom.us/**" },
+        { "url": "https://zoom.us/**" },
+        { "url": "https://teams.microsoft.com/**" },
+        { "url": "https://teams.live.com/**" }
+      ]
     }
   ]
 }

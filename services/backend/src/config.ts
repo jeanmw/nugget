@@ -29,6 +29,21 @@ const ConfigSchema = z.object({
   // else is affected.
   DEEPGRAM_GRANT_KEY: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
+  // Google Calendar OAuth (optional integration). CLIENT_ID +
+  // CLIENT_SECRET + TOKEN_ENCRYPTION_KEY must ALL be set for the
+  // /v1/integrations/google/* routes to activate; unset → routes return
+  // 501 not_configured and the feature is simply off (local dev boots
+  // without them). REDIRECT_URL defaults to prod; override for local.
+  GOOGLE_OAUTH_CLIENT_ID: z.string().optional(),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_OAUTH_REDIRECT_URL: z
+    .string()
+    .url()
+    .default('https://api.nugget.rocks/v1/integrations/google/callback'),
+  // Dedicated base64 32-byte key encrypting stored Google refresh tokens,
+  // kept SEPARATE from ARTIFACT_ENCRYPTION_KEY (key separation — an
+  // artifact-key compromise must not also expose calendar access).
+  GOOGLE_TOKEN_ENCRYPTION_KEY: z.string().optional(),
   FROM_EMAIL: z.string().email().default('invites@nugget.example'),
   APP_BASE_URL: z.string().url().default('http://localhost:1420'),
   WEB_BASE_URL: z.string().url().default('http://localhost:8787'),
@@ -54,6 +69,28 @@ export function loadConfig(): Config {
   if (keyBytes.length !== 32) {
     throw new Error(
       `ARTIFACT_ENCRYPTION_KEY must decode to exactly 32 bytes (got ${keyBytes.length}). Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`,
+    );
+  }
+
+  if (cfg.GOOGLE_TOKEN_ENCRYPTION_KEY) {
+    const gk = Buffer.from(cfg.GOOGLE_TOKEN_ENCRYPTION_KEY, 'base64');
+    if (gk.length !== 32) {
+      throw new Error(
+        `GOOGLE_TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes (got ${gk.length}). Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`,
+      );
+    }
+  }
+
+  // Fail fast on a half-configured Google integration rather than
+  // silently 501-ing at request time.
+  const googleParts = [
+    cfg.GOOGLE_OAUTH_CLIENT_ID,
+    cfg.GOOGLE_OAUTH_CLIENT_SECRET,
+    cfg.GOOGLE_TOKEN_ENCRYPTION_KEY,
+  ].filter(Boolean).length;
+  if (googleParts > 0 && googleParts < 3) {
+    throw new Error(
+      'Google Calendar integration is partially configured: set all of GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_TOKEN_ENCRYPTION_KEY, or none.',
     );
   }
 

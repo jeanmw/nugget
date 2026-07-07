@@ -23,7 +23,7 @@
 
 use anyhow::{Context, Result};
 use hmac::{Hmac, Mac};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -627,4 +627,123 @@ pub fn assignment_for(
             provider: "anthropic".into(),
             model: "claude-haiku-4-5".into(),
         })
+}
+
+// ── Google Calendar integration ────────────────────────────────
+//
+// Backend-mediated: the desktop never holds the Google token. `start`
+// returns the consent URL (the desktop opens it in the system browser),
+// `status`/`events` read through the install-authed routes, and
+// `disconnect` revokes + deletes server-side. Calendar event bodies are
+// proxied through, never persisted on device.
+
+/// One upcoming calendar event, minimal shape mirrored from the backend
+/// (which filters to timed, non-declined events). Times are epoch ms.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CalendarEvent {
+    pub id: String,
+    pub title: String,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    #[serde(default)]
+    pub join_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GoogleStatus {
+    pub connected: bool,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct GoogleEvents {
+    pub connected: bool,
+    #[serde(default)]
+    pub events: Vec<CalendarEvent>,
+}
+
+fn google_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("build http client")
+}
+
+/// Begin the OAuth flow: returns the Google consent URL to open in the
+/// system browser. The backend binds a signed `state` to this install.
+pub async fn google_calendar_start(install_id: &str) -> Result<String> {
+    let client = google_client()?;
+    let resp = authed_request(
+        &client,
+        reqwest::Method::POST,
+        "/v1/integrations/google/start",
+        install_id,
+    )?
+    .send()
+    .await
+    .context("POST google/start")?;
+    if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
+        anyhow::bail!("google/start returned {}", resp.status());
+    }
+    #[derive(Deserialize)]
+    struct R {
+        auth_url: String,
+    }
+    let body: R = resp.json().await.context("parse google/start")?;
+    Ok(body.auth_url)
+}
+
+pub async fn google_calendar_status(install_id: &str) -> Result<GoogleStatus> {
+    let client = google_client()?;
+    let resp = authed_request(
+        &client,
+        reqwest::Method::GET,
+        "/v1/integrations/google/status",
+        install_id,
+    )?
+    .send()
+    .await
+    .context("GET google/status")?;
+    if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
+        anyhow::bail!("google/status returned {}", resp.status());
+    }
+    resp.json().await.context("parse google/status")
+}
+
+pub async fn google_calendar_events(install_id: &str, window_minutes: u32) -> Result<GoogleEvents> {
+    let client = google_client()?;
+    let path = format!(
+        "/v1/integrations/google/events?window_minutes={}",
+        window_minutes
+    );
+    let resp = authed_request(&client, reqwest::Method::GET, &path, install_id)?
+        .send()
+        .await
+        .context("GET google/events")?;
+    if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
+        anyhow::bail!("google/events returned {}", resp.status());
+    }
+    resp.json().await.context("parse google/events")
+}
+
+pub async fn google_calendar_disconnect(install_id: &str) -> Result<()> {
+    let client = google_client()?;
+    let resp = authed_request(
+        &client,
+        reqwest::Method::POST,
+        "/v1/integrations/google/disconnect",
+        install_id,
+    )?
+    .send()
+    .await
+    .context("POST google/disconnect")?;
+    if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
+        anyhow::bail!("google/disconnect returned {}", resp.status());
+    }
+    Ok(())
 }

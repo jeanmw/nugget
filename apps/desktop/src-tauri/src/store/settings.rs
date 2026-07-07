@@ -198,6 +198,53 @@ impl Default for MeetingDetectionConfig {
     }
 }
 
+/// Opt-in Google Calendar integration (proactive pre-meeting reminders).
+/// Only non-secret UI/behavior state lives here — the OAuth token is
+/// backend-only. `connected` + `google_email` mirror the backend for the
+/// Settings pill; the poller relies on the backend's /events response for
+/// the real connection state, not these flags.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleCalendarConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub google_email: Option<String>,
+    #[serde(default = "default_reminder_lead_seconds")]
+    pub reminder_lead_seconds: u32,
+    /// "Don't show again" — permanently suppresses the connect-prompt banner.
+    #[serde(default)]
+    pub connect_prompt_dismissed: bool,
+    /// Epoch ms until which the connect-prompt banner is snoozed (the ✕
+    /// action). None → not snoozed.
+    #[serde(default)]
+    pub connect_prompt_snooze_until: Option<i64>,
+}
+
+fn default_reminder_lead_seconds() -> u32 {
+    300
+}
+
+impl Default for GoogleCalendarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            connected: false,
+            google_email: None,
+            reminder_lead_seconds: default_reminder_lead_seconds(),
+            connect_prompt_dismissed: false,
+            connect_prompt_snooze_until: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    pub google_calendar: GoogleCalendarConfig,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -206,6 +253,7 @@ pub struct Settings {
     pub ui: UiConfig,
     pub privacy: PrivacyConfig,
     pub meeting_detection: MeetingDetectionConfig,
+    pub integrations: IntegrationsConfig,
     pub founder: FounderConfig,
     pub legal: LegalConfig,
 }

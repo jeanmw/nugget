@@ -1305,6 +1305,143 @@ pub async fn clear_activation() -> Result<(), String> {
     crate::store::auth_token::clear().map_err(|e| format!("keychain clear: {e}"))
 }
 
+fn google_install_id(app: &tauri::AppHandle) -> String {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .and_then(|d| crate::store::settings::load_or_default(d).ok())
+        .and_then(|s| s.privacy.install_id)
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GoogleCalendarStatus {
+    pub enabled: bool,
+    pub connected: bool,
+    pub email: Option<String>,
+}
+
+/// Begin connecting Google Calendar. Returns the consent URL for the
+/// frontend to open in the system browser; the frontend then polls
+/// `get_google_calendar_status` until `connected` flips true.
+#[tauri::command]
+pub async fn google_calendar_start(app: tauri::AppHandle) -> Result<String, String> {
+    let install_id = google_install_id(&app);
+    crate::backend::google_calendar_start(&install_id)
+        .await
+        .map_err(|e| format!("google start failed: {e}"))
+}
+
+/// Fetch the live connection state from the backend and mirror it into
+/// settings (so the poller + UI stay in sync). Fires the connected
+/// telemetry on the not-connected → connected transition. Falls back to
+/// the cached mirror if the backend is unreachable so the UI doesn't flap.
+#[tauri::command]
+pub async fn get_google_calendar_status(
+    app: tauri::AppHandle,
+) -> Result<GoogleCalendarStatus, String> {
+    let install_id = google_install_id(&app);
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("data_dir: {e}"))?;
+    let mut settings =
+        crate::store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
+
+    match crate::backend::google_calendar_status(&install_id).await {
+        Ok(status) => {
+            let was_connected = settings.integrations.google_calendar.connected;
+            settings.integrations.google_calendar.connected = status.connected;
+            settings.integrations.google_calendar.enabled = status.connected;
+            settings.integrations.google_calendar.google_email = status.email.clone();
+            let _ = crate::store::settings::save(&data_dir, &settings);
+            if status.connected && !was_connected {
+                if let Some(t) = telemetry_client(&app) {
+                    t.emit(telemetry::Event::GoogleCalendarConnected {});
+                }
+            }
+            Ok(GoogleCalendarStatus {
+                enabled: status.connected,
+                connected: status.connected,
+                email: status.email,
+            })
+        }
+        Err(e) => {
+            tracing::warn!("google status fetch failed: {e}");
+            let gc = &settings.integrations.google_calendar;
+            Ok(GoogleCalendarStatus {
+                enabled: gc.enabled,
+                connected: gc.connected,
+                email: gc.google_email.clone(),
+            })
+        }
+    }
+}
+
+/// Disconnect Google Calendar: revokes + deletes the token server-side
+/// (best effort) and clears the local mirror + opt-in so the poller stops.
+#[tauri::command]
+pub async fn disconnect_google_calendar(app: tauri::AppHandle) -> Result<(), String> {
+    let install_id = google_install_id(&app);
+    if let Err(e) = crate::backend::google_calendar_disconnect(&install_id).await {
+        // Non-fatal: still clear locally so the user can always disconnect.
+        tracing::warn!("google disconnect (backend): {e}");
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("data_dir: {e}"))?;
+    let mut settings =
+        crate::store::settings::load_or_default(data_dir.clone()).unwrap_or_default();
+    settings.integrations.google_calendar.connected = false;
+    settings.integrations.google_calendar.enabled = false;
+    settings.integrations.google_calendar.google_email = None;
+    let _ = crate::store::settings::save(&data_dir, &settings);
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::GoogleCalendarDisconnected {});
+    }
+    Ok(())
+}
+
+/// Record that the user dismissed the connect-Google-Calendar banner. The
+/// dismissal state itself is persisted in settings by the frontend; this
+/// only emits the telemetry signal. `permanent` = "Don't show again" vs the
+/// ✕ snooze.
+#[tauri::command]
+pub async fn record_calendar_prompt_dismissed(
+    app: tauri::AppHandle,
+    permanent: bool,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::CalendarConnectPromptDismissed { permanent });
+    }
+    Ok(())
+}
+
+/// Fetch upcoming calendar events for the "Upcoming" list. Returns the
+/// backend `{ connected, events }` shape; not-connected / empty is not an
+/// error (the UI just shows the connect prompt or nothing).
+#[tauri::command]
+pub async fn get_upcoming_calendar_events(
+    app: tauri::AppHandle,
+    window_minutes: u32,
+) -> Result<crate::backend::GoogleEvents, String> {
+    let install_id = google_install_id(&app);
+    crate::backend::google_calendar_events(&install_id, window_minutes)
+        .await
+        .map_err(|e| format!("upcoming events fetch failed: {e}"))
+}
+
+/// The user hit "Start now" on an event in the Upcoming list. Emits the
+/// telemetry signal so we can tell whether the surface drives recordings.
+#[tauri::command]
+pub async fn record_upcoming_call_started(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::UpcomingCallStarted {});
+    }
+    Ok(())
+}
+
 /// Record that the user finished the first-launch onboarding flow.
 /// Invoked from the frontend when the final onboarding step writes
 /// `nugget.onboardingSeen`. Telemetry is Rust-only, so the webview

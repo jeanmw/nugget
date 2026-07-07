@@ -172,6 +172,27 @@ const eventSchema = z.discriminatedUnion('type', [
       custom_mode_id: z.string().min(1).max(64).optional(),
     }),
   }),
+  baseEvent.extend({
+    type: z.literal('google_calendar_connected'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('google_calendar_disconnected'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    type: z.literal('calendar_reminder_shown'),
+    // lead_seconds is a configured duration, not content. Capped at a day.
+    attrs: z.object({ lead_seconds: z.number().int().nonnegative().max(86_400) }),
+  }),
+  baseEvent.extend({
+    type: z.literal('calendar_connect_prompt_dismissed'),
+    attrs: z.object({ permanent: z.boolean() }),
+  }),
+  baseEvent.extend({
+    type: z.literal('upcoming_call_started'),
+    attrs: z.object({}),
+  }),
 ]);
 
 const batchSchema = z.object({
