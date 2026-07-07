@@ -1,9 +1,14 @@
 import QuoteBlock from "@/components/QuoteBlock";
+import ReclassifyBanner from "@/components/ReclassifyBanner";
 import SummaryBullets from "@/components/SummaryBullets";
 import type { CustomAudit, RuleHandling } from "@/lib/types";
 
 interface CustomReportProps {
   audit: CustomAudit;
+  /** "Generate {X} report instead" when classification strongly suggests a
+   *  curated type — the user may have forgotten which mode was running. */
+  onRegenerateAs?: (mode: "discovery" | "sales" | "fundraising") => void;
+  regenerating?: boolean;
 }
 
 /** Visual treatment for each per-rule handling band. Green when the user
@@ -31,7 +36,19 @@ const HANDLING_BADGE: Record<
   },
 };
 
-export default function CustomReport({ audit }: CustomReportProps): JSX.Element {
+export default function CustomReport({
+  audit,
+  onRegenerateAs,
+  regenerating,
+}: CustomReportProps): JSX.Element {
+  // Note-only mismatch surface: classification never reroutes an explicit
+  // custom-mode choice, and the note is gated to HIGH confidence so a
+  // hunch never nags a deliberate rubric.
+  const showReclassify =
+    audit.classification !== undefined &&
+    audit.classification.confidence === "high" &&
+    onRegenerateAs !== undefined;
+
   return (
     <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
       <div className="flex items-center gap-3 text-[10px] uppercase tracking-[0.24em] text-text-faint">
@@ -53,6 +70,14 @@ export default function CustomReport({ audit }: CustomReportProps): JSX.Element 
         {audit.headline}
       </h1>
       <SummaryBullets summary={audit.summary} />
+
+      {showReclassify && audit.classification && onRegenerateAs && (
+        <ReclassifyBanner
+          classification={audit.classification}
+          onRegenerateAs={onRegenerateAs}
+          regenerating={regenerating ?? false}
+        />
+      )}
 
       {/* Per-rule assessments — the rubric is the mode's own rules */}
       {audit.ruleAssessments.length > 0 && (

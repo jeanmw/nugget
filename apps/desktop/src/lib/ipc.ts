@@ -315,8 +315,15 @@ export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }
 
-export async function regenerateAudit(sessionId: string): Promise<Audit> {
-  return invoke<Audit>("regenerate_audit", { sessionId });
+/** Re-run report generation. Without `modeOverride` it re-classifies from
+ *  scratch; with one ("discovery" | "sales" | "fundraising") the user is
+ *  asserting the call's type — classification is skipped and that curated
+ *  report is generated ("Generate {X} report instead"). */
+export async function regenerateAudit(
+  sessionId: string,
+  modeOverride?: "discovery" | "sales" | "fundraising",
+): Promise<Audit> {
+  return invoke<Audit>("regenerate_audit", { sessionId, modeOverride });
 }
 
 /**

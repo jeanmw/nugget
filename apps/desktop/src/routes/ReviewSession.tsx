@@ -104,12 +104,10 @@ export default function ReviewSession(): JSX.Element {
   const [audit, setAudit] = useState<AuditType | null>(null);
   /** True while audit generation is in progress (immediately after Stop). */
   const [summaryLoading, setSummaryLoading] = useState(false);
-  /** Set when session:audit_skipped fires — no transcript to summarize,
-   *  or a General (listening) session that never generates a report. */
+  /** Set when session:audit_skipped fires — no transcript to summarize
+   *  (the only skip reason post-Pass-2; every session with content gets
+   *  a report). */
   const [summarySkipped, setSummarySkipped] = useState(false);
-  const [summarySkipReason, setSummarySkipReason] = useState<string | null>(
-    null,
-  );
   /** Set when session:audit_failed fires — surface error + retry in UI. */
   const [auditError, setAuditError] = useState<string | null>(null);
 
@@ -179,18 +177,13 @@ export default function ReviewSession(): JSX.Element {
         setHasAudit(true);
       } else {
         setHasAudit(false);
-        // General (listening) sessions never generate an audit — mark
-        // skipped immediately or a cold open would spin forever waiting
-        // for a session:audit_* event that will never come.
-        if (data.mode === "general") {
-          setSummarySkipped(true);
-          setSummarySkipReason("general_mode");
-        } else if (data.status === "complete") {
-          // Session is complete but a current audit hasn't materialized yet
-          // (never generated, or the latest on disk is a stale pre-resume one) —
-          // it's being generated upstream. Show the loading spinner;
-          // session:audit_ready / _skipped / _failed will flip this back off
-          // when the pipeline finishes.
+        // Session is complete but the current audit hasn't materialized
+        // yet (never generated, or the latest on disk is a stale pre-resume
+        // one) — it's being generated upstream. Every session with a
+        // transcript gets a report post-Pass-2, General included. Show the
+        // loading spinner; session:audit_ready / _skipped / _failed will
+        // flip this back off when the pipeline finishes.
+        if (data.status === "complete") {
           setSummaryLoading(true);
         }
       }
@@ -223,7 +216,6 @@ export default function ReviewSession(): JSX.Element {
         if (event.payload.session_id === sessionId) {
           setSummaryLoading(false);
           setSummarySkipped(true);
-          setSummarySkipReason(event.payload.reason);
         }
       },
     ).then((u) => unlisteners.push(u));
@@ -621,10 +613,11 @@ export default function ReviewSession(): JSX.Element {
     // follow-up — whichever exists — is the always-visible Recommended
     // Next Action surfaced in the sidebar's pinned slot.
     const recommendedAction =
-      (audit?.mode === "custom"
+      (audit?.mode === "custom" || audit?.mode === "flex"
         ? audit.recommendedNextSteps?.[0]
         : audit?.recommendedNextQuestions?.[0]) ??
       (audit?.mode === "discovery" ? audit.missedFollowups?.[0]?.prompt : null) ??
+      (audit?.mode === "flex" ? audit.callSummary?.nextSteps?.[0] : null) ??
       null;
 
     const summaryTab: TabSpec = {
@@ -637,7 +630,6 @@ export default function ReviewSession(): JSX.Element {
               audit={audit}
               loading={summaryLoading}
               skipped={summarySkipped}
-              skipReason={summarySkipReason}
               auditError={auditError}
               sessionId={activeSessionId}
               onAuditRegenerated={(newAudit) => {

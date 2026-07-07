@@ -82,14 +82,25 @@ export default function FollowupEmailSection({
   mode,
   audit,
 }: FollowupEmailSectionProps): JSX.Element {
-  const kindOptions = mode === "sales"
+  // The email options follow the REPORT's frame, not the live session
+  // mode: post-call classification can legally reroute a mis-moded call
+  // (audit.mode ≠ wire mode), and the report is what the user just read.
+  // Fall back to the wire mode while the audit is still loading; flex and
+  // custom reports get the generic (discovery) set.
+  const effectiveMode =
+    audit?.mode === "sales" || audit?.mode === "fundraising"
+      ? audit.mode
+      : audit !== null && audit !== undefined
+        ? "discovery"
+        : mode;
+  const kindOptions = effectiveMode === "sales"
     ? SALES_KIND_OPTIONS
-    : mode === "fundraising"
+    : effectiveMode === "fundraising"
       ? FUNDRAISING_KIND_OPTIONS
       : DISCOVERY_KIND_OPTIONS;
-  const defaultKind = mode === "sales"
+  const defaultKind = effectiveMode === "sales"
     ? salesDefaultKind(audit, nextSteps)
-    : mode === "fundraising"
+    : effectiveMode === "fundraising"
       ? fundraisingDefaultKind(audit)
       : (nextSteps?.length ?? 0) > 0 ? "address_next_steps" : "follow_up_call";
   const [kind, setKind] = useState<FollowupEmailKind>(defaultKind);
@@ -101,12 +112,12 @@ export default function FollowupEmailSection({
   // but only if the user hasn't made an explicit choice yet.
   useEffect(() => {
     if (userTouchedKind) return;
-    if (mode === "fundraising" && audit?.mode === "fundraising") {
+    if (effectiveMode === "fundraising" && audit?.mode === "fundraising") {
       setKind(fundraisingDefaultKind(audit));
-    } else if (mode !== "fundraising" && nextSteps !== undefined) {
+    } else if (effectiveMode !== "fundraising" && nextSteps !== undefined) {
       setKind((nextSteps.length > 0) ? "address_next_steps" : "follow_up_call");
     }
-  }, [nextSteps, userTouchedKind, mode, audit]);
+  }, [nextSteps, userTouchedKind, effectiveMode, audit]);
   const [customIntent, setCustomIntent] = useState("");
   const [draft, setDraft] = useState<FollowupEmailDraft | null>(null);
   const [loading, setLoading] = useState(false);
