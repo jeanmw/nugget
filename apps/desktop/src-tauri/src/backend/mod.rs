@@ -379,6 +379,15 @@ pub fn default_surface_models() -> HashMap<String, SurfaceAssignment> {
             model: "claude-haiku-4-5".into(),
         },
     );
+    // Post-call classification (Pass 2 report routing): one small call per
+    // report generation — haiku-class is plenty and keeps it cheap.
+    m.insert(
+        "classify".into(),
+        SurfaceAssignment {
+            provider: "anthropic".into(),
+            model: "claude-haiku-4-5".into(),
+        },
+    );
     m
 }
 

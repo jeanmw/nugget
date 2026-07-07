@@ -1,0 +1,453 @@
+//! Post-call classification — the single authoritative pass that decides a
+//! report's FRAME (Pass 2 of the report-routing design).
+//!
+//! One LLM call over the COMPLETE transcript at report time, deliberately
+//! independent of the live session mode: the input carries no pre-call
+//! context, no coach nudges, and no mention of the mode the session ran in,
+//! so a mis-moded call still classifies to what it actually was.
+//!
+//! Classification confidence sets the report's frame, NEVER whether a
+//! report exists. The hard guardrail this module encodes: a report may only
+//! assert a specific methodology's scoring (the full discovery / sales /
+//! fundraising audit) when classification lands on that curated type at
+//! HIGH confidence. Everything else degrades the frame's specificity —
+//! typed reasoning report, structural execution report, or an honest
+//! "not a real call" report — via [`route_report`].
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use super::{strip_json_fences, transcript_stats, render_transcript_neutral};
+use crate::coach::providers::deepseek;
+use crate::store::UtteranceRow;
+
+/// The classification payload is tiny; a small budget keeps the pass cheap
+/// and the existing max_tokens truncation guard honest.
+pub const CLASSIFY_MAX_TOKENS: u32 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallTypeSlug {
+    Discovery,
+    Sales,
+    Fundraising,
+    /// Confidently identifiable type with no curated methodology —
+    /// `call_type_label` carries the human phrase ("vendor evaluation").
+    Other,
+    /// A real conversation whose type genuinely can't be pinned.
+    Unclear,
+    /// Mic test, solo dictation, one party absent — not a real call.
+    NotACall,
+}
+
+impl CallTypeSlug {
+    pub fn curated(&self) -> bool {
+        matches!(self, Self::Discovery | Self::Sales | Self::Fundraising)
+    }
+
+    /// Default human label when the model leaves `callTypeLabel` empty.
+    fn default_label(&self) -> &'static str {
+        match self {
+            Self::Discovery => "customer discovery call",
+            Self::Sales => "sales call",
+            Self::Fundraising => "fundraising pitch",
+            Self::Other => "call",
+            Self::Unclear => "conversation",
+            Self::NotACall => "not a real call",
+        }
+    }
+}
+
+/// Ordered so `>=` comparisons read naturally (High > Medium > Low).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+/// The classifier's verdict. Stored inside the audit JSON (never in
+/// telemetry as free text — only the enum slugs leave the device).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Classification {
+    #[serde(rename = "callType")]
+    pub call_type: CallTypeSlug,
+    /// Human phrase for the frame, e.g. "vendor evaluation call".
+    #[serde(rename = "callTypeLabel")]
+    pub call_type_label: String,
+    pub confidence: Confidence,
+    /// False when the transcript isn't a real two-sided conversation.
+    #[serde(rename = "realCall")]
+    pub real_call: bool,
+    /// 1-2 sentences of rationale. Local artifact only.
+    pub reasoning: String,
+    /// True when the user overrode the frame via "Generate {X} report
+    /// instead" — the report's frame was chosen by the user, not inferred.
+    #[serde(default)]
+    pub overridden: bool,
+}
+
+/// Enforce cross-field coherence after parsing: `real_call == false` and
+/// `call_type == NotACall` imply each other, and an empty label falls back
+/// to the slug's default. Keeps [`route_report`] simple and total.
+pub fn normalize(mut c: Classification) -> Classification {
+    if !c.real_call {
+        c.call_type = CallTypeSlug::NotACall;
+    }
+    if c.call_type == CallTypeSlug::NotACall {
+        c.real_call = false;
+    }
+    if c.call_type_label.trim().is_empty() {
+        c.call_type_label = c.call_type.default_label().to_string();
+    }
+    c
+}
+
+// ── Routing ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlexFrame {
+    Typed,
+    Structural,
+    NotACall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuratedKind {
+    Discovery,
+    Sales,
+    Fundraising,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportRoute {
+    Curated(CuratedKind),
+    Flex(FlexFrame),
+}
+
+/// Pure routing policy — the unit-test surface for the confidence-graded
+/// report design. Total over raw (un-normalized) inputs.
+///
+/// - not a real call → honest NotACall frame, regardless of anything else
+/// - curated type at HIGH confidence → that methodology's full audit
+/// - type-confident (curated at medium, or `other` at medium/high) →
+///   Typed reasoning frame — the HARD GUARDRAIL row: medium-confidence
+///   discovery/sales/fundraising gets the typed frame, never the rubric
+/// - everything else (low confidence, `unclear`) → Structural frame
+pub fn route_report(c: &Classification) -> ReportRoute {
+    if !c.real_call || c.call_type == CallTypeSlug::NotACall {
+        return ReportRoute::Flex(FlexFrame::NotACall);
+    }
+    match (c.call_type, c.confidence) {
+        (CallTypeSlug::Discovery, Confidence::High) => {
+            ReportRoute::Curated(CuratedKind::Discovery)
+        }
+        (CallTypeSlug::Sales, Confidence::High) => ReportRoute::Curated(CuratedKind::Sales),
+        (CallTypeSlug::Fundraising, Confidence::High) => {
+            ReportRoute::Curated(CuratedKind::Fundraising)
+        }
+        (slug, Confidence::Medium) if slug.curated() => ReportRoute::Flex(FlexFrame::Typed),
+        (CallTypeSlug::Other, Confidence::Medium | Confidence::High) => {
+            ReportRoute::Flex(FlexFrame::Typed)
+        }
+        _ => ReportRoute::Flex(FlexFrame::Structural),
+    }
+}
+
+// ── The classification call ──────────────────────────────────────────
+
+const CLASSIFY_SYSTEM_PROMPT: &str = r###"You classify a finished call transcript. You do NOT coach, score, or summarize — you only decide what kind of call this was, how confident you are, and whether it was a real two-sided conversation.
+
+The transcript labels the person whose device recorded the call as YOU and the other party as THEM.
+
+## Call types — pick exactly one
+- "discovery" — customer discovery / user research: YOU probing THEM's life, problems, workflows, or habits to validate a product direction. THEM is the subject; YOU are learning.
+- "sales" — a commercial conversation with a prospective buyer: YOU selling or qualifying; pricing, evaluation, or adoption of YOUR product is the subject.
+- "fundraising" — YOU pitching an investor for capital: traction, market, team, terms.
+- "other" — a real call that is confidently identifiable but fits none of the above. Name it precisely in callTypeLabel. Examples: vendor evaluation (THEM is selling and YOU are the buyer), 1:1 / manager check-in, customer-success or support check-in, non-commercial user interview, recruiting or job interview, internal team meeting, negotiation or renewal, podcast or media interview, board or advisor update, casual catch-up.
+- "unclear" — a real conversation whose type genuinely cannot be pinned from the transcript.
+- "not_a_call" — a mic test, solo dictation, one party absent or effectively silent, or meaningless fragments. Use the measured stats: a counterpart with no utterances or a tiny share of talk time is the strongest signal.
+
+## Direction matters
+Sales and vendor evaluation both discuss a product. Classify by who is selling: YOU selling → "sales"; THEM selling to YOU → "other" with label "vendor evaluation".
+
+## Confidence
+- "high" — multiple unambiguous signals across the transcript; a reasonable reader could not land elsewhere.
+- "medium" — a dominant reading, but a plausible alternative exists.
+- "low" — you are guessing.
+Judge ONLY from the transcript. Do not assume the call is a discovery or sales call because this transcript comes from a coaching tool — many recorded calls are neither.
+
+## Output
+Return ONLY a JSON object, no markdown fences:
+{"callType":"discovery|sales|fundraising|other|unclear|not_a_call","callTypeLabel":"short human phrase, e.g. vendor evaluation","confidence":"high|medium|low","realCall":true,"reasoning":"1-2 sentences"}"###;
+
+/// LLM subset of [`Classification`] — `overridden` is never model-supplied.
+#[derive(Debug, Deserialize)]
+struct ClassifyLlmResponse {
+    #[serde(rename = "callType")]
+    call_type: CallTypeSlug,
+    #[serde(rename = "callTypeLabel", default)]
+    call_type_label: String,
+    confidence: Confidence,
+    #[serde(rename = "realCall")]
+    real_call: bool,
+    #[serde(default)]
+    reasoning: String,
+}
+
+/// Build the classification user prompt: neutral transcript + measured
+/// stats. Pure for tests.
+pub fn build_classify_prompt(utterances: &[UtteranceRow]) -> String {
+    let stats = transcript_stats(utterances);
+    format!(
+        "## Full transcript\n{}\n{}",
+        render_transcript_neutral(utterances),
+        stats.format_block(),
+    )
+}
+
+/// The ONE classification call per report generation. Provider dispatch
+/// mirrors `generate_audit`; strict parse — any failure is an `Err` the
+/// dispatch site converts into session-mode fallback routing (a report is
+/// never lost to a classification failure).
+pub async fn classify_call(
+    provider: &str,
+    install_id: &str,
+    client: &reqwest::Client,
+    model: &str,
+    session_id: &str,
+    utterances: &[UtteranceRow],
+) -> Result<(Classification, crate::telemetry::events::ModelUsage)> {
+    let user_prompt = build_classify_prompt(utterances);
+
+    let (raw_text, usage) = match provider {
+        "anthropic" => {
+            super::call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                CLASSIFY_SYSTEM_PROMPT,
+                &user_prompt,
+                CLASSIFY_MAX_TOKENS,
+            )
+            .await?
+        }
+        "deepseek" => {
+            deepseek::complete_audit_text(
+                install_id,
+                client,
+                model,
+                CLASSIFY_SYSTEM_PROMPT,
+                &user_prompt,
+                CLASSIFY_MAX_TOKENS,
+            )
+            .await?
+        }
+        other => {
+            tracing::warn!(
+                provider = other,
+                "classify provider not wired, falling back to anthropic"
+            );
+            super::call_anthropic_audit(
+                client,
+                install_id,
+                model,
+                CLASSIFY_SYSTEM_PROMPT,
+                &user_prompt,
+                CLASSIFY_MAX_TOKENS,
+            )
+            .await?
+        }
+    };
+
+    let cleaned = strip_json_fences(&raw_text);
+    let resp: ClassifyLlmResponse = serde_json::from_str(cleaned).map_err(|e| {
+        tracing::error!(session_id = %session_id, error = %e, "classify.parse_error");
+        anyhow::anyhow!("failed to parse classification JSON: {e}")
+    })?;
+
+    let classification = normalize(Classification {
+        call_type: resp.call_type,
+        call_type_label: resp.call_type_label,
+        confidence: resp.confidence,
+        real_call: resp.real_call,
+        reasoning: resp.reasoning,
+        overridden: false,
+    });
+
+    tracing::info!(
+        session_id = %session_id,
+        call_type = ?classification.call_type,
+        confidence = ?classification.confidence,
+        real_call = classification.real_call,
+        "classify.done"
+    );
+
+    Ok((classification, usage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(
+        call_type: CallTypeSlug,
+        confidence: Confidence,
+        real_call: bool,
+    ) -> Classification {
+        Classification {
+            call_type,
+            call_type_label: "x".into(),
+            confidence,
+            real_call,
+            reasoning: String::new(),
+            overridden: false,
+        }
+    }
+
+    /// The full decision table from the Pass 2 design — every row.
+    #[test]
+    fn routing_decision_table() {
+        use CallTypeSlug::*;
+        use Confidence::*;
+        use FlexFrame as F;
+        use ReportRoute::*;
+
+        let rows: Vec<(Classification, ReportRoute)> = vec![
+            // 1. real_call=false dominates everything
+            (c(Discovery, High, false), Flex(F::NotACall)),
+            (c(Sales, High, false), Flex(F::NotACall)),
+            (c(Other, Medium, false), Flex(F::NotACall)),
+            // 2. defensive: not_a_call slug with real_call=true
+            (c(NotACall, High, true), Flex(F::NotACall)),
+            // 3-5. curated + high → the methodology audit
+            (c(Discovery, High, true), Curated(CuratedKind::Discovery)),
+            (c(Sales, High, true), Curated(CuratedKind::Sales)),
+            (c(Fundraising, High, true), Curated(CuratedKind::Fundraising)),
+            // 6-8. HARD GUARDRAIL: curated + medium → typed frame, no rubric
+            (c(Discovery, Medium, true), Flex(F::Typed)),
+            (c(Sales, Medium, true), Flex(F::Typed)),
+            (c(Fundraising, Medium, true), Flex(F::Typed)),
+            // 9. curated + low → structural
+            (c(Discovery, Low, true), Flex(F::Structural)),
+            (c(Sales, Low, true), Flex(F::Structural)),
+            (c(Fundraising, Low, true), Flex(F::Structural)),
+            // 10-11. other + medium/high → typed
+            (c(Other, High, true), Flex(F::Typed)),
+            (c(Other, Medium, true), Flex(F::Typed)),
+            // 12. other + low → structural
+            (c(Other, Low, true), Flex(F::Structural)),
+            // 13. unclear at ANY confidence → structural
+            (c(Unclear, High, true), Flex(F::Structural)),
+            (c(Unclear, Medium, true), Flex(F::Structural)),
+            (c(Unclear, Low, true), Flex(F::Structural)),
+        ];
+        for (input, expected) in rows {
+            assert_eq!(
+                route_report(&input),
+                expected,
+                "route mismatch for {:?}/{:?}/real={}",
+                input.call_type,
+                input.confidence,
+                input.real_call
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_enforces_coherence() {
+        // real_call=false forces the slug…
+        let n = normalize(c(CallTypeSlug::Discovery, Confidence::High, false));
+        assert_eq!(n.call_type, CallTypeSlug::NotACall);
+        // …and the slug forces real_call=false.
+        let n = normalize(c(CallTypeSlug::NotACall, Confidence::High, true));
+        assert!(!n.real_call);
+        // Empty labels fall back to the slug default.
+        let mut input = c(CallTypeSlug::Sales, Confidence::High, true);
+        input.call_type_label = "  ".into();
+        assert_eq!(normalize(input).call_type_label, "sales call");
+    }
+
+    #[test]
+    fn parses_clean_and_fenced_json() {
+        let raw = r#"{"callType":"other","callTypeLabel":"vendor evaluation","confidence":"high","realCall":true,"reasoning":"THEM is selling."}"#;
+        let resp: ClassifyLlmResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(resp.call_type, CallTypeSlug::Other);
+        assert_eq!(resp.confidence, Confidence::High);
+
+        let fenced = format!("```json\n{raw}\n```");
+        let resp: ClassifyLlmResponse =
+            serde_json::from_str(strip_json_fences(&fenced)).unwrap();
+        assert_eq!(resp.call_type_label, "vendor evaluation");
+    }
+
+    #[test]
+    fn rejects_unknown_slug_and_missing_fields() {
+        // Unknown slug is a hard Err — the dispatch site falls back to
+        // session-mode routing; we never soft-map a guess.
+        let bad = r#"{"callType":"therapy","callTypeLabel":"x","confidence":"high","realCall":true,"reasoning":""}"#;
+        assert!(serde_json::from_str::<ClassifyLlmResponse>(bad).is_err());
+        let missing = r#"{"callTypeLabel":"x","confidence":"high","realCall":true}"#;
+        assert!(serde_json::from_str::<ClassifyLlmResponse>(missing).is_err());
+    }
+
+    #[test]
+    fn confidence_ordering_reads_naturally() {
+        assert!(Confidence::High > Confidence::Medium);
+        assert!(Confidence::Medium > Confidence::Low);
+    }
+
+    fn utt(t_start: f64, t_end: f64, speaker: &str, text: &str, is_final: bool) -> UtteranceRow {
+        UtteranceRow {
+            id: 0,
+            speaker: speaker.into(),
+            text: text.into(),
+            t_start,
+            t_end,
+            is_final,
+        }
+    }
+
+    #[test]
+    fn classify_prompt_is_mode_independent() {
+        let utts = vec![
+            utt(0.0, 5.0, "founder", "tell me about your workflow?", true),
+            utt(6.0, 30.0, "prospect", "so every monday we...", true),
+            utt(31.0, 33.0, "founder", "interim thought", false),
+        ];
+        let prompt = build_classify_prompt(&utts);
+        assert!(prompt.contains("[00:00] YOU:"), "neutral YOU seat");
+        assert!(prompt.contains("[00:06] THEM:"), "neutral THEM seat");
+        assert!(!prompt.contains("interim thought"), "interim lines excluded");
+        assert!(
+            prompt.contains("## Measured stats"),
+            "deterministic stats present"
+        );
+        // Independence guarantees: nothing from the live session's framing.
+        for forbidden in [
+            "## About the prospect",
+            "## Context for this call",
+            "## Coaching nudges",
+            "FOUNDER:",
+            "PROSPECT:",
+        ] {
+            assert!(
+                !prompt.contains(forbidden),
+                "classify prompt must not contain {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_system_prompt_has_anti_anchoring_line() {
+        assert!(CLASSIFY_SYSTEM_PROMPT.contains("Do not assume the call is a discovery or sales call"));
+        for slug in ["discovery", "sales", "fundraising", "other", "unclear", "not_a_call"] {
+            assert!(
+                CLASSIFY_SYSTEM_PROMPT.contains(&format!("\"{slug}\"")),
+                "prompt missing slug {slug}"
+            );
+        }
+    }
+}

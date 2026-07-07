@@ -37,6 +37,42 @@ pub enum ProviderSurface {
     Guidance,
     Audit,
     Ask,
+    /// The post-call classification pass that routes report generation.
+    Classify,
+}
+
+// ── Report-routing mirrors ────────────────────────────────────────────
+// Standalone copies of the audit::classify enums so this allow-list file
+// stays dependency-free. Values must stay in lockstep with the backend
+// Zod enums in services/backend/src/routes/telemetry.ts. Only these
+// closed enums leave the device — never the classifier's free-text
+// call_type_label or reasoning.
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassifiedCallType {
+    Discovery,
+    Sales,
+    Fundraising,
+    Other,
+    Unclear,
+    NotACall,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassifyConfidence {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportFrame {
+    Typed,
+    Structural,
+    NotACall,
 }
 
 /// Which UI surface an ad-hoc ask was fired from. A product signal (are the
@@ -112,6 +148,26 @@ pub struct AuditGeneratedAttrs {
     /// manually re-ran it via `regenerate_audit`. Lets us measure how
     /// often the first audit didn't land.
     pub regenerated: bool,
+    /// What the post-call classification pass decided (Pass 2 report
+    /// routing). All optional so pre-classification events and custom-mode
+    /// sessions still validate; all closed enums/bools (no-content
+    /// invariant — the free-text label/reasoning never leave the device).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classified_type: Option<ClassifiedCallType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<ClassifyConfidence>,
+    /// The flex frame the report ran with; `None` for curated methodology
+    /// audits and custom-mode reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<ReportFrame>,
+    /// Whether classification-driven routing landed on the same report the
+    /// live session mode would have produced — the mis-moded-call signal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_live_mode: Option<bool>,
+    /// True when the user forced the frame via "Generate {X} report
+    /// instead".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_overridden: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -511,10 +567,36 @@ mod tests {
             model: "deepseek-v4".into(),
             success: true,
             regenerated: false,
+            classified_type: None,
+            confidence: None,
+            frame: None,
+            matched_live_mode: None,
+            mode_overridden: None,
         });
         let v = json_of(&ev);
         assert_eq!(v["attrs"]["duration_ms"], 4321);
-        assert_eq!(v["attrs"]["model"], "deepseek-v4");
+        // Optional routing attrs are omitted entirely when absent, so
+        // pre-classification payloads keep their old shape on the wire.
+        assert!(v["attrs"].get("classified_type").is_none());
+        assert!(v["attrs"].get("frame").is_none());
+
+        let ev = Event::AuditGenerated(AuditGeneratedAttrs {
+            duration_ms: 1,
+            model: "claude-haiku-4-5".into(),
+            success: true,
+            regenerated: false,
+            classified_type: Some(ClassifiedCallType::NotACall),
+            confidence: Some(ClassifyConfidence::High),
+            frame: Some(ReportFrame::NotACall),
+            matched_live_mode: Some(false),
+            mode_overridden: Some(false),
+        });
+        let v = json_of(&ev);
+        // Casing must match the backend Zod enums exactly.
+        assert_eq!(v["attrs"]["classified_type"], "not_a_call");
+        assert_eq!(v["attrs"]["confidence"], "high");
+        assert_eq!(v["attrs"]["frame"], "not_a_call");
+        assert_eq!(v["attrs"]["model"], "claude-haiku-4-5");
         assert_eq!(v["attrs"]["regenerated"], false);
     }
 }
