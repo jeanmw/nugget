@@ -168,6 +168,81 @@ describe('POST /telemetry/events', () => {
     db.close();
   });
 
+  it('accepts audit_generated with classification-routing attrs and classify-surface calls', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          // Old shape (pre-classification clients) must keep validating.
+          makeEvent({
+            type: 'audit_generated',
+            attrs: { duration_ms: 4200, model: 'sonnet-4-6', success: true },
+          }),
+          // New shape: routing attrs are closed enums/bools.
+          makeEvent({
+            type: 'audit_generated',
+            attrs: {
+              duration_ms: 5200,
+              model: 'sonnet-4-6',
+              success: true,
+              regenerated: false,
+              classified_type: 'not_a_call',
+              confidence: 'high',
+              frame: 'not_a_call',
+              matched_live_mode: false,
+              mode_overridden: false,
+            },
+          }),
+          // The classification pass's own COGS line.
+          makeEvent({
+            type: 'model_call_completed',
+            attrs: {
+              surface: 'classify',
+              model: 'claude-haiku-4-5',
+              prompt_tokens: 6000,
+              completion_tokens: 150,
+              cached_tokens: 0,
+              latency_ms: 2100,
+              success: true,
+            },
+          }),
+          makeEvent({
+            type: 'provider_error',
+            attrs: { surface: 'classify', code: 'network_timeout' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    db.close();
+  });
+
+  it('rejects audit_generated with a free-text classified_type', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'audit_generated',
+            attrs: {
+              duration_ms: 100,
+              model: 'sonnet-4-6',
+              success: true,
+              // The no-content invariant: only the closed enum passes.
+              classified_type: 'weekly vendor sync with Dana',
+            },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    db.close();
+  });
+
   it('rejects session_ended with an out-of-range sys_active_pct', async () => {
     const { db, app } = makeApp();
     const res = await app.request('/telemetry/events', {
