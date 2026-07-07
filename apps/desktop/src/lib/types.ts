@@ -29,13 +29,13 @@ export interface Session {
   status: "recording" | "processing" | "complete" | "error";
 }
 
-export type BuiltinMode = "discovery" | "sales" | "fundraising";
+export type BuiltinMode = "discovery" | "sales" | "fundraising" | "general";
 
 /**
  * Discriminated union for type-safe mode handling at TS call sites.
  *
  * On the wire (IPC + SQLite-backed backend rows), modes are flat strings:
- *   - "discovery" | "sales" | "fundraising" for built-ins
+ *   - "discovery" | "sales" | "fundraising" | "general" for built-ins
  *   - "custom:<ulid>" for user-defined modes
  *
  * Use {@link sessionModeToWire} / {@link sessionModeFromWire} to bridge
@@ -53,6 +53,7 @@ export type SessionModeWire = string;
 export const DISCOVERY_MODE: SessionMode = { kind: "builtin", id: "discovery" };
 export const SALES_MODE: SessionMode = { kind: "builtin", id: "sales" };
 export const FUNDRAISING_MODE: SessionMode = { kind: "builtin", id: "fundraising" };
+export const GENERAL_MODE: SessionMode = { kind: "builtin", id: "general" };
 
 export function sessionModeToWire(m: SessionMode): string {
   return m.kind === "builtin" ? m.id : `custom:${m.id}`;
@@ -62,7 +63,12 @@ export function sessionModeFromWire(s: SessionModeWire): SessionMode {
   if (s.startsWith("custom:")) {
     return { kind: "custom", id: s.slice("custom:".length) };
   }
-  if (s === "discovery" || s === "sales" || s === "fundraising") {
+  if (
+    s === "discovery" ||
+    s === "sales" ||
+    s === "fundraising" ||
+    s === "general"
+  ) {
     return { kind: "builtin", id: s };
   }
   console.warn(

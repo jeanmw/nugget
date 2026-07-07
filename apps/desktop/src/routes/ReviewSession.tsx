@@ -64,8 +64,12 @@ export default function ReviewSession(): JSX.Element {
   const [audit, setAudit] = useState<AuditType | null>(null);
   /** True while audit generation is in progress (immediately after Stop). */
   const [summaryLoading, setSummaryLoading] = useState(false);
-  /** Set when session:audit_skipped fires — no transcript to summarize. */
+  /** Set when session:audit_skipped fires — no transcript to summarize,
+   *  or a General (listening) session that never generates a report. */
   const [summarySkipped, setSummarySkipped] = useState(false);
+  const [summarySkipReason, setSummarySkipReason] = useState<string | null>(
+    null,
+  );
   /** Set when session:audit_failed fires — surface error + retry in UI. */
   const [auditError, setAuditError] = useState<string | null>(null);
 
@@ -124,11 +128,17 @@ export default function ReviewSession(): JSX.Element {
         setHasAudit(true);
       } else {
         setHasAudit(false);
-        // Session is complete but the audit hasn't materialized yet —
-        // it's almost certainly still being generated upstream. Show
-        // the loading spinner; session:audit_ready / _skipped / _failed
-        // will flip this back off when the pipeline finishes.
-        if (data.status === "complete") {
+        // General (listening) sessions never generate an audit — mark
+        // skipped immediately or a cold open would spin forever waiting
+        // for a session:audit_* event that will never come.
+        if (data.mode === "general") {
+          setSummarySkipped(true);
+          setSummarySkipReason("general_mode");
+        } else if (data.status === "complete") {
+          // Session is complete but the audit hasn't materialized yet —
+          // it's almost certainly still being generated upstream. Show
+          // the loading spinner; session:audit_ready / _skipped / _failed
+          // will flip this back off when the pipeline finishes.
           setSummaryLoading(true);
         }
       }
@@ -161,6 +171,7 @@ export default function ReviewSession(): JSX.Element {
         if (event.payload.session_id === sessionId) {
           setSummaryLoading(false);
           setSummarySkipped(true);
+          setSummarySkipReason(event.payload.reason);
         }
       },
     ).then((u) => unlisteners.push(u));
@@ -559,6 +570,7 @@ export default function ReviewSession(): JSX.Element {
               audit={audit}
               loading={summaryLoading}
               skipped={summarySkipped}
+              skipReason={summarySkipReason}
               auditError={auditError}
               sessionId={activeSessionId}
               onAuditRegenerated={(newAudit) => {

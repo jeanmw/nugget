@@ -51,6 +51,12 @@ const BUILTIN_MODE_META: { id: BuiltinMode; emoji: string; label: string; desc: 
     label: "Fundraising",
     desc: "Investor pitch — sharpen your narrative and field hard questions.",
   },
+  {
+    id: "general",
+    emoji: "🎧",
+    label: "General",
+    desc: "Listening mode — neutral observations about the shape of the conversation, no coaching.",
+  },
 ];
 
 // Max agenda questions. Kept in sync with the backend cap in

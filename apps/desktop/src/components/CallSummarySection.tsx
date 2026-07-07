@@ -6,8 +6,11 @@ interface CallSummarySectionProps {
   audit: AuditType | null;
   /** True while audit generation is running (just stopped session). */
   loading: boolean;
-  /** True when audit was skipped because there was no transcript. Terminal state. */
+  /** True when audit was skipped — no transcript, or a General
+   *  (listening) session. Terminal state. */
   skipped?: boolean;
+  /** Why the audit was skipped ("no_transcript" | "general_mode"). */
+  skipReason?: string | null;
   /** Non-null when audit generation failed. Shows error + retry. */
   auditError?: string | null;
   sessionId: string;
@@ -20,6 +23,7 @@ export default function CallSummarySection({
   audit,
   loading,
   skipped,
+  skipReason,
   auditError,
   sessionId,
   onAuditRegenerated,
@@ -52,7 +56,9 @@ export default function CallSummarySection({
 
       {skipped ? (
         <p className="py-2 text-sm text-text-muted">
-          No transcript captured — nothing to summarize.
+          {skipReason === "general_mode"
+            ? "This was a General (listening) session — no summary or coaching report is generated."
+            : "No transcript captured — nothing to summarize."}
         </p>
       ) : loading ? (
         <div className="flex items-center gap-3 py-4 text-sm text-text-muted">

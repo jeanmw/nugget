@@ -386,6 +386,45 @@ impl TranscriptBuffer {
         }
     }
 
+    /// Snapshot for the General-mode deterministic observer. Everything is
+    /// keyed to TRANSCRIPT time (`latest_t_end`), not wall clock, so a
+    /// file-replay session behaves identically to a live one.
+    pub fn snapshot_for_general(&self, lookback_secs: f64) -> GeneralSnapshot {
+        let latest_t_end = self
+            .utterances
+            .iter()
+            .rev()
+            .find(|u| u.is_final)
+            .map(|u| u.t_end)
+            .unwrap_or(0.0);
+        let cutoff = (latest_t_end - lookback_secs).max(0.0);
+
+        let mut has_founder_ever = false;
+        let mut has_prospect_ever = false;
+        let mut recent = Vec::new();
+        for u in &self.utterances {
+            if !u.is_final {
+                continue;
+            }
+            match u.speaker {
+                SpeakerId::Founder => has_founder_ever = true,
+                SpeakerId::Prospect => has_prospect_ever = true,
+                SpeakerId::Unknown => {}
+            }
+            if u.t_end >= cutoff {
+                recent.push(u.clone());
+            }
+        }
+
+        GeneralSnapshot {
+            recent,
+            latest_t_end,
+            planned_secs: self.context.planned_duration.map(|d| d.as_secs_f64()),
+            has_founder_ever,
+            has_prospect_ever,
+        }
+    }
+
     /// Snapshot for the state extraction loop. Returns formatted transcript
     /// lines for all finalized utterances from `since_index` onward, plus
     /// the current total utterance count so the caller can advance its cursor.
@@ -425,6 +464,20 @@ pub struct StateSnapshot {
     pub utterance_count: usize,
     pub elapsed_min: f64,
     pub planned_min: Option<f64>,
+}
+
+/// Read-only view for the General-mode observer (`coach::general`).
+pub struct GeneralSnapshot {
+    /// Finalized utterances with `t_end` inside the lookback window (clones).
+    pub recent: Vec<Utterance>,
+    /// Transcript "now": `t_end` of the latest finalized utterance, 0.0 if none.
+    pub latest_t_end: f64,
+    /// From the session context's `planned_duration`, when the user set one.
+    pub planned_secs: Option<f64>,
+    /// Whole-call speaker presence — guards against mic-only mono sessions
+    /// where the counterpart never appears on the transcript at all.
+    pub has_founder_ever: bool,
+    pub has_prospect_ever: bool,
 }
 
 pub struct GuidanceSnapshot {

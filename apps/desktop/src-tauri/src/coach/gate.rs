@@ -40,14 +40,29 @@ pub struct GateConfig {
 
 impl GateConfig {
     /// Resolve floors from the wire mode string ("discovery" | "sales" |
-    /// "fundraising" | "custom:<id>"). Fundraising is tightest — a wrong
-    /// nudge mid-pitch costs the most.
+    /// "fundraising" | "general" | "custom:<id>"). Fundraising is tightest —
+    /// a wrong nudge mid-pitch costs the most.
     pub fn for_mode(mode_wire: &str) -> Self {
         if mode_wire == "fundraising" {
             Self {
                 critical_floor: Duration::from_secs(5),
                 high_floor: Duration::from_secs(20),
                 normal_interval: Duration::from_secs(150),
+            }
+        } else if mode_wire == "general" {
+            // General's quietness is enforced at the SOURCE (fire-once
+            // episodes in coach::general, a two-rule high-selectivity LLM
+            // prompt) — so the gate is only an anti-burst backstop. A long
+            // normal interval here would permanently DROP one-shot observer
+            // nudges: everything General emits is severity "info" (Normal
+            // tier), and GEN-05 → GEN-06 legitimately land ~30s apart at
+            // the close. The critical/high tiers are dead for this mode
+            // (no critical nudges, no guidance stream) but kept for
+            // struct uniformity.
+            Self {
+                critical_floor: Duration::from_secs(4),
+                high_floor: Duration::from_secs(13),
+                normal_interval: Duration::from_secs(20),
             }
         } else {
             // discovery, sales, custom:<id>
@@ -148,5 +163,23 @@ mod tests {
         let d = GateConfig::for_mode("discovery");
         assert!(f.normal_interval > d.normal_interval);
         assert!(f.high_floor > d.high_floor);
+    }
+
+    #[test]
+    fn general_config_is_a_permissive_backstop() {
+        // Quietness lives at the source for General; the gate must not
+        // starve the close-of-call sequence (GEN-05 then GEN-06 ~30s later,
+        // both Normal tier).
+        let mut g = SurfaceGate::new(GateConfig::for_mode("general"));
+        let t0 = Instant::now();
+        assert!(g.admit_at(SurfaceTier::Normal, t0));
+        assert!(
+            !g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(5)),
+            "anti-burst floor still applies"
+        );
+        assert!(
+            g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(30)),
+            "a 30s-later wrap nudge must clear the gate"
+        );
     }
 }

@@ -19,6 +19,7 @@ const BUILTIN_STYLE: Record<BuiltinMode, { bg: string; text: string; label: stri
   discovery: { bg: "bg-teal-500/15", text: "text-teal-400", label: "Discovery" },
   sales: { bg: "bg-purple-500/15", text: "text-purple-400", label: "Sales" },
   fundraising: { bg: "bg-amber-500/15", text: "text-amber-400", label: "Fundraising" },
+  general: { bg: "bg-slate-500/15", text: "text-slate-400", label: "General" },
 };
 
 function normalize(mode: SessionMode | SessionModeWire): SessionMode {

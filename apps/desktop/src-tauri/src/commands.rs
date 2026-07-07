@@ -41,6 +41,7 @@ fn mode_telemetry(mode: &crate::coach::SessionMode) -> (tel::SessionModeKind, Op
         SessionMode::Builtin(BuiltinMode::Discovery) => (tel::SessionModeKind::Discovery, None),
         SessionMode::Builtin(BuiltinMode::Sales) => (tel::SessionModeKind::Sales, None),
         SessionMode::Builtin(BuiltinMode::Fundraising) => (tel::SessionModeKind::Fundraising, None),
+        SessionMode::Builtin(BuiltinMode::General) => (tel::SessionModeKind::General, None),
         SessionMode::Custom(id) => (tel::SessionModeKind::Custom, Some(id.clone())),
     }
 }
@@ -974,6 +975,19 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let session_mode = session_data.session.mode.as_str();
         let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
 
+        // General ("Listening") sessions produce no coaching report by
+        // design: the mode has no methodology, and a rubric-less session
+        // must never fall through to the discovery scorecard below. The
+        // review UI renders the skipped state gracefully.
+        if session_mode == "general" {
+            tracing::info!(session_id = %session_id, reason = "general_mode", "audit.skipped");
+            let _ = app_handle.emit(
+                "session:audit_skipped",
+                serde_json::json!({ "session_id": session_id, "reason": "general_mode" }),
+            );
+            return;
+        }
+
         // Custom modes audit against their own coach_rules rubric; fall
         // back to the discovery audit (with a warn) if the mode can't be
         // loaded so we never lose the call's report.
@@ -1663,35 +1677,44 @@ pub async fn start_file_session(
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let has_state_loop = session_mode == "sales" || session_mode == "fundraising";
+    let has_state_loop = session_mode == "sales"
+        || session_mode == "fundraising"
+        || session_mode == "general";
 
+    // `guidance_base` is None for General mode: guidance cards are "ask
+    // this next" content advice, which the observation-only mode
+    // structurally does not produce (the pipeline is never spawned).
     let parsed_mode = crate::coach::SessionMode::from_wire(session_mode);
-    let (coach_base, guidance_base) = match &parsed_mode {
+    let (coach_base, guidance_base): (String, Option<String>) = match &parsed_mode {
         crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
             coach_loop::SYSTEM_PROMPT.to_string(),
-            guidance::SYSTEM_PROMPT.to_string(),
+            Some(guidance::SYSTEM_PROMPT.to_string()),
         ),
         crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
             crate::coach::prompts::sales::coach_system_prompt(),
-            crate::coach::prompts::sales::guidance_system_prompt(),
+            Some(crate::coach::prompts::sales::guidance_system_prompt()),
         ),
         crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
             crate::coach::prompts::fundraising::coach_system_prompt(),
-            crate::coach::prompts::fundraising::guidance_system_prompt(),
+            Some(crate::coach::prompts::fundraising::guidance_system_prompt()),
         ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General) => {
+            (crate::coach::prompts::general::coach_system_prompt(), None)
+        }
         crate::coach::SessionMode::Custom(id) => {
             let cm = load_custom_mode_sync(&app, id)
                 .ok_or_else(|| format!("custom mode '{id}' not found"))?;
             (
                 crate::coach::prompts::custom::coach_system_prompt(&cm),
-                crate::coach::prompts::custom::guidance_system_prompt(&cm),
+                Some(crate::coach::prompts::custom::guidance_system_prompt(&cm)),
             )
         }
     };
     let coach_system_prompt =
         crate::coach::compose_system_prompt(&coach_base, founder_context.as_deref(), None);
-    let guidance_system_prompt =
-        crate::coach::compose_system_prompt(&guidance_base, founder_context.as_deref(), None);
+    let guidance_system_prompt = guidance_base.map(|base| {
+        crate::coach::compose_system_prompt(&base, founder_context.as_deref(), None)
+    });
 
     // Deterministic lexical "avoid" rules (custom modes only) run per
     // utterance off the LLM tick. None for built-ins / modes without them.
@@ -1741,6 +1764,11 @@ pub async fn start_file_session(
     } else {
         None
     };
+    let cancel_rx_observer = if session_mode == "general" {
+        Some(cancel_tx.subscribe())
+    } else {
+        None
+    };
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -1780,8 +1808,14 @@ pub async fn start_file_session(
             "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
                 crate::coach::state::AnyCallState::Fundraising(Default::default()),
             ))),
+            "general" => Some(Arc::new(tokio::sync::RwLock::new(
+                crate::coach::state::AnyCallState::General(Default::default()),
+            ))),
             _ => None,
         };
+    // General only: the observer signals the state loop to run an
+    // immediate extraction when it hears a lexical closing cue.
+    let wrap_cue_notify = Arc::new(tokio::sync::Notify::new());
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -1797,6 +1831,18 @@ pub async fn start_file_session(
         crate::coach::gate::GateConfig::for_mode(session_mode),
     )));
 
+    // General only: deterministic observer (GEN-01/04/05/06) emits into
+    // the same nudge channel as the coach loop, like the lexical matcher.
+    if let (Some(state), Some(cancel_rx_obs)) = (call_state.clone(), cancel_rx_observer) {
+        tokio::spawn(crate::coach::general::run_general_observer(
+            Arc::clone(&buffer),
+            state,
+            nudge_tx.clone(),
+            Arc::clone(&wrap_cue_notify),
+            cancel_rx_obs,
+        ));
+    }
+
     // Spawn coach loop
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
@@ -1809,22 +1855,25 @@ pub async fn start_file_session(
         call_state.clone(),
     ));
 
-    // Spawn guidance loop (slower cadence, side-panel cards)
-    spawn_guidance_pipeline(
-        &app,
-        install_id_str.clone(),
-        guidance_model.clone(),
-        guidance_system_prompt,
-        buffer_for_guidance,
-        cancel_rx_guidance,
-        session_id.clone(),
-        Arc::clone(&db),
-        coach_notifications_enabled,
-        call_state.clone(),
-        Arc::clone(&surface_gate),
-    );
+    // Spawn guidance loop (slower cadence, side-panel cards). None for
+    // General mode — structurally absent, not suppressed by prompt.
+    if let Some(guidance_system_prompt) = guidance_system_prompt {
+        spawn_guidance_pipeline(
+            &app,
+            install_id_str.clone(),
+            guidance_model.clone(),
+            guidance_system_prompt,
+            buffer_for_guidance,
+            cancel_rx_guidance,
+            session_id.clone(),
+            Arc::clone(&db),
+            coach_notifications_enabled,
+            call_state.clone(),
+            Arc::clone(&surface_gate),
+        );
+    }
 
-    // Spawn state extraction loop for Sales/Fundraising modes
+    // Spawn state extraction loop for Sales/Fundraising/General modes
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
         let buffer_for_state = Arc::clone(&buffer);
@@ -1841,6 +1890,22 @@ pub async fn start_file_session(
                     0,
                 ));
             }
+            "general" => {
+                tokio::spawn(crate::coach::state::run_general_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                    Arc::clone(&wrap_cue_notify),
+                ));
+            }
+            // The catch-all is the SALES loop — any new mode with
+            // has_state_loop=true needs its own arm above, or it will
+            // die on first tick with a state-shape mismatch.
             _ => {
                 tokio::spawn(crate::coach::state::run_state_loop(
                     install_id_str.clone(),
@@ -2097,7 +2162,7 @@ async fn run_live_recording(
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let has_state_loop = mode == "sales" || mode == "fundraising";
+    let has_state_loop = mode == "sales" || mode == "fundraising" || mode == "general";
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -2136,26 +2201,32 @@ async fn run_live_recording(
         None
     };
 
+    // `guidance_base` is None for General mode: guidance cards are "ask
+    // this next" content advice, which the observation-only mode
+    // structurally does not produce (the pipeline is never spawned).
     let parsed_mode = crate::coach::SessionMode::from_wire(mode);
-    let (coach_base, guidance_base) = match &parsed_mode {
+    let (coach_base, guidance_base): (String, Option<String>) = match &parsed_mode {
         crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
             coach_loop::SYSTEM_PROMPT.to_string(),
-            guidance::SYSTEM_PROMPT.to_string(),
+            Some(guidance::SYSTEM_PROMPT.to_string()),
         ),
         crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
             crate::coach::prompts::sales::coach_system_prompt(),
-            crate::coach::prompts::sales::guidance_system_prompt(),
+            Some(crate::coach::prompts::sales::guidance_system_prompt()),
         ),
         crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
             crate::coach::prompts::fundraising::coach_system_prompt(),
-            crate::coach::prompts::fundraising::guidance_system_prompt(),
+            Some(crate::coach::prompts::fundraising::guidance_system_prompt()),
         ),
+        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General) => {
+            (crate::coach::prompts::general::coach_system_prompt(), None)
+        }
         crate::coach::SessionMode::Custom(id) => {
             let cm = load_custom_mode_sync(app, id)
                 .ok_or_else(|| format!("custom mode '{id}' not found"))?;
             (
                 crate::coach::prompts::custom::coach_system_prompt(&cm),
-                crate::coach::prompts::custom::guidance_system_prompt(&cm),
+                Some(crate::coach::prompts::custom::guidance_system_prompt(&cm)),
             )
         }
     };
@@ -2165,11 +2236,9 @@ async fn run_live_recording(
         founder_context.as_deref(),
         context_for_prompts,
     );
-    let guidance_system_prompt = crate::coach::compose_system_prompt(
-        &guidance_base,
-        founder_context.as_deref(),
-        context_for_prompts,
-    );
+    let guidance_system_prompt = guidance_base.map(|base| {
+        crate::coach::compose_system_prompt(&base, founder_context.as_deref(), context_for_prompts)
+    });
 
     // Deterministic lexical "avoid" rules (custom modes only) run per
     // utterance off the LLM tick. None for built-ins / modes without them.
@@ -2250,6 +2319,11 @@ async fn run_live_recording(
     } else {
         None
     };
+    let cancel_rx_observer = if mode == "general" {
+        Some(cancel_tx.subscribe())
+    } else {
+        None
+    };
     // Subscribed here (before cancel_tx moves into the ActiveSession map) so the
     // utterance forwarder can tell an intentional end (user stop / cap /
     // auto-stop — all flip cancel_tx) apart from the Deepgram stream dying on
@@ -2307,8 +2381,14 @@ async fn run_live_recording(
         "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
             crate::coach::state::AnyCallState::Fundraising(Default::default()),
         ))),
+        "general" => Some(Arc::new(tokio::sync::RwLock::new(
+            crate::coach::state::AnyCallState::General(Default::default()),
+        ))),
         _ => None,
     };
+    // General only: the observer signals the state loop to run an
+    // immediate extraction when it hears a lexical closing cue.
+    let wrap_cue_notify = Arc::new(tokio::sync::Notify::new());
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
@@ -2321,6 +2401,18 @@ async fn run_live_recording(
         crate::coach::gate::GateConfig::for_mode(mode),
     )));
 
+    // General only: deterministic observer (GEN-01/04/05/06) emits into
+    // the same nudge channel as the coach loop, like the lexical matcher.
+    if let (Some(state), Some(cancel_rx_obs)) = (call_state.clone(), cancel_rx_observer) {
+        tokio::spawn(crate::coach::general::run_general_observer(
+            Arc::clone(&buffer),
+            state,
+            nudge_tx.clone(),
+            Arc::clone(&wrap_cue_notify),
+            cancel_rx_obs,
+        ));
+    }
+
     tokio::spawn(coach_loop::run_coach_loop(
         install_id_str.clone(),
         coach_model,
@@ -2332,19 +2424,23 @@ async fn run_live_recording(
         call_state.clone(),
     ));
 
-    spawn_guidance_pipeline(
-        app,
-        install_id_str.clone(),
-        guidance_model,
-        guidance_system_prompt,
-        buffer_for_guidance,
-        cancel_rx_guidance,
-        session_id.clone(),
-        Arc::clone(&db),
-        coach_notifications_enabled,
-        call_state.clone(),
-        Arc::clone(&surface_gate),
-    );
+    // None for General mode — the guidance pipeline is structurally
+    // absent, not suppressed by prompt.
+    if let Some(guidance_system_prompt) = guidance_system_prompt {
+        spawn_guidance_pipeline(
+            app,
+            install_id_str.clone(),
+            guidance_model,
+            guidance_system_prompt,
+            buffer_for_guidance,
+            cancel_rx_guidance,
+            session_id.clone(),
+            Arc::clone(&db),
+            coach_notifications_enabled,
+            call_state.clone(),
+            Arc::clone(&surface_gate),
+        );
+    }
 
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
         let state_model = backend::assignment_for(&snapshot, "live").model;
@@ -2362,6 +2458,22 @@ async fn run_live_recording(
                     0,
                 ));
             }
+            "general" => {
+                tokio::spawn(crate::coach::state::run_general_state_loop(
+                    install_id_str.clone(),
+                    state_model,
+                    buffer_for_state,
+                    state,
+                    Arc::clone(&db),
+                    session_id.clone(),
+                    cancel_rx_st,
+                    0,
+                    Arc::clone(&wrap_cue_notify),
+                ));
+            }
+            // The catch-all is the SALES loop — any new mode with
+            // has_state_loop=true needs its own arm above, or it will
+            // die on first tick with a state-shape mismatch.
             _ => {
                 tokio::spawn(crate::coach::state::run_state_loop(
                     install_id_str.clone(),
@@ -5177,6 +5289,13 @@ async fn regenerate_audit_run(
     let session_mode = session_data.session.mode.as_str();
     let parsed_audit_mode = crate::coach::SessionMode::from_wire(session_mode);
 
+    // Same guard as the post-stop pipeline: General sessions never get a
+    // coaching report — without this, the report tab's auto-regenerate
+    // would silently produce a discovery scorecard for a rubric-less mode.
+    if session_mode == "general" {
+        return Err("General (listening) sessions don't generate a coaching report".to_string());
+    }
+
     // Four-way, mirroring the post-session pipeline: custom modes audit
     // against their own rubric; a missing mode warns and falls through to
     // the discovery audit so regeneration never hard-fails.
@@ -6055,6 +6174,14 @@ pub async fn draft_followup_email(
             "a pitch meeting with an investor",
             "the investor",
             "Reference something specific from the meeting: a question the investor asked, a concern they raised, a moment of engagement. Every fundraising follow-up email MUST include at least one specific reference to something the investor said or asked during the meeting — not a paraphrase, but a concrete callback that demonstrates you were listening. Exception: for 'clean exit' and 'send materials' emails, the materials or the graceful close is the substance — a meeting reference is still good but not mandatory.",
+        ),
+        // General mode doesn't know what kind of call it was — neutral
+        // framing, like custom modes, so the model never misreads an
+        // internal or non-sales conversation as a prospect call.
+        "general" => (
+            "a conversation",
+            "the other participant",
+            "Reference something specific that actually came up on the call — a concrete detail or a moment that mattered. No boilerplate. If this kind of call has no clear single recipient, keep the note brief and general rather than inventing one.",
         ),
         _ => (
             "a customer-discovery call",

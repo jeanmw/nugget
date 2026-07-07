@@ -72,12 +72,14 @@ const BUILTIN_CHIP_STYLE: Record<BuiltinMode, string> = {
   discovery: "bg-teal-500/15 text-teal-400",
   sales: "bg-purple-500/15 text-purple-400",
   fundraising: "bg-amber-500/15 text-amber-400",
+  general: "bg-slate-500/15 text-slate-400",
 };
 
 const BUILTIN_CHIP_LABEL: Record<BuiltinMode, string> = {
   discovery: "Discovery",
   sales: "Sales",
   fundraising: "Fundraising",
+  general: "General",
 };
 
 /** Bottom-pinned transcript drawer. Collapsed = a clickable strip

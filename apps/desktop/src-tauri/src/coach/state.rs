@@ -413,12 +413,13 @@ pub struct FundraisingCallStatePatch {
     pub meeting_closing: Option<bool>,
 }
 
-/// Wrapper enum so the coach loop and guidance pipeline can accept either
-/// Sales or Fundraising state without trait objects.
+/// Wrapper enum so the coach loop and guidance pipeline can accept any
+/// mode's call state without trait objects.
 #[derive(Debug, Clone)]
 pub enum AnyCallState {
     Sales(CallState),
     Fundraising(FundraisingCallState),
+    General(GeneralCallState),
 }
 
 impl AnyCallState {
@@ -426,6 +427,7 @@ impl AnyCallState {
         match self {
             Self::Sales(s) => s.format_block(elapsed_min, planned_min),
             Self::Fundraising(f) => f.format_block(elapsed_min, planned_min),
+            Self::General(g) => g.format_block(elapsed_min, planned_min),
         }
     }
 }
@@ -588,6 +590,367 @@ async fn call_fundraising_extraction(
 
     serde_json::from_str::<FundraisingCallStatePatch>(cleaned)
         .context("failed to parse fundraising state extraction JSON")
+}
+
+// ── General Mode state (open-loops tracker) ──
+
+/// Faster than the sales/fundraising 90s tick: `winding_down` is the
+/// trigger for GEN-06 ("open loops at close"), and calls routinely end
+/// 20-40s after the first closing cue. The observer's lexical wrap-cue
+/// scan additionally forces an immediate tick via the `Notify` passed to
+/// `run_general_state_loop`, so the common case doesn't even wait 60s.
+pub const GENERAL_STATE_TICK: Duration = Duration::from_secs(60);
+/// Loops JSON is bigger than the boolean-flag patches of the other modes.
+const GENERAL_STATE_MAX_TOKENS: u32 = 300;
+/// Hard cap on tracked loops — bounds prompt size and the blast radius of
+/// a runaway extraction. The model is told to prefer resolving over
+/// adding when full.
+pub const MAX_OPEN_LOOPS: usize = 8;
+/// Defensive truncation on merge; loop texts re-enter prompts every tick.
+const OPEN_LOOP_TEXT_CAP: usize = 40;
+
+pub const GENERAL_STATE_EXTRACTION_PROMPT: &str = r#"You are a conversation-state tracker for a live call. YOU lines are the person on the mic; THEM lines are the other party. You track structural facts only. You never evaluate content, never infer intent or feelings, never suggest actions.
+
+You receive the current state (with loop ids "l1", "l2", ...) and a batch of new transcript utterances. Decide what changed.
+
+## State you maintain
+
+1. open_loops — things said on the call that are not yet closed out:
+   - kind "commitment": YOU committed to a concrete deliverable or action ("I'll send the deck", "I'll intro you to Sam"). Vague intentions ("we should talk more") are NOT loops.
+   - kind "request": THEM explicitly asked YOU for something, or asked a direct question that has not been answered ("can you share the case study?", "what does onboarding look like?").
+   - Mark a loop resolved when the transcript shows it was delivered, answered, or explicitly dropped ("don't worry about it").
+
+2. next_step_agreed (MONOTONIC — once true, never back to false)
+   TRUE when both parties agreed on a concrete next step with at least a timeframe or a named action ("let's meet Tuesday", "I'll send times for next week and we'll take it from there").
+   STAYS FALSE for vague endings ("let's stay in touch", "great chatting").
+
+3. winding_down (NON-MONOTONIC — flips both ways)
+   TRUE when the conversation shows closing cues: "we should wrap", "I've got a hard stop", "last thing before we go", "thanks for your time", "I'll let you go".
+   BACK TO FALSE if substantive discussion resumes after the cues.
+   The same phrases mid-call as in-context requests do not count. When in doubt, false.
+
+## Rules
+- Loop "text" is a neutral paraphrase, 6 words or fewer, no advice or judgment words.
+- Add at most 2 loops per response. The list is capped — when it looks full, prefer resolving over adding.
+- Never re-add a loop that already exists or was resolved.
+- Base everything ONLY on what was said in the transcript. When in doubt, change nothing.
+
+## Output
+Return ONLY a sparse raw-JSON patch with the fields that changed. If nothing changed, return {}.
+
+Example:
+{"add":[{"kind":"request","text":"share the case study"}],"resolve":["l1"],"next_step_agreed":true,"winding_down":true}
+
+Return raw JSON, no markdown fences."#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenLoopKind {
+    Commitment,
+    Request,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenLoop {
+    pub kind: OpenLoopKind,
+    pub text: String,
+    pub resolved: bool,
+}
+
+/// Structural call state for General Mode. Tracks the open-loops list the
+/// GEN-06 wrap nudge surfaces, plus the wind-down flag that arms it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GeneralCallState {
+    pub open_loops: Vec<OpenLoop>,
+    /// MONOTONIC: once a concrete next step is agreed it stays agreed.
+    pub next_step_agreed: bool,
+    /// NON-MONOTONIC: closing cues arm it; resumed discussion disarms it.
+    pub winding_down: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewOpenLoop {
+    pub kind: OpenLoopKind,
+    pub text: String,
+}
+
+/// Sparse patch returned by the extraction model.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct GeneralCallStatePatch {
+    #[serde(default)]
+    pub add: Vec<NewOpenLoop>,
+    /// Loop ids ("l1", "l2", ...) to mark resolved — index+1 into `open_loops`.
+    #[serde(default)]
+    pub resolve: Vec<String>,
+    pub next_step_agreed: Option<bool>,
+    pub winding_down: Option<bool>,
+}
+
+impl GeneralCallState {
+    pub fn merge(&mut self, patch: &GeneralCallStatePatch) {
+        for id in &patch.resolve {
+            if let Some(idx) = id
+                .strip_prefix('l')
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+            {
+                if let Some(l) = self.open_loops.get_mut(idx) {
+                    // Monotonic per item: a resolve is never undone. A
+                    // genuinely re-opened topic re-adds as a new loop.
+                    l.resolved = true;
+                }
+            }
+        }
+        for new in &patch.add {
+            if self.open_loops.len() >= MAX_OPEN_LOOPS {
+                break;
+            }
+            let text: String = new.text.trim().chars().take(OPEN_LOOP_TEXT_CAP).collect();
+            if text.is_empty() {
+                continue;
+            }
+            let dup = self
+                .open_loops
+                .iter()
+                .any(|l| l.text.eq_ignore_ascii_case(&text));
+            if dup {
+                continue;
+            }
+            self.open_loops.push(OpenLoop {
+                kind: new.kind,
+                text,
+                resolved: false,
+            });
+        }
+        if patch.next_step_agreed.unwrap_or(false) {
+            self.next_step_agreed = true;
+        }
+        if let Some(v) = patch.winding_down {
+            self.winding_down = v;
+        }
+    }
+
+    pub fn unresolved(&self) -> impl Iterator<Item = &OpenLoop> {
+        self.open_loops.iter().filter(|l| !l.resolved)
+    }
+
+    /// State JSON shown to the extraction model — same shape as the
+    /// persisted one but with `id` fields ("l1"...) injected so the model
+    /// can address loops in its `resolve` list.
+    fn model_state_json(&self) -> String {
+        let loops: Vec<serde_json::Value> = self
+            .open_loops
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                serde_json::json!({
+                    "id": format!("l{}", i + 1),
+                    "kind": l.kind,
+                    "text": l.text,
+                    "resolved": l.resolved,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "open_loops": loops,
+            "next_step_agreed": self.next_step_agreed,
+            "winding_down": self.winding_down,
+        })
+        .to_string()
+    }
+
+    /// Injected into the General coach prompt each tick — an unresolved
+    /// "request" loop is exactly an unanswered question (supports GEN-02).
+    pub fn format_block(&self, elapsed_min: f64, planned_min: Option<f64>) -> String {
+        let mut block = String::from("## Call state (updated every 60s — treat as ground truth)\n");
+        block.push_str(&format!("- next_step_agreed: {}\n", self.next_step_agreed));
+        block.push_str(&format!("- winding_down: {}\n", self.winding_down));
+        let open: Vec<&OpenLoop> = self.unresolved().collect();
+        if open.is_empty() {
+            block.push_str("- open (unresolved) loops: none\n");
+        } else {
+            block.push_str("- open (unresolved) loops:\n");
+            for l in open {
+                let kind = match l.kind {
+                    OpenLoopKind::Commitment => "commitment",
+                    OpenLoopKind::Request => "request",
+                };
+                block.push_str(&format!("  - [{kind}] {}\n", l.text));
+            }
+        }
+        block.push_str(&format!("- elapsed_min: {:.0}\n", elapsed_min));
+        if let Some(planned) = planned_min {
+            block.push_str(&format!("- planned_min: {:.0}", planned));
+        }
+        block
+    }
+}
+
+/// Run the General open-loops extraction loop. Same shape as the
+/// fundraising loop, plus `wrap_cue_notify`: the deterministic observer
+/// fires it when a lexical closing cue lands, forcing an immediate
+/// extraction pass so `winding_down` (and any last resolves) don't wait
+/// out the base tick while the call is ending.
+pub async fn run_general_state_loop(
+    install_id: String,
+    model: String,
+    buffer: Arc<Mutex<TranscriptBuffer>>,
+    state: Arc<RwLock<AnyCallState>>,
+    db: Arc<Store>,
+    session_id: String,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    initial_cursor: usize,
+    wrap_cue_notify: Arc<tokio::sync::Notify>,
+) {
+    let client = reqwest::Client::new();
+    let mut last_extracted_len: usize = initial_cursor;
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(GENERAL_STATE_TICK) => {}
+            _ = wrap_cue_notify.notified() => {
+                tracing::debug!("general state loop: wrap-cue fast tick");
+            }
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    tracing::debug!("general state loop cancelled");
+                    return;
+                }
+            }
+        }
+
+        let (user_prompt, new_count) = {
+            let buf = buffer.lock().await;
+            let snapshot = buf.snapshot_for_state(last_extracted_len);
+            if snapshot.utterance_count <= last_extracted_len {
+                continue;
+            }
+            if snapshot.transcript_block.is_empty() {
+                continue;
+            }
+
+            let current_state = state.read().await;
+            let state_json = match &*current_state {
+                AnyCallState::General(g) => g.model_state_json(),
+                _ => {
+                    tracing::error!("general state loop received non-general state");
+                    return;
+                }
+            };
+            drop(current_state);
+
+            let prompt = format!(
+                "## Current state\n{}\n\n## New utterances since last extraction\n{}",
+                state_json, snapshot.transcript_block,
+            );
+
+            (prompt, snapshot.utterance_count)
+        };
+
+        match call_general_extraction(&client, &install_id, &model, &user_prompt).await {
+            Ok(patch) => {
+                let mut current = state.write().await;
+                let state_json = match &mut *current {
+                    AnyCallState::General(g) => {
+                        g.merge(&patch);
+                        serde_json::to_string(g).unwrap_or_default()
+                    }
+                    _ => {
+                        tracing::error!("general state loop received non-general state");
+                        return;
+                    }
+                };
+                drop(current);
+
+                last_extracted_len = new_count;
+
+                let db_clone = Arc::clone(&db);
+                let sid = session_id.clone();
+                let json_for_db = state_json.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db_clone.set_session_state_json(&sid, &json_for_db) {
+                        tracing::warn!("failed to persist general call state: {e}");
+                    }
+                })
+                .await;
+
+                tracing::debug!(
+                    session_id = %session_id,
+                    state = %state_json,
+                    "general state extraction tick"
+                );
+            }
+            Err(e) => {
+                tracing::warn!("general state extraction failed: {e}");
+            }
+        }
+    }
+}
+
+async fn call_general_extraction(
+    client: &reqwest::Client,
+    install_id: &str,
+    model: &str,
+    user_prompt: &str,
+) -> Result<GeneralCallStatePatch> {
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": GENERAL_STATE_MAX_TOKENS,
+        "system": [
+            {
+                "type": "text",
+                "text": GENERAL_STATE_EXTRACTION_PROMPT,
+                "cache_control": { "type": "ephemeral" }
+            }
+        ],
+        "messages": [
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+
+    let resp = backend::proxy_post(client, "anthropic", install_id)?
+        .json(&body)
+        .send()
+        .await
+        .context("general state extraction request failed")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        backend::clear_auth_on_unauthorized(status);
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("general state extraction API error {status}: {text}");
+    }
+
+    let resp_json: serde_json::Value = resp
+        .json()
+        .await
+        .context("failed to parse general state extraction response")?;
+
+    let content_text = resp_json
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|block| block.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("{}");
+
+    let trimmed = content_text.trim();
+    let cleaned = if trimmed.starts_with("```") {
+        trimmed
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+    } else {
+        trimmed
+    };
+
+    if cleaned.is_empty() || cleaned == "null" {
+        return Ok(GeneralCallStatePatch::default());
+    }
+
+    serde_json::from_str::<GeneralCallStatePatch>(cleaned)
+        .context("failed to parse general state extraction JSON")
 }
 
 #[cfg(test)]
@@ -768,5 +1131,204 @@ mod tests {
         assert!(fundraising
             .format_block(10.0, None)
             .contains("number_asked_pending: true"));
+
+        let general = AnyCallState::General(GeneralCallState {
+            winding_down: true,
+            ..Default::default()
+        });
+        assert!(general
+            .format_block(10.0, None)
+            .contains("winding_down: true"));
+    }
+
+    // ── General state tests ──
+
+    fn loop_of(kind: OpenLoopKind, text: &str) -> NewOpenLoop {
+        NewOpenLoop {
+            kind,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn general_merge_next_step_monotonic() {
+        let mut state = GeneralCallState::default();
+        state.merge(&GeneralCallStatePatch {
+            next_step_agreed: Some(true),
+            ..Default::default()
+        });
+        assert!(state.next_step_agreed);
+
+        state.merge(&GeneralCallStatePatch {
+            next_step_agreed: Some(false),
+            ..Default::default()
+        });
+        assert!(
+            state.next_step_agreed,
+            "monotonic: must not flip back to false"
+        );
+    }
+
+    #[test]
+    fn general_merge_winding_down_non_monotonic() {
+        let mut state = GeneralCallState::default();
+        state.merge(&GeneralCallStatePatch {
+            winding_down: Some(true),
+            ..Default::default()
+        });
+        assert!(state.winding_down);
+
+        state.merge(&GeneralCallStatePatch {
+            winding_down: Some(false),
+            ..Default::default()
+        });
+        assert!(
+            !state.winding_down,
+            "non-monotonic: substantive discussion resuming must disarm"
+        );
+    }
+
+    #[test]
+    fn general_merge_resolve_is_monotonic_and_ignores_bad_ids() {
+        let mut state = GeneralCallState::default();
+        state.merge(&GeneralCallStatePatch {
+            add: vec![loop_of(OpenLoopKind::Request, "share the case study")],
+            ..Default::default()
+        });
+        assert_eq!(state.open_loops.len(), 1);
+
+        // Garbage / out-of-range ids are ignored, valid one resolves.
+        state.merge(&GeneralCallStatePatch {
+            resolve: vec![
+                "l9".into(),
+                "loop1".into(),
+                "".into(),
+                "l0".into(),
+                "l1".into(),
+            ],
+            ..Default::default()
+        });
+        assert!(state.open_loops[0].resolved);
+
+        // A resolve is never undone by later patches.
+        state.merge(&GeneralCallStatePatch::default());
+        assert!(state.open_loops[0].resolved);
+    }
+
+    #[test]
+    fn general_merge_caps_dedupes_and_truncates() {
+        let mut state = GeneralCallState::default();
+
+        // Dedupe is case-insensitive.
+        state.merge(&GeneralCallStatePatch {
+            add: vec![
+                loop_of(OpenLoopKind::Request, "send the deck"),
+                loop_of(OpenLoopKind::Request, "Send The Deck"),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(state.open_loops.len(), 1);
+
+        // Long texts are truncated defensively.
+        state.merge(&GeneralCallStatePatch {
+            add: vec![loop_of(OpenLoopKind::Commitment, &"x".repeat(200))],
+            ..Default::default()
+        });
+        assert_eq!(state.open_loops[1].text.chars().count(), 40);
+
+        // Empty/whitespace texts are dropped.
+        state.merge(&GeneralCallStatePatch {
+            add: vec![loop_of(OpenLoopKind::Request, "   ")],
+            ..Default::default()
+        });
+        assert_eq!(state.open_loops.len(), 2);
+
+        // Hard cap at MAX_OPEN_LOOPS.
+        for i in 0..20 {
+            state.merge(&GeneralCallStatePatch {
+                add: vec![loop_of(OpenLoopKind::Request, &format!("item {i}"))],
+                ..Default::default()
+            });
+        }
+        assert_eq!(state.open_loops.len(), MAX_OPEN_LOOPS);
+    }
+
+    #[test]
+    fn general_model_state_json_injects_ids() {
+        let mut state = GeneralCallState::default();
+        state.merge(&GeneralCallStatePatch {
+            add: vec![
+                loop_of(OpenLoopKind::Request, "share the case study"),
+                loop_of(OpenLoopKind::Commitment, "intro to Sam"),
+            ],
+            ..Default::default()
+        });
+        let json = state.model_state_json();
+        assert!(json.contains("\"l1\""));
+        assert!(json.contains("\"l2\""));
+        assert!(json.contains("\"request\""));
+        assert!(json.contains("\"commitment\""));
+        // The persisted (serde) shape stays id-free.
+        let persisted = serde_json::to_string(&state).unwrap();
+        assert!(!persisted.contains("\"l1\""));
+    }
+
+    #[test]
+    fn general_format_block_lists_unresolved_only() {
+        let mut state = GeneralCallState::default();
+        state.merge(&GeneralCallStatePatch {
+            add: vec![
+                loop_of(OpenLoopKind::Request, "share the case study"),
+                loop_of(OpenLoopKind::Commitment, "intro to Sam"),
+            ],
+            ..Default::default()
+        });
+        state.merge(&GeneralCallStatePatch {
+            resolve: vec!["l1".into()],
+            ..Default::default()
+        });
+        let block = state.format_block(22.0, Some(30.0));
+        assert!(!block.contains("case study"), "resolved loop must not show");
+        assert!(block.contains("[commitment] intro to Sam"));
+        assert!(block.contains("elapsed_min: 22"));
+        assert!(block.contains("planned_min: 30"));
+    }
+
+    #[test]
+    fn general_extraction_prompt_has_fields() {
+        for field in ["open_loops", "next_step_agreed", "winding_down"] {
+            assert!(
+                GENERAL_STATE_EXTRACTION_PROMPT.contains(field),
+                "general extraction prompt missing field: {field}"
+            );
+        }
+        assert!(GENERAL_STATE_EXTRACTION_PROMPT.contains("MONOTONIC"));
+        assert!(GENERAL_STATE_EXTRACTION_PROMPT.contains("NON-MONOTONIC"));
+    }
+
+    /// Backstop only — the structural guarantee is that this prompt tracks
+    /// facts (loops/next-step/wind-down) and nothing else. See the module
+    /// docs in prompts/general.rs.
+    #[test]
+    fn general_extraction_prompt_structural_silence_backstop() {
+        let lower = GENERAL_STATE_EXTRACTION_PROMPT.to_lowercase();
+        for term in [
+            "mom test",
+            "spin",
+            "meddic",
+            "bant",
+            "budget",
+            "pitch",
+            "you should",
+            "sentiment",
+            "founder",
+            "prospect",
+            "investor",
+        ] {
+            assert!(
+                !lower.contains(term),
+                "general extraction prompt contains blocked term: {term}"
+            );
+        }
     }
 }

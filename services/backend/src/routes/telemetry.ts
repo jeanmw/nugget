@@ -40,7 +40,7 @@ const eventSchema = z.discriminatedUnion('type', [
       // validate. mode_kind buckets the session by coaching mode;
       // custom_mode_id is the opaque per-install/shared mode identifier
       // (never the user-authored mode name or description).
-      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'custom']).optional(),
+      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']).optional(),
       custom_mode_id: z.string().min(1).max(64).optional(),
     }),
   }),
@@ -168,7 +168,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('session_mode_switched'),
     attrs: z.object({
-      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'custom']),
+      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']),
       custom_mode_id: z.string().min(1).max(64).optional(),
     }),
   }),
