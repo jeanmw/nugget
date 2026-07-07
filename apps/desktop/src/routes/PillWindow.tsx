@@ -2,12 +2,22 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { expandToFull } from "@/lib/ipc";
+import { LogicalSize } from "@tauri-apps/api/dpi";
+import { activeSessionId, askSession, expandToFull } from "@/lib/ipc";
+import { renderMarkdown } from "@/lib/markdown";
+import type { SessionAskRow } from "@/lib/types";
 import type {
   GuidanceCardEvent,
   NudgeEvent,
   UtteranceEvent,
 } from "@/lib/transcript";
+
+// The pill floats compact for glanceable nudges, and grows when an answer
+// drawer is open so the answer has room. Width is fixed (Rust sets it on
+// show); only the height changes.
+const PILL_WIDTH = 360;
+const PILL_HEIGHT_COMPACT = 240;
+const PILL_HEIGHT_EXPANDED = 440;
 
 
 /** Window route `/pill` — the compact coaching overlay. A tiny,
@@ -95,6 +105,64 @@ export default function PillWindow(): JSX.Element {
   const stuckToBottomRef = useRef(true);
   const lastKeyRef = useRef<string | null>(null);
   const [unseen, setUnseen] = useState(0);
+
+  // ── Ask-in-pill drawer ──────────────────────────────────────────────
+  // Ask a question without leaving the meeting: the input is always present;
+  // submitting opens a drawer with the answer. The pill holds only the most
+  // recent Q&A — the full history lives in the main window / review.
+  const [question, setQuestion] = useState("");
+  const [isAsking, setIsAsking] = useState(false);
+  const [answer, setAnswer] = useState<SessionAskRow | null>(null);
+  // Echoed above the skeleton while the ask is in flight.
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
+
+  // The drawer is open (and the pill grown) whenever there's something to
+  // show: a request in flight, an answer, or an error.
+  const askOpen = isAsking || answer != null || askError != null;
+
+  async function handleAskSubmit(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    const q = question.trim();
+    if (!q || isAsking) return;
+    setIsAsking(true);
+    setPendingQuestion(q);
+    setQuestion("");
+    setAskError(null);
+    setAnswer(null);
+    try {
+      // The pill is a separate window with no access to the main window's
+      // session state, so resolve the active session from Rust at ask time.
+      const sid = await activeSessionId();
+      if (!sid) {
+        setAskError("No active call to ask about.");
+        setQuestion(q); // restore so the user can retry without retyping
+        return;
+      }
+      const row = await askSession({ sessionId: sid, question: q });
+      setAnswer(row);
+    } catch (err) {
+      setAskError(err instanceof Error ? err.message : String(err));
+      setQuestion(q);
+    } finally {
+      setIsAsking(false);
+      setPendingQuestion(null);
+    }
+  }
+
+  function closeAsk(): void {
+    setAnswer(null);
+    setPendingQuestion(null);
+    setAskError(null);
+  }
+
+  // Grow the pill while the drawer is open; shrink back to compact when it
+  // closes. Width is fixed; only height changes, so the pill grows downward
+  // from wherever the user parked it.
+  useEffect(() => {
+    const h = askOpen ? PILL_HEIGHT_EXPANDED : PILL_HEIGHT_COMPACT;
+    void getCurrentWindow().setSize(new LogicalSize(PILL_WIDTH, h));
+  }, [askOpen]);
 
   function scrollFeedToBottom(): void {
     const el = feedRef.current;
@@ -184,6 +252,12 @@ export default function PillWindow(): JSX.Element {
         setPaused(false);
         setUnseen(0);
         stuckToBottomRef.current = true;
+        // Reset the ask drawer so the pill opens compact on a new call.
+        setAnswer(null);
+        setPendingQuestion(null);
+        setIsAsking(false);
+        setAskError(null);
+        setQuestion("");
       }),
     );
 
@@ -258,6 +332,11 @@ export default function PillWindow(): JSX.Element {
         setUnseen(0);
         stuckToBottomRef.current = true;
         startedAtRef.current = null;
+        setAnswer(null);
+        setPendingQuestion(null);
+        setIsAsking(false);
+        setAskError(null);
+        setQuestion("");
       }),
     );
 
@@ -295,10 +374,11 @@ export default function PillWindow(): JSX.Element {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void expandToFull(true)}
+              onClick={() => void expandToFull(false)}
               className="rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-medium text-text-primary transition-colors hover:bg-surface-2/70"
+              title="Open the full window"
             >
-              Ask
+              Expand
             </button>
             <button
               type="button"
@@ -415,6 +495,107 @@ export default function PillWindow(): JSX.Element {
             ) : null}
           </AnimatePresence>
         </div>
+
+        {/* Answer drawer — only while there's something to show (a request in
+            flight, an answer, or an error). Its own scroll, so a nudge landing
+            in the feed above never scrolls the answer away. */}
+        <AnimatePresence initial={false}>
+          {askOpen ? (
+            <motion.div
+              key="ask-drawer"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              className="flex min-h-0 shrink-0 flex-col border-t border-border-subtle"
+            >
+              <div className="flex items-center justify-between px-3 pt-2">
+                <span className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                  Answer
+                </span>
+                <button
+                  type="button"
+                  onClick={closeAsk}
+                  className="rounded p-0.5 text-text-faint transition-colors hover:bg-surface-2 hover:text-text-primary"
+                  aria-label="Close answer"
+                  title="Close"
+                >
+                  <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                    <path
+                      d="M3.5 3.5l7 7M10.5 3.5l-7 7"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+              <div className="max-h-[220px] min-h-0 overflow-y-auto px-3 pb-2.5">
+                {(answer?.question ?? pendingQuestion) ? (
+                  <div className="mb-1.5 text-[11px] font-semibold text-text-primary">
+                    {answer ? answer.question : pendingQuestion}
+                  </div>
+                ) : null}
+                {isAsking ? (
+                  <div className="flex flex-col gap-1.5 rounded-lg bg-surface-2 px-3 py-2.5">
+                    <div className="h-2 w-[92%] animate-pulse rounded bg-surface-1" />
+                    <div className="h-2 w-[76%] animate-pulse rounded bg-surface-1 [animation-delay:120ms]" />
+                    <div className="h-2 w-[58%] animate-pulse rounded bg-surface-1 [animation-delay:240ms]" />
+                    <div className="mt-1 flex items-center gap-1.5 text-[10px] text-text-faint">
+                      <span className="inline-flex h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                      <span>Reading the transcript…</span>
+                    </div>
+                  </div>
+                ) : answer ? (
+                  <div className="rounded-lg bg-surface-2 px-3 py-2 text-[12px] leading-snug text-text-muted [&>p:first-child]:mt-0 [&>p:last-child]:mb-0 [&>ul:first-child]:mt-0 [&>ul:last-child]:mb-0">
+                    {renderMarkdown(answer.answer)}
+                  </div>
+                ) : null}
+                {askError ? (
+                  <p className="mt-1.5 text-[11px] text-signal-error">{askError}</p>
+                ) : null}
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+
+        {/* Ask input — always present so a question is one click away. */}
+        <form
+          onSubmit={handleAskSubmit}
+          className="flex shrink-0 items-end gap-1.5 border-t border-border-subtle px-2.5 py-2"
+        >
+          <textarea
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void handleAskSubmit(e);
+              }
+            }}
+            placeholder="Ask about the call…"
+            disabled={isAsking}
+            rows={1}
+            className="max-h-16 min-h-[32px] flex-1 resize-none rounded-md bg-surface-2 px-2.5 py-1.5 text-[12px] text-text-primary placeholder:text-text-faint focus:outline-none focus:ring-1 focus:ring-accent/40"
+          />
+          <button
+            type="submit"
+            disabled={!question.trim() || isAsking}
+            className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-accent text-[#0a0b0d] transition-opacity hover:opacity-90 disabled:opacity-40"
+            aria-label="Ask"
+            title="Ask (Enter)"
+          >
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
+              <path
+                d="M1.5 7h11M7 1.5l5.5 5.5L7 12.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        </form>
       </div>
     </div>
   );

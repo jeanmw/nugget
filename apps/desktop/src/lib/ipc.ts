@@ -82,6 +82,13 @@ export async function askSession(params: {
   });
 }
 
+/** The active live session's id, or null. Used by the pill overlay to
+ *  resolve which session to ask about (it has no access to the main
+ *  window's React state). */
+export async function activeSessionId(): Promise<SessionId | null> {
+  return invoke<SessionId | null>("active_session_id");
+}
+
 /**
  * Export a session in one of the supported formats.
  *   - "transcript_md"  — markdown transcript, bold speaker + [mm:ss]

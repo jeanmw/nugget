@@ -5470,6 +5470,21 @@ pub async fn has_active_session(app: tauri::AppHandle) -> bool {
     !guard.is_empty()
 }
 
+/// The id of the currently-active live session, if any. Lets the pill
+/// overlay (a separate window that never sees the main window's React
+/// state) resolve which session to ask about, without threading the id
+/// through every overlay lifecycle path. Returns the most-recently-started
+/// session when more than one is somehow active.
+#[tauri::command]
+pub async fn active_session_id(app: tauri::AppHandle) -> Option<String> {
+    let map = get_session_map(&app);
+    let guard = map.lock().await;
+    guard
+        .iter()
+        .max_by_key(|(_, s)| s.started_at)
+        .map(|(id, _)| id.clone())
+}
+
 #[tauri::command]
 pub async fn get_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app
