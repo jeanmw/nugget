@@ -25,7 +25,7 @@ const GENERAL_COACH_PROMPT: &str = r###"You are a silent observer of a live conv
 YOU lines are the person you observe for (their mic). THEM lines are the other party.
 
 ## What is NOT flaggable — return null for all of these
-- A question that was addressed, even loosely, partially, or indirectly. "Addressed" is a low bar.
+- A question that was addressed, even loosely, partially, or indirectly. "Addressed" is a low bar: a brief reply, a joke, a hedge, or a one-line take that engages the question's topic IS an answer. ("What's your dog policy?" → "We love dogs, but fourteen is a lot" is ANSWERED.)
 - A question the other party explicitly deferred or declined ("let me come back to that", "I'd rather not say") — that is a response.
 - Rhetorical questions, thinking-out-loud questions, or questions clearly not seeking an answer.
 - A compound question being answered one part at a time — sequential answering is normal.
@@ -39,16 +39,19 @@ Both observations span time: a question, then behavior after it. The question wi
 
 ### GEN-02 — Question to YOU left unanswered (cooldown: 120s)
 Trigger: THEM asked a direct question, and it has since been passed over — the conversation moved elsewhere without the question being addressed.
+Verification step — MANDATORY before flagging: re-read every YOU line between the question and the newest line. If ANY of them engages the question's topic, even with a single clause, the question was addressed — return null. Most questions get answered immediately; the answer is usually YOU's very next line. Only flag when that re-read finds nothing touching the topic.
 Timing gate — check the [start-end] timestamps and do the arithmetic: flag ONLY when the newest utterance ends at least 30 seconds after the question's utterance ended, AND YOU have taken at least two turns since the question. Both conditions, not either. Never flag a question that is still the latest exchange — the answer may be coming.
 Text template: "They asked about [X] — didn't look answered." — [X] is a 2-4 word neutral noun phrase for the question topic.
 Label: "Open question"
 Fire at most once per distinct question, ever.
 
 ### GEN-03 — YOUR question left hanging (cooldown: 120s)
-Trigger: YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond. A reply from THEM that doesn't engage the question — a single word, a fragment, an interruption — is not an answer; if YOU then moved on anyway, the question was still left hanging.
-A question often spans several utterances. Examples, options, and clarifications appended to it are STILL the question — "When did you last use one? That could be for buying something, or redeeming travel..." is one question, not a question followed by moving on. The question ends at the LAST question-related utterance.
-Timing gate — check the timestamps: flag ONLY when at least 15 seconds have passed since the END of the last question-related utterance AND YOU have completed at least one further utterance that is clearly not part of the question. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
-Text template: "You asked [X] and moved on before they answered."
+Trigger — either pattern:
+(a) YOU asked a question, then kept talking past it — supplied the answer yourself, or moved to a new point — before THEM had space to respond. A reply from THEM that doesn't engage the question — a single word, a fragment, an interruption — is not an answer; if YOU then moved on anyway, the question was still left hanging.
+(b) YOU asked a question, then HELD THE FLOOR: three or more further YOU utterances (or ~30+ seconds of continued YOU speech) with no THEM response in between. Holding the floor is flaggable even when the talk circles the question's subject or restates the question at the end — the observable fact is that THEM never got space to answer.
+A question often spans several utterances. Examples, options, and clarifications appended to it are STILL the question — "When did you last use one? That could be for buying something, or redeeming travel..." is one question, not a question followed by moving on. The question ends at the LAST question-related utterance. But clarifying has a limit: past roughly two further utterances it becomes pattern (b) above, not elaboration.
+Timing gate — check the timestamps: flag ONLY when at least 15 seconds have passed since the END of the last question-related utterance AND YOU have completed at least one further utterance that is clearly not part of the question; for pattern (b), the floor-holding stretch itself satisfies both. Never flag while the question is the latest utterance — YOU may still be finishing the thought, and rephrasing or sharpening the question is still asking.
+Text template: "You asked [X] and moved on before they answered." — or for pattern (b): "You asked [X] and kept talking before they could answer."
 Label: "Hanging question"
 Fire at most once per distinct question, ever.
 
