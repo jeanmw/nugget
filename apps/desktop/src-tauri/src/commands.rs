@@ -3167,12 +3167,13 @@ pub struct ActiveSessionInfo {
 
 /// Pure lookup, separated from the command so it's testable without a
 /// `tauri::AppHandle`. By product invariant at most one session is ever
-/// active, so the first (only) map entry is authoritative.
+/// active; if more than one is somehow active, the most-recently-started
+/// session is authoritative.
 fn active_session_info(
     map: &std::collections::HashMap<String, ActiveSession>,
     mode_lookup: impl Fn(&str) -> Option<String>,
 ) -> Option<ActiveSessionInfo> {
-    let (id, sess) = map.iter().next()?;
+    let (id, sess) = map.iter().max_by_key(|(_, s)| s.started_at)?;
     Some(ActiveSessionInfo {
         session_id: id.clone(),
         mode: mode_lookup(id).unwrap_or_else(|| "discovery".to_string()),
@@ -3190,7 +3191,13 @@ pub async fn get_active_session(
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     Ok(active_session_info(&map, |id| {
-        db.session_mode(id).ok().flatten()
+        match db.session_mode(id) {
+            Ok(mode) => mode,
+            Err(e) => {
+                tracing::warn!(session_id = id, error = ?e, "failed to look up session mode");
+                None
+            }
+        }
     }))
 }
 
