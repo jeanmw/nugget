@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::audit::classify::Classification;
+use crate::audit::classify::{Classification, CuratedKind, LiveRoute};
 use crate::audit::TranscriptStats;
 use crate::coach::custom_mode::CustomMode;
 use crate::store::UtteranceRow;
@@ -52,6 +52,12 @@ pub const MAX_SELECTION_WINDOW_SEC: u64 = 20 * 60;
 /// `classify_call`'s own 180s timeout is report-appropriate; live, a
 /// verdict for a transcript the call has moved past is worthless.
 pub const LIVE_CLASSIFY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Coach generation (an Opus compile, ~13K input tokens per attempt) gets
+/// ONE retry per session, then the selector stops trying and General
+/// holds. Dogfood showed back-to-back retries mostly re-trip the same
+/// per-minute upstream rate windows — each failed attempt still sends the
+/// full compile input, refilling the window it's about to hit.
+pub const MAX_COMPILE_ATTEMPTS: u32 = 2;
 /// The matcher's reply is one small JSON object.
 pub const MODE_MATCH_MAX_TOKENS: u32 = 300;
 
@@ -104,6 +110,45 @@ pub fn should_attempt(
     let new_utts = final_utts.saturating_sub(gate.last_attempt_utts);
     let new_secs = latest_t_end - gate.last_attempt_t_end;
     new_utts >= REATTEMPT_MIN_NEW_UTTERANCES || new_secs >= REATTEMPT_MIN_NEW_TRANSCRIPT_SEC
+}
+
+// ── Swap confirmation ────────────────────────────────────────────────
+//
+// Discovery is the over-predicted class in the opening minutes: in both
+// the offline eval and live dogfood, every wrong swap was INTO discovery
+// (sales calls and evaluation-shaped calls open with discovery-shaped
+// questions, and the misread often carries high confidence). A discovery
+// swap therefore requires TWO consecutive discovery verdicts; every other
+// target stays single-shot. Costs one extra attempt (~75s) only when
+// discovery is the candidate.
+
+#[derive(Debug, Default)]
+pub struct SwapConfirmation {
+    pending_discovery: bool,
+}
+
+impl SwapConfirmation {
+    /// Feed EVERY verdict's route (including Stay). Returns whether a swap
+    /// may proceed now. Any non-discovery verdict — including Stay — resets
+    /// the pending confirmation: "two consecutive" is literal; an unstable
+    /// read in between disqualifies the streak.
+    pub fn admit(&mut self, route: &LiveRoute) -> bool {
+        match route {
+            LiveRoute::SwapCurated(CuratedKind::Discovery) => {
+                let confirmed = self.pending_discovery;
+                self.pending_discovery = true;
+                confirmed
+            }
+            LiveRoute::Stay => {
+                self.pending_discovery = false;
+                false
+            }
+            _ => {
+                self.pending_discovery = false;
+                true
+            }
+        }
+    }
 }
 
 // ── Live transcript → classifier input ───────────────────────────────
@@ -383,6 +428,39 @@ mod tests {
         assert_eq!(rows[2].speaker, "unknown");
         assert!(!rows[2].is_final, "finality preserved for the classifier's own filter");
         assert_eq!(rows[1].t_end, 9.0);
+    }
+
+    // ── Swap confirmation ────────────────────────────────────────────
+
+    #[test]
+    fn discovery_needs_two_consecutive_verdicts_others_are_single_shot() {
+        use LiveRoute::*;
+        let discovery = SwapCurated(CuratedKind::Discovery);
+        let sales = SwapCurated(CuratedKind::Sales);
+
+        // Two consecutive discovery verdicts → second one proceeds.
+        let mut c = SwapConfirmation::default();
+        assert!(!c.admit(&discovery), "first discovery verdict must hold");
+        assert!(c.admit(&discovery), "second consecutive discovery proceeds");
+
+        // A Stay verdict between them breaks the streak.
+        let mut c = SwapConfirmation::default();
+        assert!(!c.admit(&discovery));
+        assert!(!c.admit(&Stay));
+        assert!(!c.admit(&discovery), "streak was reset by the Stay verdict");
+        assert!(c.admit(&discovery));
+
+        // A different swap target between them breaks the streak AND
+        // proceeds itself (non-discovery targets are single-shot).
+        let mut c = SwapConfirmation::default();
+        assert!(!c.admit(&discovery));
+        assert!(c.admit(&sales), "sales is single-shot");
+
+        // Sales / fundraising / generated proceed on the first verdict.
+        let mut c = SwapConfirmation::default();
+        assert!(c.admit(&SwapCurated(CuratedKind::Fundraising)));
+        let mut c = SwapConfirmation::default();
+        assert!(c.admit(&SwapGenerated));
     }
 
     // ── Matcher ──────────────────────────────────────────────────────
