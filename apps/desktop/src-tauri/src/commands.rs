@@ -2074,6 +2074,17 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 /// Deepgram, and spawns all forwarding + coaching loops against an existing
 /// session row. Called by `start_live_session` (fresh session) and
 /// `start_recording_from_plan` (planned session transitioning to active).
+/// Context threaded into `run_live_recording` when reopening a recently-ended
+/// (or orphaned) session as the SAME session. When present, the pipeline (a)
+/// anchors the in-memory session's `started_at` to the original row so the
+/// final duration spans the whole call, and (b) seeds the coach buffer with
+/// the prior transcript as already-coached context so continuity is preserved
+/// without re-flagging the earlier conversation. `None` for every fresh start.
+struct ResumeContext {
+    prior_started_at: chrono::DateTime<chrono::Utc>,
+    prior_utterances: Vec<crate::transcribe::Utterance>,
+}
+
 async fn run_live_recording(
     app: &tauri::AppHandle,
     session_id: String,
@@ -2081,6 +2092,7 @@ async fn run_live_recording(
     planned_duration_sec: Option<i64>,
     now: chrono::DateTime<chrono::Utc>,
     mode: &str,
+    resume: Option<ResumeContext>,
 ) -> Result<(), String> {
     let settings = load_settings_sync(app);
     let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
@@ -2267,6 +2279,14 @@ async fn run_live_recording(
     let audio_health = Arc::new(crate::audio::channel_health::AudioChannelHealth::default());
     let audio_health_for_audio = Arc::clone(&audio_health);
 
+    // On resume, anchor to the ORIGINAL row start so `finish_session`'s
+    // `now - started_at` duration spans the entire call (both segments), not
+    // just the resumed tail.
+    let effective_started_at = resume
+        .as_ref()
+        .map(|r| r.prior_started_at)
+        .unwrap_or(now);
+
     let session_map = get_session_map(app);
     {
         let mut map = session_map.lock().await;
@@ -2274,7 +2294,7 @@ async fn run_live_recording(
             session_id.clone(),
             ActiveSession {
                 cancel_tx,
-                started_at: now,
+                started_at: effective_started_at,
                 mic_muted,
                 paused,
                 audio_health,
@@ -2299,6 +2319,14 @@ async fn run_live_recording(
             .filter(|&s| s > 0)
             .map(|s| std::time::Duration::from_secs(s as u64)),
     });
+    // Resume: preload the prior transcript as already-coached context. The
+    // coach only ever flags utterances past `last_coached_len`, which
+    // `seed_prior` advances to the end of the preload — so the earlier
+    // conversation informs continuity but is never re-flagged as a fresh
+    // violation, and new post-resume utterances append to the same timeline.
+    if let Some(ctx) = resume {
+        initial_buffer.seed_prior(ctx.prior_utterances);
+    }
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
@@ -3009,6 +3037,7 @@ pub async fn start_live_session(
         planned_duration_sec,
         now,
         &session_mode,
+        None,
     )
     .await?;
     Ok(session_id)
@@ -3479,6 +3508,136 @@ pub async fn list_planned_sessions(
         .map_err(|e| format!("db error: {e}"))
 }
 
+/// How long after a session ends the user may still reopen it as the SAME
+/// session (one continuous timeline). Past this window a "resume" would stitch
+/// two effectively unrelated conversations, so we require a fresh session
+/// instead. Orphaned sessions (crash/quit mid-call) bypass the window — they
+/// never legitimately ended.
+const RESUME_WINDOW_SECS: i64 = 15 * 60;
+
+/// Pure eligibility check for reopening a session. Separated from the command
+/// so the matrix is unit-testable without a live app/DB.
+///
+/// - Orphan resume (`from_orphan`): only a session still marked `recording`
+///   (never finalized — the process died mid-call) qualifies, and it bypasses
+///   the age window entirely.
+/// - Normal resume: the session must be `complete` and have ended within
+///   `RESUME_WINDOW_SECS`.
+fn resume_eligible(
+    meta: &store::SessionEndMeta,
+    now: chrono::DateTime<chrono::Utc>,
+    from_orphan: bool,
+) -> bool {
+    if from_orphan {
+        // An orphan is a session that never cleanly ended — it's still sitting
+        // in `recording` because the finalizer never ran. Only those qualify
+        // for orphan resume; a genuinely-complete session goes through the
+        // normal (windowed) path below even if `from_orphan` was passed.
+        if meta.status == "recording" {
+            return true;
+        }
+    }
+    if meta.status != "complete" {
+        return false;
+    }
+    match meta
+        .ended_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+    {
+        Some(end) => {
+            now.signed_duration_since(end.with_timezone(&chrono::Utc))
+                .num_seconds()
+                <= RESUME_WINDOW_SECS
+        }
+        None => false,
+    }
+}
+
+/// Map a persisted transcript row back into the in-memory `Utterance` the
+/// coach buffer consumes. Persisted rows are always finalized.
+fn utterance_from_row(row: &store::UtteranceRow) -> crate::transcribe::Utterance {
+    let speaker = match row.speaker.as_str() {
+        "founder" => SpeakerId::Founder,
+        "prospect" => SpeakerId::Prospect,
+        _ => SpeakerId::Unknown,
+    };
+    crate::transcribe::Utterance {
+        speaker,
+        text: row.text.clone(),
+        t_start: row.t_start,
+        t_end: row.t_end,
+        is_final: true,
+    }
+}
+
+/// Reopen a recently-ended (or orphaned) session and resume recording into it
+/// as the SAME session: the row reverts to `recording`, the audio + coach loops
+/// re-attach to that id, and new utterances append to the same transcript for
+/// one continuous timeline. The earlier audit is naturally superseded — a later
+/// stop writes a newer `audits` row and readers take the latest by created_at.
+#[tauri::command]
+pub async fn resume_live_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    from_orphan: bool,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+
+    let meta_sid = session_id.clone();
+    let db_meta = Arc::clone(&db);
+    let meta = tokio::task::spawn_blocking(move || db_meta.session_end_meta(&meta_sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "session not found".to_string())?;
+
+    if !resume_eligible(&meta, chrono::Utc::now(), from_orphan) {
+        return Err("session not resumable".into());
+    }
+
+    // Load prior transcript + persisted plan/duration so resume reuses the same
+    // agenda and pacing the founder set for the original call.
+    let data_sid = session_id.clone();
+    let db_data = Arc::clone(&db);
+    let data = tokio::task::spawn_blocking(move || db_data.get_session_with_data(&data_sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    let reopen_sid = session_id.clone();
+    let db_reopen = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db_reopen.reopen_session(&reopen_sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    let prior_started_at = chrono::DateTime::parse_from_rfc3339(&meta.started_at)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now());
+    let prior_utterances: Vec<crate::transcribe::Utterance> =
+        data.utterances.iter().map(utterance_from_row).collect();
+    let ctx = ResumeContext {
+        prior_started_at,
+        prior_utterances,
+    };
+
+    // telemetry (`session_resumed`) is wired in a later task; this path leaves
+    // the seam clean and emits nothing resume-specific here.
+    run_live_recording(
+        &app,
+        session_id,
+        data.call_plan,
+        data.planned_duration_sec,
+        prior_started_at,
+        &meta.mode,
+        Some(ctx),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Transition a planned session to active recording. Updates the session's
 /// status and started_at in the DB, then spins up the same audio + coaching
 /// pipeline as start_live_session using the existing session ID.
@@ -3514,6 +3673,7 @@ pub async fn start_recording_from_plan(
         planned_duration_sec,
         now,
         &session_mode,
+        None,
     )
     .await?;
     Ok(session_id)
@@ -7370,6 +7530,52 @@ pub async fn set_coaching_overlay_visible(
         let _ = pill.hide();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    fn meta(status: &str, ended: Option<String>) -> store::SessionEndMeta {
+        store::SessionEndMeta {
+            status: status.into(),
+            ended_at: ended,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            mode: "discovery".into(),
+            duration_sec: 10,
+        }
+    }
+
+    #[test]
+    fn resume_eligible_matrix() {
+        let now = chrono::Utc::now();
+        let recent = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
+        let stale = Some((now - chrono::Duration::minutes(30)).to_rfc3339());
+
+        // recent complete session -> resumable
+        assert!(resume_eligible(&meta("complete", recent.clone()), now, false));
+        // too old -> not resumable
+        assert!(!resume_eligible(&meta("complete", stale.clone()), now, false));
+        // orphan (still 'recording') -> resumable regardless of age
+        assert!(resume_eligible(&meta("recording", None), now, true));
+        // orphan flag on a stale-but-complete session falls through to the
+        // normal windowed path (complete + stale) -> not resumable
+        assert!(!resume_eligible(&meta("complete", stale), now, true));
+        // planned (never recorded) -> not resumable
+        assert!(!resume_eligible(&meta("planned", None), now, false));
+        // complete but no ended_at timestamp -> not resumable
+        assert!(!resume_eligible(&meta("complete", None), now, false));
+    }
+
+    #[test]
+    fn resume_eligible_orphan_only_when_recording() {
+        let now = chrono::Utc::now();
+        // from_orphan on a complete+recent session still resumes (via the
+        // normal window), but the orphan fast-path itself only fires for
+        // 'recording' status.
+        assert!(!resume_eligible(&meta("planned", None), now, true));
+        assert!(resume_eligible(&meta("recording", None), now, true));
+    }
 }
 
 #[cfg(test)]

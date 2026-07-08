@@ -114,6 +114,18 @@ impl TranscriptBuffer {
         self.utterances.push(u);
     }
 
+    /// Seed the buffer with a resumed session's prior transcript and mark all
+    /// of it already-coached. The coach loop only flags utterances at indices
+    /// `>= last_coached_len` (see `build_coach_prompt`'s `new_after` split), so
+    /// advancing the cursor past the whole preload guarantees the earlier
+    /// conversation is supplied as CONTEXT for continuity but is never re-
+    /// flagged as fresh violations. Call once, before the loops spawn, on an
+    /// otherwise-empty buffer.
+    pub fn seed_prior(&mut self, prior: Vec<Utterance>) {
+        self.utterances.extend(prior);
+        self.last_coached_len = self.utterances.len();
+    }
+
     /// Render the founder's pre-call question plan as a markdown block
     /// for injection into the user prompt. Returns None when the plan
     /// is empty so the caller can skip the header entirely.
@@ -759,6 +771,39 @@ mod tests {
         assert!(block.contains("## Questions the founder wants to cover"));
         assert!(block.contains("1. Walk me through the last time you did X."));
         assert!(block.contains("2. What broke when it happened?"));
+    }
+
+    #[test]
+    fn seed_prior_marks_preload_as_context_not_flaggable() {
+        // Resume path: prior transcript is seeded as already-coached context.
+        // The coach must see it under "Context" (for continuity) and must NOT
+        // list it under "New utterances" (which is the only region it flags).
+        let mut buf = TranscriptBuffer::new();
+        buf.seed_prior(vec![
+            sample_utterance(0.0, 3.0, SpeakerId::Founder, "so tell me about your workflow"),
+            sample_utterance(3.0, 6.0, SpeakerId::Prospect, "we just use a spreadsheet"),
+        ]);
+
+        // No fresh content yet: the coach has nothing new to flag.
+        assert!(!buf.has_new_content(), "seeded lines must not read as new");
+        let split = buf.build_coach_prompt();
+        assert!(
+            split.new_utterances.is_empty(),
+            "seeded lines must not appear in the flaggable NEW section"
+        );
+        assert!(
+            split.user_prompt.contains("## Context"),
+            "seeded lines should be supplied as continuity context"
+        );
+        assert!(split.user_prompt.contains("we just use a spreadsheet"));
+
+        // A genuinely new utterance after resume IS flaggable, and the
+        // preloaded lines remain context (not re-flagged).
+        buf.push(sample_utterance(6.0, 9.0, SpeakerId::Founder, "we built a platform"));
+        assert!(buf.has_new_content());
+        let split = buf.build_coach_prompt();
+        assert_eq!(split.new_utterances.len(), 1, "only the post-resume line is new");
+        assert_eq!(split.new_utterances[0].text, "we built a platform");
     }
 
     #[test]

@@ -29,6 +29,17 @@ export async function stopSession(id: SessionId): Promise<Session> {
   return invoke<Session>("stop_session", { id });
 }
 
+/** Reopen a recently-ended (or orphaned) session and resume recording into it
+ *  as the SAME session — one continuous transcript/timeline. `fromOrphan`
+ *  signals a crash/quit-recovery resume (a session still marked `recording`),
+ *  which bypasses the 15-minute post-end window. */
+export async function resumeLiveSession(
+  sessionId: SessionId,
+  fromOrphan: boolean,
+): Promise<void> {
+  await invoke("resume_live_session", { sessionId, fromOrphan });
+}
+
 export async function getSession(id: SessionId): Promise<SessionDetail> {
   return invoke<SessionDetail>("get_session", { id });
 }

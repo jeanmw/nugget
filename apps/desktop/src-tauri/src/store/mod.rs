@@ -177,6 +177,18 @@ pub struct SessionSummary {
     pub composite_score: Option<f64>,
 }
 
+/// Minimal session metadata read when deciding whether a recently-ended (or
+/// orphaned) session can be reopened and resumed as the same session. Numeric
+/// + enum-ish fields only — no transcript content.
+#[derive(Debug, Clone)]
+pub struct SessionEndMeta {
+    pub status: String,
+    pub ended_at: Option<String>,
+    pub started_at: String,
+    pub mode: String,
+    pub duration_sec: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UtteranceRow {
     pub id: i64,
@@ -448,6 +460,47 @@ impl Store {
                 nudge_count = (SELECT COUNT(*) FROM nudges WHERE session_id = ?1)
             WHERE id = ?1",
             rusqlite::params![id, ended_at, duration_sec, end_reason],
+        )?;
+        Ok(())
+    }
+
+    /// Metadata used by the resume path to decide eligibility. Returns
+    /// `None` when the session id doesn't exist so the caller can surface a
+    /// clean "not found" rather than a fault. `mode` falls back to the
+    /// discovery default for legacy rows with a NULL mode column.
+    pub fn session_end_meta(&self, id: &str) -> Result<Option<SessionEndMeta>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let meta = conn
+            .query_row(
+                "SELECT status, ended_at, started_at, mode, duration_sec
+                 FROM sessions WHERE id = ?1",
+                rusqlite::params![id],
+                |row| {
+                    Ok(SessionEndMeta {
+                        status: row.get(0)?,
+                        ended_at: row.get(1)?,
+                        started_at: row.get(2)?,
+                        mode: row
+                            .get::<_, Option<String>>(3)?
+                            .unwrap_or_else(|| "discovery".to_string()),
+                        duration_sec: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(meta)
+    }
+
+    /// Revert an ended (or orphaned) session back to the `recording` state so
+    /// the audio + coach pipeline can re-attach to the same row and append to
+    /// the same transcript. Clears `ended_at`; leaves `duration_sec` and the
+    /// prior audit untouched (a later `finish_session` overwrites the former,
+    /// and a fresh audit naturally supersedes the latter by created_at).
+    pub fn reopen_session(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET status = 'recording', ended_at = NULL WHERE id = ?1",
+            rusqlite::params![id],
         )?;
         Ok(())
     }
@@ -1280,5 +1333,54 @@ mod tests {
             .expect("query session");
         assert_eq!(status, "complete");
         assert_eq!(end_reason.as_deref(), Some("auto_stop"));
+    }
+
+    #[test]
+    fn session_end_meta_reads_finished_session() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-2", "2026-07-07T00:00:00Z", "Test call", None, None, "sales")
+            .expect("create session");
+        store
+            .finish_session("sess-2", "2026-07-07T00:42:00Z", 42, "user_stop")
+            .expect("finish session");
+
+        let meta = store
+            .session_end_meta("sess-2")
+            .expect("query meta")
+            .expect("meta present");
+        assert_eq!(meta.status, "complete");
+        assert_eq!(meta.ended_at.as_deref(), Some("2026-07-07T00:42:00Z"));
+        assert_eq!(meta.started_at, "2026-07-07T00:00:00Z");
+        assert_eq!(meta.mode, "sales");
+        assert_eq!(meta.duration_sec, 42);
+    }
+
+    #[test]
+    fn session_end_meta_missing_is_none() {
+        let store = in_memory_store();
+        assert!(store.session_end_meta("nope").expect("query meta").is_none());
+    }
+
+    #[test]
+    fn reopen_session_reverts_status_and_clears_ended_at() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-3", "2026-07-07T00:00:00Z", "Test call", None, None, "discovery")
+            .expect("create session");
+        store
+            .finish_session("sess-3", "2026-07-07T00:42:00Z", 42, "user_stop")
+            .expect("finish session");
+
+        store.reopen_session("sess-3").expect("reopen session");
+
+        let meta = store
+            .session_end_meta("sess-3")
+            .expect("query meta")
+            .expect("meta present");
+        assert_eq!(meta.status, "recording");
+        assert_eq!(meta.ended_at, None);
+        // duration_sec is preserved until the next finish_session overwrites it.
+        assert_eq!(meta.duration_sec, 42);
     }
 }
