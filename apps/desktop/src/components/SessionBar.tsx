@@ -69,7 +69,10 @@ export default function SessionBar(): JSX.Element | null {
 
   const handleStop = async (): Promise<void> => {
     try {
-      await stopLiveSession(active.session_id);
+      // The app-wide bar only ever exposes a manual Stop — no auto-stop
+      // wiring lives here (that's LiveSession's meeting-detector/cap
+      // listeners), so this is always a user-initiated stop.
+      await stopLiveSession(active.session_id, "user_stop");
     } catch {
       // Still navigate even if the stop call fails — mirrors LiveSession's
       // handleStop, which never lets a failed stop trap the user mid-call.

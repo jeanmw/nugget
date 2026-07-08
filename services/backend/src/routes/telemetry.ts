@@ -59,6 +59,12 @@ const eventSchema = z.discriminatedUnion('type', [
       // channel was active. Both content-free.
       sys_channel_silent: z.boolean().optional(),
       sys_active_pct: z.number().int().min(0).max(100).optional(),
+      // Added later — optional for back-compat with clients predating this
+      // field. Why the session ended: user_stop (manual), auto_stop (meeting
+      // detector or a lost transcription stream), cap (4h hard-cap
+      // watchdog), or orphan (Task 8: relaunch-time cleanup of a session
+      // left "active" with no live process behind it).
+      end_reason: z.enum(['user_stop', 'auto_stop', 'cap', 'orphan']).optional(),
     }),
   }),
   baseEvent.extend({

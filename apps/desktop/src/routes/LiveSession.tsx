@@ -13,6 +13,7 @@ import {
   switchSessionMode,
   toggleMicMute,
   updateSessionTitle,
+  type EndReason,
 } from "@/lib/ipc";
 import { AlertTriangle, Mic, MicOff, Pause, PictureInPicture2, Play, Square } from "lucide-react";
 import {
@@ -519,6 +520,13 @@ export default function LiveSession(): JSX.Element {
    *  meeting cycle? If so, suppress re-arming until the detector
    *  observes a fresh meeting:detected → meeting:ended cycle. */
   const userCancelledAutoStopRef = useRef<boolean>(false);
+  /** Which trigger armed the soft-stop banner, so `handleStop` can record
+   *  the right `end_reason` regardless of whether the countdown expires or
+   *  the user clicks "Stop now". `meeting:ended` and `session:stream_lost`
+   *  are both backend/detector-driven → `auto_stop`; `session:cap_reached`
+   *  (the 4h watchdog) → `cap`. Defaults to `auto_stop` since that's the
+   *  more common of the two non-cap triggers. */
+  const autoStopKindRef = useRef<"auto_stop" | "cap">("auto_stop");
   /** Guards the live-mount hydration (transcript/nudges/guidance from the
    *  DB) so it runs exactly once per session id, even if the owning effect
    *  re-fires for unrelated reasons (e.g. React StrictMode's double-invoke
@@ -716,6 +724,7 @@ export default function LiveSession(): JSX.Element {
     // finalizes itself after the countdown). Always arm regardless of the
     // meeting auto-stop setting: a dead stream isn't the meeting-detector path.
     listen<string>("session:stream_lost", () => {
+      autoStopKindRef.current = "auto_stop";
       setAutoStopReason("Recording interrupted — connection lost");
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
@@ -925,6 +934,7 @@ export default function LiveSession(): JSX.Element {
         return;
       }
       const reason = `${event.payload.app === "zoom" ? "Zoom" : event.payload.app === "teams" ? "Teams" : "Meet"} call ended`;
+      autoStopKindRef.current = "auto_stop";
       setAutoStopReason(reason);
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
@@ -934,6 +944,7 @@ export default function LiveSession(): JSX.Element {
     listen<{ hours: number }>("session:cap_reached", (event) => {
       const hrs = event.payload?.hours ?? 4;
       const reason = `Session has been running for ${hrs} hours`;
+      autoStopKindRef.current = "cap";
       setAutoStopReason(reason);
       setAutoStopSeconds(60);
       setAutoStopArmed(true);
@@ -1194,27 +1205,34 @@ export default function LiveSession(): JSX.Element {
     [],
   );
 
-  const handleStop = useCallback(async () => {
-    if (!sessionId) return;
-    clearInterval(timerRef.current);
-    try {
-      if (isLive) {
-        await stopLiveSession(sessionId);
-      } else {
-        await stopFileSession(sessionId);
+  /** `reason` defaults to a manual stop — the AutoStopBanner's `onStop`
+   *  passes the tracked `autoStopKindRef` value instead (see below), so a
+   *  countdown-driven or cap-driven stop still records the right
+   *  `end_reason` even though it funnels through this same handler. */
+  const handleStop = useCallback(
+    async (reason: EndReason = "user_stop") => {
+      if (!sessionId) return;
+      clearInterval(timerRef.current);
+      try {
+        if (isLive) {
+          await stopLiveSession(sessionId, reason);
+        } else {
+          await stopFileSession(sessionId);
+        }
+      } catch {
+        // Still navigate even if the stop call fails
       }
-    } catch {
-      // Still navigate even if the stop call fails
-    }
-    // Real end of the call (manual Stop, or auto-stop routed through this
-    // same handler via coaching:request_stop / the AutoStopBanner's onStop)
-    // — tear down the overlay here, not on unmount, so navigating away from
-    // a still-live call no longer closes the pill. Also restores the main
-    // window if compact mode tucked it away, landing the user on the report.
-    void closeCoachingOverlay();
-    void refreshActiveSession();
-    navigate(`/session/${sessionId}`);
-  }, [sessionId, isLive, navigate, refreshActiveSession]);
+      // Real end of the call (manual Stop, or auto-stop routed through this
+      // same handler via coaching:request_stop / the AutoStopBanner's onStop)
+      // — tear down the overlay here, not on unmount, so navigating away from
+      // a still-live call no longer closes the pill. Also restores the main
+      // window if compact mode tucked it away, landing the user on the report.
+      void closeCoachingOverlay();
+      void refreshActiveSession();
+      navigate(`/session/${sessionId}`);
+    },
+    [sessionId, isLive, navigate, refreshActiveSession],
+  );
 
   // Keep the latest handleStop reachable from the overlay listener below
   // without re-subscribing (which would re-open the overlay).
@@ -1484,7 +1502,11 @@ export default function LiveSession(): JSX.Element {
                 {paused ? "Resume" : "Pause"}
               </Button>
             )}
-            <Button size="md" variant="danger-solid" onClick={handleStop}>
+            <Button
+              size="md"
+              variant="danger-solid"
+              onClick={() => void handleStop("user_stop")}
+            >
               <Square size={14} fill="currentColor" />
               Stop session
             </Button>
@@ -1502,7 +1524,7 @@ export default function LiveSession(): JSX.Element {
         }}
         onStop={() => {
           setAutoStopArmed(false);
-          handleStop();
+          void handleStop(autoStopKindRef.current);
         }}
       />
 

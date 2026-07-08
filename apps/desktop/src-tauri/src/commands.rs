@@ -2030,8 +2030,10 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
         let sid_for_counts = session_id.clone();
         let db_for_counts = Arc::clone(&db);
         let ended = chrono::Utc::now().to_rfc3339();
+        // File-replay sessions only ever stop via the user's own Stop
+        // button — there's no auto-stop/cap path wired into the replay UI.
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
+            if let Err(e) = db.finish_session(&sid, &ended, duration_sec, "user_stop") {
                 tracing::error!("failed to finish session in db: {e}");
             }
         })
@@ -2054,6 +2056,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,
+                end_reason: tel::EndReason::UserStop,
             }));
         }
 
@@ -3039,8 +3042,25 @@ fn fire_nudge_notification(app: &tauri::AppHandle, nudge: &Nudge) {
     }
 }
 
+/// Parses the frontend's `end_reason` wire string into the typed enum,
+/// falling back to `UserStop` for anything missing/unrecognized (the
+/// overwhelmingly common case, and safest default for older/mismatched
+/// frontend builds mid-rollout).
+fn parse_end_reason(raw: Option<&str>) -> tel::EndReason {
+    match raw {
+        Some("auto_stop") => tel::EndReason::AutoStop,
+        Some("cap") => tel::EndReason::Cap,
+        Some("orphan") => tel::EndReason::Orphan,
+        _ => tel::EndReason::UserStop,
+    }
+}
+
 #[tauri::command]
-pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
+pub async fn stop_live_session(
+    app: tauri::AppHandle,
+    session_id: String,
+    end_reason: Option<String>,
+) -> Result<(), String> {
     let session_map = get_session_map(&app);
     let mut map = session_map.lock().await;
     if let Some(session) = map.remove(&session_id) {
@@ -3048,12 +3068,19 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
         let duration_sec = chrono::Utc::now()
             .signed_duration_since(session.started_at)
             .num_seconds();
+        let reason = parse_end_reason(end_reason.as_deref());
+        let reason_wire = match reason {
+            tel::EndReason::UserStop => "user_stop",
+            tel::EndReason::AutoStop => "auto_stop",
+            tel::EndReason::Cap => "cap",
+            tel::EndReason::Orphan => "orphan",
+        };
         tracing::info!(
             event = "audio.win.session.end_triggered",
             session_id,
-            reason = "user_stop_command",
+            reason = reason_wire,
             duration_sec,
-            "live session stopped by user"
+            "live session stopped"
         );
 
         let db = app.state::<Arc<Store>>();
@@ -3063,7 +3090,7 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
         let db_for_counts = Arc::clone(&db);
         let ended = chrono::Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = db.finish_session(&sid, &ended, duration_sec) {
+            if let Err(e) = db.finish_session(&sid, &ended, duration_sec, reason_wire) {
                 tracing::error!("failed to finish session in db: {e}");
             }
         })
@@ -3089,6 +3116,7 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
                 completed: true,
                 sys_channel_silent,
                 sys_active_pct,
+                end_reason: reason,
             }));
         }
 

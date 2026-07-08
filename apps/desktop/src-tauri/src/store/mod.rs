@@ -399,6 +399,10 @@ impl Store {
             "priority",
             "TEXT NOT NULL DEFAULT 'normal'",
         )?;
+        // Why the session ended: user_stop | auto_stop | cap | orphan. Nullable
+        // — rows finished before this column existed have no recorded reason.
+        // Feeds resume-eligibility signals and auto-stop timing tuning.
+        add_column_if_missing(&conn, "sessions", "end_reason", "TEXT")?;
         Ok(())
     }
 
@@ -426,7 +430,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn finish_session(&self, id: &str, ended_at: &str, duration_sec: i64) -> Result<()> {
+    pub fn finish_session(
+        &self,
+        id: &str,
+        ended_at: &str,
+        duration_sec: i64,
+        end_reason: &str,
+    ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         // Update nudge_count from actual nudge rows, then set status
         conn.execute(
@@ -434,9 +444,10 @@ impl Store {
                 status = 'complete',
                 ended_at = ?2,
                 duration_sec = ?3,
+                end_reason = ?4,
                 nudge_count = (SELECT COUNT(*) FROM nudges WHERE session_id = ?1)
             WHERE id = ?1",
-            rusqlite::params![id, ended_at, duration_sec],
+            rusqlite::params![id, ended_at, duration_sec, end_reason],
         )?;
         Ok(())
     }
@@ -1235,5 +1246,39 @@ impl Store {
             .filter_map(|r| r.ok())
             .collect();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn in_memory_store() -> Store {
+        let store = Store::new(PathBuf::from(":memory:")).expect("open in-memory store");
+        store.init_schema().expect("init schema");
+        store
+    }
+
+    #[test]
+    fn finish_session_writes_end_reason() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-1", "2026-07-07T00:00:00Z", "Test call", None, None, "discovery")
+            .expect("create session");
+
+        store
+            .finish_session("sess-1", "2026-07-07T00:42:00Z", 42, "auto_stop")
+            .expect("finish session");
+
+        let conn = store.conn.lock().expect("store mutex poisoned");
+        let (status, end_reason): (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, end_reason FROM sessions WHERE id = ?1",
+                rusqlite::params!["sess-1"],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("query session");
+        assert_eq!(status, "complete");
+        assert_eq!(end_reason.as_deref(), Some("auto_stop"));
     }
 }

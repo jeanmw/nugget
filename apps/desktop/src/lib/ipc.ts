@@ -333,8 +333,16 @@ export async function startLiveSession(
   });
 }
 
-export async function stopLiveSession(sessionId: string): Promise<void> {
-  await invoke("stop_live_session", { sessionId });
+/** Why a live session ended. Mirrors the Rust `EndReason` enum
+ *  (`telemetry/events.rs`) — kept in sync manually since the wire value is
+ *  a plain string across the Tauri IPC boundary. */
+export type EndReason = "user_stop" | "auto_stop" | "cap" | "orphan";
+
+export async function stopLiveSession(
+  sessionId: string,
+  endReason: EndReason = "user_stop",
+): Promise<void> {
+  await invoke("stop_live_session", { sessionId, endReason });
 }
 
 // ── Compact coaching overlay ──────────────────────────────────────────

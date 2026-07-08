@@ -59,6 +59,24 @@ pub enum UpdateStage {
     Install,
 }
 
+/// Why a session ended. Feeds resume-eligibility signals and lets us tune
+/// auto-stop timing with real data instead of guessing.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// The user hit Stop (main window, app-wide bar, or the pill overlay).
+    UserStop,
+    /// The meeting-detector auto-stop banner fired and either the user
+    /// confirmed or the 60s countdown ran out.
+    AutoStop,
+    /// The 4h hard-cap watchdog fired and the same auto-stop banner flow
+    /// ran its course.
+    Cap,
+    /// Reserved for Task 8: a session found still "active" on relaunch
+    /// with no live process behind it, closed out as orphaned.
+    Orphan,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AppLaunchedAttrs {
     pub first_launch: bool,
@@ -98,6 +116,9 @@ pub struct SessionEndedAttrs {
     /// `sys_channel_silent`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_active_pct: Option<u8>,
+    /// Why the session ended — manual stop, auto-stop (meeting detector or
+    /// cap watchdog), or (later) orphan cleanup on relaunch.
+    pub end_reason: EndReason,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -483,10 +504,12 @@ mod tests {
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
+            end_reason: EndReason::UserStop,
         }));
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
         assert!(v["attrs"].get("sys_active_pct").is_none());
+        assert_eq!(v["attrs"]["end_reason"], "user_stop");
     }
 
     #[test]
@@ -498,9 +521,32 @@ mod tests {
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
+            end_reason: EndReason::AutoStop,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
         assert_eq!(v["attrs"]["sys_active_pct"], 0);
+        assert_eq!(v["attrs"]["end_reason"], "auto_stop");
+    }
+
+    #[test]
+    fn session_ended_end_reason_covers_all_variants() {
+        for (reason, expected) in [
+            (EndReason::UserStop, "user_stop"),
+            (EndReason::AutoStop, "auto_stop"),
+            (EndReason::Cap, "cap"),
+            (EndReason::Orphan, "orphan"),
+        ] {
+            let v = json_of(&Event::SessionEnded(SessionEndedAttrs {
+                duration_sec: 1,
+                nudge_count: 0,
+                dismissed_count: 0,
+                completed: true,
+                sys_channel_silent: None,
+                sys_active_pct: None,
+                end_reason: reason,
+            }));
+            assert_eq!(v["attrs"]["end_reason"], expected);
+        }
     }
 
     #[test]
