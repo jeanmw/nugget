@@ -19,6 +19,7 @@ import UpcomingSessionCard from "@/components/UpcomingSessionCard";
 import { UpcomingCallsList } from "@/components/UpcomingCalls";
 import { PermissionBanner } from "@/components/Permissions";
 import { useUpcomingEvents } from "@/lib/useUpcomingEvents";
+import { useActiveSession } from "@/context/ActiveSessionContext";
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -43,6 +44,7 @@ export default function Home(): JSX.Element {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const upcoming = useUpcomingEvents();
+  const { refresh: refreshActiveSession } = useActiveSession();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [planned, setPlanned] = useState<PlannedSessionSummary[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -85,6 +87,7 @@ export default function Home(): JSX.Element {
     setPickerOpen(false);
     try {
       const sid = await startLiveSession({ mode });
+      void refreshActiveSession();
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
       setStarting(false);
@@ -97,6 +100,7 @@ export default function Home(): JSX.Element {
     setStartingPlanId(id);
     try {
       const sid = await startRecordingFromPlan(id);
+      void refreshActiveSession();
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
       setStartingPlanId(null);

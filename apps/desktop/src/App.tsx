@@ -19,6 +19,7 @@ import ActivationGate from "./components/ActivationGate";
 import WelcomeGate, { WELCOME_FLAG_KEY } from "./components/WelcomeGate";
 import { getActivationStatus, getSettings } from "./lib/ipc";
 import { CURRENT_TOS_VERSION, CURRENT_PP_VERSION } from "./lib/legal";
+import { ActiveSessionProvider } from "./context/ActiveSessionContext";
 
 function useTosAccepted(): {
   accepted: boolean | null;
@@ -156,8 +157,12 @@ export default function App(): JSX.Element {
     (location.search.includes("sid=") || location.search.includes("file="));
   const showDetector = !inSession;
 
+  // ActiveSessionProvider wraps everything below the pill early-return
+  // (above) and above the router's routes, so any layout/bar consuming
+  // useActiveSession has it available regardless of the current route.
+  // The pill window returns earlier and never mounts this provider.
   return (
-    <>
+    <ActiveSessionProvider>
       <Routes>
         {/* Onboarding renders without the AppShell — it's a focused
             first-launch flow with no sidebar / nav chrome. */}
@@ -181,6 +186,6 @@ export default function App(): JSX.Element {
           above the nav rather than overlaying it. The pill window and
           pre-activation gates don't render AppShell, which is fine —
           they don't need the banner. */}
-    </>
+    </ActiveSessionProvider>
   );
 }

@@ -65,6 +65,7 @@ import {
   type TranscriptLine,
   type UtteranceEvent,
 } from "@/lib/transcript";
+import { useActiveSession } from "@/context/ActiveSessionContext";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
@@ -362,6 +363,7 @@ export default function LiveSession(): JSX.Element {
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
   const isReview = false as const;
+  const { refresh: refreshActiveSession } = useActiveSession();
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [reviewNudges, setReviewNudges] = useState<ReviewNudge[]>([]);
@@ -1126,8 +1128,9 @@ export default function LiveSession(): JSX.Element {
     } catch {
       // Still navigate even if the stop call fails
     }
+    void refreshActiveSession();
     navigate(`/session/${sessionId}`);
-  }, [sessionId, isLive, navigate]);
+  }, [sessionId, isLive, navigate, refreshActiveSession]);
 
   // Keep the latest handleStop reachable from the overlay listener below
   // without re-subscribing (which would re-open the overlay).
