@@ -34,7 +34,7 @@ export default function Settings(): JSX.Element {
     useState(false);
   const [useCallContextForCoaching, setUseCallContextForCoaching] =
     useState(true);
-  const [autoSelectCoach, setAutoSelectCoach] = useState(false);
+  const [autoSelectCoach, setAutoSelectCoach] = useState(true);
   const [coachingWindowMode, setCoachingWindowMode] = useState<
     "full" | "compact"
   >("compact");

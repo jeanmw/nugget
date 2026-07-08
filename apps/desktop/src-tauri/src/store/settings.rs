@@ -47,12 +47,12 @@ pub struct CoachConfig {
     /// Summarization still runs and stores the result; only injection skips.
     #[serde(default = "default_true")]
     pub use_call_context_for_coaching: bool,
-    /// EXPERIMENTAL (Pass 3, default off pending eval review): General-mode
-    /// sessions run the post-call classifier on the live transcript and, at
-    /// high confidence, silently hand off to the detected coach (curated
-    /// built-in → the user's own custom modes → generated). First selection
-    /// only; no re-routing mid-call.
-    #[serde(default)]
+    /// General-mode sessions run the post-call classifier on the live
+    /// transcript and, at high confidence, silently hand off to the
+    /// detected coach (curated built-in → the user's own custom modes →
+    /// generated). First selection only; no re-routing mid-call. Default
+    /// ON since Pass 3 acceptance (2026-07-08) — disable in Settings.
+    #[serde(default = "default_true")]
     pub auto_select_coach: bool,
 }
 
@@ -67,7 +67,7 @@ impl Default for CoachConfig {
             nudge_style: "direct".into(),
             coach_notifications: false,
             use_call_context_for_coaching: true,
-            auto_select_coach: false,
+            auto_select_coach: true,
         }
     }
 }
@@ -355,14 +355,18 @@ pub fn merge_json(base: &mut serde_json::Value, patch: serde_json::Value) {
 mod tests {
     use super::*;
 
-    /// The auto-select flag ships default-off pending the Pass 3 eval
-    /// review, and pre-existing settings.json files (no field) must
-    /// deserialize to off — not error, not on.
+    /// Default ON since Pass 3 acceptance (2026-07-08): pre-existing
+    /// settings.json files without the field deserialize to on — users who
+    /// explicitly turned it off keep their stored false.
     #[test]
-    fn auto_select_coach_defaults_off_and_tolerates_missing_field() {
-        assert!(!CoachConfig::default().auto_select_coach);
+    fn auto_select_coach_defaults_on_and_tolerates_missing_field() {
+        assert!(CoachConfig::default().auto_select_coach);
         let legacy = r#"{"tick_seconds":12,"nudge_style":"direct"}"#;
         let parsed: CoachConfig = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.auto_select_coach);
+        let explicit_off =
+            r#"{"tick_seconds":12,"nudge_style":"direct","auto_select_coach":false}"#;
+        let parsed: CoachConfig = serde_json::from_str(explicit_off).unwrap();
         assert!(!parsed.auto_select_coach);
     }
 }
