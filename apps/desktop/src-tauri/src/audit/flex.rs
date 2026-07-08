@@ -373,6 +373,7 @@ mod tests {
             confidence: Confidence::High,
             real_call: frame_hint != CallTypeSlug::NotACall,
             reasoning: "THEM is selling to YOU.".into(),
+            selling_party: None,
             overridden: false,
         }
     }
