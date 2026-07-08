@@ -442,7 +442,10 @@ impl TranscriptBuffer {
                 continue;
             }
             latest_t_end = latest_t_end.max(u.t_end);
-            if u.text.contains('?') {
+            // Lexical detection too, not just '?' — Deepgram drops the
+            // question mark often enough that a '?'-only anchor lets the
+            // dwell gate measure the wrong (older) question.
+            if crate::coach::general::utterance_asks_question(&u.text) {
                 match u.speaker {
                     SpeakerId::Prospect => {
                         counterpart_q = Some(counterpart_q.map_or(u.t_end, |t| t.max(u.t_end)));
@@ -924,6 +927,40 @@ mod tests {
         assert_eq!(empty.latest_t_end, 0.0);
         assert!(empty.last_counterpart_question_t.is_none());
         assert!(empty.last_user_question_t.is_none());
+    }
+
+    /// Dogfood regression (2026-07-08, interview rerun): a fresh question
+    /// Deepgram punctuated with a PERIOD didn't move the '?'-only anchor,
+    /// so the dwell backstop measured an older question and let GEN-03
+    /// fire before the counterpart could answer. Unpunctuated questions
+    /// must advance the anchor so the age gate measures the real question.
+    #[test]
+    fn question_recency_catches_unpunctuated_questions() {
+        let mut buf = TranscriptBuffer::new();
+        buf.push(sample_utterance(0.0, 3.0, SpeakerId::Founder, "how are you?"));
+        buf.push(sample_utterance(
+            5.0,
+            20.0,
+            SpeakerId::Prospect,
+            "I'm a fifteen year software engineer, mostly front end.",
+        ));
+        buf.push(sample_utterance(
+            22.0,
+            26.0,
+            SpeakerId::Founder,
+            "what languages, you're proficient in.",
+        ));
+
+        let r = buf.question_recency();
+        assert_eq!(
+            r.last_user_question_t,
+            Some(26.0),
+            "the unpunctuated question must be the anchor, not the old '?' one"
+        );
+        assert!(
+            !crate::coach::general::dwell_backstop_ok("GEN-03", &r),
+            "a seconds-old question must block GEN-03 regardless of punctuation"
+        );
     }
 
     #[test]
