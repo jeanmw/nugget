@@ -275,3 +275,11 @@ captures the work to get there.
   cap until we have signal on willingness to pay.
 - Self-hosted-by-the-customer mode. Maybe enterprise-tier later;
   not on the path to first distribution.
+
+## Calibration watch-items from General mode + report routing (2026-07-08)
+
+Parked pending real-call (non-synthetic) dogfood data — thresholds tuned on roleplay calls shouldn't be re-tuned on more roleplay calls:
+
+- **GEN-02/03 question-nudge latency feel.** Current dwell gates are 30s (their question) / 15s (yours), enforced in Rust (`GEN0X_MIN_QUESTION_AGE` in `coach/general.rs`); the felt latency also includes tick alignment and model re-fire. Dogfooding called the timing "ok for now, revisit after further testing."
+- **GEN-03 token-reply rule.** "A reply that doesn't engage the question is not an answer" was added to the prompt after a one-word interjection suppressed a legit nudge — watch that it doesn't reintroduce over-eager firing on real calls.
+- **Solo-roleplay vs mic-only ambiguity in classification.** A one-mic roleplay (user voicing both sides) correctly classifies `not_a_call` from measured stats, but a REAL call whose counterpart audio silently failed to capture looks identical to the classifier. The not-a-call report's "check system-audio capture" next-step is the current mitigation; if this bites a real user, consider feeding `sys_channel_silent`/`platform_audio_fallback` into the classify prompt so the report can distinguish "nobody there" from "capture failed".
