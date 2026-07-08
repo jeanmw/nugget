@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { canResumeFromReport } from "./ReviewSession";
+import { canResumeFromReport, isAuditStale } from "./ReviewSession";
 
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 
@@ -38,5 +38,32 @@ describe("canResumeFromReport", () => {
     const endedAt = "2026-07-07T12:05:00Z";
     const now = Date.parse(endedAt) + FIFTEEN_MIN_MS + 1;
     expect(canResumeFromReport("complete", endedAt, now)).toBe(false);
+  });
+});
+
+describe("isAuditStale", () => {
+  it("is stale when the audit was created before this stop (resumed session's prior audit)", () => {
+    // A resumed call: the latest audit on disk is from the PREVIOUS stop,
+    // generated before the current stop's endedAt while the real one is
+    // still generating.
+    const auditCreatedAt = "2026-07-08T18:10:57Z";
+    const endedAt = "2026-07-08T18:11:14Z";
+    expect(isAuditStale(auditCreatedAt, endedAt)).toBe(true);
+  });
+
+  it("is not stale for a fresh call's audit created after endedAt", () => {
+    // The current stop's audit is persisted ~20s after finish_session.
+    const auditCreatedAt = "2026-07-08T18:11:37Z";
+    const endedAt = "2026-07-08T18:11:14Z";
+    expect(isAuditStale(auditCreatedAt, endedAt)).toBe(false);
+  });
+
+  it("is not stale when endedAt is null (still recording / never ended)", () => {
+    expect(isAuditStale("2026-07-08T18:11:37Z", null)).toBe(false);
+  });
+
+  it("is not stale on unparseable timestamps (fail open to showing the audit)", () => {
+    expect(isAuditStale("not-a-date", "2026-07-08T18:11:14Z")).toBe(false);
+    expect(isAuditStale("2026-07-08T18:11:37Z", "not-a-date")).toBe(false);
   });
 });

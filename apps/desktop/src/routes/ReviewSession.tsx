@@ -59,6 +59,26 @@ export function canResumeFromReport(
   return now - endedAtMs <= RESUMABLE_WINDOW_MS;
 }
 
+/** Whether a loaded audit predates the session's most recent stop and is
+ *  therefore stale. On a resumed session the DB holds an audit from each
+ *  prior stop; `getAudit` returns the latest by `created_at`, so right
+ *  after re-stopping a resumed call that "latest" row is the PREVIOUS
+ *  stop's audit (generated before this stop's `endedAt`) while the current
+ *  audit is still generating (~20s async). Treating it as stale lets the
+ *  report show the loading state and wait for `session:audit_ready` rather
+ *  than displaying an audit missing the resumed segment. A fresh call's
+ *  audit is created ~20s AFTER its `endedAt`, so it is never stale. */
+export function isAuditStale(
+  auditCreatedAt: string,
+  endedAt: string | null,
+): boolean {
+  if (endedAt === null) return false;
+  const auditMs = Date.parse(auditCreatedAt);
+  const endedMs = Date.parse(endedAt);
+  if (Number.isNaN(auditMs) || Number.isNaN(endedMs)) return false;
+  return auditMs < endedMs;
+}
+
 export default function ReviewSession(): JSX.Element {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
@@ -146,15 +166,20 @@ export default function ReviewSession(): JSX.Element {
       setAsks(data.asks ?? []);
       setElapsed(data.durationSec);
 
-      if (auditData) {
+      // A resumed session carries an audit from each prior stop; ignore one
+      // that predates this stop (still-generating current audit) so we don't
+      // show a report missing the resumed segment. session:audit_ready
+      // delivers the fresh one.
+      if (auditData && !isAuditStale(auditData.createdAt, data.endedAt)) {
         setAudit(auditData);
         setHasAudit(true);
       } else {
         setHasAudit(false);
-        // Session is complete but the audit hasn't materialized yet —
-        // it's almost certainly still being generated upstream. Show
-        // the loading spinner; session:audit_ready / _skipped / _failed
-        // will flip this back off when the pipeline finishes.
+        // Session is complete but a current audit hasn't materialized yet
+        // (never generated, or the latest on disk is a stale pre-resume one) —
+        // it's being generated upstream. Show the loading spinner;
+        // session:audit_ready / _skipped / _failed will flip this back off
+        // when the pipeline finishes.
         if (data.status === "complete") {
           setSummaryLoading(true);
         }
