@@ -1325,6 +1325,19 @@ impl Store {
         Ok(result)
     }
 
+    /// Count of persisted utterances for a session. Used by the audit to wait
+    /// for the transcript to settle after Stop (the last utterances land a beat
+    /// later on the Deepgram receiver) before snapshotting it.
+    pub fn utterance_count(&self, session_id: &str) -> Result<i64> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM utterances WHERE session_id = ?1",
+            rusqlite::params![session_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     pub fn count_attachments_by_kind(&self, session_id: &str, kind: &str) -> Result<i64> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let count: i64 = conn.query_row(

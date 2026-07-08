@@ -923,6 +923,36 @@ fn spawn_cap_watchdog(
 }
 
 /// Spawn background audit generation after a session stops.
+/// Polls `count` until it is unchanged across one `poll` interval (the
+/// transcript has settled) or `max_polls` elapse. On Stop, Deepgram finalizes
+/// the last utterance(s) a beat later on a separate receiver, so they land in
+/// SQLite tens of ms after the stop signal; reading the transcript immediately
+/// drops that final line from the audit. Waiting for the count to settle
+/// captures it. Bounded by `max_polls` so a stuck stream can never block audit
+/// generation — it just proceeds with what's persisted, i.e. today's behavior.
+async fn await_count_settled<F, Fut>(
+    mut count: F,
+    initial: std::time::Duration,
+    poll: std::time::Duration,
+    max_polls: usize,
+) -> i64
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = i64>,
+{
+    tokio::time::sleep(initial).await;
+    let mut last = count().await;
+    for _ in 0..max_polls {
+        tokio::time::sleep(poll).await;
+        let cur = count().await;
+        if cur == last {
+            return cur;
+        }
+        last = cur;
+    }
+    last
+}
+
 fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
     let app_handle_for_models = app.clone();
     let install_id_str = install_id(app);
@@ -936,6 +966,33 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         let audit_assignment = backend::assignment_for(&snapshot, "audit");
         let audit_provider = audit_assignment.provider;
         let audit_model = audit_assignment.model;
+        // Wait for the transcript to settle before snapshotting it: on Stop the
+        // last utterance(s) are finalized a beat later on the Deepgram receiver
+        // and land in SQLite tens of ms after the stop signal, so reading
+        // immediately drops the final line from the audit. Bounded (~2s) so a
+        // stuck stream never blocks audit generation.
+        {
+            let settle_db = Arc::clone(&db);
+            let settle_sid = session_id.clone();
+            await_count_settled(
+                || {
+                    let db = Arc::clone(&settle_db);
+                    let sid = settle_sid.clone();
+                    async move {
+                        tokio::task::spawn_blocking(move || db.utterance_count(&sid))
+                            .await
+                            .ok()
+                            .and_then(|r| r.ok())
+                            .unwrap_or(0)
+                    }
+                },
+                std::time::Duration::from_millis(150),
+                std::time::Duration::from_millis(150),
+                12,
+            )
+            .await;
+        }
+
         // Load utterances and nudges from SQLite
         let db_for_load = Arc::clone(&db);
         let sid_for_load = session_id.clone();
@@ -7692,6 +7749,53 @@ pub async fn set_coaching_overlay_visible(
         let _ = pill.hide();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod audit_settle_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn settles_once_the_count_stops_growing() {
+        // Simulates the drain: the final utterance lands on the second read.
+        let seq = Cell::new(0usize);
+        let values = [694i64, 695, 695, 696];
+        let got = await_count_settled(
+            || {
+                let i = seq.get();
+                seq.set(i + 1);
+                let v = values[i.min(values.len() - 1)];
+                async move { v }
+            },
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            10,
+        )
+        .await;
+        // last=694, then 695(!=), then 695(==) -> settled at 695, captured the
+        // final utterance rather than the stale 694.
+        assert_eq!(got, 695);
+    }
+
+    #[tokio::test]
+    async fn caps_at_max_polls_when_never_stable() {
+        // A count that never stops growing must not block forever.
+        let n = Cell::new(0i64);
+        let got = await_count_settled(
+            || {
+                n.set(n.get() + 1);
+                let v = n.get();
+                async move { v }
+            },
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            3,
+        )
+        .await;
+        // last=1, +3 polls -> 2,3,4; loop ends at the cap, returns last read.
+        assert_eq!(got, 4);
+    }
 }
 
 #[cfg(test)]
