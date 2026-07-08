@@ -2086,6 +2086,13 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 struct ResumeContext {
     prior_started_at: chrono::DateTime<chrono::Utc>,
     prior_utterances: Vec<crate::transcribe::Utterance>,
+    /// Sales/Fundraising `CallState`/`FundraisingCallState` reloaded from the
+    /// prior segment's persisted `session_state_json`, already parsed and
+    /// mode-wrapped by `coach::state::parse_prior_state`. `None` for
+    /// Discovery mode (no state loop) or when the blob was missing/unparseable
+    /// — either case falls back to a fresh `Default` state in
+    /// `run_live_recording`.
+    prior_state: Option<crate::coach::state::AnyCallState>,
 }
 
 async fn run_live_recording(
@@ -2335,19 +2342,35 @@ async fn run_live_recording(
         .as_ref()
         .map(|r| r.prior_utterances.len())
         .unwrap_or(0);
+    // Captured before `resume` moves into the `seed_prior` branch below —
+    // `AnyCallState` is `Clone` so this is a cheap struct copy, not a DB hit.
+    let prior_state = resume.as_ref().and_then(|r| r.prior_state.clone());
     if let Some(ctx) = resume {
         initial_buffer.seed_prior(ctx.prior_utterances);
     }
     let buffer = Arc::new(Mutex::new(initial_buffer));
     let buffer_for_coach = Arc::clone(&buffer);
     let buffer_for_guidance = Arc::clone(&buffer);
+    // On resume, `prior_state` (reloaded from the prior segment's persisted
+    // `session_state_json`) seeds the state that's now extended by the state
+    // loop from `resume_cursor` onward, so the panel is comprehensive across
+    // both segments. Falls back to a fresh `Default` per mode when there's no
+    // resume, no prior blob, or the blob didn't parse.
     let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> = match mode
     {
         "sales" => Some(Arc::new(tokio::sync::RwLock::new(
-            crate::coach::state::AnyCallState::Sales(Default::default()),
+            prior_state
+                .filter(|s| matches!(s, crate::coach::state::AnyCallState::Sales(_)))
+                .unwrap_or_else(|| {
+                    crate::coach::state::AnyCallState::Sales(Default::default())
+                }),
         ))),
         "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
-            crate::coach::state::AnyCallState::Fundraising(Default::default()),
+            prior_state
+                .filter(|s| matches!(s, crate::coach::state::AnyCallState::Fundraising(_)))
+                .unwrap_or_else(|| {
+                    crate::coach::state::AnyCallState::Fundraising(Default::default())
+                }),
         ))),
         _ => None,
     };
@@ -3625,6 +3648,20 @@ pub async fn resume_live_session(
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| e.to_string())?;
 
+    // Reload the accumulated Sales/Fundraising call state from the prior
+    // segment so the resumed session's state panel is comprehensive across
+    // both segments instead of resetting to empty. A missing or unparseable
+    // blob (including Discovery mode, which never writes one) falls back to
+    // `None` here and to a fresh `Default` state in `run_live_recording` —
+    // never fails the resume.
+    let state_sid = session_id.clone();
+    let db_state = Arc::clone(&db);
+    let state_json = tokio::task::spawn_blocking(move || db_state.get_session_state_json(&state_sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?;
+    let prior_state = crate::coach::state::parse_prior_state(&meta.mode, state_json.as_deref());
+
     let prior_started_at = chrono::DateTime::parse_from_rfc3339(&meta.started_at)
         .map(|d| d.with_timezone(&chrono::Utc))
         .unwrap_or_else(|_| chrono::Utc::now());
@@ -3634,6 +3671,7 @@ pub async fn resume_live_session(
     let ctx = ResumeContext {
         prior_started_at,
         prior_utterances,
+        prior_state,
     };
 
     if let Some(t) = telemetry_client(&app) {

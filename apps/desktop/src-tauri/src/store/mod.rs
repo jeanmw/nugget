@@ -599,6 +599,21 @@ impl Store {
         Ok(())
     }
 
+    /// `None` when the column is unset (never written by the state loop, e.g.
+    /// a Discovery-mode session) or when the session row doesn't exist.
+    pub fn get_session_state_json(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let result = conn
+            .query_row(
+                "SELECT session_state_json FROM sessions WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(result)
+    }
+
     pub fn insert_utterance(
         &self,
         session_id: &str,
@@ -1393,6 +1408,44 @@ mod tests {
     fn session_end_meta_missing_is_none() {
         let store = in_memory_store();
         assert!(store.session_end_meta("nope").expect("query meta").is_none());
+    }
+
+    #[test]
+    fn get_session_state_json_roundtrips() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-state", "2026-07-07T00:00:00Z", "Test call", None, None, "sales")
+            .expect("create session");
+
+        assert_eq!(
+            store
+                .get_session_state_json("sess-state")
+                .expect("query state json"),
+            None,
+            "never-set state json should read back as None"
+        );
+
+        store
+            .set_session_state_json("sess-state", "{\"budget_surfaced\":true}")
+            .expect("set state json");
+
+        assert_eq!(
+            store
+                .get_session_state_json("sess-state")
+                .expect("query state json"),
+            Some("{\"budget_surfaced\":true}".to_string())
+        );
+    }
+
+    #[test]
+    fn get_session_state_json_missing_session_is_none() {
+        let store = in_memory_store();
+        assert_eq!(
+            store
+                .get_session_state_json("nope")
+                .expect("query state json"),
+            None
+        );
     }
 
     #[test]

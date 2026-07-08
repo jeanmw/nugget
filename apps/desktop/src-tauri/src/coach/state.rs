@@ -430,6 +430,34 @@ impl AnyCallState {
     }
 }
 
+/// Deserialize a persisted `session_state_json` blob (written verbatim by
+/// `run_state_loop` / `run_fundraising_state_loop` as `serde_json::to_string`
+/// of the inner state struct) back into the mode-appropriate `AnyCallState`.
+///
+/// Returns `None` for a missing blob, an unrecognized/non-stateful mode
+/// (e.g. discovery), or a parse failure — callers should treat all three as
+/// "fall back to a fresh Default state" rather than fail the resume.
+pub fn parse_prior_state(mode: &str, json: Option<&str>) -> Option<AnyCallState> {
+    let json = json?;
+    match mode {
+        "sales" => match serde_json::from_str::<CallState>(json) {
+            Ok(s) => Some(AnyCallState::Sales(s)),
+            Err(e) => {
+                tracing::warn!("failed to parse prior sales call state: {e}");
+                None
+            }
+        },
+        "fundraising" => match serde_json::from_str::<FundraisingCallState>(json) {
+            Ok(s) => Some(AnyCallState::Fundraising(s)),
+            Err(e) => {
+                tracing::warn!("failed to parse prior fundraising call state: {e}");
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
 /// Run the Fundraising state extraction loop. Same cadence as Sales (90s),
 /// but uses `FundraisingCallStatePatch` and allows non-monotonic flips.
 pub async fn run_fundraising_state_loop(
@@ -768,5 +796,95 @@ mod tests {
         assert!(fundraising
             .format_block(10.0, None)
             .contains("number_asked_pending: true"));
+    }
+
+    // ── parse_prior_state ──
+
+    #[test]
+    fn sales_call_state_roundtrips_through_serde() {
+        let state = CallState {
+            budget_surfaced: true,
+            commitment_captured: false,
+            problem_question_asked: true,
+            problem_explored: true,
+            pain_confirmed: false,
+            value_articulated: true,
+        };
+        let json = serde_json::to_string(&state).expect("serialize");
+        let restored: CallState = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(state.budget_surfaced, restored.budget_surfaced);
+        assert_eq!(state.commitment_captured, restored.commitment_captured);
+        assert_eq!(
+            state.problem_question_asked,
+            restored.problem_question_asked
+        );
+        assert_eq!(state.problem_explored, restored.problem_explored);
+        assert_eq!(state.pain_confirmed, restored.pain_confirmed);
+        assert_eq!(state.value_articulated, restored.value_articulated);
+    }
+
+    #[test]
+    fn fundraising_call_state_roundtrips_through_serde() {
+        let state = FundraisingCallState {
+            number_asked_pending: true,
+            next_step_proposed: true,
+            compliment_pending_conversion: false,
+            meeting_closing: true,
+        };
+        let json = serde_json::to_string(&state).expect("serialize");
+        let restored: FundraisingCallState = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(state.number_asked_pending, restored.number_asked_pending);
+        assert_eq!(state.next_step_proposed, restored.next_step_proposed);
+        assert_eq!(
+            state.compliment_pending_conversion,
+            restored.compliment_pending_conversion
+        );
+        assert_eq!(state.meeting_closing, restored.meeting_closing);
+    }
+
+    #[test]
+    fn parse_prior_state_sales_wraps_in_any_call_state() {
+        let state = CallState {
+            budget_surfaced: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let parsed = parse_prior_state("sales", Some(&json));
+        match parsed {
+            Some(AnyCallState::Sales(s)) => assert!(s.budget_surfaced),
+            other => panic!("expected Some(AnyCallState::Sales(..)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_prior_state_fundraising_wraps_in_any_call_state() {
+        let state = FundraisingCallState {
+            next_step_proposed: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let parsed = parse_prior_state("fundraising", Some(&json));
+        match parsed {
+            Some(AnyCallState::Fundraising(f)) => assert!(f.next_step_proposed),
+            other => panic!("expected Some(AnyCallState::Fundraising(..)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_prior_state_discovery_is_none() {
+        let json = serde_json::to_string(&CallState::default()).unwrap();
+        assert!(parse_prior_state("discovery", Some(&json)).is_none());
+    }
+
+    #[test]
+    fn parse_prior_state_missing_blob_is_none() {
+        assert!(parse_prior_state("sales", None).is_none());
+        assert!(parse_prior_state("fundraising", None).is_none());
+    }
+
+    #[test]
+    fn parse_prior_state_garbage_json_falls_back_to_none() {
+        assert!(parse_prior_state("sales", Some("not json")).is_none());
+        assert!(parse_prior_state("fundraising", Some("{\"garbage\": [1,2,3}")).is_none());
     }
 }
