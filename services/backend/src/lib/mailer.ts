@@ -16,6 +16,8 @@ export interface BetaRequestSubmission {
 export const BETA_REQUEST_RECIPIENTS = [
   'jean@nugget.rocks',
   'aylon@nugget.rocks',
+  'founder.personal@gmail.com',
+  'cofounder.personal@gmail.com',
 ] as const;
 
 // Sent as the From address on beta-request emails. The address
