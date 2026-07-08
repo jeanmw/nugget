@@ -95,7 +95,7 @@ describe("SessionBar", () => {
     fireEvent.click(stopButton);
 
     await vi.waitFor(() => {
-      expect(mockStopLiveSession).toHaveBeenCalledWith("sid-1");
+      expect(mockStopLiveSession).toHaveBeenCalledWith("sid-1", "user_stop");
       expect(mockCloseCoachingOverlay).toHaveBeenCalled();
       expect(navigateMock).toHaveBeenCalledWith("/session/sid-1");
     });
