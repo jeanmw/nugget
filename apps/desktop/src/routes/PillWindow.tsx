@@ -17,7 +17,7 @@ import type {
 // show); only the height changes.
 const PILL_WIDTH = 360;
 const PILL_HEIGHT_COMPACT = 240;
-const PILL_HEIGHT_EXPANDED = 440;
+const PILL_HEIGHT_EXPANDED = 520;
 
 
 /** Window route `/pill` — the compact coaching overlay. A tiny,
@@ -412,9 +412,15 @@ export default function PillWindow(): JSX.Element {
           <div
             ref={feedRef}
             onScroll={onFeedScroll}
-            onClick={() => void expandToFull(false)}
-            title="Click to open the full window"
-            className="h-full cursor-pointer overflow-y-auto px-2 py-2"
+            onClick={() => {
+              // While the answer drawer is open the user is reading/closing an
+              // answer — a stray click near it must NOT open the main window.
+              if (!askOpen) void expandToFull(false);
+            }}
+            title={askOpen ? undefined : "Click to open the full window"}
+            className={`h-full overflow-y-auto px-2 py-2 ${
+              askOpen ? "" : "cursor-pointer"
+            }`}
           >
             {items.length === 0 ? (
               <div className="flex h-full flex-col">
@@ -519,12 +525,18 @@ export default function PillWindow(): JSX.Element {
                 </span>
                 <button
                   type="button"
-                  onClick={closeAsk}
-                  className="rounded p-0.5 text-text-faint transition-colors hover:bg-surface-2 hover:text-text-primary"
+                  onClick={(e) => {
+                    // Guard against the click bubbling to any container-level
+                    // expand handler, and give a comfortable tap target so the
+                    // close never misses onto the feed's open-full-window area.
+                    e.stopPropagation();
+                    closeAsk();
+                  }}
+                  className="-mr-1.5 flex h-7 w-7 items-center justify-center rounded text-text-faint transition-colors hover:bg-surface-2 hover:text-text-primary"
                   aria-label="Close answer"
                   title="Close"
                 >
-                  <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                     <path
                       d="M3.5 3.5l7 7M10.5 3.5l-7 7"
                       stroke="currentColor"
@@ -534,7 +546,7 @@ export default function PillWindow(): JSX.Element {
                   </svg>
                 </button>
               </div>
-              <div className="max-h-[220px] min-h-0 overflow-y-auto px-3 pb-2.5">
+              <div className="max-h-[320px] min-h-0 overflow-y-auto px-3 pb-2.5">
                 {(answer?.question ?? pendingQuestion) ? (
                   <div className="mb-1.5 text-[11px] font-semibold text-text-primary">
                     {answer ? answer.question : pendingQuestion}
