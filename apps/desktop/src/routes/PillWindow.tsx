@@ -104,6 +104,7 @@ export default function PillWindow(): JSX.Element {
   const feedRef = useRef<HTMLDivElement>(null);
   const stuckToBottomRef = useRef(true);
   const lastKeyRef = useRef<string | null>(null);
+  const answerScrollRef = useRef<HTMLDivElement>(null);
   const [unseen, setUnseen] = useState(0);
 
   // ── Ask-in-pill drawer ──────────────────────────────────────────────
@@ -120,6 +121,13 @@ export default function PillWindow(): JSX.Element {
   // The drawer is open (and the pill grown) whenever there's something to
   // show: a request in flight, an answer, or an error.
   const askOpen = isAsking || answer != null || askError != null;
+
+  // On each new answer or in-flight follow-up, snap the answer scroll back to
+  // the top so the user reads from the question/start rather than wherever the
+  // previous answer was left scrolled.
+  useEffect(() => {
+    answerScrollRef.current?.scrollTo({ top: 0 });
+  }, [answer, pendingQuestion]);
 
   async function handleAskSubmit(e: React.FormEvent): Promise<void> {
     e.preventDefault();
@@ -517,7 +525,7 @@ export default function PillWindow(): JSX.Element {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.15 }}
-              className="flex min-h-0 shrink-0 flex-col border-t border-border-subtle"
+              className="flex min-h-0 flex-[2] flex-col border-t border-border-subtle"
             >
               <div className="flex items-center justify-between px-3 pt-2">
                 <span className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
@@ -546,7 +554,10 @@ export default function PillWindow(): JSX.Element {
                   </svg>
                 </button>
               </div>
-              <div className="max-h-[320px] min-h-0 overflow-y-auto px-3 pb-2.5">
+              <div
+                ref={answerScrollRef}
+                className="min-h-0 flex-1 overflow-y-auto px-3 pb-2.5"
+              >
                 {(answer?.question ?? pendingQuestion) ? (
                   <div className="mb-1.5 text-[11px] font-semibold text-text-primary">
                     {answer ? answer.question : pendingQuestion}
