@@ -3,6 +3,7 @@ import { useShortcut } from "@/lib/useShortcut";
 import Button from "@/components/Button";
 import UpdateBanner from "@/components/UpdateBanner";
 import GoogleCalendarConnectBanner from "@/components/GoogleCalendarConnectBanner";
+import SessionBar from "@/components/SessionBar";
 
 const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/sessions", label: "Calls" },
@@ -41,6 +42,14 @@ export default function AppShell(): JSX.Element {
           pending, so this row collapses to zero height the rest of the
           time. */}
       <UpdateBanner />
+      {/* Persistent recording indicator — self-renders null when no call is
+          live (or in compact coaching mode, where the pill covers this).
+          Suppressed on the live-call route itself: LiveSession already has
+          its own timer + stop control, so stacking this on top would just
+          be duplicate chrome. Every other route keeps it visible so
+          navigating away from the call never hides that it's still
+          recording. */}
+      {!inLiveSession && <SessionBar />}
       {/* Google Calendar connect nudge — self-renders null unless the
           integration is disconnected and undismissed. Suppressed during a
           live recording so it never intrudes on the call view. */}
