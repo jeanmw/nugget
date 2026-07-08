@@ -133,6 +133,34 @@ const WRAP_NOTIFY_DEBOUNCE: Duration = Duration::from_secs(30);
 pub(crate) const GEN02_MIN_QUESTION_AGE: f64 = 30.0;
 pub(crate) const GEN03_MIN_QUESTION_AGE: f64 = 15.0;
 
+/// Whether an utterance asks a question, tolerating Deepgram's unreliable
+/// punctuation. Dogfood regression (2026-07-08, interview rerun): "what
+/// languages, you're proficient in." was transcribed with a period, so the
+/// '?'-only anchor stayed on an OLDER question and the 15s dwell gate
+/// passed while the real question was seconds old — GEN-03 fired before
+/// the counterpart could answer. Lexical openers make the anchor catch
+/// unpunctuated questions; false positives only make the backstop MORE
+/// conservative (a recent question-looking utterance delays the nudge,
+/// which re-fires once genuinely aged).
+pub(crate) fn utterance_asks_question(text: &str) -> bool {
+    if text.contains('?') {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower
+        .split(['.', '!', '\u{2026}'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|sentence| {
+            const OPENERS: [&str; 18] = [
+                "what ", "how ", "why ", "when ", "where ", "who ", "which ", "do you",
+                "does ", "did you", "are you", "is there", "can you", "could you",
+                "would you", "will you", "have you", "tell me",
+            ];
+            OPENERS.iter().any(|o| sentence.starts_with(o))
+        })
+}
+
 /// Computed by `TranscriptBuffer::question_recency()` under the same lock
 /// as the coach prompt build, so "now" matches what the model saw.
 pub(crate) struct QuestionRecency {
@@ -155,6 +183,38 @@ pub(crate) fn dwell_backstop_ok(rule: &str, r: &QuestionRecency) -> bool {
     match question_t {
         None => false,
         Some(qt) => r.latest_t_end - qt >= min_age,
+    }
+}
+
+#[cfg(test)]
+mod question_detection_tests {
+    use super::utterance_asks_question;
+
+    #[test]
+    fn detects_unpunctuated_questions_by_opener() {
+        // The exact dogfood utterance that slipped past the '?'-only anchor.
+        assert!(utterance_asks_question("what languages, you're proficient in."));
+        assert!(utterance_asks_question(
+            "Oh, okay. Very cool. what languages are you proficient in."
+        ));
+        assert!(utterance_asks_question(
+            "tell me a little bit more about why you want this job."
+        ));
+        assert!(utterance_asks_question("do you still write code by hand."));
+        // '?' always counts, regardless of shape.
+        assert!(utterance_asks_question("and the pricing?"));
+    }
+
+    #[test]
+    fn statements_are_not_questions() {
+        assert!(!utterance_asks_question("Oh, okay. Very cool. Very cool."));
+        assert!(!utterance_asks_question(
+            "You know, we have a pretty robust process."
+        ));
+        assert!(!utterance_asks_question("We do the work that matters."));
+        assert!(!utterance_asks_question(
+            "I really like working here. I think it's a great place to work."
+        ));
     }
 }
 
