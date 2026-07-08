@@ -923,6 +923,43 @@ fn spawn_cap_watchdog(
 
 // ── Classification-routed report generation (Pass 2) ─────────────────
 
+/// Stable sentinel for "a generation for this session is already running".
+/// The frontend maps it to the "Generating…" state instead of an error,
+/// and `regenerate_audit` skips the `session:audit_failed` event for it.
+pub(crate) const GENERATION_IN_FLIGHT: &str = "generation_in_flight";
+
+/// Session ids with a report generation currently running. Guards the
+/// duplicate-generation race: the report tab auto-regenerates when it
+/// finds no stored audit, which double-ran the whole pipeline (classify +
+/// audit) whenever the tab was opened while the post-stop background
+/// generation was still in flight.
+static AUDIT_IN_FLIGHT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// RAII registration — dropping the guard (any exit path, including
+/// panics unwinding) deregisters the session.
+struct AuditGenerationGuard(String);
+
+impl Drop for AuditGenerationGuard {
+    fn drop(&mut self) {
+        AUDIT_IN_FLIGHT
+            .lock()
+            .expect("audit in-flight mutex poisoned")
+            .retain(|s| s != &self.0);
+    }
+}
+
+/// `None` when a generation for this session is already running.
+fn try_begin_audit_generation(session_id: &str) -> Option<AuditGenerationGuard> {
+    let mut in_flight = AUDIT_IN_FLIGHT
+        .lock()
+        .expect("audit in-flight mutex poisoned");
+    if in_flight.iter().any(|s| s == session_id) {
+        return None;
+    }
+    in_flight.push(session_id.to_string());
+    Some(AuditGenerationGuard(session_id.to_string()))
+}
+
 fn tel_classified_type(s: audit::classify::CallTypeSlug) -> tel::ClassifiedCallType {
     use audit::classify::CallTypeSlug as S;
     use tel::ClassifiedCallType as T;
@@ -1402,6 +1439,10 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
     let app_handle = app.clone();
 
     tokio::spawn(async move {
+        let Some(_generation_guard) = try_begin_audit_generation(&session_id) else {
+            tracing::info!(session_id = %session_id, "audit generation already in flight — skipping duplicate");
+            return;
+        };
         let snapshot = surface_models(&app_handle_for_models).await;
         let audit_model = backend::assignment_for(&snapshot, "audit").model;
         // Load utterances and nudges from SQLite
@@ -5900,6 +5941,10 @@ pub async fn regenerate_audit(
                 },
             );
         }
+        // A duplicate request isn't a failure — the in-flight generation
+        // will emit its own terminal event; firing audit_failed here would
+        // flash an error over a report that's about to arrive.
+        Err(reason) if reason == GENERATION_IN_FLIGHT => {}
         Err(reason) => {
             let _ = app.emit(
                 "session:audit_failed",
@@ -5915,6 +5960,9 @@ async fn regenerate_audit_run(
     session_id: String,
     mode_override: Option<audit::classify::CuratedKind>,
 ) -> Result<serde_json::Value, String> {
+    let Some(_generation_guard) = try_begin_audit_generation(&session_id) else {
+        return Err(GENERATION_IN_FLIGHT.to_string());
+    };
     let install_id_str = install_id(&app);
     let snapshot = surface_models(&app).await;
     let audit_model = backend::assignment_for(&snapshot, "audit").model;
@@ -8600,6 +8648,25 @@ mod export_tests {
         // regression re-enables Copy for PDF, it must not surface as an
         // unexplained `unknown` spike.
         assert_eq!(ExportError::NotCopyable.code(), "not_copyable");
+    }
+
+    /// The duplicate-generation race: opening the report tab while the
+    /// post-stop pipeline runs must not start a second full pipeline.
+    #[test]
+    fn audit_in_flight_guard_dedupes_and_releases_on_drop() {
+        let g1 = try_begin_audit_generation("sess_guard_test");
+        assert!(g1.is_some(), "first registration wins");
+        assert!(
+            try_begin_audit_generation("sess_guard_test").is_none(),
+            "concurrent duplicate refused"
+        );
+        let g2 = try_begin_audit_generation("sess_guard_other");
+        assert!(g2.is_some(), "other sessions unaffected");
+        drop(g1);
+        assert!(
+            try_begin_audit_generation("sess_guard_test").is_some(),
+            "released on drop — deliberate re-runs work"
+        );
     }
 
     // ── Pass 2: flex reports + classification injection ──────────────
