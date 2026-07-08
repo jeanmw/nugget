@@ -6,8 +6,10 @@ import {
   dismissGuidanceCard,
   getAudit,
   getSession,
+  resumeLiveSession,
   updateSessionTitle,
 } from "@/lib/ipc";
+import { useActiveSession } from "@/context/ActiveSessionContext";
 import type {
   Audit as AuditType,
   GuidanceCardRow,
@@ -39,10 +41,28 @@ import {
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
+const RESUMABLE_WINDOW_MS = 15 * 60 * 1000;
+
+/** Whether the report screen should offer a "Resume call" button: the
+ *  session must have actually ended (not still recording / not a planned
+ *  session that never started) and the gap since it ended must be within
+ *  the 15-minute resumable window the Rust `resume_live_session` command
+ *  enforces (`fromOrphan = false` path — see ipc.ts). */
+export function canResumeFromReport(
+  status: string,
+  endedAt: string | null,
+  now: number,
+): boolean {
+  if (status !== "complete" || endedAt === null) return false;
+  const endedAtMs = Date.parse(endedAt);
+  if (Number.isNaN(endedAtMs)) return false;
+  return now - endedAtMs <= RESUMABLE_WINDOW_MS;
+}
 
 export default function ReviewSession(): JSX.Element {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
+  const { refresh: refreshActiveSession } = useActiveSession();
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [reviewNudges, setReviewNudges] = useState<ReviewNudge[]>([]);
@@ -68,6 +88,13 @@ export default function ReviewSession(): JSX.Element {
   const [summarySkipped, setSummarySkipped] = useState(false);
   /** Set when session:audit_failed fires — surface error + retry in UI. */
   const [auditError, setAuditError] = useState<string | null>(null);
+
+  /** True while resumeLiveSession is in flight, so the button can show a
+   *  busy state and avoid a double-click double-resume. */
+  const [isResuming, setIsResuming] = useState(false);
+  /** Set when resumeLiveSession rejects (e.g. the 15-minute window lapsed
+   *  between render and click) — surfaced next to the button. */
+  const [resumeError, setResumeError] = useState<string | null>(null);
 
   /** Transcript-line index currently highlighted because the user clicked
    *  a nudge in review. Cleared by a timeout so the pulse is brief. */
@@ -419,6 +446,20 @@ export default function ReviewSession(): JSX.Element {
     }
   }, []);
 
+  const handleResume = useCallback(async () => {
+    if (!sessionId) return;
+    setIsResuming(true);
+    setResumeError(null);
+    try {
+      await resumeLiveSession(sessionId, false);
+      await refreshActiveSession();
+      navigate(`/session/${sessionId}?sid=${sessionId}`);
+    } catch (e) {
+      setResumeError(String(e));
+      setIsResuming(false);
+    }
+  }, [sessionId, refreshActiveSession, navigate]);
+
   const minutes = Math.floor(elapsed / 60);
   const seconds = elapsed % 60;
 
@@ -768,12 +809,29 @@ export default function ReviewSession(): JSX.Element {
             </span>
           }
           actions={
-            <ExportMenu
-              sessionId={activeSessionId}
-              sessionTitle={title}
-              hasAudit={hasAudit}
-              variant="secondary"
-            />
+            <div className="flex items-center gap-2">
+              {canResumeFromReport(reviewData.status, reviewData.endedAt, Date.now()) && (
+                <div className="flex items-center gap-2">
+                  {resumeError && (
+                    <span className="text-xs text-signal-error">{resumeError}</span>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={isResuming}
+                    onClick={() => void handleResume()}
+                  >
+                    {isResuming ? "Resuming..." : "Resume call"}
+                  </Button>
+                </div>
+              )}
+              <ExportMenu
+                sessionId={activeSessionId}
+                sessionTitle={title}
+                hasAudit={hasAudit}
+                variant="secondary"
+              />
+            </div>
           }
         />
 
