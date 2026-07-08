@@ -73,6 +73,37 @@ pub const DEFAULT_USER_LABEL: &str = "FOUNDER";
 pub const DEFAULT_COUNTERPART_LABEL: &str = "PROSPECT";
 
 impl CustomMode {
+    /// The single CompiledMode→CustomMode assembly, shared by mode saving,
+    /// the live selector's ephemeral generated coaches, and the eval
+    /// harness — the compiled shape is driven by the server-side compiler
+    /// prompt and grows fields; three hand-copied struct literals would
+    /// silently drop new ones.
+    pub fn from_compiled(
+        id: String,
+        slug: String,
+        compiled: CompiledMode,
+        source: ModeSource,
+        version: u32,
+    ) -> Self {
+        Self {
+            id,
+            slug,
+            label: compiled.label,
+            emoji: compiled.emoji,
+            accent_color: compiled.accent_color,
+            persona: compiled.persona,
+            one_liner: compiled.one_liner,
+            coach_rules: compiled.coach_rules,
+            guidance_focus: compiled.guidance_focus,
+            shared_triggers: compiled.shared_triggers,
+            nudge_level: compiled.nudge_level,
+            user_label: compiled.user_label,
+            counterpart_label: compiled.counterpart_label,
+            source,
+            version,
+        }
+    }
+
     /// Effective label for the user's (mic) channel — the mode's
     /// `user_label` or the historical `FOUNDER` fallback.
     pub fn user_label_or_default(&self) -> &str {

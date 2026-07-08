@@ -198,9 +198,40 @@ pub fn route_report(c: &Classification) -> ReportRoute {
     }
 }
 
+/// What the LIVE selector does with a mid-call verdict (Pass 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRoute {
+    /// Swap the running coach stack to this curated built-in.
+    SwapCurated(CuratedKind),
+    /// Confident type with no curated methodology: try the user's own
+    /// custom modes first (selector orchestration), else generate a coach.
+    SwapGenerated,
+    /// Stay in General and keep polling.
+    Stay,
+}
+
+/// Live selection DELEGATES to [`route_report`] rather than restating the
+/// confidence table, so the two surfaces cannot drift: a coach may only be
+/// auto-selected mid-call in exactly the cases the post-call router would
+/// commit to a specific frame at high confidence. The direction rule rides
+/// along for free — callers receive [`normalize`]d verdicts, so a
+/// them-selling call reaches this function as `Other` and can never swap
+/// in the sales coach.
+pub fn route_live(c: &Classification) -> LiveRoute {
+    match route_report(c) {
+        ReportRoute::Curated(kind) => LiveRoute::SwapCurated(kind),
+        ReportRoute::Flex(FlexFrame::Typed)
+            if c.call_type == CallTypeSlug::Other && c.confidence == Confidence::High =>
+        {
+            LiveRoute::SwapGenerated
+        }
+        _ => LiveRoute::Stay,
+    }
+}
+
 // ── The classification call ──────────────────────────────────────────
 
-const CLASSIFY_SYSTEM_PROMPT: &str = r###"You classify a finished call transcript. You do NOT coach, score, or summarize — you only decide what kind of call this was, how confident you are, and whether it was a real two-sided conversation.
+pub const CLASSIFY_SYSTEM_PROMPT: &str = r###"You classify a finished call transcript. You do NOT coach, score, or summarize — you only decide what kind of call this was, how confident you are, and whether it was a real two-sided conversation.
 
 The transcript labels the person whose device recorded the call as YOU and the other party as THEM.
 
@@ -239,6 +270,25 @@ struct ClassifyLlmResponse {
     real_call: bool,
     #[serde(default)]
     reasoning: String,
+}
+
+/// The single parse path for a classifier response — fence-strip, strict
+/// deserialize, then [`normalize`]. Shared by the report-time pass, the
+/// live selector, and the eval harness so there is exactly ONE way a raw
+/// model reply becomes a `Classification`.
+pub fn parse_classification(raw_text: &str) -> Result<Classification> {
+    let cleaned = strip_json_fences(raw_text);
+    let resp: ClassifyLlmResponse = serde_json::from_str(cleaned)
+        .map_err(|e| anyhow::anyhow!("failed to parse classification JSON: {e}"))?;
+    Ok(normalize(Classification {
+        call_type: resp.call_type,
+        call_type_label: resp.call_type_label,
+        confidence: resp.confidence,
+        real_call: resp.real_call,
+        reasoning: resp.reasoning,
+        selling_party: resp.selling_party,
+        overridden: false,
+    }))
 }
 
 /// Build the classification user prompt: neutral transcript + measured
@@ -306,21 +356,10 @@ pub async fn classify_call(
         }
     };
 
-    let cleaned = strip_json_fences(&raw_text);
-    let resp: ClassifyLlmResponse = serde_json::from_str(cleaned).map_err(|e| {
+    let classification = parse_classification(&raw_text).map_err(|e| {
         tracing::error!(session_id = %session_id, error = %e, "classify.parse_error");
-        anyhow::anyhow!("failed to parse classification JSON: {e}")
+        e
     })?;
-
-    let classification = normalize(Classification {
-        call_type: resp.call_type,
-        call_type_label: resp.call_type_label,
-        confidence: resp.confidence,
-        real_call: resp.real_call,
-        reasoning: resp.reasoning,
-        selling_party: resp.selling_party,
-        overridden: false,
-    });
 
     tracing::info!(
         session_id = %session_id,
@@ -548,5 +587,109 @@ mod tests {
                 "prompt missing slug {slug}"
             );
         }
+    }
+
+    /// The live decision table (Pass 3) — every reachable row. Callers feed
+    /// route_live normalized verdicts, so the them-selling case arrives as
+    /// `Other` (see the invariant test below for the raw-input path).
+    #[test]
+    fn live_routing_decision_table() {
+        use CallTypeSlug::*;
+        use Confidence::*;
+        use LiveRoute::*;
+
+        let rows: Vec<(Classification, LiveRoute)> = vec![
+            // Curated at HIGH → swap to that coach.
+            (c(Discovery, High, true), SwapCurated(CuratedKind::Discovery)),
+            (c(Sales, High, true), SwapCurated(CuratedKind::Sales)),
+            (c(Fundraising, High, true), SwapCurated(CuratedKind::Fundraising)),
+            // Confident uncatalogued type → custom-match-then-generate.
+            (c(Other, High, true), SwapGenerated),
+            // Medium confidence NEVER swaps — not curated, not generated.
+            (c(Discovery, Medium, true), Stay),
+            (c(Sales, Medium, true), Stay),
+            (c(Other, Medium, true), Stay),
+            // Low / unclear / not-a-call → the observational floor holds.
+            (c(Discovery, Low, true), Stay),
+            (c(Unclear, High, true), Stay),
+            (c(NotACall, High, true), Stay),
+            (c(Sales, High, false), Stay),
+        ];
+        for (input, expected) in rows {
+            assert_eq!(
+                route_live(&input),
+                expected,
+                "live route mismatch for {:?}/{:?}/real={}",
+                input.call_type,
+                input.confidence,
+                input.real_call
+            );
+        }
+    }
+
+    /// The live direction invariant (Pass 3): a them-selling call can NEVER
+    /// auto-select the sales (or fundraising) coach, because the selector
+    /// consumes normalize()d verdicts — the same coercion that protects the
+    /// post-call rubric protects the live swap.
+    #[test]
+    fn live_them_selling_never_swaps_in_the_sales_coach() {
+        let mut vendor = c(CallTypeSlug::Sales, Confidence::High, true);
+        vendor.selling_party = Some(SellingParty::Them);
+        let n = normalize(vendor);
+        assert_eq!(
+            route_live(&n),
+            LiveRoute::SwapGenerated,
+            "them-selling@high goes to custom-match/generation, never SwapCurated(Sales)"
+        );
+
+        let mut pitched = c(CallTypeSlug::Fundraising, Confidence::Medium, true);
+        pitched.selling_party = Some(SellingParty::Them);
+        assert_eq!(route_live(&normalize(pitched)), LiveRoute::Stay);
+    }
+
+    /// route_live may only swap curated when route_report would run that
+    /// same curated rubric — exhaustive over the verdict space.
+    #[test]
+    fn route_live_curated_iff_route_report_curated() {
+        use CallTypeSlug::*;
+        use Confidence::*;
+        for call_type in [Discovery, Sales, Fundraising, Other, Unclear, NotACall] {
+            for confidence in [Low, Medium, High] {
+                for real_call in [true, false] {
+                    let input = c(call_type, confidence, real_call);
+                    let live = route_live(&input);
+                    let report = route_report(&input);
+                    match (live, report) {
+                        (LiveRoute::SwapCurated(lk), ReportRoute::Curated(rk)) => {
+                            assert_eq!(lk, rk, "curated targets must agree");
+                        }
+                        (LiveRoute::SwapCurated(_), _) => {
+                            panic!("live swapped curated where report would not: {input:?}");
+                        }
+                        (_, ReportRoute::Curated(_)) => {
+                            panic!("report curated but live did not swap: {input:?}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// parse_classification is the ONE parse path (report, live selector,
+    /// eval) — same fence tolerance, same strictness, same normalize.
+    #[test]
+    fn parse_classification_strips_fences_normalizes_and_rejects_junk() {
+        let raw = r#"{"callType":"sales","callTypeLabel":"vendor pitch","sellingParty":"them","confidence":"high","realCall":true,"reasoning":"THEM sells."}"#;
+        let parsed = parse_classification(raw).unwrap();
+        assert_eq!(parsed.call_type, CallTypeSlug::Other, "normalize applied");
+        assert!(!parsed.overridden);
+
+        let fenced = format!("```json\n{raw}\n```");
+        assert_eq!(parse_classification(&fenced).unwrap().call_type, CallTypeSlug::Other);
+
+        assert!(parse_classification("not json at all").is_err());
+        let unknown_slug = r#"{"callType":"therapy","callTypeLabel":"x","confidence":"high","realCall":true,"reasoning":""}"#;
+        assert!(parse_classification(unknown_slug).is_err());
     }
 }

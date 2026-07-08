@@ -58,6 +58,7 @@ import {
 } from "@/components/TranscriptCards";
 import {
   appendFinalLine,
+  type CoachAutoSelectedEvent,
   type GuidanceCardEvent,
   type NudgeEvent,
   type ReviewNudge,
@@ -371,6 +372,11 @@ export default function LiveSession(): JSX.Element {
   const [elapsed, setElapsed] = useState(0);
   const [currentInterim, setCurrentInterim] = useState<UtteranceEvent | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  // Ref mirror for event listeners registered before sessionId resolves
+  // (file sessions get their id from a promise) — lets session-scoped
+  // events be filtered without re-registering listeners.
+  const sessionIdRef = useRef<string | null>(null);
+  useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   const [micMuted, setMicMuted] = useState(false);
   // For live sessions, we verify the session is still actively recording before
   // showing the recording UI. Prevents back-navigation from /audit/:id rendering
@@ -433,6 +439,11 @@ export default function LiveSession(): JSX.Element {
   const [agendaQuestions, setAgendaQuestions] = useState<AgendaQuestion[]>([]);
   const [sessionMode, setSessionMode] = useState<SessionMode>(fileMode ?? DISCOVERY_MODE);
   const [modeLocked, setModeLocked] = useState(false);
+  // Set when the live selector swapped in an ephemeral GENERATED coach:
+  // the wire mode stays "general" but the chip shows the generated
+  // coach's label. Curated/matched-custom swaps go through setSessionMode
+  // instead (their wire mode is real).
+  const [autoCoachLabel, setAutoCoachLabel] = useState<string | null>(null);
   // Label + emoji for the active custom mode so the live chip shows the
   // real name (e.g. "VC Pitch Coach") rather than a generic "Custom".
   // Built-ins use the static BUILTIN_CHIP_LABEL map instead.
@@ -584,6 +595,23 @@ export default function LiveSession(): JSX.Element {
       } else if (!u.is_final) {
         setCurrentInterim(u);
       }
+    }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
+
+    // Silent coach swap (live selector, flag-gated). The chip quietly
+    // reflects the swapped-in coach; no modal or toast — the swap is
+    // deliberately non-interruptive. Session-filtered: a stale swap from
+    // a previous session's selector must not relabel/lock this one.
+    listen<CoachAutoSelectedEvent>("coach:auto_selected", (event) => {
+      const swap = event.payload;
+      if (swap.session_id !== sessionIdRef.current) return;
+      if (swap.generated) {
+        setAutoCoachLabel(swap.label);
+      } else {
+        setSessionMode(sessionModeFromWire(swap.mode));
+      }
+      setModeLocked(true);
+      setShowModeBanner(false);
+      setBannerPickerOpen(false);
     }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<NudgeEvent>("coach:nudge", (event) => {
@@ -1331,13 +1359,13 @@ export default function LiveSession(): JSX.Element {
               }}
               title={modeLocked && !showModeBanner ? "Mode is locked after coaching starts" : "Click to switch mode"}
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors ${
-                sessionMode.kind === "builtin"
+                sessionMode.kind === "builtin" && !autoCoachLabel
                   ? BUILTIN_CHIP_STYLE[sessionMode.id]
                   : "bg-surface-2 text-text-muted"
               } ${modeLocked && !showModeBanner ? "cursor-default opacity-60" : "cursor-pointer hover:opacity-80"}`}
             >
               {sessionMode.kind === "builtin"
-                ? BUILTIN_CHIP_LABEL[sessionMode.id]
+                ? (autoCoachLabel ?? BUILTIN_CHIP_LABEL[sessionMode.id])
                 : customModeChip
                   ? customModeChip.label
                   : "Custom"}

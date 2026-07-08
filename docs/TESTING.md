@@ -101,7 +101,7 @@ Planned GitHub Actions workflow (see [`DISTRIBUTION.md`](DISTRIBUTION.md) for th
 ## Recommended day-to-day workflow
 
 1. **Design iteration:** Level 1 (UI preview).
-2. **Prompt tuning:** edit the relevant `SYSTEM_PROMPT` inline in the Rust module that owns the surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`), then run Level 2 against a representative MP3 to see the behavior change. There is no eval harness today — this is dogfood-grade tuning.
+2. **Prompt tuning:** edit the relevant `SYSTEM_PROMPT` inline in the Rust module that owns the surface (`coach/loop.rs`, `coach/guidance.rs`, `coach/ask.rs`, `audit/mod.rs`), then run Level 2 against a representative MP3 to see the behavior change. For the classifier / live-selector / coach prompts there's also the offline **`nugget-eval`** harness: a dev-only, feature-gated bin (`cargo run -p nugget --features eval-bin --bin nugget-eval -- --help`) that reuses the production prompt builders + parsing + replay windowing over a read-only COPY of the local dogfood DB (quit the app, copy `nugget.db` + `-wal` + `-shm` together), calling Anthropic directly via `ANTHROPIC_API_KEY`. Study 1 measures classification accuracy vs transcript length (+ custom-mode matcher mis-match); Study 2 compares a live-generated coach against the curated one on the same call via `drive_replay`. `--dry-run` prints call counts + cost first. Excluded from every default build/test path via `required-features` — CI never runs it (burns real tokens).
 3. **Feature work on coach loop, store, audit pipeline:** Level 2 (file replay) — exercises the full Rust stack minus the live mic.
 4. **Pre-release sanity check:** Level 3 (live smoke test) on both macOS and Windows.
 

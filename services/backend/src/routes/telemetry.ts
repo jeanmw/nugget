@@ -194,6 +194,30 @@ const eventSchema = z.discriminatedUnion('type', [
     }),
   }),
   baseEvent.extend({
+    // The live selector (Pass 3) silently swapped a General session to a
+    // detected coach. Closed enums + numbers only; per-attempt COGS rides
+    // on model_call_completed{surface: classify}.
+    type: z.literal('coach_auto_selected'),
+    attrs: z.object({
+      from_mode: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']),
+      to_mode: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']),
+      selection: z.enum(['curated', 'existing_custom', 'generated']),
+      classified_type: z.enum([
+        'discovery',
+        'sales',
+        'fundraising',
+        'other',
+        'unclear',
+        'not_a_call',
+      ]),
+      confidence: z.enum(['high', 'medium', 'low']),
+      elapsed_sec: z.number().int().nonnegative().max(86_400),
+      classify_attempts: z.number().int().nonnegative().max(50),
+      custom_mode_id: z.string().min(1).max(64).optional(),
+      generation_latency_ms: z.number().int().nonnegative().max(600_000).optional(),
+    }),
+  }),
+  baseEvent.extend({
     type: z.literal('google_calendar_connected'),
     attrs: z.object({}),
   }),

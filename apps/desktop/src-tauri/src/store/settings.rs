@@ -47,6 +47,13 @@ pub struct CoachConfig {
     /// Summarization still runs and stores the result; only injection skips.
     #[serde(default = "default_true")]
     pub use_call_context_for_coaching: bool,
+    /// EXPERIMENTAL (Pass 3, default off pending eval review): General-mode
+    /// sessions run the post-call classifier on the live transcript and, at
+    /// high confidence, silently hand off to the detected coach (curated
+    /// built-in → the user's own custom modes → generated). First selection
+    /// only; no re-routing mid-call.
+    #[serde(default)]
+    pub auto_select_coach: bool,
 }
 
 fn default_true() -> bool {
@@ -60,6 +67,7 @@ impl Default for CoachConfig {
             nudge_style: "direct".into(),
             coach_notifications: false,
             use_call_context_for_coaching: true,
+            auto_select_coach: false,
         }
     }
 }
@@ -340,5 +348,21 @@ pub fn merge_json(base: &mut serde_json::Value, patch: serde_json::Value) {
         (slot, patch) => {
             *slot = patch;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The auto-select flag ships default-off pending the Pass 3 eval
+    /// review, and pre-existing settings.json files (no field) must
+    /// deserialize to off — not error, not on.
+    #[test]
+    fn auto_select_coach_defaults_off_and_tolerates_missing_field() {
+        assert!(!CoachConfig::default().auto_select_coach);
+        let legacy = r#"{"tick_seconds":12,"nudge_style":"direct"}"#;
+        let parsed: CoachConfig = serde_json::from_str(legacy).unwrap();
+        assert!(!parsed.auto_select_coach);
     }
 }
