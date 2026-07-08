@@ -236,7 +236,7 @@ pub const CLASSIFY_SYSTEM_PROMPT: &str = r###"You classify a finished call trans
 The transcript labels the person whose device recorded the call as YOU and the other party as THEM.
 
 ## Call types — pick exactly one
-- "discovery" — customer discovery / user research: YOU probing THEM's life, problems, workflows, or habits to validate a product direction. THEM is the subject; YOU are learning.
+- "discovery" — customer discovery / user research: YOU probing THEM's life, problems, workflows, or habits to validate a product direction. THEM is the subject; YOU are learning. NOT discovery: probing a person's own background, strengths, or experience to assess THEM for a role or engagement (job interviews, candidate screens, reference calls) — that is assessing the person, not researching a problem, and belongs under "other" even though YOU ask most of the questions.
 - "sales" — YOU are the seller: a commercial conversation where YOU are selling or qualifying, and pricing, evaluation, or adoption of YOUR product or service is the subject. If THEM is the one selling, this is NOT "sales" no matter how sales-shaped the conversation is.
 - "fundraising" — YOU pitching an investor for capital: traction, market, team, terms. If someone is pitching YOU for money, this is NOT "fundraising".
 - "other" — a real call that is confidently identifiable but fits none of the above. Name it precisely in callTypeLabel. Examples: vendor evaluation (THEM is selling and YOU are the buyer), 1:1 / manager check-in, customer-success or support check-in, non-commercial user interview, recruiting or job interview, internal team meeting, negotiation or renewal, podcast or media interview, board or advisor update, casual catch-up.
@@ -506,6 +506,24 @@ mod tests {
     fn classify_system_prompt_demands_selling_party() {
         assert!(CLASSIFY_SYSTEM_PROMPT.contains("\"sellingParty\""));
         assert!(CLASSIFY_SYSTEM_PROMPT.contains("YOU are the seller"));
+    }
+
+    /// Dogfood regression (2026-07-08, session a8c74dcf): a job interview
+    /// classified `discovery` at high confidence on four consecutive live
+    /// prefixes — "YOU probing THEM's background" pattern-matches the
+    /// discovery definition unless the person-assessment boundary is
+    /// explicit. The two-verdict confirmation can't catch a PERSISTENT
+    /// misread; the definition itself has to carry the line.
+    #[test]
+    fn classify_system_prompt_excludes_interviews_from_discovery() {
+        assert!(
+            CLASSIFY_SYSTEM_PROMPT.contains("NOT discovery"),
+            "discovery definition missing the person-assessment exclusion"
+        );
+        assert!(
+            CLASSIFY_SYSTEM_PROMPT.contains("assessing the person"),
+            "missing the interview-vs-research distinction"
+        );
     }
 
     #[test]
