@@ -3630,14 +3630,39 @@ pub async fn resume_live_session(
         .unwrap_or_else(|_| chrono::Utc::now());
     let prior_utterances: Vec<crate::transcribe::Utterance> =
         data.utterances.iter().map(utterance_from_row).collect();
+    let carried_utterances = prior_utterances.len();
     let ctx = ResumeContext {
         prior_started_at,
         prior_utterances,
     };
 
-    // telemetry (`session_resumed`) is wired in a later task; this path leaves
-    // the seam clean and emits nothing resume-specific here.
-    //
+    if let Some(t) = telemetry_client(&app) {
+        // `ended_at` is absent for orphan resumes (the session never got a
+        // clean `finish_session` call), so the gap is unknown — report 0
+        // rather than a bogus large number.
+        let elapsed_since_end_sec = meta
+            .ended_at
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|end| {
+                chrono::Utc::now()
+                    .signed_duration_since(end.with_timezone(&chrono::Utc))
+                    .num_seconds()
+                    .max(0) as u32
+            })
+            .unwrap_or(0);
+        t.emit(telemetry::Event::SessionResumed(tel::SessionResumedAttrs {
+            source: if from_orphan {
+                tel::ResumeSource::Orphan
+            } else {
+                tel::ResumeSource::Report
+            },
+            elapsed_since_end_sec,
+            prior_duration_sec: meta.duration_sec.max(0) as u32,
+            carried_utterances: carried_utterances as u32,
+        }));
+    }
+
     // `now` is only used by `run_live_recording` as the fallback for
     // `effective_started_at` when `resume` is `None` — on this Some(ctx) path
     // it recomputes `effective_started_at` from `ctx.prior_started_at` and

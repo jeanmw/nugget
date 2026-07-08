@@ -262,6 +262,31 @@ pub struct AskAskedAttrs {
     pub success: bool,
 }
 
+/// Where a session resume was triggered from.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeSource {
+    /// The user resumed from the post-call report screen.
+    Report,
+    /// The user resumed a session the orphan-recovery scan surfaced at
+    /// launch (app was killed mid-call).
+    Orphan,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionResumedAttrs {
+    pub source: ResumeSource,
+    /// Wall-clock gap between the prior session's end and this resume, in
+    /// seconds. `0` if the prior `ended_at` was missing or unparsable
+    /// (e.g. an orphan that never got a clean end timestamp).
+    pub elapsed_since_end_sec: u32,
+    /// The session's recorded duration before this resume extended it.
+    pub prior_duration_sec: u32,
+    /// How many previously-transcribed utterances were preloaded into the
+    /// resumed session's buffer. A count only — never the transcript text.
+    pub carried_utterances: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "attrs", rename_all = "snake_case")]
 pub enum Event {
@@ -342,6 +367,10 @@ pub enum Event {
     },
     /// The user hit "Start now" on an event in the Upcoming list. No content.
     UpcomingCallStarted {},
+    /// A session was resumed — from the post-call report screen or from
+    /// orphan recovery at launch. Lets the dashboard see resume usage and
+    /// how much prior transcript typically carries over.
+    SessionResumed(SessionResumedAttrs),
 }
 
 #[cfg(test)]
@@ -547,6 +576,29 @@ mod tests {
             }));
             assert_eq!(v["attrs"]["end_reason"], expected);
         }
+    }
+
+    #[test]
+    fn session_resumed_serialises_with_typed_attrs() {
+        let v = json_of(&Event::SessionResumed(SessionResumedAttrs {
+            source: ResumeSource::Report,
+            elapsed_since_end_sec: 42,
+            prior_duration_sec: 600,
+            carried_utterances: 87,
+        }));
+        assert_eq!(v["type"], "session_resumed");
+        assert_eq!(v["attrs"]["source"], "report");
+        assert_eq!(v["attrs"]["elapsed_since_end_sec"], 42);
+        assert_eq!(v["attrs"]["prior_duration_sec"], 600);
+        assert_eq!(v["attrs"]["carried_utterances"], 87);
+
+        let v = json_of(&Event::SessionResumed(SessionResumedAttrs {
+            source: ResumeSource::Orphan,
+            elapsed_since_end_sec: 0,
+            prior_duration_sec: 120,
+            carried_utterances: 0,
+        }));
+        assert_eq!(v["attrs"]["source"], "orphan");
     }
 
     #[test]

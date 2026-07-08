@@ -334,6 +334,9 @@ interface MetricsSummary {
   /// review) — shows whether the in-pill ask is actually used. Token/latency
   /// detail rides on tokenUsage's surface=ask row.
   askByOrigin: LabelCountRow[];
+  /// session_resumed counts grouped by source (report screen vs orphan
+  /// recovery) — resume usage, one row per source.
+  sessionResumesBySource: LabelCountRow[];
   onboardingCompleted: number;
   /// Count of audit_generated events with regenerated=true — how often
   /// users manually re-ran the post-call audit (a proxy for first-audit
@@ -719,6 +722,17 @@ function buildSummary(db: DB): MetricsSummary {
     )
     .all();
 
+  const sessionResumesBySource = db
+    .prepare<[], LabelCountRow>(
+      `SELECT COALESCE(json_extract(attrs_json, '$.source'), 'unknown') AS label,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'session_resumed'
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
   const onboardingCompleted = db
     .prepare<[], CountRow>(
       "SELECT COUNT(*) AS n FROM telemetry_events WHERE event_type = 'onboarding_completed'",
@@ -788,6 +802,7 @@ function buildSummary(db: DB): MetricsSummary {
     customModeActions,
     auditExports,
     askByOrigin,
+    sessionResumesBySource,
     onboardingCompleted,
     auditRegenerations,
     featureUsage,
@@ -846,6 +861,7 @@ function renderHtml(s: MetricsSummary): string {
   const rowsCustomModes = labelRows(s.customModeActions);
   const rowsAuditExports = labelRows(s.auditExports);
   const rowsAskByOrigin = labelRows(s.askByOrigin);
+  const rowsSessionResumes = labelRows(s.sessionResumesBySource);
   const rowsFeatureUsage = labelRows(s.featureUsage);
 
   const rowsSessions = s.sessionsPerDay.map(
@@ -1040,6 +1056,10 @@ ${
 <p class="desc">Ad-hoc "ask a question" actions, grouped by where they were fired from — <code>pill</code> (floating overlay, mid-call), <code>full</code> (main window during a live call), <code>review</code> (completed session). Token cost + success rate for these are in "Token usage by surface + model" under <code>ask</code>.</p>
 <table><tr><th>origin</th><th>n</th></tr>${collapsible(rowsAskByOrigin, 3)}</table>
 
+<h2>Session resumes by source</h2>
+<p class="desc">Sessions reopened and continued as the same session, grouped by where the resume was triggered — <code>report</code> (post-call report screen) or <code>orphan</code> (a session found still "active" at launch with no live process behind it, resumed from the orphan-recovery prompt).</p>
+<table><tr><th>source</th><th>n</th></tr>${collapsible(rowsSessionResumes, 2)}</table>
+
 <h2>Other feature usage</h2>
 <p class="desc"><code>followup_email_drafted</code> = post-call email drafts generated; <code>update_accepted</code> = users who clicked through to install an offered update; <code>session_mode_switched</code> = mid-call coaching-mode changes.</p>
 <table><tr><th>action</th><th>n</th></tr>${collapsible(rowsFeatureUsage, 2)}</table>
@@ -1070,6 +1090,7 @@ ${
     <dt>audio_layout</dt><dd><code>stereo_mic_system</code> means mic + system audio were both captured, giving Deepgram clean L/R channels for per-speaker attribution. <code>mono</code> means we fell back to a single mixed stream and Deepgram is running diarisation. Watch fallback rate on Windows.</dd>
     <dt>platform_audio_fallback</dt><dd>True on a live session whenever the platform-native audio stack didn't fully succeed (cpal mic + WASAPI loopback on Windows, or the Swift helper on macOS). Equivalent to layout=mono on a live session.</dd>
     <dt>sys_channel_silent</dt><dd>Set on <code>session_ended</code> for live stereo calls (clients ≥ beta.51). True when the system-audio channel (the remote party) produced no audio for the whole call while the founder's mic did — i.e. the other side was silently dropped even though the session reported a healthy <code>stereo_mic_system</code> layout. This is the gap <code>platform_audio_fallback</code> misses: the capture <em>started</em> but never carried the far end.</dd>
+    <dt>session_resumed</dt><dd>A session was reopened and continued as the <em>same</em> session (same id, transcript appended, not a new call). <code>source=report</code> is resuming from the post-call report screen; <code>source=orphan</code> is resuming a session the orphan-recovery scan found still marked "recording" at launch (app was killed mid-call). <code>elapsed_since_end_sec</code> is the gap since the prior end (0 when unknown, e.g. orphans with no clean end timestamp); <code>carried_utterances</code> is how much prior transcript was preloaded.</dd>
     <dt>nudge</dt><dd>An in-call coach flag (e.g. "leading question", "fluff answer"). The count is sent; the text never is.</dd>
     <dt>dismissed</dt><dd>Guidance cards the user explicitly closed. Signals nudge noise / false-positive rate.</dd>
     <dt>audit</dt><dd>The post-call Methodology Audit. Fires once per session after stop. <em>success</em> means the model returned valid JSON we could parse and persist.</dd>

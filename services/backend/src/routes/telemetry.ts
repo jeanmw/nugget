@@ -209,6 +209,18 @@ const eventSchema = z.discriminatedUnion('type', [
     type: z.literal('upcoming_call_started'),
     attrs: z.object({}),
   }),
+  baseEvent.extend({
+    type: z.literal('session_resumed'),
+    // source: resumed from the post-call report screen vs orphan recovery
+    // at launch. elapsed_since_end_sec/prior_duration_sec/carried_utterances
+    // are counts/durations only — never transcript content.
+    attrs: z.object({
+      source: z.enum(['report', 'orphan']),
+      elapsed_since_end_sec: z.number().int().nonnegative().max(86_400),
+      prior_duration_sec: z.number().int().nonnegative().max(86_400),
+      carried_utterances: z.number().int().nonnegative().max(100_000),
+    }),
+  }),
 ]);
 
 const batchSchema = z.object({
