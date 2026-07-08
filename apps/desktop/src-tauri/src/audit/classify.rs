@@ -67,6 +67,19 @@ pub enum Confidence {
     High,
 }
 
+/// Who is presenting/selling their offering on the call. Reported by the
+/// model as an atomic fact; [`normalize`] applies the direction rule
+/// deterministically. Exists because the model judged a vendor pitch
+/// perfectly ("THEM is actively selling to YOU") and still slugged it
+/// `sales` — "sales call" reads as a genre, not a direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SellingParty {
+    You,
+    Them,
+    Neither,
+}
+
 /// The classifier's verdict. Stored inside the audit JSON (never in
 /// telemetry as free text — only the enum slugs leave the device).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +95,10 @@ pub struct Classification {
     pub real_call: bool,
     /// 1-2 sentences of rationale. Local artifact only.
     pub reasoning: String,
+    /// Who was selling, when the model could tell. Drives the direction
+    /// coercion in [`normalize`]; stored for transparency.
+    #[serde(rename = "sellingParty", default, skip_serializing_if = "Option::is_none")]
+    pub selling_party: Option<SellingParty>,
     /// True when the user overrode the frame via "Generate {X} report
     /// instead" — the report's frame was chosen by the user, not inferred.
     #[serde(default)]
@@ -89,14 +106,39 @@ pub struct Classification {
 }
 
 /// Enforce cross-field coherence after parsing: `real_call == false` and
-/// `call_type == NotACall` imply each other, and an empty label falls back
-/// to the slug's default. Keeps [`route_report`] simple and total.
+/// `call_type == NotACall` imply each other, an empty label falls back to
+/// the slug's default, and the DIRECTION RULE is applied deterministically:
+/// the curated `sales`/`fundraising` audits assume YOU are the one selling
+/// or pitching, so when the model reports THEM as the selling party those
+/// slugs coerce to `other` (typed flex frame) — running the MEDDPICC
+/// rubric against a call where you were the buyer is exactly the
+/// wrong-rubric failure this module exists to prevent.
 pub fn normalize(mut c: Classification) -> Classification {
     if !c.real_call {
         c.call_type = CallTypeSlug::NotACall;
     }
     if c.call_type == CallTypeSlug::NotACall {
         c.real_call = false;
+    }
+    if matches!(
+        c.call_type,
+        CallTypeSlug::Sales | CallTypeSlug::Fundraising
+    ) && c.selling_party == Some(SellingParty::Them)
+    {
+        tracing::info!(
+            original = ?c.call_type,
+            "classify: direction coercion — THEM is selling, curated slug demoted to other"
+        );
+        if c.call_type_label.trim().is_empty()
+            || c.call_type_label.trim().eq_ignore_ascii_case("sales call")
+            || c.call_type_label.trim().eq_ignore_ascii_case("fundraising pitch")
+        {
+            c.call_type_label = match c.call_type {
+                CallTypeSlug::Sales => "vendor evaluation".to_string(),
+                _ => "pitch made to you".to_string(),
+            };
+        }
+        c.call_type = CallTypeSlug::Other;
     }
     if c.call_type_label.trim().is_empty() {
         c.call_type_label = c.call_type.default_label().to_string();
@@ -164,14 +206,14 @@ The transcript labels the person whose device recorded the call as YOU and the o
 
 ## Call types — pick exactly one
 - "discovery" — customer discovery / user research: YOU probing THEM's life, problems, workflows, or habits to validate a product direction. THEM is the subject; YOU are learning.
-- "sales" — a commercial conversation with a prospective buyer: YOU selling or qualifying; pricing, evaluation, or adoption of YOUR product is the subject.
-- "fundraising" — YOU pitching an investor for capital: traction, market, team, terms.
+- "sales" — YOU are the seller: a commercial conversation where YOU are selling or qualifying, and pricing, evaluation, or adoption of YOUR product or service is the subject. If THEM is the one selling, this is NOT "sales" no matter how sales-shaped the conversation is.
+- "fundraising" — YOU pitching an investor for capital: traction, market, team, terms. If someone is pitching YOU for money, this is NOT "fundraising".
 - "other" — a real call that is confidently identifiable but fits none of the above. Name it precisely in callTypeLabel. Examples: vendor evaluation (THEM is selling and YOU are the buyer), 1:1 / manager check-in, customer-success or support check-in, non-commercial user interview, recruiting or job interview, internal team meeting, negotiation or renewal, podcast or media interview, board or advisor update, casual catch-up.
 - "unclear" — a real conversation whose type genuinely cannot be pinned from the transcript.
 - "not_a_call" — a mic test, solo dictation, one party absent or effectively silent, or meaningless fragments. Use the measured stats: a counterpart with no utterances or a tiny share of talk time is the strongest signal.
 
-## Direction matters
-Sales and vendor evaluation both discuss a product. Classify by who is selling: YOU selling → "sales"; THEM selling to YOU → "other" with label "vendor evaluation".
+## Direction matters — report it as its own field
+"sellingParty" is who is presenting/selling THEIR offering: "you", "them", or "neither" (no one is selling — an interview, a 1:1, a catch-up). Decide it independently of the call type by asking: whose product, service, or pitch is on the table? A call where THEM sells to YOU is a vendor evaluation ("other"), never "sales" — the label "sales call" describes a genre, but the slug "sales" means YOU are the seller.
 
 ## Confidence
 - "high" — multiple unambiguous signals across the transcript; a reasonable reader could not land elsewhere.
@@ -181,7 +223,7 @@ Judge ONLY from the transcript. Do not assume the call is a discovery or sales c
 
 ## Output
 Return ONLY a JSON object, no markdown fences:
-{"callType":"discovery|sales|fundraising|other|unclear|not_a_call","callTypeLabel":"short human phrase, e.g. vendor evaluation","confidence":"high|medium|low","realCall":true,"reasoning":"1-2 sentences"}"###;
+{"callType":"discovery|sales|fundraising|other|unclear|not_a_call","callTypeLabel":"short human phrase, e.g. vendor evaluation","sellingParty":"you|them|neither","confidence":"high|medium|low","realCall":true,"reasoning":"1-2 sentences that name who was selling, if anyone"}"###;
 
 /// LLM subset of [`Classification`] — `overridden` is never model-supplied.
 #[derive(Debug, Deserialize)]
@@ -190,6 +232,8 @@ struct ClassifyLlmResponse {
     call_type: CallTypeSlug,
     #[serde(rename = "callTypeLabel", default)]
     call_type_label: String,
+    #[serde(rename = "sellingParty", default)]
+    selling_party: Option<SellingParty>,
     confidence: Confidence,
     #[serde(rename = "realCall")]
     real_call: bool,
@@ -274,6 +318,7 @@ pub async fn classify_call(
         confidence: resp.confidence,
         real_call: resp.real_call,
         reasoning: resp.reasoning,
+        selling_party: resp.selling_party,
         overridden: false,
     });
 
@@ -303,6 +348,7 @@ mod tests {
             confidence,
             real_call,
             reasoning: String::new(),
+            selling_party: None,
             overridden: false,
         }
     }
@@ -368,6 +414,59 @@ mod tests {
         let mut input = c(CallTypeSlug::Sales, Confidence::High, true);
         input.call_type_label = "  ".into();
         assert_eq!(normalize(input).call_type_label, "sales call");
+    }
+
+    /// Dogfood regression (2026-07-08, session cfbfcb32): a vendor pitched
+    /// the user, the model's reasoning correctly said "THEM is actively
+    /// selling to YOU" — and it still slugged the call `sales` (genre
+    /// reading), routing a buyer to the MEDDPICC rubric at high
+    /// confidence. Direction is now an atomic field the model reports and
+    /// Rust enforces: sales/fundraising + sellingParty=them coerces to
+    /// `other`, which routes to the typed flex frame.
+    #[test]
+    fn direction_coercion_demotes_them_selling_to_other() {
+        let raw = r#"{"callType":"sales","callTypeLabel":"vendor pitch and close","sellingParty":"them","confidence":"high","realCall":true,"reasoning":"THEM is actively selling their accounting services to YOU."}"#;
+        let resp: ClassifyLlmResponse = serde_json::from_str(raw).unwrap();
+        let n = normalize(Classification {
+            call_type: resp.call_type,
+            call_type_label: resp.call_type_label,
+            confidence: resp.confidence,
+            real_call: resp.real_call,
+            reasoning: resp.reasoning,
+            selling_party: resp.selling_party,
+            overridden: false,
+        });
+        assert_eq!(n.call_type, CallTypeSlug::Other, "them-selling is never `sales`");
+        assert_eq!(n.call_type_label, "vendor pitch and close", "model's good label kept");
+        assert_eq!(
+            route_report(&n),
+            ReportRoute::Flex(FlexFrame::Typed),
+            "routes to the typed flex frame, not the sales rubric"
+        );
+
+        // Generic labels get replaced with something honest.
+        let mut generic = c(CallTypeSlug::Sales, Confidence::High, true);
+        generic.call_type_label = "sales call".into();
+        generic.selling_party = Some(SellingParty::Them);
+        assert_eq!(normalize(generic).call_type_label, "vendor evaluation");
+
+        // Fundraising direction guard: someone pitching YOU for money.
+        let mut pitched = c(CallTypeSlug::Fundraising, Confidence::High, true);
+        pitched.selling_party = Some(SellingParty::Them);
+        assert_eq!(normalize(pitched).call_type, CallTypeSlug::Other);
+
+        // YOU selling stays curated; absent field changes nothing.
+        let mut selling = c(CallTypeSlug::Sales, Confidence::High, true);
+        selling.selling_party = Some(SellingParty::You);
+        assert_eq!(normalize(selling).call_type, CallTypeSlug::Sales);
+        let absent = c(CallTypeSlug::Sales, Confidence::High, true);
+        assert_eq!(normalize(absent).call_type, CallTypeSlug::Sales);
+    }
+
+    #[test]
+    fn classify_system_prompt_demands_selling_party() {
+        assert!(CLASSIFY_SYSTEM_PROMPT.contains("\"sellingParty\""));
+        assert!(CLASSIFY_SYSTEM_PROMPT.contains("YOU are the seller"));
     }
 
     #[test]

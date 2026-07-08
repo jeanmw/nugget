@@ -620,6 +620,9 @@ export interface Classification {
   realCall: boolean;
   /** 1-2 sentences of classifier rationale. Local artifact only. */
   reasoning: string;
+  /** Who was selling, when the classifier could tell — the direction fact
+   *  behind the them-selling → "other" coercion. */
+  sellingParty?: "you" | "them" | "neither";
   /** True when the user forced the frame via "Generate {X} report instead". */
   overridden?: boolean;
 }

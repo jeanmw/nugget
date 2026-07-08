@@ -1323,6 +1323,7 @@ async fn generate_audit_routed(
                     confidence: cls::Confidence::Low,
                     real_call: true,
                     reasoning: "classification unavailable".to_string(),
+                    selling_party: None,
                     overridden: false,
                 });
                 let general_state = load_general_state(db, session_id, wire_mode);
@@ -9262,6 +9263,7 @@ mod export_tests {
             confidence: crate::audit::classify::Confidence::High,
             real_call: true,
             reasoning: "THEM is selling to YOU.".into(),
+            selling_party: Some(crate::audit::classify::SellingParty::Them),
             overridden: false,
         }
     }
