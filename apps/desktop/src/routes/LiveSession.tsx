@@ -57,6 +57,7 @@ import {
   NudgeMarginCard,
 } from "@/components/TranscriptCards";
 import {
+  annotateNudgedLines,
   appendFinalLine,
   type GuidanceCardEvent,
   type NudgeEvent,
@@ -80,6 +81,28 @@ const BUILTIN_CHIP_LABEL: Record<BuiltinMode, string> = {
   sales: "Sales",
   fundraising: "Fundraising",
 };
+
+/** Merge persisted transcript lines with incoming ones (live-streamed or
+ *  a fresh hydration batch), de-duped by `id`. Preserves the existing
+ *  order and appends anything new; when both sides carry the same id the
+ *  incoming line wins (it's the fresher copy — e.g. a hydration re-run,
+ *  or a live event that raced the initial DB load). Pure function so
+ *  it's covered directly by a unit test rather than through rendering. */
+export function mergeTranscript(
+  existing: TranscriptLine[],
+  incoming: TranscriptLine[],
+): TranscriptLine[] {
+  if (incoming.length === 0) return existing;
+
+  const incomingById = new Map(incoming.map((l) => [l.id, l]));
+  const merged = existing.map((l) => incomingById.get(l.id) ?? l);
+
+  const existingIds = new Set(existing.map((l) => l.id));
+  for (const l of incoming) {
+    if (!existingIds.has(l.id)) merged.push(l);
+  }
+  return merged;
+}
 
 /** Bottom-pinned transcript drawer. Collapsed = a clickable strip
  *  showing the most recent spoken line. Expanded = a fixed-height
@@ -496,6 +519,13 @@ export default function LiveSession(): JSX.Element {
    *  meeting cycle? If so, suppress re-arming until the detector
    *  observes a fresh meeting:detected → meeting:ended cycle. */
   const userCancelledAutoStopRef = useRef<boolean>(false);
+  /** Guards the live-mount hydration (transcript/nudges/guidance from the
+   *  DB) so it runs exactly once per session id, even if the owning effect
+   *  re-fires for unrelated reasons (e.g. React StrictMode's double-invoke
+   *  in dev). Re-running hydration is harmless via mergeTranscript's
+   *  de-dupe, but it'd needlessly refetch and could flash stale guidance
+   *  dismiss-state back in. */
+  const hydratedSidRef = useRef<string | null>(null);
 
   // First-call-only onboarding hint. Initialized from localStorage so it
   // sticks across navigations within an install. Cleared by removing the
@@ -700,10 +730,19 @@ export default function LiveSession(): JSX.Element {
   }, [isReview]);
 
   // Load the persisted title + agenda for live/file sessions once we have an id
-  // (review mode hydrates both from getSession above).
+  // (review mode hydrates both from getSession above). Also seeds the
+  // transcript/nudges/guidance from whatever's already in SQLite, so
+  // navigating to this route mid-call (fresh mount, or back-navigation
+  // after visiting another route) shows the call's history instead of an
+  // empty feed — the live listeners registered above then append on top.
+  // Reuses the same getSession(sessionId) call the title/agenda load
+  // already made (no separate command); guarded by hydratedSidRef so a
+  // second run of this effect for the same sid (e.g. React StrictMode's
+  // dev double-invoke) doesn't redundantly refetch.
   useEffect(() => {
     console.log("[Session effect:liveTitleLoad] triggered", { sessionId, isReview });
     if (isReview || !sessionId) return;
+    const shouldHydrate = hydratedSidRef.current !== sessionId;
     let cancelled = false;
     getSession(sessionId)
       .then((data) => {
@@ -725,6 +764,45 @@ export default function LiveSession(): JSX.Element {
         if (data.status === "complete") {
           if (!cancelled) navigate(`/session/${sessionId}`, { replace: true });
           return;
+        }
+        if (shouldHydrate) {
+          hydratedSidRef.current = sessionId;
+          setLines((prev) => mergeTranscript(prev, annotateNudgedLines(data)));
+
+          // ReviewNudge (unlike TranscriptLine/GuidanceCardRow) carries no
+          // persisted id — nudges.rs never sends one down over coach:nudge
+          // either — so there's no id to de-dupe against a live arrival by.
+          // Fall back to a (rule, tAnchor) match, which is the same anchor
+          // pairing findLineForNudge already treats as "the same nudge".
+          const hydrated = data.nudges.map((n) => ({
+            emoji: n.emoji,
+            label: n.label ?? "",
+            text: n.text,
+            severity: n.severity,
+            rule: n.rule,
+            evidenceQuote: n.evidenceQuote,
+            tAnchor: n.tAnchor,
+          }));
+          setReviewNudges((prev) => {
+            if (prev.length === 0) return hydrated;
+            const seen = new Set(prev.map((n) => `${n.rule}|${n.tAnchor}`));
+            const merged = [...prev];
+            for (const n of hydrated) {
+              if (!seen.has(`${n.rule}|${n.tAnchor}`)) merged.push(n);
+            }
+            return merged;
+          });
+
+          setGuidanceCards((prev) => {
+            const persisted = data.guidance ?? [];
+            if (prev.length === 0) return persisted;
+            const seen = new Set(prev.map((c) => c.id));
+            const merged = [...prev];
+            for (const c of persisted) {
+              if (!seen.has(c.id)) merged.push(c);
+            }
+            return merged;
+          });
         }
         setLiveSessionVerified(true);
       })
@@ -1128,6 +1206,12 @@ export default function LiveSession(): JSX.Element {
     } catch {
       // Still navigate even if the stop call fails
     }
+    // Real end of the call (manual Stop, or auto-stop routed through this
+    // same handler via coaching:request_stop / the AutoStopBanner's onStop)
+    // — tear down the overlay here, not on unmount, so navigating away from
+    // a still-live call no longer closes the pill. Also restores the main
+    // window if compact mode tucked it away, landing the user on the report.
+    void closeCoachingOverlay();
     void refreshActiveSession();
     navigate(`/session/${sessionId}`);
   }, [sessionId, isLive, navigate, refreshActiveSession]);
@@ -1143,9 +1227,11 @@ export default function LiveSession(): JSX.Element {
   // overlay's buttons work whether it was floated by compact-mode start
   // or toggled on manually from the full window: "Ask" → coaching:focus_ask
   // (open the ask panel), "Stop" → coaching:request_stop (normal stop
-  // flow). On teardown — which happens when the stop flow navigates to the
-  // summary — restore the main window via closeCoachingOverlay so the user
-  // lands on the report (no-op in full mode where it was never tucked).
+  // flow, handled by handleStop itself). Deliberately no closeCoachingOverlay
+  // in this effect's cleanup — that used to run on every unmount, which
+  // included plain navigation (e.g. to /modes), killing the pill even though
+  // the call was still live. Teardown now happens only in handleStop, i.e.
+  // on a real end of the call, not when this component happens to unmount.
   useEffect(() => {
     if (isReview) return;
     let cancelled = false;
@@ -1188,7 +1274,6 @@ export default function LiveSession(): JSX.Element {
     return () => {
       cancelled = true;
       unlisteners.forEach((u) => u());
-      void closeCoachingOverlay();
     };
   }, [isReview]);
 

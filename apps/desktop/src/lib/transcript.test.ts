@@ -1,12 +1,23 @@
 import { describe, it, expect } from "vitest";
 import { appendFinalLine, type TranscriptLine, type UtteranceEvent } from "./transcript";
 
+let nextId = 0;
+
 function line(
   speaker: TranscriptLine["speaker"],
   text: string,
   nudged = false,
 ): TranscriptLine {
-  return { speaker, text, t_start: 0, t_end: 1, is_final: true, nudged };
+  nextId += 1;
+  return {
+    id: `test-${nextId}`,
+    speaker,
+    text,
+    t_start: 0,
+    t_end: 1,
+    is_final: true,
+    nudged,
+  };
 }
 
 function final(speaker: UtteranceEvent["speaker"], text: string): UtteranceEvent {

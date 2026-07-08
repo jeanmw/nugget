@@ -1,6 +1,12 @@
 import type { SessionDetail } from "./types";
 
 export interface TranscriptLine {
+  /** Stable identity for de-duping across hydration + live events.
+   *  Persisted lines use the DB row id (as a string); live-only lines
+   *  (not yet flushed to SQLite when they arrive) synthesize one from
+   *  speaker + t_start, which is unique within a session because two
+   *  utterances from the same speaker can't start at the same instant. */
+  id: string;
   speaker: "founder" | "prospect" | "unknown";
   text: string;
   t_start: number;
@@ -63,6 +69,15 @@ export interface GuidanceCardEvent {
   createdAt: string;
 }
 
+/** Live utterance events carry no DB row id (they're emitted before the
+ *  write lands), so synthesize a stable one from speaker + t_start —
+ *  unique within a session since one speaker can't start two utterances
+ *  at the same instant. Prefixed so it can never collide with a
+ *  persisted numeric row id coming back through `mergeTranscript`. */
+function liveLineId(u: UtteranceEvent): string {
+  return `live-${u.speaker}-${u.t_start}`;
+}
+
 /** Append a final utterance to the live transcript, absorbing Deepgram
  *  re-finalizations of the same speech: an exact resend or a fragment of
  *  the last line is dropped; a superset replaces the last line and
@@ -86,12 +101,16 @@ export function appendFinalLine(
       if (lastText.includes(newText)) return prev;
       if (newText.includes(lastText)) {
         const updated = [...prev];
-        updated[updated.length - 1] = { ...u, nudged: last.nudged };
+        updated[updated.length - 1] = {
+          ...u,
+          id: last.id,
+          nudged: last.nudged,
+        };
         return updated;
       }
     }
   }
-  return [...prev, { ...u, nudged: false }];
+  return [...prev, { ...u, id: liveLineId(u), nudged: false }];
 }
 
 /** Map persisted session data into TranscriptLine[] with the `nudged`
@@ -125,6 +144,7 @@ export function annotateNudgedLines(data: SessionDetail): TranscriptLine[] {
   }
 
   return data.utterances.map((u, i) => ({
+    id: String(u.id),
     speaker: u.speaker,
     text: u.text,
     t_start: u.tStart,
