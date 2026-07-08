@@ -14,6 +14,7 @@ import LiveSession from "./routes/LiveSession";
 import ReviewSession from "./routes/ReviewSession";
 import MeetingDetectedToast from "./components/MeetingDetectedToast";
 import CalendarReminderToast from "./components/CalendarReminderToast";
+import OrphanRecoveryPrompt from "./components/OrphanRecoveryPrompt";
 import TosAcceptanceGate from "./components/TosAcceptanceGate";
 import ActivationGate from "./components/ActivationGate";
 import WelcomeGate, { WELCOME_FLAG_KEY } from "./components/WelcomeGate";
@@ -182,6 +183,13 @@ export default function App(): JSX.Element {
       </Routes>
       {showDetector && <MeetingDetectedToast />}
       {showDetector && <CalendarReminderToast />}
+      {/* Orphan recovery is a one-shot startup scan (see the component),
+          not a live detector — mounted unconditionally (not gated on
+          showDetector) so it still fires if the user deep-links straight
+          into /session/:id on a fresh launch. In practice an orphan can't
+          coexist with an already-active session, so this never fights
+          with LiveSession for the screen. */}
+      <OrphanRecoveryPrompt />
       {/* UpdateBanner is mounted at the top of AppShell so it flows
           above the nav rather than overlaying it. The pill window and
           pre-activation gates don't render AppShell, which is fine —

@@ -189,6 +189,17 @@ pub struct SessionEndMeta {
     pub duration_sec: i64,
 }
 
+/// A `status = 'recording'` row, as read at launch by the orphan-recovery
+/// scan. Not every recording row is actually orphaned — the caller still
+/// has to filter out ids present in the in-memory session map — so this is
+/// deliberately just the raw rows, not a verdict.
+#[derive(Debug, Clone)]
+pub struct RecordingSessionRow {
+    pub id: String,
+    pub title: String,
+    pub started_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UtteranceRow {
     pub id: i64,
@@ -503,6 +514,28 @@ impl Store {
             rusqlite::params![id],
         )?;
         Ok(())
+    }
+
+    /// All rows still `status = 'recording'`. On a fresh launch the
+    /// in-memory session map is always empty, so every row this returns is
+    /// a candidate orphan — the caller (an app-level command, not the
+    /// store) is responsible for filtering out ids that *are* live when
+    /// this is called mid-session for any other reason.
+    pub fn list_recording_sessions(&self) -> Result<Vec<RecordingSessionRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, title, started_at FROM sessions WHERE status = 'recording' ORDER BY started_at DESC",
+        )?;
+        let rows: Vec<RecordingSessionRow> = stmt
+            .query_map([], |row| {
+                Ok(RecordingSessionRow {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    started_at: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// Cheap counts used for the session_ended telemetry event. Numeric
@@ -1382,5 +1415,28 @@ mod tests {
         assert_eq!(meta.ended_at, None);
         // duration_sec is preserved until the next finish_session overwrites it.
         assert_eq!(meta.duration_sec, 42);
+    }
+
+    #[test]
+    fn list_recording_sessions_returns_only_recording_status() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-recording", "2026-07-07T00:00:00Z", "Still going", None, None, "discovery")
+            .expect("create recording session");
+        store
+            .create_session("sess-complete", "2026-07-07T00:00:00Z", "Already done", None, None, "discovery")
+            .expect("create complete session");
+        store
+            .finish_session("sess-complete", "2026-07-07T00:42:00Z", 42, "user_stop")
+            .expect("finish session");
+
+        let recording = store
+            .list_recording_sessions()
+            .expect("list recording sessions");
+
+        assert_eq!(recording.len(), 1);
+        assert_eq!(recording[0].id, "sess-recording");
+        assert_eq!(recording[0].title, "Still going");
+        assert_eq!(recording[0].started_at, "2026-07-07T00:00:00Z");
     }
 }

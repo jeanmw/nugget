@@ -40,6 +40,27 @@ export async function resumeLiveSession(
   await invoke("resume_live_session", { sessionId, fromOrphan });
 }
 
+/** A `sessions` row still `status = 'recording'` with no live process
+ *  behind it — the app was killed mid-call. Surfaced once at startup so
+ *  the user can resume or close it out. */
+export interface OrphanSession {
+  session_id: string;
+  title: string;
+  started_at: string;
+}
+
+export async function listOrphanSessions(): Promise<OrphanSession[]> {
+  return invoke<OrphanSession[]>("list_orphan_sessions");
+}
+
+/** Finalize an orphaned session without resuming it (`end_reason = "orphan"`).
+ *  On failure the row stays `recording` server-side and is offered again
+ *  next launch — callers should surface the error rather than optimistically
+ *  removing it from any list. */
+export async function closeOrphanSession(sessionId: SessionId): Promise<void> {
+  await invoke("close_orphan_session", { sessionId });
+}
+
 export async function getSession(id: SessionId): Promise<SessionDetail> {
   return invoke<SessionDetail>("get_session", { id });
 }

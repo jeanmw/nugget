@@ -3656,6 +3656,87 @@ pub async fn resume_live_session(
     Ok(())
 }
 
+// ── Orphan recovery ──────────────────────────────────────────────────
+//
+// The live SessionMap only lives in memory, so it's always empty right
+// after launch. Any `sessions` row still `status = 'recording'` at that
+// point never got a clean `finish_session` call — the app was killed
+// mid-call. We surface those rows once at startup so the user can either
+// resume into them (via `resume_live_session(id, from_orphan=true)`) or
+// close them out.
+
+#[derive(serde::Serialize)]
+pub struct OrphanSession {
+    pub session_id: String,
+    pub title: String,
+    pub started_at: String,
+}
+
+/// Rows the DB thinks are still recording, minus any id the in-memory
+/// session map actually has live. On a fresh launch the map is empty, so
+/// this is effectively every `recording` row — but filtering against the
+/// map (rather than assuming that) keeps this safe to call at any point
+/// in the app's lifetime, not just at startup.
+#[tauri::command]
+pub async fn list_orphan_sessions(app: tauri::AppHandle) -> Result<Vec<OrphanSession>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let rows = tokio::task::spawn_blocking(move || db.list_recording_sessions())
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    let session_map = get_session_map(&app);
+    let map = session_map.lock().await;
+
+    Ok(rows
+        .into_iter()
+        .filter(|row| !map.contains_key(&row.id))
+        .map(|row| OrphanSession {
+            session_id: row.id,
+            title: row.title,
+            started_at: row.started_at,
+        })
+        .collect())
+}
+
+/// Finalize an orphaned session the user chose not to resume. Computes
+/// duration from the row's own `started_at` (there's no live `ActiveSession`
+/// to read a start time from) and writes `end_reason = "orphan"`. On any
+/// failure the row is deliberately left `recording` — better to re-offer it
+/// next launch than to silently drop a session that never got closed out.
+#[tauri::command]
+pub async fn close_orphan_session(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+
+    let meta_sid = session_id.clone();
+    let db_meta = Arc::clone(&db);
+    let meta = tokio::task::spawn_blocking(move || db_meta.session_end_meta(&meta_sid))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "session not found".to_string())?;
+
+    let started = chrono::DateTime::parse_from_rfc3339(&meta.started_at)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .map_err(|e| format!("invalid started_at: {e}"))?;
+    let duration_sec = chrono::Utc::now()
+        .signed_duration_since(started)
+        .num_seconds()
+        .max(0);
+    let ended = chrono::Utc::now().to_rfc3339();
+
+    let finish_sid = session_id.clone();
+    tokio::task::spawn_blocking(move || db.finish_session(&finish_sid, &ended, duration_sec, "orphan"))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+    tracing::info!(session_id, duration_sec, "orphan session closed");
+    Ok(())
+}
+
 /// Transition a planned session to active recording. Updates the session's
 /// status and started_at in the DB, then spins up the same audio + coaching
 /// pipeline as start_live_session using the existing session ID.
