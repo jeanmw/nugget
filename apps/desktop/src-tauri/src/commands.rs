@@ -1224,6 +1224,8 @@ async fn run_coach_selector(
 
     let started = std::time::Instant::now();
     let mut gate = sel::AttemptGate::default();
+    let mut confirmation = sel::SwapConfirmation::default();
+    let mut compile_attempts = 0u32;
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
         .build()
@@ -1324,7 +1326,20 @@ async fn run_coach_selector(
             "coach auto-select: live verdict"
         );
 
-        match route_live(&classification) {
+        let route = route_live(&classification);
+        if !confirmation.admit(&route) {
+            if !matches!(route, LiveRoute::Stay) {
+                tracing::info!(
+                    session_id = %ctx.session_id,
+                    "coach auto-select: discovery verdict held — needs a second consecutive verdict"
+                );
+            }
+            continue;
+        }
+
+        match route {
+            // Unreachable (admit() never passes Stay through) — kept so the
+            // match stays exhaustive if LiveRoute grows.
             LiveRoute::Stay => continue,
             LiveRoute::SwapCurated(kind) => {
                 let builtin = match kind {
@@ -1410,6 +1425,16 @@ async fn run_coach_selector(
                 // Priority 3: generate a coach from the verdict via the
                 // existing custom-mode compiler (~30-45s; General keeps
                 // coaching until the compile lands).
+                // Budget spent → skip generation but keep the selector
+                // alive: a later verdict can still land a matcher swap.
+                if compile_attempts >= sel::MAX_COMPILE_ATTEMPTS {
+                    tracing::info!(
+                        session_id = %ctx.session_id,
+                        "coach auto-select: compile budget spent — skipping generation"
+                    );
+                    continue;
+                }
+                compile_attempts += 1;
                 let description =
                     sel::build_generated_mode_description(&classification, &stats);
                 let compile_started = std::time::Instant::now();

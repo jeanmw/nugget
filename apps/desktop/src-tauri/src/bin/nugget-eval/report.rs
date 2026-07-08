@@ -536,7 +536,10 @@ fn study1_sections(md: &mut String, evals: &[SessionEval], ctx: &ReportCtx<'_>) 
         "\n\u{2020} below the shipped selector's first-attempt floor ({}s elapsed AND {} finalized \
          utterances — `MIN_FIRST_ATTEMPT_ELAPSED_SEC` / `MIN_FINAL_UTTERANCES`) — hypothetical \
          operating points, kept for the \"how early could we go\" question. \"runtime-elig. n\" \
-         counts datapoints the shipped selector could actually have attempted.\n\n",
+         counts datapoints the shipped selector could actually have attempted.\n\n\
+         Note: the shipped selector additionally requires TWO consecutive discovery verdicts \
+         before swapping into discovery (`selector::SwapConfirmation`); these per-prefix numbers \
+         are single-verdict, so discovery swap rates here OVERSTATE what ships.\n\n",
         MIN_FIRST_ATTEMPT_ELAPSED_SEC, MIN_FINAL_UTTERANCES,
     ));
 
