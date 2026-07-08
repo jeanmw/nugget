@@ -83,10 +83,11 @@ pub async fn run_guidance_loop(
     card_tx: mpsc::UnboundedSender<GuidanceCard>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
+    initial_cursor: usize,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();
-    let mut last_coached_len: usize = 0;
+    let mut last_coached_len: usize = initial_cursor;
 
     loop {
         tokio::select! {

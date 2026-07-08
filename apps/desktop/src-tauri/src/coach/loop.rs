@@ -807,6 +807,57 @@ mod tests {
     }
 
     #[test]
+    fn seed_prior_len_matches_guidance_and_state_snapshot_counts() {
+        // Regression for the guidance/state loop resume bug: unlike the coach
+        // loop's `last_coached_len` (advanced inside `seed_prior` itself), the
+        // guidance and state loops keep their own independent cursors that the
+        // caller must separately initialize to the preload length (see
+        // `resume_cursor` in `commands.rs::run_live_recording` and the
+        // `initial_cursor` param on `run_guidance_loop` / `run_state_loop`).
+        // This asserts the value those callers capture — `prior_utterances.len()`
+        // — is exactly what `snapshot_for_guidance`/`snapshot_for_state` report
+        // as the buffer's utterance count right after seeding, so initializing
+        // either loop's cursor from that captured length is correct and the
+        // preload reads as "nothing new" to both loops immediately after resume.
+        let mut buf = TranscriptBuffer::new();
+        let prior = vec![
+            sample_utterance(0.0, 3.0, SpeakerId::Founder, "so tell me about your workflow"),
+            sample_utterance(3.0, 6.0, SpeakerId::Prospect, "we just use a spreadsheet"),
+            sample_utterance(6.0, 9.0, SpeakerId::Founder, "how long has that been the case"),
+        ];
+        let resume_cursor = prior.len();
+        buf.seed_prior(prior);
+
+        let guidance_snapshot = buf.snapshot_for_guidance();
+        assert_eq!(
+            guidance_snapshot.utterance_count, resume_cursor,
+            "guidance loop's initial_cursor must equal the preload length so it \
+             doesn't treat the preload as new content on the first tick"
+        );
+
+        let state_snapshot = buf.snapshot_for_state(resume_cursor);
+        assert!(
+            state_snapshot.transcript_block.is_empty(),
+            "state loop seeded with initial_cursor == preload length must see \
+             zero new lines from the preload"
+        );
+
+        // A post-resume utterance IS new to both loops.
+        buf.push(sample_utterance(9.0, 12.0, SpeakerId::Prospect, "about two years"));
+        let guidance_after = buf.snapshot_for_guidance();
+        assert_eq!(
+            guidance_after.utterance_count,
+            resume_cursor + 1,
+            "post-resume utterance must advance the count the guidance loop compares against"
+        );
+        let state_after = buf.snapshot_for_state(resume_cursor);
+        assert!(
+            state_after.transcript_block.contains("about two years"),
+            "post-resume utterance must appear in the state loop's new lines"
+        );
+    }
+
+    #[test]
     fn coach_prompt_uses_configured_seat_labels() {
         let mut buf = TranscriptBuffer::new();
         buf.set_founder_label("YOU");

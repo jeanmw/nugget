@@ -760,6 +760,7 @@ fn spawn_guidance_pipeline(
     coach_notify: bool,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
     surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
+    initial_cursor: usize,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -771,6 +772,7 @@ fn spawn_guidance_pipeline(
         card_tx,
         cancel_rx_guidance,
         call_state,
+        initial_cursor,
     ));
 
     let app_for_cards = app.clone();
@@ -1822,6 +1824,7 @@ pub async fn start_file_session(
         coach_notifications_enabled,
         call_state.clone(),
         Arc::clone(&surface_gate),
+        0,
     );
 
     // Spawn state extraction loop for Sales/Fundraising modes
@@ -2324,6 +2327,14 @@ async fn run_live_recording(
     // `seed_prior` advances to the end of the preload — so the earlier
     // conversation informs continuity but is never re-flagged as a fresh
     // violation, and new post-resume utterances append to the same timeline.
+    // `resume_cursor` is captured before `prior_utterances` is moved into
+    // `seed_prior` so the guidance + state loops (which keep their own
+    // independent cursors, unlike the coach loop's `last_coached_len`) can
+    // also start past the preload instead of re-processing it.
+    let resume_cursor = resume
+        .as_ref()
+        .map(|r| r.prior_utterances.len())
+        .unwrap_or(0);
     if let Some(ctx) = resume {
         initial_buffer.seed_prior(ctx.prior_utterances);
     }
@@ -2375,6 +2386,7 @@ async fn run_live_recording(
         coach_notifications_enabled,
         call_state.clone(),
         Arc::clone(&surface_gate),
+        resume_cursor,
     );
 
     if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
@@ -2390,7 +2402,7 @@ async fn run_live_recording(
                     Arc::clone(&db),
                     session_id.clone(),
                     cancel_rx_st,
-                    0,
+                    resume_cursor,
                 ));
             }
             _ => {
@@ -2402,7 +2414,7 @@ async fn run_live_recording(
                     Arc::clone(&db),
                     session_id.clone(),
                     cancel_rx_st,
-                    0,
+                    resume_cursor,
                 ));
             }
         }
@@ -3625,12 +3637,18 @@ pub async fn resume_live_session(
 
     // telemetry (`session_resumed`) is wired in a later task; this path leaves
     // the seam clean and emits nothing resume-specific here.
+    //
+    // `now` is only used by `run_live_recording` as the fallback for
+    // `effective_started_at` when `resume` is `None` — on this Some(ctx) path
+    // it recomputes `effective_started_at` from `ctx.prior_started_at` and
+    // ignores `now` entirely, so `ctx.prior_started_at` is the single source
+    // of truth for the session's anchor time, not this argument.
     run_live_recording(
         &app,
         session_id,
         data.call_plan,
         data.planned_duration_sec,
-        prior_started_at,
+        chrono::Utc::now(),
         &meta.mode,
         Some(ctx),
     )
