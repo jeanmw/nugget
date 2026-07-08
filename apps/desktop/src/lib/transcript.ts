@@ -2,10 +2,11 @@ import type { SessionDetail } from "./types";
 
 export interface TranscriptLine {
   /** Stable identity for de-duping across hydration + live events.
-   *  Persisted lines use the DB row id (as a string); live-only lines
-   *  (not yet flushed to SQLite when they arrive) synthesize one from
-   *  speaker + t_start, which is unique within a session because two
-   *  utterances from the same speaker can't start at the same instant. */
+   *  Derived from speaker + t_start via `utteranceId` for BOTH live and
+   *  persisted lines, so the same utterance produces the same id
+   *  regardless of which source (live listener vs. DB hydration) resolves
+   *  first — see `utteranceId` for why this must be content-based rather
+   *  than using the DB row id. */
   id: string;
   speaker: "founder" | "prospect" | "unknown";
   text: string;
@@ -69,13 +70,21 @@ export interface GuidanceCardEvent {
   createdAt: string;
 }
 
-/** Live utterance events carry no DB row id (they're emitted before the
- *  write lands), so synthesize a stable one from speaker + t_start —
- *  unique within a session since one speaker can't start two utterances
- *  at the same instant. Prefixed so it can never collide with a
- *  persisted numeric row id coming back through `mergeTranscript`. */
-function liveLineId(u: UtteranceEvent): string {
-  return `live-${u.speaker}-${u.t_start}`;
+/** Deterministic, content-based id for an utterance, shared by the live
+ *  producer (`appendFinalLine`) and the persisted producer
+ *  (`annotateNudgedLines`) so `mergeTranscript`'s id-keyed dedupe works
+ *  regardless of which one observes the utterance first. A live
+ *  utterance and its later-hydrated DB counterpart must resolve to the
+ *  SAME id — using the DB row id for persisted lines (as before) broke
+ *  that when a live event arrived before hydration resolved, producing
+ *  two ids for one utterance and a duplicated rendered line.
+ *
+ *  t_start is rounded to survive f64-in-JS vs. SQLite REAL formatting
+ *  drift between the live event and the persisted value. Residual risk:
+ *  two DISTINCT same-speaker utterances with identical rounded t_start
+ *  would collide — implausible for real Deepgram timing, accepted. */
+function utteranceId(speaker: UtteranceEvent["speaker"], tStart: number): string {
+  return `${speaker}-${tStart.toFixed(2)}`;
 }
 
 /** Append a final utterance to the live transcript, absorbing Deepgram
@@ -110,7 +119,7 @@ export function appendFinalLine(
       }
     }
   }
-  return [...prev, { ...u, id: liveLineId(u), nudged: false }];
+  return [...prev, { ...u, id: utteranceId(u.speaker, u.t_start), nudged: false }];
 }
 
 /** Map persisted session data into TranscriptLine[] with the `nudged`
@@ -144,7 +153,7 @@ export function annotateNudgedLines(data: SessionDetail): TranscriptLine[] {
   }
 
   return data.utterances.map((u, i) => ({
-    id: String(u.id),
+    id: utteranceId(u.speaker, u.tStart),
     speaker: u.speaker,
     text: u.text,
     t_start: u.tStart,

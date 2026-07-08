@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { useActiveSession } from "@/context/ActiveSessionContext";
-import { getSettings, stopLiveSession } from "@/lib/ipc";
+import { closeCoachingOverlay, getSettings, stopLiveSession } from "@/lib/ipc";
 import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
 
@@ -74,8 +74,12 @@ export default function SessionBar(): JSX.Element | null {
       // Still navigate even if the stop call fails — mirrors LiveSession's
       // handleStop, which never lets a failed stop trap the user mid-call.
     }
-    navigate(`/session/${active.session_id}`);
+    // Mirrors LiveSession's handleStop: tear down the overlay on a real
+    // stop regardless of which surface (in-call button vs. this app-wide
+    // bar) triggered it, so stopping from here doesn't orphan the pill.
+    void closeCoachingOverlay();
     void refresh();
+    navigate(`/session/${active.session_id}`);
   };
 
   return (
