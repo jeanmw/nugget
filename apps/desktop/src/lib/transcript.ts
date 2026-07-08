@@ -39,6 +39,18 @@ export interface UtteranceEvent {
   is_final: boolean;
 }
 
+/** Silent coach swap by the live selector (`coach:auto_selected`). The
+ *  mode chip updates quietly — no modal, no toast. */
+export interface CoachAutoSelectedEvent {
+  session_id: string;
+  /** Wire mode of the swapped-in coach; "general" for an ephemeral
+   *  generated coach (the stored mode stays general). */
+  mode: string;
+  /** Human chip label ("Sales", or the custom/generated coach's name). */
+  label: string;
+  generated: boolean;
+}
+
 export interface NudgeEvent {
   emoji: string;
   /** 1–3 word category prefix; may be empty. */

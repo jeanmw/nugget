@@ -210,6 +210,13 @@ pub async fn run_state_loop(
 
                 last_extracted_len = new_count;
 
+                // The extraction may have been in flight across a cancel
+                // (session stop OR a live coach swap killing this
+                // generation) — a dead generation must never clobber the
+                // swapped-in mode's persisted state.
+                if *cancel_rx.borrow() {
+                    return;
+                }
                 let db_clone = Arc::clone(&db);
                 let sid = session_id.clone();
                 let json_for_db = state_json.clone();
@@ -531,6 +538,11 @@ pub async fn run_fundraising_state_loop(
 
                 last_extracted_len = new_count;
 
+                // See the sales loop: a cancelled generation (stop or live
+                // coach swap) must not write over the successor's state.
+                if *cancel_rx.borrow() {
+                    return;
+                }
                 let db_clone = Arc::clone(&db);
                 let sid = session_id.clone();
                 let json_for_db = state_json.clone();
@@ -892,6 +904,11 @@ pub async fn run_general_state_loop(
 
                 last_extracted_len = new_count;
 
+                // See the sales loop: a cancelled generation (stop or live
+                // coach swap) must not write over the successor's state.
+                if *cancel_rx.borrow() {
+                    return;
+                }
                 let db_clone = Arc::clone(&db);
                 let sid = session_id.clone();
                 let json_for_db = state_json.clone();

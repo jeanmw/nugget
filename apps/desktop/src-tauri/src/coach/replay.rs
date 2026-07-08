@@ -9,16 +9,17 @@ use crate::transcribe::Utterance;
 /// per-tick payload the live loop hands to `call_anthropic`: the rolling
 /// Context/New split prompt plus the New-section utterances (for evidence
 /// anchoring) and the fallback anchor.
-pub(crate) struct ReplayTick {
-    pub(crate) user_prompt: String,
-    pub(crate) new_utterances: Vec<Utterance>,
-    pub(crate) fallback_anchor: f64,
+///
+/// `pub` (not `pub(crate)`) for the nugget-eval harness bin.
+pub struct ReplayTick {
+    pub user_prompt: String,
+    pub new_utterances: Vec<Utterance>,
+    pub fallback_anchor: f64,
     /// Synthetic call-clock time (seconds from call start) at which this
     /// tick fired. Stands in for the live loop's wall-clock `Instant`.
     /// Read by the windowing tests to assert tick cadence; the production
     /// closure doesn't need it (the driver applies debounce internally).
-    #[allow(dead_code)]
-    pub(crate) tick_t: f64,
+    pub tick_t: f64,
 }
 
 /// A nudge the live debounce would have suppressed because the same rule
@@ -48,7 +49,8 @@ struct RecentNudge {
 /// loop does, against the synthetic clock rather than wall time. Sequential
 /// by design — replay isn't latency-sensitive and sequential avoids proxy
 /// rate limits.
-pub(crate) async fn drive_replay<F, Fut>(utterances: Vec<Utterance>, mut run_tick: F) -> Vec<Nudge>
+/// `pub` (not `pub(crate)`) for the nugget-eval harness bin.
+pub async fn drive_replay<F, Fut>(utterances: Vec<Utterance>, mut run_tick: F) -> Vec<Nudge>
 where
     F: FnMut(ReplayTick) -> Fut,
     Fut: Future<Output = Option<Nudge>>,

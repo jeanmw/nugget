@@ -860,6 +860,995 @@ fn spawn_guidance_pipeline(
     });
 }
 
+// ── Coach layer (live-swappable coaching stack) ──────────────────────
+//
+// The tasks a session's MODE determines — coach loop, guidance pipeline,
+// state loop, General observer — are one "coach layer" GENERATION,
+// spawned by `spawn_coach_layer` and cancellable as a unit without
+// touching the session-level plumbing (audio, Deepgram, forwarders,
+// watchdogs, the shared buffer/gate/channels). The live selector
+// (Pass 3) swaps coaches by cancelling the General generation and
+// spawning the detected mode's generation against the same shared state.
+
+/// Which coach stack a generation runs. Custom carries the mode by value
+/// so ephemeral (generated) coaches never round-trip through the
+/// custom_modes.json cache.
+pub(crate) enum CoachTarget {
+    Builtin(crate::coach::BuiltinMode),
+    Custom(crate::coach::custom_mode::CustomMode),
+}
+
+impl CoachTarget {
+    /// Wire-format mode string — drives `GateConfig::for_mode` and the
+    /// state-loop dispatch. Any `custom:` id lands on the discovery-tier
+    /// gate floors, matching a user-picked custom session.
+    fn wire(&self) -> String {
+        match self {
+            CoachTarget::Builtin(b) => {
+                crate::coach::SessionMode::Builtin(*b).to_wire()
+            }
+            CoachTarget::Custom(cm) => format!("custom:{}", cm.id),
+        }
+    }
+
+    fn seat_labels(&self) -> (String, String) {
+        match self {
+            CoachTarget::Builtin(b) => {
+                let (u, c) = b.seat_labels();
+                (u.to_string(), c.to_string())
+            }
+            CoachTarget::Custom(cm) => (
+                cm.user_label_or_default().to_string(),
+                cm.counterpart_label_or_default().to_string(),
+            ),
+        }
+    }
+}
+
+/// Everything a coach-layer generation consumes that OUTLIVES a swap.
+/// All shared handles (buffer, gate, channels) are the session's own —
+/// a new generation re-uses them so the transcript, cadence clock, and
+/// nudge/stats forwarding pipeline are continuous across the swap.
+#[derive(Clone)]
+pub(crate) struct CoachLayerCtx {
+    app: tauri::AppHandle,
+    install_id: String,
+    /// "live" surface model (coach loop + state loops).
+    coach_model: String,
+    /// "guidance" surface model.
+    guidance_model: String,
+    founder_context: Option<String>,
+    context_for_prompts: Option<String>,
+    buffer: Arc<Mutex<TranscriptBuffer>>,
+    nudge_tx: tokio::sync::mpsc::UnboundedSender<Nudge>,
+    stats_tx: tokio::sync::mpsc::UnboundedSender<SpeakerStats>,
+    session_id: String,
+    db: Arc<Store>,
+    coach_notifications_enabled: bool,
+    surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
+    /// Whether the counterpart's audio channel is captured (stereo). File
+    /// replays are diarized recordings of real calls, so always true there.
+    counterpart_captured: bool,
+}
+
+/// Cancels ONE coach-layer generation. Dropping the handle does NOT
+/// cancel it — the generation then lives until session cancel, which is
+/// exactly what the no-selector path wants.
+pub(crate) struct CoachLayerHandle {
+    kill_tx: watch::Sender<bool>,
+}
+
+impl CoachLayerHandle {
+    pub(crate) fn cancel(&self) {
+        let _ = self.kill_tx.send(true);
+    }
+}
+
+/// Spawn one coach-layer generation for `target`. See the module-block
+/// comment above for what belongs to a generation vs the session.
+///
+/// Cancellation: every task in the generation subscribes to a private
+/// watch channel; a combiner task forwards EITHER the session cancel OR
+/// the handle's kill signal into it. The combiner always sends `true`
+/// before exiting — the loops poll `changed()` and would spin on a
+/// dropped-but-unsignalled sender.
+/// The generation-cancel combiner: forwards EITHER the session cancel OR
+/// the handle's kill signal into the generation's private channel. It
+/// always sends `true` before exiting — the loops poll `changed()` and
+/// would spin on a dropped-but-unsignalled sender. A dropped kill handle
+/// (Err) deliberately does NOT cancel: the no-selector path drops the
+/// `CoachLayerHandle` right after spawning and the generation must live
+/// until session cancel.
+async fn run_generation_cancel_combiner(
+    mut session_cancel_rx: watch::Receiver<bool>,
+    mut kill_rx: watch::Receiver<bool>,
+    gen_tx: watch::Sender<bool>,
+) {
+    let mut kill_alive = true;
+    loop {
+        tokio::select! {
+            res = session_cancel_rx.changed() => {
+                if res.is_err() || *session_cancel_rx.borrow() {
+                    let _ = gen_tx.send(true);
+                    return;
+                }
+            }
+            res = kill_rx.changed(), if kill_alive => {
+                match res {
+                    Ok(()) if *kill_rx.borrow() => {
+                        let _ = gen_tx.send(true);
+                        return;
+                    }
+                    Ok(()) => {}
+                    Err(_) => kill_alive = false,
+                }
+            }
+        }
+    }
+}
+
+pub(crate) async fn spawn_coach_layer(
+    ctx: &CoachLayerCtx,
+    target: CoachTarget,
+    session_cancel_rx: watch::Receiver<bool>,
+    // Resume support: sales/fundraising restore `prior_state` and start their
+    // state/guidance cursors at `initial_cursor` (past the preloaded
+    // transcript). A fresh spawn or a live swap passes `0` / `None`.
+    initial_cursor: usize,
+    prior_state: Option<crate::coach::state::AnyCallState>,
+) -> CoachLayerHandle {
+    let wire = target.wire();
+    let (gen_tx, gen_rx_coach) = watch::channel(false);
+    let gen_rx_guidance = gen_tx.subscribe();
+    let gen_rx_state = gen_tx.subscribe();
+    let gen_rx_observer = gen_tx.subscribe();
+    let (kill_tx, kill_rx) = watch::channel(false);
+
+    tokio::spawn(run_generation_cancel_combiner(
+        session_cancel_rx,
+        kill_rx,
+        gen_tx,
+    ));
+
+    // Seat labels are mode-derived, so a swap re-labels the transcript
+    // rendering the new coach's prompt guardrails expect (e.g. General's
+    // neutral YOU/THEM become FOUNDER/PROSPECT for discovery).
+    {
+        let (user_label, counterpart_label) = target.seat_labels();
+        let mut buf = ctx.buffer.lock().await;
+        buf.set_founder_label(user_label);
+        buf.set_prospect_label(counterpart_label);
+    }
+
+    // Gate floors are mode-derived too — mutated IN PLACE because the
+    // gate Arc is shared with the session-level nudge/guidance
+    // forwarders (a second gate would split-brain admission).
+    {
+        let mut gate = ctx
+            .surface_gate
+            .lock()
+            .expect("surface gate mutex poisoned");
+        gate.set_config(crate::coach::gate::GateConfig::for_mode(&wire));
+    }
+
+    let (coach_base, guidance_base): (String, Option<String>) = match &target {
+        CoachTarget::Builtin(crate::coach::BuiltinMode::Discovery) => (
+            coach_loop::SYSTEM_PROMPT.to_string(),
+            Some(guidance::SYSTEM_PROMPT.to_string()),
+        ),
+        CoachTarget::Builtin(crate::coach::BuiltinMode::Sales) => (
+            crate::coach::prompts::sales::coach_system_prompt(),
+            Some(crate::coach::prompts::sales::guidance_system_prompt()),
+        ),
+        CoachTarget::Builtin(crate::coach::BuiltinMode::Fundraising) => (
+            crate::coach::prompts::fundraising::coach_system_prompt(),
+            Some(crate::coach::prompts::fundraising::guidance_system_prompt()),
+        ),
+        // `guidance_base` is None for General mode: guidance cards are
+        // "ask this next" content advice, which the observation-only mode
+        // structurally does not produce (the pipeline is never spawned).
+        CoachTarget::Builtin(crate::coach::BuiltinMode::General) => {
+            (crate::coach::prompts::general::coach_system_prompt(), None)
+        }
+        CoachTarget::Custom(cm) => (
+            crate::coach::prompts::custom::coach_system_prompt(cm),
+            Some(crate::coach::prompts::custom::guidance_system_prompt(cm)),
+        ),
+    };
+    let coach_system_prompt = crate::coach::compose_system_prompt(
+        &coach_base,
+        ctx.founder_context.as_deref(),
+        ctx.context_for_prompts.as_deref(),
+    );
+    let guidance_system_prompt = guidance_base.map(|base| {
+        crate::coach::compose_system_prompt(
+            &base,
+            ctx.founder_context.as_deref(),
+            ctx.context_for_prompts.as_deref(),
+        )
+    });
+
+    // ONE mode→state-family dispatch (on the enum, not the wire string)
+    // drives the call_state variant, the observer, AND the state-loop
+    // choice below — a new mode that gets a variant here can't silently
+    // miss its extraction loop.
+    let state_kind: Option<StateLoopKind> = match &target {
+        CoachTarget::Builtin(crate::coach::BuiltinMode::Sales) => Some(StateLoopKind::Sales),
+        CoachTarget::Builtin(crate::coach::BuiltinMode::Fundraising) => {
+            Some(StateLoopKind::Fundraising)
+        }
+        CoachTarget::Builtin(crate::coach::BuiltinMode::General) => Some(StateLoopKind::General),
+        _ => None,
+    };
+    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
+        state_kind.map(|kind| {
+            Arc::new(tokio::sync::RwLock::new(match kind {
+                // Resume restores sales/fundraising extracted state so the
+                // post-call coverage panel spans both segments; General
+                // starts fresh (its open-loops are re-observed from cursor 0).
+                StateLoopKind::Sales => prior_state
+                    .filter(|s| matches!(s, crate::coach::state::AnyCallState::Sales(_)))
+                    .unwrap_or_else(|| {
+                        crate::coach::state::AnyCallState::Sales(Default::default())
+                    }),
+                StateLoopKind::Fundraising => prior_state
+                    .filter(|s| matches!(s, crate::coach::state::AnyCallState::Fundraising(_)))
+                    .unwrap_or_else(|| {
+                        crate::coach::state::AnyCallState::Fundraising(Default::default())
+                    }),
+                StateLoopKind::General => {
+                    crate::coach::state::AnyCallState::General(Default::default())
+                }
+            }))
+        });
+    // General only: the observer signals the state loop to run an
+    // immediate extraction when it hears a lexical closing cue.
+    let wrap_cue_notify = Arc::new(tokio::sync::Notify::new());
+
+    // General only: deterministic observer (GEN-01/04/05/06) emits into
+    // the same nudge channel as the coach loop.
+    if matches!(state_kind, Some(StateLoopKind::General)) {
+        if let Some(state) = call_state.clone() {
+            tokio::spawn(crate::coach::general::run_general_observer(
+                Arc::clone(&ctx.buffer),
+                state,
+                ctx.nudge_tx.clone(),
+                Arc::clone(&wrap_cue_notify),
+                gen_rx_observer,
+                ctx.counterpart_captured,
+                Arc::clone(&ctx.surface_gate),
+            ));
+        }
+    }
+
+    tokio::spawn(coach_loop::run_coach_loop(
+        ctx.install_id.clone(),
+        ctx.coach_model.clone(),
+        coach_system_prompt,
+        Arc::clone(&ctx.buffer),
+        ctx.nudge_tx.clone(),
+        ctx.stats_tx.clone(),
+        gen_rx_coach,
+        call_state.clone(),
+    ));
+
+    if let Some(guidance_system_prompt) = guidance_system_prompt {
+        spawn_guidance_pipeline(
+            &ctx.app,
+            ctx.install_id.clone(),
+            ctx.guidance_model.clone(),
+            guidance_system_prompt,
+            Arc::clone(&ctx.buffer),
+            gen_rx_guidance,
+            ctx.session_id.clone(),
+            Arc::clone(&ctx.db),
+            ctx.coach_notifications_enabled,
+            call_state.clone(),
+            Arc::clone(&ctx.surface_gate),
+            initial_cursor,
+        );
+    }
+
+    if let (Some(kind), Some(state)) = (state_kind, call_state) {
+        // Cursor is `initial_cursor` (past a resume preload for
+        // sales/fundraising; 0 on a fresh spawn). A live swap always passes
+        // 0 so the pre-swap conversation folds into the new mode's state.
+        match kind {
+            StateLoopKind::Fundraising => {
+                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
+                    ctx.install_id.clone(),
+                    ctx.coach_model.clone(),
+                    Arc::clone(&ctx.buffer),
+                    state,
+                    Arc::clone(&ctx.db),
+                    ctx.session_id.clone(),
+                    gen_rx_state,
+                    initial_cursor,
+                ));
+            }
+            StateLoopKind::General => {
+                tokio::spawn(crate::coach::state::run_general_state_loop(
+                    ctx.install_id.clone(),
+                    ctx.coach_model.clone(),
+                    Arc::clone(&ctx.buffer),
+                    state,
+                    Arc::clone(&ctx.db),
+                    ctx.session_id.clone(),
+                    gen_rx_state,
+                    0,
+                    Arc::clone(&wrap_cue_notify),
+                ));
+            }
+            StateLoopKind::Sales => {
+                tokio::spawn(crate::coach::state::run_state_loop(
+                    ctx.install_id.clone(),
+                    ctx.coach_model.clone(),
+                    Arc::clone(&ctx.buffer),
+                    state,
+                    Arc::clone(&ctx.db),
+                    ctx.session_id.clone(),
+                    gen_rx_state,
+                    initial_cursor,
+                ));
+            }
+        }
+    }
+
+    CoachLayerHandle { kill_tx }
+}
+
+/// Which state-extraction family a coach target runs. Derived ONCE from
+/// the target enum so the `AnyCallState` variant and the spawned loop
+/// can't disagree (the loops hard-return on a variant mismatch).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateLoopKind {
+    Sales,
+    Fundraising,
+    General,
+}
+
+/// Frontend event for the silent coach swap — the LiveSession chip
+/// updates quietly (no modal, no toast). Local event only; the compiled
+/// label never enters telemetry.
+#[derive(Serialize, Clone)]
+struct CoachAutoSelectedEvent {
+    session_id: String,
+    /// Wire mode: "discovery"/"sales"/"fundraising", "custom:<id>" for a
+    /// matched saved mode, "general" for an ephemeral generated coach
+    /// (the stored mode stays general — the report reclassifies anyway).
+    mode: String,
+    /// Human chip label ("Sales", or the custom/generated coach's label).
+    label: String,
+    generated: bool,
+}
+
+/// The live selector (Pass 3, `coach.auto_select_coach`, default off).
+///
+/// Runs ONLY for General-mode sessions. Periodically classifies the live
+/// partial transcript with the SAME pass the post-call report router uses,
+/// and on a high-confidence verdict silently swaps the coach layer:
+/// curated built-in first, then a strong match among the user's saved
+/// custom modes, then a coach generated live from the verdict. One-shot —
+/// every swap path returns; re-routing after the swap is Pass 4.
+async fn run_coach_selector(
+    ctx: CoachLayerCtx,
+    initial_handle: CoachLayerHandle,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    use crate::audit::classify::{route_live, LiveRoute};
+    use crate::coach::selector as sel;
+
+    let started = std::time::Instant::now();
+    let mut gate = sel::AttemptGate::default();
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "coach selector: http client build failed");
+            return;
+        }
+    };
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(sel::SELECTOR_TICK) => {}
+            res = cancel_rx.changed() => {
+                if res.is_err() || *cancel_rx.borrow() {
+                    return;
+                }
+                continue;
+            }
+        }
+
+        let elapsed_sec = started.elapsed().as_secs();
+        if gate.attempts >= sel::MAX_CLASSIFY_ATTEMPTS
+            || elapsed_sec > sel::MAX_SELECTION_WINDOW_SEC
+        {
+            tracing::info!(
+                session_id = %ctx.session_id,
+                attempts = gate.attempts,
+                elapsed_sec,
+                "coach auto-select: selection window closed, staying in General"
+            );
+            return;
+        }
+
+        // Cheap gate scalars under the lock; the full transcript clone
+        // happens only on the minority of ticks where an attempt fires.
+        let (final_utts, latest_t_end, counterpart_seen) =
+            { ctx.buffer.lock().await.finalized_overview() };
+        if !sel::should_attempt(&gate, elapsed_sec, final_utts, latest_t_end, counterpart_seen) {
+            continue;
+        }
+        gate.record(final_utts, latest_t_end);
+
+        let rows = {
+            let snapshot = ctx.buffer.lock().await.snapshot_finalized();
+            sel::to_utterance_rows(&snapshot)
+        };
+        let models = surface_models(&ctx.app).await;
+        let assignment = backend::assignment_for(&models, "classify");
+        let call_started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            sel::LIVE_CLASSIFY_TIMEOUT,
+            audit::classify::classify_call(
+                &assignment.provider,
+                &ctx.install_id,
+                &client,
+                &assignment.model,
+                &ctx.session_id,
+                &rows,
+            ),
+        )
+        .await;
+        let latency_ms = call_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+
+        // Flatten timeout + call error into one failure path; the
+        // instrumentation is the same helper the report-time pass uses.
+        let outcome = match result {
+            Ok(inner) => inner.map_err(|e| e.to_string()),
+            Err(_) => Err("live classify timed out".to_string()),
+        };
+        // The session may have ended during the await — never act on (or
+        // bill telemetry for a swap after) a verdict for a dead session.
+        if *cancel_rx.borrow() {
+            return;
+        }
+        let classification = match outcome {
+            Ok((classification, usage)) => {
+                emit_classify_call_telemetry(&ctx.app, &assignment.model, latency_ms, Ok(&usage));
+                classification
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    session_id = %ctx.session_id,
+                    error = %reason,
+                    "coach auto-select: live classification attempt failed"
+                );
+                emit_classify_call_telemetry(&ctx.app, &assignment.model, latency_ms, Err(&reason));
+                continue;
+            }
+        };
+
+        tracing::info!(
+            session_id = %ctx.session_id,
+            call_type = ?classification.call_type,
+            confidence = ?classification.confidence,
+            attempt = gate.attempts,
+            "coach auto-select: live verdict"
+        );
+
+        match route_live(&classification) {
+            LiveRoute::Stay => continue,
+            LiveRoute::SwapCurated(kind) => {
+                let builtin = match kind {
+                    audit::classify::CuratedKind::Discovery => crate::coach::BuiltinMode::Discovery,
+                    audit::classify::CuratedKind::Sales => crate::coach::BuiltinMode::Sales,
+                    audit::classify::CuratedKind::Fundraising => {
+                        crate::coach::BuiltinMode::Fundraising
+                    }
+                };
+                let label = match kind {
+                    audit::classify::CuratedKind::Discovery => "Discovery",
+                    audit::classify::CuratedKind::Sales => "Sales",
+                    audit::classify::CuratedKind::Fundraising => "Fundraising",
+                };
+                perform_swap(
+                    &ctx,
+                    &initial_handle,
+                    &cancel_rx,
+                    SwapPlan {
+                        target: CoachTarget::Builtin(builtin),
+                        persist_mode: Some(kind.wire().to_string()),
+                        clear_general_state: false,
+                        event_mode: kind.wire().to_string(),
+                        event_label: label.to_string(),
+                        generated: false,
+                        attrs: auto_selected_attrs(
+                            &classification,
+                            tel::CoachSelectionKind::Curated,
+                            curated_mode_kind(kind),
+                            None,
+                            None,
+                            started,
+                            gate.attempts,
+                        ),
+                    },
+                )
+                .await;
+                // One-shot either way: swapped, or the guards found the
+                // session ended/relabelled — nothing left to select.
+                return;
+            }
+            LiveRoute::SwapGenerated => {
+                // Priority 2: a STRONG match among the user's saved custom
+                // modes beats generating — a coach they built for this call
+                // type is better than one inferred from a partial transcript.
+                let stats = audit::transcript_stats(&rows);
+                if let Some(cm) =
+                    try_match_custom_mode(&ctx, &client, &classification, &stats).await
+                {
+                    let mode_wire = format!("custom:{}", cm.id);
+                    let mode_id = cm.id.clone();
+                    let label = cm.label.clone();
+                    perform_swap(
+                        &ctx,
+                        &initial_handle,
+                        &cancel_rx,
+                        SwapPlan {
+                            target: CoachTarget::Custom(cm),
+                            // A matched saved mode audits with its own
+                            // rubric, as if the user had picked it at start
+                            // (classification note + regenerate override
+                            // are the wrong-match recovery).
+                            persist_mode: Some(mode_wire.clone()),
+                            clear_general_state: false,
+                            event_mode: mode_wire,
+                            event_label: label,
+                            generated: false,
+                            attrs: auto_selected_attrs(
+                                &classification,
+                                tel::CoachSelectionKind::ExistingCustom,
+                                tel::SessionModeKind::Custom,
+                                Some(mode_id),
+                                None,
+                                started,
+                                gate.attempts,
+                            ),
+                        },
+                    )
+                    .await;
+                    return;
+                }
+
+                // Priority 3: generate a coach from the verdict via the
+                // existing custom-mode compiler (~30-45s; General keeps
+                // coaching until the compile lands).
+                let description =
+                    sel::build_generated_mode_description(&classification, &stats);
+                let compile_started = std::time::Instant::now();
+                match compile_mode_via_backend(
+                    &ctx.install_id,
+                    &description,
+                    Some(classification.call_type_label.clone()),
+                    Vec::new(),
+                )
+                .await
+                {
+                    Ok(compiled) => {
+                        let generation_latency_ms = compile_started
+                            .elapsed()
+                            .as_millis()
+                            .min(u32::MAX as u128)
+                            as u32;
+                        let cm = crate::coach::custom_mode::CustomMode::from_compiled(
+                            format!("generated:{}", ctx.session_id),
+                            "generated-live".to_string(),
+                            compiled,
+                            crate::coach::custom_mode::ModeSource {
+                                free_form_description: description,
+                                ingested_urls: Vec::new(),
+                                compiled_at: chrono::Utc::now().timestamp_millis(),
+                                compiler_model: crate::coach::custom_mode::COMPILER_MODEL
+                                    .to_string(),
+                            },
+                            1,
+                        );
+                        let label = cm.label.clone();
+                        perform_swap(
+                            &ctx,
+                            &initial_handle,
+                            &cancel_rx,
+                            SwapPlan {
+                                target: CoachTarget::Custom(cm),
+                                // DB mode deliberately stays "general": the
+                                // ephemeral mode can't be loaded at report
+                                // time, and the classification-routed report
+                                // (typed flex) is the correct frame here.
+                                persist_mode: None,
+                                clear_general_state: true,
+                                event_mode: "general".to_string(),
+                                event_label: label,
+                                generated: true,
+                                attrs: auto_selected_attrs(
+                                    &classification,
+                                    tel::CoachSelectionKind::Generated,
+                                    tel::SessionModeKind::Custom,
+                                    None,
+                                    Some(generation_latency_ms),
+                                    started,
+                                    gate.attempts,
+                                ),
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+                    Err(e) => {
+                        // Stay in General; a later attempt may re-derive the
+                        // verdict and retry (bounded by the attempt cap).
+                        tracing::warn!(
+                            session_id = %ctx.session_id,
+                            error = %e,
+                            "coach auto-select: live coach generation failed, staying in General"
+                        );
+                        if *cancel_rx.borrow() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One planned swap. Every selection kind (curated / matched-custom /
+/// generated) goes through here so the guard set can never diverge
+/// between them.
+struct SwapPlan {
+    target: CoachTarget,
+    /// New `sessions.mode` wire — written atomically ONLY while the stored
+    /// mode is still "general", so an explicit user relabel that lands in
+    /// the check→write window wins. `None` leaves the mode untouched
+    /// (generated coaches).
+    persist_mode: Option<String>,
+    /// Generated swaps kill the General state loop mid-call; drop the
+    /// frozen open-loops snapshot so the post-call flex report doesn't
+    /// present a minute-N state as session-spanning fact.
+    clear_general_state: bool,
+    event_mode: String,
+    event_label: String,
+    generated: bool,
+    attrs: tel::CoachAutoSelectedAttrs,
+}
+
+/// Guards, teardown, respawn, persistence, and announcement for one swap:
+/// bail if the session ended (verdicts can land after Stop — the awaits
+/// are long) or the user explicitly relabelled; then cancel the General
+/// generation, spawn the target's stack against the same shared state,
+/// persist conditionally, and announce (quiet chip event + telemetry).
+async fn perform_swap(
+    ctx: &CoachLayerCtx,
+    initial_handle: &CoachLayerHandle,
+    cancel_rx: &watch::Receiver<bool>,
+    plan: SwapPlan,
+) {
+    if *cancel_rx.borrow() || !session_is_live(ctx).await {
+        tracing::info!(
+            session_id = %ctx.session_id,
+            "coach auto-select: session ended before the swap could land — abandoning"
+        );
+        return;
+    }
+    if !session_mode_still_general(ctx).await {
+        return;
+    }
+    initial_handle.cancel();
+    let _ = spawn_coach_layer(ctx, plan.target, cancel_rx.clone(), 0, None).await;
+
+    if let Some(mode) = plan.persist_mode {
+        let db = Arc::clone(&ctx.db);
+        let sid = ctx.session_id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            db.set_session_mode_if_current(&sid, "general", &mode)
+        })
+        .await;
+        match result {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                // The user relabelled between the guard and this write:
+                // their DB choice stands. The swapped-in coach keeps
+                // running (no rollback path this pass) — loud log so
+                // dogfooding notices the divergence.
+                tracing::warn!(
+                    session_id = %ctx.session_id,
+                    "coach auto-select: user relabel landed mid-swap; keeping their stored mode"
+                );
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "coach auto-select: failed to persist swapped mode");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "coach auto-select: mode persist task panicked");
+            }
+        }
+    }
+    if plan.clear_general_state {
+        let db = Arc::clone(&ctx.db);
+        let sid = ctx.session_id.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || db.clear_session_state_json(&sid))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+        {
+            tracing::warn!(error = %e, "coach auto-select: failed to clear frozen general state");
+        }
+    }
+
+    tracing::info!(
+        session_id = %ctx.session_id,
+        mode = %plan.event_mode,
+        selection = ?plan.attrs.selection,
+        "coach auto-select: swapped coach"
+    );
+    let _ = ctx.app.emit(
+        "coach:auto_selected",
+        &CoachAutoSelectedEvent {
+            session_id: ctx.session_id.clone(),
+            mode: plan.event_mode,
+            label: plan.event_label,
+            generated: plan.generated,
+        },
+    );
+    if let Some(t) = telemetry_client(&ctx.app) {
+        t.emit(telemetry::Event::CoachAutoSelected(plan.attrs));
+    }
+}
+
+/// Stop / cap / auto-stop all remove the session from the ActiveSession
+/// map — a swap must never land on a session that already ended (the DB
+/// mode alone can't tell: it stays "general" after stop).
+async fn session_is_live(ctx: &CoachLayerCtx) -> bool {
+    get_session_map(&ctx.app)
+        .lock()
+        .await
+        .contains_key(&ctx.session_id)
+}
+
+/// The user's explicit choice wins: if the session's stored mode is no
+/// longer "general" (they relabelled via the mode banner), the selector
+/// bows out. DB errors abort the swap too — never swap blind.
+async fn session_mode_still_general(ctx: &CoachLayerCtx) -> bool {
+    let db = Arc::clone(&ctx.db);
+    let sid = ctx.session_id.clone();
+    match tokio::task::spawn_blocking(move || db.get_session_mode(&sid)).await {
+        Ok(Ok(mode)) => mode == "general",
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "coach auto-select: mode re-check failed, aborting swap");
+            false
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "coach auto-select: mode re-check panicked, aborting swap");
+            false
+        }
+    }
+}
+
+fn curated_mode_kind(kind: audit::classify::CuratedKind) -> tel::SessionModeKind {
+    match kind {
+        audit::classify::CuratedKind::Discovery => tel::SessionModeKind::Discovery,
+        audit::classify::CuratedKind::Sales => tel::SessionModeKind::Sales,
+        audit::classify::CuratedKind::Fundraising => tel::SessionModeKind::Fundraising,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_selected_attrs(
+    classification: &crate::audit::classify::Classification,
+    selection: tel::CoachSelectionKind,
+    to_mode: tel::SessionModeKind,
+    custom_mode_id: Option<String>,
+    generation_latency_ms: Option<u32>,
+    started: std::time::Instant,
+    classify_attempts: u32,
+) -> tel::CoachAutoSelectedAttrs {
+    tel::CoachAutoSelectedAttrs {
+        from_mode: tel::SessionModeKind::General,
+        to_mode,
+        selection,
+        classified_type: tel_classified_type(classification.call_type),
+        confidence: tel::ClassifyConfidence::High,
+        elapsed_sec: started.elapsed().as_secs().min(u32::MAX as u64) as u32,
+        classify_attempts,
+        custom_mode_id,
+        generation_latency_ms,
+    }
+}
+
+/// The one instrumentation shape for a classify-surface model call —
+/// shared by the report-time classification, the live selector, and its
+/// custom-mode matcher, so the admin dashboard's classify COGS/error
+/// lines can't drift between the three callers.
+fn emit_classify_call_telemetry(
+    app: &tauri::AppHandle,
+    model: &str,
+    latency_ms: u32,
+    outcome: Result<&tel::ModelUsage, &str>,
+) {
+    let Some(t) = telemetry_client(app) else {
+        return;
+    };
+    match outcome {
+        Ok(usage) => {
+            t.emit(telemetry::Event::ModelCallCompleted(
+                tel::ModelCallCompletedAttrs {
+                    surface: tel::ProviderSurface::Classify,
+                    model: model.to_string(),
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    cached_tokens: usage.cached_tokens,
+                    latency_ms,
+                    success: true,
+                },
+            ));
+        }
+        Err(reason) => {
+            t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
+                surface: tel::ProviderSurface::Classify,
+                code: classify_error(reason),
+            }));
+            t.emit(telemetry::Event::ModelCallCompleted(
+                tel::ModelCallCompletedAttrs {
+                    surface: tel::ProviderSurface::Classify,
+                    model: model.to_string(),
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cached_tokens: 0,
+                    latency_ms,
+                    success: false,
+                },
+            ));
+        }
+    }
+}
+
+/// Ask the matcher whether one of the user's saved custom modes is a
+/// STRONG fit for the classified call. Abstains (None) on: no saved
+/// modes, weak/none fit, hallucinated id, parse failure, timeout, or a
+/// mode that fails to load — generation is the fallback for all of them.
+/// The matcher sees the verdict + stats + mode metadata, never the
+/// transcript.
+async fn try_match_custom_mode(
+    ctx: &CoachLayerCtx,
+    client: &reqwest::Client,
+    classification: &crate::audit::classify::Classification,
+    stats: &crate::audit::TranscriptStats,
+) -> Option<crate::coach::custom_mode::CustomMode> {
+    use crate::coach::selector as sel;
+
+    let data_dir = ctx.app.path().app_data_dir().ok()?;
+    let modes = match store::custom_modes::load_all(&data_dir) {
+        Ok(modes) if !modes.is_empty() => modes,
+        Ok(_) => return None,
+        Err(e) => {
+            tracing::warn!(error = %e, "coach auto-select: custom modes unreadable, skipping match");
+            return None;
+        }
+    };
+
+    let candidates = sel::candidates_from(&modes);
+    let user_prompt = sel::build_mode_match_prompt(classification, stats, &candidates);
+    let models = surface_models(&ctx.app).await;
+    let assignment = backend::assignment_for(&models, "classify");
+
+    let call_started = std::time::Instant::now();
+    let result = tokio::time::timeout(sel::LIVE_CLASSIFY_TIMEOUT, async {
+        match assignment.provider.as_str() {
+            "deepseek" => {
+                crate::coach::providers::deepseek::complete_audit_text(
+                    &ctx.install_id,
+                    client,
+                    &assignment.model,
+                    sel::MODE_MATCH_SYSTEM_PROMPT,
+                    &user_prompt,
+                    sel::MODE_MATCH_MAX_TOKENS,
+                )
+                .await
+            }
+            _ => {
+                audit::call_anthropic_audit(
+                    client,
+                    &ctx.install_id,
+                    &assignment.model,
+                    sel::MODE_MATCH_SYSTEM_PROMPT,
+                    &user_prompt,
+                    sel::MODE_MATCH_MAX_TOKENS,
+                )
+                .await
+            }
+        }
+    })
+    .await;
+    let latency_ms = call_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+
+    // Matcher COGS/failures ride the same classify-surface lines as the
+    // classification call itself (an abstain is a SUCCESSFUL call).
+    let raw = match result {
+        Ok(Ok((text, usage))) => {
+            emit_classify_call_telemetry(&ctx.app, &assignment.model, latency_ms, Ok(&usage));
+            text
+        }
+        Ok(Err(e)) => {
+            let reason = e.to_string();
+            tracing::warn!(error = %reason, "coach auto-select: mode match call failed");
+            emit_classify_call_telemetry(&ctx.app, &assignment.model, latency_ms, Err(&reason));
+            return None;
+        }
+        Err(_) => {
+            tracing::warn!("coach auto-select: mode match timed out");
+            emit_classify_call_telemetry(
+                &ctx.app,
+                &assignment.model,
+                latency_ms,
+                Err("mode match timed out"),
+            );
+            return None;
+        }
+    };
+
+    let matched_id = sel::parse_mode_match(&raw, &candidates)?;
+    let matched = modes.into_iter().find(|m| m.id == matched_id);
+    if matched.is_none() {
+        tracing::warn!(mode_id = %matched_id, "coach auto-select: matched mode vanished from cache");
+    }
+    matched
+}
+
+/// The raw `/v1/modes/compile` round-trip (90s client timeout). No
+/// telemetry here — callers own their instrumentation: the preview
+/// command emits `CustomModeCompiled` (user-authored modes), the live
+/// selector reports the latency on `CoachAutoSelected` instead, so
+/// auto-generated compiles don't pollute the authored-mode metrics.
+pub(crate) async fn compile_mode_via_backend(
+    install_id_str: &str,
+    description: &str,
+    persona: Option<String>,
+    url_summaries: Vec<crate::coach::custom_mode::IngestedUrl>,
+) -> Result<crate::coach::custom_mode::CompiledMode, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "description": description,
+        "ingested_url_summaries": url_summaries,
+        "persona": persona,
+    });
+
+    let resp = backend::authed_request(
+        &client,
+        reqwest::Method::POST,
+        "/v1/modes/compile",
+        install_id_str,
+    )
+    .map_err(|e| format!("build request: {e}"))?
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("compile request failed: {e}"))?;
+
+    #[derive(serde::Deserialize)]
+    struct R {
+        compiled: crate::coach::custom_mode::CompiledMode,
+    }
+    let parsed: R = backend_json(resp, "compile custom mode").await?;
+    Ok(parsed.compiled)
+}
+
 /// Fire a native OS notification for a guidance card. Like
 /// `fire_nudge_notification`, this is gentle — no window raise, no
 /// focus steal. The card text IS the question the founder should ask
@@ -1392,41 +2381,13 @@ async fn run_classification(
 
     match result {
         Ok((classification, usage)) => {
-            if let Some(t) = telemetry_client(app_handle) {
-                t.emit(telemetry::Event::ModelCallCompleted(
-                    tel::ModelCallCompletedAttrs {
-                        surface: tel::ProviderSurface::Classify,
-                        model: assignment.model.clone(),
-                        prompt_tokens: usage.prompt_tokens,
-                        completion_tokens: usage.completion_tokens,
-                        cached_tokens: usage.cached_tokens,
-                        latency_ms,
-                        success: true,
-                    },
-                ));
-            }
+            emit_classify_call_telemetry(app_handle, &assignment.model, latency_ms, Ok(&usage));
             Some(classification)
         }
         Err(e) => {
             let reason = e.to_string();
             tracing::warn!(session_id, error = %reason, "classification failed");
-            if let Some(t) = telemetry_client(app_handle) {
-                t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
-                    surface: tel::ProviderSurface::Classify,
-                    code: classify_error(&reason),
-                }));
-                t.emit(telemetry::Event::ModelCallCompleted(
-                    tel::ModelCallCompletedAttrs {
-                        surface: tel::ProviderSurface::Classify,
-                        model: assignment.model.clone(),
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                        cached_tokens: 0,
-                        latency_ms,
-                        success: false,
-                    },
-                ));
-            }
+            emit_classify_call_telemetry(app_handle, &assignment.model, latency_ms, Err(&reason));
             None
         }
     }
@@ -2155,50 +3116,23 @@ pub async fn start_file_session(
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let has_state_loop = session_mode == "sales"
-        || session_mode == "fundraising"
-        || session_mode == "general";
 
-    // `guidance_base` is None for General mode: guidance cards are "ask
-    // this next" content advice, which the observation-only mode
-    // structurally does not produce (the pipeline is never spawned).
+    // Same coach-layer resolution as the live path — a missing custom
+    // mode fails before any decode/Deepgram work happens.
     let parsed_mode = crate::coach::SessionMode::from_wire(session_mode);
-    let (coach_base, guidance_base): (String, Option<String>) = match &parsed_mode {
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
-            coach_loop::SYSTEM_PROMPT.to_string(),
-            Some(guidance::SYSTEM_PROMPT.to_string()),
-        ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
-            crate::coach::prompts::sales::coach_system_prompt(),
-            Some(crate::coach::prompts::sales::guidance_system_prompt()),
-        ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
-            crate::coach::prompts::fundraising::coach_system_prompt(),
-            Some(crate::coach::prompts::fundraising::guidance_system_prompt()),
-        ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General) => {
-            (crate::coach::prompts::general::coach_system_prompt(), None)
-        }
+    let coach_target = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(b) => CoachTarget::Builtin(*b),
         crate::coach::SessionMode::Custom(id) => {
             let cm = load_custom_mode_sync(&app, id)
                 .ok_or_else(|| format!("custom mode '{id}' not found"))?;
-            (
-                crate::coach::prompts::custom::coach_system_prompt(&cm),
-                Some(crate::coach::prompts::custom::guidance_system_prompt(&cm)),
-            )
+            CoachTarget::Custom(cm)
         }
     };
-    let coach_system_prompt =
-        crate::coach::compose_system_prompt(&coach_base, founder_context.as_deref(), None);
-    let guidance_system_prompt = guidance_base.map(|base| {
-        crate::coach::compose_system_prompt(&base, founder_context.as_deref(), None)
-    });
 
     // Deterministic lexical "avoid" rules (custom modes only) run per
     // utterance off the LLM tick. None for built-ins / modes without them.
-    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &parsed_mode {
-        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(&app, id)
-            .map(|cm| crate::coach::lexical::LexicalMatcher::from_mode(&cm))
+    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &coach_target {
+        CoachTarget::Custom(cm) => Some(crate::coach::lexical::LexicalMatcher::from_mode(cm))
             .filter(|m| !m.is_empty()),
         _ => None,
     };
@@ -2232,21 +3166,12 @@ pub async fn start_file_session(
         .take_utterance_rx()
         .ok_or_else(|| "utterance receiver already taken".to_string())?;
 
-    // Cancellation
-    let (cancel_tx, cancel_rx) = watch::channel(false);
+    // Cancellation — coach-layer tasks get a per-generation channel
+    // inside `spawn_coach_layer`; only session-level tasks subscribe here.
+    let (cancel_tx, cancel_rx_coach_layer) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
-    let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if has_state_loop {
-        Some(cancel_tx.subscribe())
-    } else {
-        None
-    };
-    let cancel_rx_observer = if session_mode == "general" {
-        Some(cancel_tx.subscribe())
-    } else {
-        None
-    };
+    let cancel_rx_selector = cancel_tx.subscribe();
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -2270,30 +3195,7 @@ pub async fn start_file_session(
     }
 
     // Shared transcript buffer for the coach
-    let mut buf = TranscriptBuffer::new();
-    let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
-    buf.set_founder_label(user_label);
-    buf.set_prospect_label(counterpart_label);
-    let buffer = Arc::new(Mutex::new(buf));
-    let buffer_for_coach = Arc::clone(&buffer);
-    let buffer_for_guidance = Arc::clone(&buffer);
-
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> =
-        match session_mode {
-            "sales" => Some(Arc::new(tokio::sync::RwLock::new(
-                crate::coach::state::AnyCallState::Sales(Default::default()),
-            ))),
-            "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
-                crate::coach::state::AnyCallState::Fundraising(Default::default()),
-            ))),
-            "general" => Some(Arc::new(tokio::sync::RwLock::new(
-                crate::coach::state::AnyCallState::General(Default::default()),
-            ))),
-            _ => None,
-        };
-    // General only: the observer signals the state loop to run an
-    // immediate extraction when it hears a lexical closing cue.
-    let wrap_cue_notify = Arc::new(tokio::sync::Notify::new());
+    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
 
     // Coach output channels
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
@@ -2302,106 +3204,44 @@ pub async fn start_file_session(
     let lexical_nudge_tx = nudge_tx.clone();
 
     // Cross-stream cadence gate shared by the nudge + guidance emit loops.
-    // Source-tiered floor (see coach::gate): critical nudges clear a short
-    // gap, high guidance the full floor, everything else the per-mode
-    // interval. Hardcoded Phase-1 values; Phase 3 drives them from the level.
+    // Source-tiered floor (see coach::gate). Session-level (the forwarders
+    // capture it); the coach layer sets the per-mode floors in place.
     let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
         crate::coach::gate::GateConfig::for_mode(session_mode),
     )));
 
-    // General only: deterministic observer (GEN-01/04/05/06) emits into
-    // the same nudge channel as the coach loop, like the lexical matcher.
     // File replays are diarized recordings of real calls, so the
-    // counterpart is always "captured" for the talk-ratio guard.
-    if let (Some(state), Some(cancel_rx_obs)) = (call_state.clone(), cancel_rx_observer) {
-        tokio::spawn(crate::coach::general::run_general_observer(
-            Arc::clone(&buffer),
-            state,
-            nudge_tx.clone(),
-            Arc::clone(&wrap_cue_notify),
-            cancel_rx_obs,
-            true,
-            Arc::clone(&surface_gate),
-        ));
-    }
-
-    // Spawn coach loop
-    tokio::spawn(coach_loop::run_coach_loop(
-        install_id_str.clone(),
+    // counterpart is always "captured" for the General observer's
+    // talk-ratio guard.
+    let coach_ctx = CoachLayerCtx {
+        app: app.clone(),
+        install_id: install_id_str.clone(),
         coach_model,
-        coach_system_prompt,
-        buffer_for_coach,
-        nudge_tx,
-        stats_tx,
-        cancel_rx,
-        call_state.clone(),
-    ));
-
-    // Spawn guidance loop (slower cadence, side-panel cards). None for
-    // General mode — structurally absent, not suppressed by prompt.
-    if let Some(guidance_system_prompt) = guidance_system_prompt {
-        spawn_guidance_pipeline(
-            &app,
-            install_id_str.clone(),
-            guidance_model.clone(),
-            guidance_system_prompt,
-            buffer_for_guidance,
-            cancel_rx_guidance,
-            session_id.clone(),
-            Arc::clone(&db),
-            coach_notifications_enabled,
-            call_state.clone(),
-            Arc::clone(&surface_gate),
-            0,
+        guidance_model,
+        founder_context,
+        context_for_prompts: None,
+        buffer: Arc::clone(&buffer),
+        nudge_tx: nudge_tx.clone(),
+        stats_tx: stats_tx.clone(),
+        session_id: session_id.clone(),
+        db: Arc::clone(&db),
+        coach_notifications_enabled,
+        surface_gate: Arc::clone(&surface_gate),
+        counterpart_captured: true,
+    };
+    let auto_select = settings.coach.auto_select_coach
+        && matches!(
+            parsed_mode,
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
         );
-    }
-
-    // Spawn state extraction loop for Sales/Fundraising/General modes
-    if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
-        let state_model = backend::assignment_for(&snapshot, "live").model;
-        let buffer_for_state = Arc::clone(&buffer);
-        match session_mode {
-            "fundraising" => {
-                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
-                    install_id_str.clone(),
-                    state_model,
-                    buffer_for_state,
-                    state,
-                    Arc::clone(&db),
-                    session_id.clone(),
-                    cancel_rx_st,
-                    0,
-                ));
-            }
-            "general" => {
-                tokio::spawn(crate::coach::state::run_general_state_loop(
-                    install_id_str.clone(),
-                    state_model,
-                    buffer_for_state,
-                    state,
-                    Arc::clone(&db),
-                    session_id.clone(),
-                    cancel_rx_st,
-                    0,
-                    Arc::clone(&wrap_cue_notify),
-                ));
-            }
-            // The catch-all is the SALES loop — any new mode with
-            // has_state_loop=true needs its own arm above, or it will
-            // die on first tick with a state-shape mismatch.
-            _ => {
-                tokio::spawn(crate::coach::state::run_state_loop(
-                    install_id_str.clone(),
-                    state_model,
-                    buffer_for_state,
-                    state,
-                    Arc::clone(&db),
-                    session_id.clone(),
-                    cancel_rx_st,
-                    0,
-                ));
-            }
-        }
+    let coach_handle =
+        spawn_coach_layer(&coach_ctx, coach_target, cancel_rx_coach_layer, 0, None).await;
+    if auto_select {
+        tokio::spawn(run_coach_selector(
+            coach_ctx.clone(),
+            coach_handle,
+            cancel_rx_selector,
+        ));
     }
 
     // Spawn audio sender — streams at real-time pace
@@ -2667,7 +3507,6 @@ async fn run_live_recording(
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
     let founder_context = settings.founder.what_youre_working_on.clone();
-    let has_state_loop = mode == "sales" || mode == "fundraising" || mode == "general";
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -2706,50 +3545,26 @@ async fn run_live_recording(
         None
     };
 
-    // `guidance_base` is None for General mode: guidance cards are "ask
-    // this next" content advice, which the observation-only mode
-    // structurally does not produce (the pipeline is never spawned).
+    // Resolve the coach target up front so a missing custom mode fails the
+    // command before any audio is captured. Prompt assembly and the
+    // mode-determined task set live in `spawn_coach_layer` — the coach
+    // layer is one swappable generation (see the block comment above it).
     let parsed_mode = crate::coach::SessionMode::from_wire(mode);
-    let (coach_base, guidance_base): (String, Option<String>) = match &parsed_mode {
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => (
-            coach_loop::SYSTEM_PROMPT.to_string(),
-            Some(guidance::SYSTEM_PROMPT.to_string()),
-        ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => (
-            crate::coach::prompts::sales::coach_system_prompt(),
-            Some(crate::coach::prompts::sales::guidance_system_prompt()),
-        ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => (
-            crate::coach::prompts::fundraising::coach_system_prompt(),
-            Some(crate::coach::prompts::fundraising::guidance_system_prompt()),
-        ),
-        crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General) => {
-            (crate::coach::prompts::general::coach_system_prompt(), None)
-        }
+    let coach_target = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(b) => CoachTarget::Builtin(*b),
         crate::coach::SessionMode::Custom(id) => {
             let cm = load_custom_mode_sync(app, id)
                 .ok_or_else(|| format!("custom mode '{id}' not found"))?;
-            (
-                crate::coach::prompts::custom::coach_system_prompt(&cm),
-                Some(crate::coach::prompts::custom::guidance_system_prompt(&cm)),
-            )
+            CoachTarget::Custom(cm)
         }
     };
 
-    let coach_system_prompt = crate::coach::compose_system_prompt(
-        &coach_base,
-        founder_context.as_deref(),
-        context_for_prompts,
-    );
-    let guidance_system_prompt = guidance_base.map(|base| {
-        crate::coach::compose_system_prompt(&base, founder_context.as_deref(), context_for_prompts)
-    });
-
     // Deterministic lexical "avoid" rules (custom modes only) run per
     // utterance off the LLM tick. None for built-ins / modes without them.
-    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &parsed_mode {
-        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(app, id)
-            .map(|cm| crate::coach::lexical::LexicalMatcher::from_mode(&cm))
+    // Session-level (captured by the utterance forwarder), so a swapped-in
+    // coach's lexical rules don't fire live — accepted Pass 3 gap.
+    let lexical_matcher: Option<crate::coach::lexical::LexicalMatcher> = match &coach_target {
+        CoachTarget::Custom(cm) => Some(crate::coach::lexical::LexicalMatcher::from_mode(cm))
             .filter(|m| !m.is_empty()),
         _ => None,
     };
@@ -2815,20 +3630,12 @@ async fn run_live_recording(
         .take_utterance_rx()
         .ok_or_else(|| "utterance receiver already taken".to_string())?;
 
-    let (cancel_tx, cancel_rx) = watch::channel(false);
+    // The coach-layer tasks subscribe to a per-generation channel inside
+    // `spawn_coach_layer`; only session-level tasks subscribe here.
+    let (cancel_tx, cancel_rx_coach_layer) = watch::channel(false);
     let cancel_rx_audio = cancel_tx.subscribe();
-    let cancel_rx_guidance = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
-    let cancel_rx_state = if has_state_loop {
-        Some(cancel_tx.subscribe())
-    } else {
-        None
-    };
-    let cancel_rx_observer = if mode == "general" {
-        Some(cancel_tx.subscribe())
-    } else {
-        None
-    };
+    let cancel_rx_selector = cancel_tx.subscribe();
     // Subscribed here (before cancel_tx moves into the ActiveSession map) so the
     // utterance forwarder can tell an intentional end (user stop / cap /
     // auto-stop — all flip cancel_tx) apart from the Deepgram stream dying on
@@ -2873,9 +3680,6 @@ async fn run_live_recording(
     }
 
     let mut initial_buffer = TranscriptBuffer::new();
-    let (user_label, counterpart_label) = resolve_seat_labels(app, &parsed_mode);
-    initial_buffer.set_founder_label(user_label);
-    initial_buffer.set_prospect_label(counterpart_label);
     initial_buffer.set_context(coach_loop::SessionContext {
         call_plan: plan.clone(),
         session_start: Some(std::time::Instant::now()),
@@ -2903,37 +3707,6 @@ async fn run_live_recording(
         initial_buffer.seed_prior(ctx.prior_utterances);
     }
     let buffer = Arc::new(Mutex::new(initial_buffer));
-    let buffer_for_coach = Arc::clone(&buffer);
-    let buffer_for_guidance = Arc::clone(&buffer);
-    // On resume, `prior_state` (reloaded from the prior segment's persisted
-    // `session_state_json`) seeds the state that's now extended by the state
-    // loop from `resume_cursor` onward, so the panel is comprehensive across
-    // both segments. Falls back to a fresh `Default` per mode when there's no
-    // resume, no prior blob, or the blob didn't parse.
-    let call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>> = match mode
-    {
-        "sales" => Some(Arc::new(tokio::sync::RwLock::new(
-            prior_state
-                .filter(|s| matches!(s, crate::coach::state::AnyCallState::Sales(_)))
-                .unwrap_or_else(|| {
-                    crate::coach::state::AnyCallState::Sales(Default::default())
-                }),
-        ))),
-        "fundraising" => Some(Arc::new(tokio::sync::RwLock::new(
-            prior_state
-                .filter(|s| matches!(s, crate::coach::state::AnyCallState::Fundraising(_)))
-                .unwrap_or_else(|| {
-                    crate::coach::state::AnyCallState::Fundraising(Default::default())
-                }),
-        ))),
-        "general" => Some(Arc::new(tokio::sync::RwLock::new(
-            crate::coach::state::AnyCallState::General(Default::default()),
-        ))),
-        _ => None,
-    };
-    // General only: the observer signals the state loop to run an
-    // immediate extraction when it hears a lexical closing cue.
-    let wrap_cue_notify = Arc::new(tokio::sync::Notify::new());
 
     let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
@@ -2942,102 +3715,66 @@ async fn run_live_recording(
 
     // Cross-stream cadence gate shared by the nudge + guidance emit loops
     // (see coach::gate). Source-tiered floor; hardcoded Phase-1 values.
+    // Created session-level (the forwarders capture it); the coach layer
+    // sets the per-mode floors in place, including on a swap.
     let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
         crate::coach::gate::GateConfig::for_mode(mode),
     )));
 
-    // General only: deterministic observer (GEN-01/04/05/06) emits into
-    // the same nudge channel as the coach loop, like the lexical matcher.
     // Stereo = the counterpart's channel is captured, so their silence is
-    // a reportable fact; mono fallback = mic-only, so the talk-ratio rule
-    // stays silent unless they show up in the transcript anyway.
-    if let (Some(state), Some(cancel_rx_obs)) = (call_state.clone(), cancel_rx_observer) {
-        tokio::spawn(crate::coach::general::run_general_observer(
-            Arc::clone(&buffer),
-            state,
-            nudge_tx.clone(),
-            Arc::clone(&wrap_cue_notify),
-            cancel_rx_obs,
-            matches!(audio_layout, AudioLayout::StereoMicSystem),
-            Arc::clone(&surface_gate),
-        ));
-    }
-
-    tokio::spawn(coach_loop::run_coach_loop(
-        install_id_str.clone(),
+    // a reportable fact for the General observer; mono fallback = mic-only,
+    // so the talk-ratio rule stays silent unless they show up in the
+    // transcript anyway.
+    let coach_ctx = CoachLayerCtx {
+        app: app.clone(),
+        install_id: install_id_str.clone(),
         coach_model,
-        coach_system_prompt,
-        buffer_for_coach,
-        nudge_tx,
-        stats_tx,
-        cancel_rx,
-        call_state.clone(),
-    ));
-
-    // None for General mode — the guidance pipeline is structurally
-    // absent, not suppressed by prompt.
-    if let Some(guidance_system_prompt) = guidance_system_prompt {
-        spawn_guidance_pipeline(
-            app,
-            install_id_str.clone(),
-            guidance_model,
-            guidance_system_prompt,
-            buffer_for_guidance,
-            cancel_rx_guidance,
-            session_id.clone(),
-            Arc::clone(&db),
-            coach_notifications_enabled,
-            call_state.clone(),
-            Arc::clone(&surface_gate),
-            resume_cursor,
+        guidance_model,
+        founder_context,
+        context_for_prompts: context_for_prompts.map(str::to_string),
+        buffer: Arc::clone(&buffer),
+        nudge_tx: nudge_tx.clone(),
+        stats_tx: stats_tx.clone(),
+        session_id: session_id.clone(),
+        db: Arc::clone(&db),
+        coach_notifications_enabled,
+        surface_gate: Arc::clone(&surface_gate),
+        counterpart_captured: matches!(audio_layout, AudioLayout::StereoMicSystem),
+    };
+    // Stereo-only: mono fallback attributes speakers by diarization order
+    // (first speaker = founder), so a seat-inverted transcript could
+    // classify — and swap — with high confidence on the wrong premise.
+    // Deterministic channel attribution is a precondition for auto-select.
+    let auto_select = settings.coach.auto_select_coach
+        && matches!(
+            parsed_mode,
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
+        )
+        && coach_ctx.counterpart_captured;
+    if settings.coach.auto_select_coach && !coach_ctx.counterpart_captured {
+        tracing::info!(
+            session_id = %session_id,
+            "coach auto-select: disabled for this session (mono fallback — seat attribution not deterministic)"
         );
     }
-
-    if let (Some(state), Some(cancel_rx_st)) = (call_state.clone(), cancel_rx_state) {
-        let state_model = backend::assignment_for(&snapshot, "live").model;
-        let buffer_for_state = Arc::clone(&buffer);
-        match mode {
-            "fundraising" => {
-                tokio::spawn(crate::coach::state::run_fundraising_state_loop(
-                    install_id_str.clone(),
-                    state_model,
-                    buffer_for_state,
-                    state,
-                    Arc::clone(&db),
-                    session_id.clone(),
-                    cancel_rx_st,
-                    resume_cursor,
-                ));
-            }
-            "general" => {
-                tokio::spawn(crate::coach::state::run_general_state_loop(
-                    install_id_str.clone(),
-                    state_model,
-                    buffer_for_state,
-                    state,
-                    Arc::clone(&db),
-                    session_id.clone(),
-                    cancel_rx_st,
-                    0,
-                    Arc::clone(&wrap_cue_notify),
-                ));
-            }
-            // The catch-all is the SALES loop — any new mode with
-            // has_state_loop=true needs its own arm above, or it will
-            // die on first tick with a state-shape mismatch.
-            _ => {
-                tokio::spawn(crate::coach::state::run_state_loop(
-                    install_id_str.clone(),
-                    state_model,
-                    buffer_for_state,
-                    state,
-                    Arc::clone(&db),
-                    session_id.clone(),
-                    cancel_rx_st,
-                    resume_cursor,
-                ));
-            }
-        }
+    // Resume: seed the state loops' cursors past the preloaded transcript
+    // (sales/fundraising also restore their prior extracted state); a fresh
+    // call passes cursor 0 / None. The coach loop resumes via the buffer's
+    // `seed_prior` above, independent of this.
+    let coach_handle = spawn_coach_layer(
+        &coach_ctx,
+        coach_target,
+        cancel_rx_coach_layer,
+        resume_cursor,
+        prior_state,
+    )
+    .await;
+    if auto_select {
+        tokio::spawn(run_coach_selector(
+            coach_ctx.clone(),
+            coach_handle,
+            cancel_rx_selector,
+        ));
     }
 
     // Spawn audio forwarder.
@@ -7755,39 +8492,15 @@ pub async fn compile_custom_mode_preview(
         return Err("description exceeds 8000 character limit".into());
     }
     let install_id_str = install_id(&app);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .build()
-        .map_err(|e| format!("build http client: {e}"))?;
-
     let source_count = url_summaries.as_ref().map_or(0, |v| v.len()) as u32;
-    let body = serde_json::json!({
-        "description": trimmed,
-        "ingested_url_summaries": url_summaries.unwrap_or_default(),
-        "persona": persona,
-    });
 
     let started = std::time::Instant::now();
-    let result = async {
-        let resp = backend::authed_request(
-            &client,
-            reqwest::Method::POST,
-            "/v1/modes/compile",
-            &install_id_str,
-        )
-        .map_err(|e| format!("build request: {e}"))?
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("compile request failed: {e}"))?;
-
-        #[derive(serde::Deserialize)]
-        struct R {
-            compiled: crate::coach::custom_mode::CompiledMode,
-        }
-        let parsed: R = backend_json(resp, "compile custom mode").await?;
-        Ok::<_, String>(parsed.compiled)
-    }
+    let result = compile_mode_via_backend(
+        &install_id_str,
+        trimmed,
+        persona,
+        url_summaries.unwrap_or_default(),
+    )
     .await;
 
     if let Some(t) = telemetry_client(&app) {
@@ -7965,28 +8678,18 @@ pub async fn save_custom_mode(
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let label = compiled.label.clone();
-    let payload = CustomMode {
-        id: id.clone(),
-        slug: slug.clone(),
-        label: compiled.label,
-        emoji: compiled.emoji,
-        accent_color: compiled.accent_color,
-        persona: compiled.persona,
-        one_liner: compiled.one_liner,
-        coach_rules: compiled.coach_rules,
-        guidance_focus: compiled.guidance_focus,
-        shared_triggers: compiled.shared_triggers,
-        nudge_level: compiled.nudge_level,
-        user_label: compiled.user_label,
-        counterpart_label: compiled.counterpart_label,
-        source: ModeSource {
+    let payload = CustomMode::from_compiled(
+        id.clone(),
+        slug.clone(),
+        compiled,
+        ModeSource {
             free_form_description: description,
             ingested_urls: Vec::new(),
             compiled_at: now_ms,
             compiler_model: COMPILER_MODEL.to_string(),
         },
-        version: 1,
-    };
+        1,
+    );
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -8569,6 +9272,63 @@ mod resume_tests {
         // 'recording' status.
         assert!(!resume_eligible(&meta("planned", None), now, true));
         assert!(resume_eligible(&meta("recording", None), now, true));
+    }
+}
+
+#[cfg(test)]
+mod coach_layer_tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn expect_cancelled(gen_rx: &mut watch::Receiver<bool>) {
+        tokio::time::timeout(Duration::from_secs(2), gen_rx.changed())
+            .await
+            .expect("generation channel should signal within 2s")
+            .expect("generation sender must not drop unsignalled");
+        assert!(*gen_rx.borrow());
+    }
+
+    #[tokio::test]
+    async fn session_cancel_forwards_into_generation() {
+        let (session_tx, session_rx) = watch::channel(false);
+        let (_kill_tx, kill_rx) = watch::channel(false);
+        let (gen_tx, mut gen_rx) = watch::channel(false);
+        tokio::spawn(run_generation_cancel_combiner(session_rx, kill_rx, gen_tx));
+
+        session_tx.send(true).expect("session channel alive");
+        expect_cancelled(&mut gen_rx).await;
+    }
+
+    #[tokio::test]
+    async fn kill_cancels_only_this_generation() {
+        let (session_tx, session_rx) = watch::channel(false);
+        let (kill_tx, kill_rx) = watch::channel(false);
+        let (gen_tx, mut gen_rx) = watch::channel(false);
+        tokio::spawn(run_generation_cancel_combiner(session_rx, kill_rx, gen_tx));
+
+        kill_tx.send(true).expect("kill channel alive");
+        expect_cancelled(&mut gen_rx).await;
+        // The swap must never touch the session channel: audio, forwarders
+        // and watchdogs keep running.
+        assert!(!*session_tx.borrow());
+    }
+
+    #[tokio::test]
+    async fn dropped_handle_does_not_cancel_the_generation() {
+        // The no-selector path drops the CoachLayerHandle right after
+        // spawning; the generation must live until session cancel.
+        let (session_tx, session_rx) = watch::channel(false);
+        let (kill_tx, kill_rx) = watch::channel(false);
+        let (gen_tx, mut gen_rx) = watch::channel(false);
+        tokio::spawn(run_generation_cancel_combiner(session_rx, kill_rx, gen_tx));
+
+        drop(kill_tx);
+        let quiet =
+            tokio::time::timeout(Duration::from_millis(300), gen_rx.changed()).await;
+        assert!(quiet.is_err(), "handle drop must not signal the generation");
+
+        session_tx.send(true).expect("session channel alive");
+        expect_cancelled(&mut gen_rx).await;
     }
 }
 

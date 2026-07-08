@@ -14,6 +14,7 @@ pub mod lexical;
 pub mod prompts;
 pub mod providers;
 pub mod replay;
+pub mod selector;
 pub mod state;
 
 /// Built-in modes ship with hand-tuned prompts (discovery, sales,

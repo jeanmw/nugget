@@ -98,6 +98,17 @@ impl SurfaceGate {
         }
     }
 
+    /// Swap the per-mode floors mid-session (live coach auto-selection).
+    /// The gate Arc is shared with the session-level nudge/guidance
+    /// forwarders, so a coach swap must mutate the config IN PLACE — a
+    /// second gate would split-brain admission. `last_surfaced` is
+    /// deliberately preserved so the anti-burst floor spans the swap
+    /// boundary: a freshly swapped-in coach can't fire on top of a nudge
+    /// that just surfaced.
+    pub fn set_config(&mut self, config: GateConfig) {
+        self.config = config;
+    }
+
     /// Whether an item of `tier` may surface at `now`. On allow, records `now`
     /// as the new last-surfaced time. The clock is passed in so the policy is
     /// unit-testable. A surfaced item of any tier resets the shared clock, so
@@ -172,6 +183,24 @@ mod tests {
         let d = GateConfig::for_mode("discovery");
         assert!(f.normal_interval > d.normal_interval);
         assert!(f.high_floor > d.high_floor);
+    }
+
+    #[test]
+    fn set_config_swaps_floors_but_preserves_last_surfaced() {
+        // A General session (20s normal interval) swaps to discovery (75s)
+        // mid-call: the new floors apply immediately AND the pre-swap
+        // surface still anchors the clock, so the swapped-in coach can't
+        // burst on top of a just-emitted nudge.
+        let mut g = SurfaceGate::new(GateConfig::for_mode("general"));
+        let t0 = Instant::now();
+        assert!(g.admit_at(SurfaceTier::Normal, t0));
+
+        g.set_config(GateConfig::for_mode("discovery"));
+        assert!(
+            !g.would_admit(SurfaceTier::Normal, t0 + Duration::from_secs(25)),
+            "25s clears General's 20s interval but not discovery's 75s — new floors govern"
+        );
+        assert!(g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
     }
 
     #[test]

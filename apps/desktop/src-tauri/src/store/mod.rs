@@ -590,6 +590,38 @@ impl Store {
         Ok(result)
     }
 
+    /// Atomic check-and-set on the session mode: writes `mode` only when
+    /// the stored mode still equals `expected`. Returns whether the write
+    /// applied. Used by the live coach selector so a concurrent explicit
+    /// user relabel (`switch_session_mode`) can never be clobbered by the
+    /// selector's check-then-write window.
+    pub fn set_session_mode_if_current(
+        &self,
+        id: &str,
+        expected: &str,
+        mode: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE sessions SET mode = ?3 WHERE id = ?1 AND mode = ?2",
+            rusqlite::params![id, expected, mode],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Drop the live state-loop checkpoint. Used when a generated-coach
+    /// swap kills the General state loop mid-call: the frozen open-loops
+    /// snapshot would otherwise be presented by the post-call flex report
+    /// as session-spanning fact — honest absence beats a stale assertion.
+    pub fn clear_session_state_json(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET session_state_json = NULL WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_session_state_json(&self, id: &str, state_json: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(

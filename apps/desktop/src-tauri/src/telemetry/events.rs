@@ -302,6 +302,40 @@ pub struct SessionModeSwitchedAttrs {
     pub custom_mode_id: Option<String>,
 }
 
+/// How the live selector chose the coach it swapped in (Pass 3).
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoachSelectionKind {
+    /// Curated built-in matched at high confidence.
+    Curated,
+    /// One of the user's saved custom modes matched strongly.
+    ExistingCustom,
+    /// No curated or saved match — coach compiled live from the verdict.
+    Generated,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoachAutoSelectedAttrs {
+    /// Always `general` in Pass 3; kept for Pass 4 re-routing.
+    pub from_mode: SessionModeKind,
+    pub to_mode: SessionModeKind,
+    pub selection: CoachSelectionKind,
+    pub classified_type: ClassifiedCallType,
+    /// Always `high` in Pass 3 (the only swapping confidence); kept so a
+    /// Pass 4 threshold change is visible in the data.
+    pub confidence: ClassifyConfidence,
+    /// Wall seconds from session start to the swap.
+    pub elapsed_sec: u32,
+    /// Classify calls spent before the verdict that swapped.
+    pub classify_attempts: u32,
+    /// Opaque `cm_…` id for `existing_custom`; never the mode name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_mode_id: Option<String>,
+    /// Compile round-trip for `generated` selections only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_latency_ms: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CalendarReminderShownAttrs {
     /// Configured lead time in seconds for this reminder. A number only —
@@ -406,6 +440,10 @@ pub enum Event {
     UpdateFailed(UpdateFailedAttrs),
     /// The coaching mode was changed mid-session.
     SessionModeSwitched(SessionModeSwitchedAttrs),
+    /// The live selector (Pass 3, flag-gated) silently swapped a
+    /// General-mode session to a detected coach. Per-attempt COGS rides on
+    /// the paired `ModelCallCompleted{surface: classify}` emissions.
+    CoachAutoSelected(CoachAutoSelectedAttrs),
     /// The user connected Google Calendar (opt-in integration). Fired on
     /// the not-connected → connected transition.
     GoogleCalendarConnected {},
@@ -436,6 +474,46 @@ mod tests {
 
     fn json_of<T: Serialize>(v: &T) -> serde_json::Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn coach_auto_selected_serialises_with_typed_attrs() {
+        let v = json_of(&Event::CoachAutoSelected(CoachAutoSelectedAttrs {
+            from_mode: SessionModeKind::General,
+            to_mode: SessionModeKind::Discovery,
+            selection: CoachSelectionKind::Curated,
+            classified_type: ClassifiedCallType::Discovery,
+            confidence: ClassifyConfidence::High,
+            elapsed_sec: 143,
+            classify_attempts: 2,
+            custom_mode_id: None,
+            generation_latency_ms: None,
+        }));
+        assert_eq!(v["type"], "coach_auto_selected");
+        assert_eq!(v["attrs"]["from_mode"], "general");
+        assert_eq!(v["attrs"]["to_mode"], "discovery");
+        assert_eq!(v["attrs"]["selection"], "curated");
+        assert_eq!(v["attrs"]["classified_type"], "discovery");
+        assert_eq!(v["attrs"]["confidence"], "high");
+        assert_eq!(v["attrs"]["elapsed_sec"], 143);
+        assert_eq!(v["attrs"]["classify_attempts"], 2);
+        // Optional fields are omitted, not null — matches the Zod mirror.
+        assert!(v["attrs"].get("custom_mode_id").is_none());
+        assert!(v["attrs"].get("generation_latency_ms").is_none());
+
+        let v = json_of(&Event::CoachAutoSelected(CoachAutoSelectedAttrs {
+            from_mode: SessionModeKind::General,
+            to_mode: SessionModeKind::Custom,
+            selection: CoachSelectionKind::ExistingCustom,
+            classified_type: ClassifiedCallType::Other,
+            confidence: ClassifyConfidence::High,
+            elapsed_sec: 300,
+            classify_attempts: 4,
+            custom_mode_id: Some("cm_abc".into()),
+            generation_latency_ms: None,
+        }));
+        assert_eq!(v["attrs"]["selection"], "existing_custom");
+        assert_eq!(v["attrs"]["custom_mode_id"], "cm_abc");
     }
 
     #[test]

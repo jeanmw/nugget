@@ -126,6 +126,38 @@ impl TranscriptBuffer {
         self.last_coached_len = self.utterances.len();
     }
 
+    /// Clones of all finalized utterances — the live classifier's input
+    /// snapshot (only finals are ever pushed, but filter defensively so a
+    /// future interim-push can't leak into classification).
+    pub fn snapshot_finalized(&self) -> Vec<Utterance> {
+        self.utterances
+            .iter()
+            .filter(|u| u.is_final)
+            .cloned()
+            .collect()
+    }
+
+    /// `(finalized count, last finalized t_end, counterpart has spoken)` —
+    /// the live selector's attempt-gate scalars, computed without cloning
+    /// the transcript. The full [`Self::snapshot_finalized`] clone happens
+    /// only on the minority of ticks where an attempt actually fires.
+    pub fn finalized_overview(&self) -> (usize, f64, bool) {
+        let mut count = 0usize;
+        let mut last_t_end = 0.0f64;
+        let mut counterpart_seen = false;
+        for u in &self.utterances {
+            if !u.is_final {
+                continue;
+            }
+            count += 1;
+            last_t_end = u.t_end;
+            if u.speaker == SpeakerId::Prospect {
+                counterpart_seen = true;
+            }
+        }
+        (count, last_t_end, counterpart_seen)
+    }
+
     /// Render the founder's pre-call question plan as a markdown block
     /// for injection into the user prompt. Returns None when the plan
     /// is empty so the caller can skip the header entirely.
@@ -769,7 +801,7 @@ pub(crate) async fn call_anthropic(
 /// `null\n\n<explanation>` or `{…}\n\n<explanation>`. We read only the
 /// first JSON value and ignore the rest rather than failing the parse,
 /// which would silently drop a real nudge or the intended silence.
-pub(crate) fn parse_nudge_text(content_text: &str) -> Option<Nudge> {
+pub fn parse_nudge_text(content_text: &str) -> Option<Nudge> {
     let trimmed = content_text.trim();
     let cleaned = if trimmed.starts_with("```") {
         trimmed
