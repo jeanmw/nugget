@@ -43,6 +43,7 @@ export default function CoachingReport({
   const [audit, setAudit] = useState<AuditType | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [regenerating, setRegenerating] = useState(false);
+  const [regenMenuOpen, setRegenMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -81,6 +82,13 @@ export default function CoachingReport({
       })
       .catch((err) => {
         if (cancelled) return;
+        // A generation is already running (post-stop pipeline still in
+        // flight when the tab mounted) — not an error. The
+        // session:audit_ready listener resolves it.
+        if (String(err).includes("generation_in_flight")) {
+          setLoadState("generating");
+          return;
+        }
         console.error("CoachingReport: load/generate failed", err);
         setLoadState("error");
       });
@@ -235,7 +243,13 @@ export default function CoachingReport({
                     setLoadState("ready");
                     onAuditReady?.(data);
                   })
-                  .catch(() => setLoadState("error"));
+                  .catch((err) =>
+                    setLoadState(
+                      String(err).includes("generation_in_flight")
+                        ? "generating"
+                        : "error",
+                    ),
+                  );
               }}
             >
               Retry
@@ -446,11 +460,42 @@ export default function CoachingReport({
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => void handleRegenerate()}
+          onClick={() => setRegenMenuOpen((v) => !v)}
           disabled={regenerating}
         >
-          {regenerating ? "Regenerating…" : "Regenerate"}
+          {regenerating ? "Regenerating…" : "Regenerate ▾"}
         </Button>
+        {regenMenuOpen && !regenerating && (
+          <div className="absolute right-0 mt-1 w-56 rounded-lg border border-border-subtle bg-surface-1 py-1 shadow-lg">
+            <button
+              type="button"
+              className="block w-full px-3 py-2 text-left text-sm text-text-primary hover:bg-surface-2"
+              onClick={() => {
+                setRegenMenuOpen(false);
+                void handleRegenerate();
+              }}
+            >
+              Auto (re-classify the call)
+            </button>
+            <div className="my-1 border-t border-border-subtle" />
+            <div className="px-3 py-1 text-[10px] uppercase tracking-[0.14em] text-text-faint">
+              Treat this call as…
+            </div>
+            {(["discovery", "sales", "fundraising"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className="block w-full px-3 py-2 text-left text-sm capitalize text-text-primary hover:bg-surface-2"
+                onClick={() => {
+                  setRegenMenuOpen(false);
+                  void handleRegenerateAs(m);
+                }}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {reportBody}
     </div>
