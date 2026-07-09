@@ -12,6 +12,10 @@ import { sessionModeFromWire } from "@/lib/types";
 interface ModeBadgeProps {
   mode: SessionMode | SessionModeWire;
   customMode?: CustomMode | null;
+  /** Label of the live-GENERATED coach that actually ran the session.
+   *  Generated swaps keep the stored mode "general", so when present and
+   *  the mode is general, the badge shows this instead of "General". */
+  autoLabel?: string | null;
   size?: "sm" | "md";
 }
 
@@ -29,6 +33,7 @@ function normalize(mode: SessionMode | SessionModeWire): SessionMode {
 export default function ModeBadge({
   mode,
   customMode,
+  autoLabel,
   size = "md",
 }: ModeBadgeProps): JSX.Element {
   const sessionMode = normalize(mode);
@@ -62,6 +67,17 @@ export default function ModeBadge({
   }, [sessionMode.kind, sessionMode.id, customMode]);
 
   if (sessionMode.kind === "builtin") {
+    // A generated coach ran this session (stored mode stays "general"):
+    // show its compiled label in the custom-style neutral chip.
+    if (sessionMode.id === "general" && autoLabel) {
+      return (
+        <span
+          className={`inline-flex items-center rounded-full bg-surface-2 font-medium uppercase tracking-wide text-text-primary ${sizeClass}`}
+        >
+          {autoLabel}
+        </span>
+      );
+    }
     const style = BUILTIN_STYLE[sessionMode.id];
     return (
       <span

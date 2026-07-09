@@ -61,6 +61,12 @@ export async function switchSessionMode(
   await invoke("switch_session_mode", { sessionId, mode: sessionModeToWire(mode) });
 }
 
+/** Null the stored generated-coach rulebook after "Save this coach"
+ *  succeeds — the affordance disappears; the display label stays. */
+export async function clearSessionAutoCoach(sessionId: SessionId): Promise<void> {
+  await invoke("clear_session_auto_coach", { sessionId });
+}
+
 export async function dismissGuidanceCard(cardId: number): Promise<void> {
   await invoke("dismiss_guidance_card", { cardId });
 }
