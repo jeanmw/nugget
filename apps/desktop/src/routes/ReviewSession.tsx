@@ -868,6 +868,30 @@ export default function ReviewSession(): JSX.Element {
                 mode={reviewData.mode}
                 autoLabel={reviewData.autoCoachLabel}
               />
+              {reviewData.autoCoachJson && coachSaveState !== "saved" && (
+                <button
+                  type="button"
+                  disabled={coachSaveState === "saving"}
+                  onClick={() => void handleSaveGeneratedCoach()}
+                  title="This call was coached by a mode built live on the call. Save it to reuse and edit it."
+                  className="inline-flex items-center rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-accent transition-colors hover:bg-accent/25 disabled:opacity-60"
+                >
+                  {coachSaveState === "saving"
+                    ? "Saving…"
+                    : coachSaveState === "error"
+                      ? "Retry save"
+                      : "Save this coach"}
+                </button>
+              )}
+              {coachSaveState === "saved" && (
+                <button
+                  type="button"
+                  onClick={() => navigate("/modes")}
+                  className="inline-flex items-center rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-text-secondary transition-colors hover:text-text-primary"
+                >
+                  Saved — edit in Modes
+                </button>
+              )}
             </span>
           }
           actions={
@@ -886,30 +910,6 @@ export default function ReviewSession(): JSX.Element {
                     {isResuming ? "Resuming..." : "Resume call"}
                   </Button>
                 </div>
-              )}
-              {reviewData.autoCoachJson && coachSaveState !== "saved" && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={coachSaveState === "saving"}
-                  onClick={() => void handleSaveGeneratedCoach()}
-                  title="This call was coached by a mode built live on the call. Save it to reuse and edit it."
-                >
-                  {coachSaveState === "saving"
-                    ? "Saving coach…"
-                    : coachSaveState === "error"
-                      ? "Retry saving coach"
-                      : "Save this coach"}
-                </Button>
-              )}
-              {coachSaveState === "saved" && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => navigate("/modes")}
-                >
-                  Coach saved — edit in Modes
-                </Button>
               )}
               <ExportMenu
                 sessionId={activeSessionId}
