@@ -1438,8 +1438,7 @@ async fn run_coach_selector(
                     continue;
                 }
                 compile_attempts += 1;
-                let description =
-                    sel::build_generated_mode_description(&classification, &stats);
+                let description = sel::build_generated_mode_description(&classification);
                 let compile_started = std::time::Instant::now();
                 match compile_mode_via_backend(
                     &ctx.install_id,

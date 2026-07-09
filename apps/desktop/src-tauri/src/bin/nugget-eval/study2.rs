@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nugget_lib::audit::classify::{Classification, CuratedKind, LiveRoute};
-use nugget_lib::audit::transcript_stats;
 use nugget_lib::coach::coach_loop::{parse_nudge_text, Nudge, SYSTEM_PROMPT};
 use nugget_lib::coach::compose_system_prompt;
 use nugget_lib::coach::custom_mode::{CompiledMode, CustomMode, ModeSource, COMPILER_MODEL};
@@ -361,11 +360,7 @@ async fn eval_session(
     // The realistic selector input: the EARLIEST prefix whose verdict
     // already routed to this curated coach. Falls back to the reference
     // verdict (noted in the report) when no prefix swapped.
-    let (selector_cutoff, selector_cls, selector_rows): (
-        Option<u64>,
-        Classification,
-        Vec<UtteranceRow>,
-    ) = match cand.eval {
+    let (selector_cutoff, selector_cls): (Option<u64>, Classification) = match cand.eval {
         Some(eval) => {
             let hit = eval.prefixes.iter().find_map(|p| match (&p.outcome, p.cutoff_s) {
                 (Ok(o), Some(c)) if o.live_route == LiveRoute::SwapCurated(cand.kind) => {
@@ -374,8 +369,8 @@ async fn eval_session(
                 _ => None,
             });
             match hit {
-                Some((c, cls)) => (Some(c), cls, study1::prefix_rows(cand.rows, c)),
-                None => (None, cand.reference.clone(), cand.rows.to_vec()),
+                Some((c, cls)) => (Some(c), cls),
+                None => (None, cand.reference.clone()),
             }
         }
         None => {
@@ -387,21 +382,20 @@ async fn eval_session(
                         if nugget_lib::audit::classify::route_live(&cls)
                             == LiveRoute::SwapCurated(cand.kind) =>
                     {
-                        hit = Some((c, cls, prefix));
+                        hit = Some((c, cls));
                         break;
                     }
                     _ => {}
                 }
             }
             match hit {
-                Some((c, cls, prefix)) => (Some(c), cls, prefix),
-                None => (None, cand.reference.clone(), cand.rows.to_vec()),
+                Some((c, cls)) => (Some(c), cls),
+                None => (None, cand.reference.clone()),
             }
         }
     };
 
-    let description =
-        build_generated_mode_description(&selector_cls, &transcript_stats(&selector_rows));
+    let description = build_generated_mode_description(&selector_cls);
     let desc_hash = description_hash(&description, model);
 
     let (compiled, compile_cached) = match compiled_for_session(
