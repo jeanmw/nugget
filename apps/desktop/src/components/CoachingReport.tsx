@@ -9,6 +9,7 @@ import CustomReport from "@/components/CustomReport";
 import FlexReport from "@/components/FlexReport";
 import SummaryBullets from "@/components/SummaryBullets";
 import Button from "@/components/Button";
+import { ClassificationFooter, ReportFrameMetaRow } from "@/components/ReportFrameMeta";
 import type { Audit as AuditType } from "@/lib/types";
 
 type LoadState =
@@ -285,13 +286,10 @@ export default function CoachingReport({
     const discoveryAudit = audit;
     reportBody = (
     <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
-      <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
-        {new Date(discoveryAudit.createdAt).toLocaleDateString("en-US", {
-          year: "numeric",
-          month: "long",
-          day: "numeric",
-        })}
-      </div>
+      <ReportFrameMetaRow
+        createdAt={discoveryAudit.createdAt}
+        frameName="Discovery report"
+      />
       <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
         {discoveryAudit.headline}
       </h1>
@@ -450,6 +448,8 @@ export default function CoachingReport({
           ))}
         </ul>
       </section>
+
+      <ClassificationFooter classification={discoveryAudit.classification} />
     </article>
     );
   }

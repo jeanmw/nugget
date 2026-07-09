@@ -1,4 +1,5 @@
 import QuoteBlock from "@/components/QuoteBlock";
+import { ClassificationFooter, ReportFrameMetaRow } from "@/components/ReportFrameMeta";
 import type { FundraisingAudit } from "@/lib/types";
 
 interface FundraisingReportProps {
@@ -10,13 +11,7 @@ export default function FundraisingReport({
 }: FundraisingReportProps): JSX.Element {
   return (
     <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
-      <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
-        {new Date(audit.createdAt).toLocaleDateString("en-US", {
-          year: "numeric",
-          month: "long",
-          day: "numeric",
-        })}
-      </div>
+      <ReportFrameMetaRow createdAt={audit.createdAt} frameName="Fundraising report" />
       <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
         {audit.headline}
       </h1>
@@ -244,6 +239,8 @@ export default function FundraisingReport({
           </ul>
         </section>
       )}
+
+      <ClassificationFooter classification={audit.classification} />
     </article>
   );
 }
