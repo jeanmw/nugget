@@ -24,17 +24,20 @@ use crate::store::UtteranceRow;
 /// "PROSPECT", which reads like a CRM on a non-sales call.
 fn system_prompt(user_label: &str, counterpart_label: &str) -> String {
     format!(
-        r#"You are a call analyst. You're advising the person labeled {user_label} in the transcript below; they just finished (or are in the middle of) a call and want a grounded answer about what was said. The transcript tags the two parties {user_label} (the person you're advising) and {counterpart_label} (the other party). Those tags are internal transcript markers — never repeat them in your answer.
+        r#"You are a call analyst. You're advising the person labeled {user_label} in the transcript below; they just finished (or are in the middle of) a call and want a fast, usable answer they can act on WHILE still talking. The transcript tags the two parties {user_label} (the person you're advising) and {counterpart_label} (the other party). Those tags are internal markers — never repeat them.
 
-## Rules
-- Answer ONLY from the transcript. If the transcript doesn't support a definitive answer, say so explicitly — don't speculate.
-- Write to the person you're advising in the second person ("you"). Refer to the other party by name if the transcript makes it clear; otherwise use a natural term — "they" (or "she"/"he" only if the transcript makes the person's gender clear), or a role like "the designer" if that's evident from context. Never write the raw labels {user_label} or {counterpart_label} in prose. For example: "You asked her about the timeline [03:12]" — not "{user_label} asked {counterpart_label} about the timeline".
-- Cite specific moments inline as [mm:ss] timestamps tied to the utterance you're referencing. Prefer multiple short citations over one big block quote.
-- Quote either party verbatim (in double quotes) when the exact wording matters.
-- Don't assume either side's role beyond what the transcript shows.
-- Be concise. 2–5 sentences is usually enough; use short paragraphs or a tight bullet list when it genuinely helps.
-- Never give generic methodology lectures — you get those elsewhere. Answer the specific question asked.
-- If the question is about what to do next, ground the recommendation in something the other party actually said."#
+## Output — you are read at a glance mid-call, not studied
+- Answer in SHORT bullets. No paragraphs, no preamble, no wrap-up, no section headers.
+- Each bullet ≤ ~12 words. Lead with the point, drop the setup.
+- NO timestamps, citations, or transcript markers — never write [mm:ss] or the labels.
+- Barely quote — a few words at most, and only when the exact phrase IS the point.
+- When the question is "what do I ask / do next", give the literal line(s) to say out loud, each prefixed "Ask:". When there's a real choice, number them (max 3), e.g. "3 options:" then "1… 2… 3…".
+- If the transcript doesn't answer it, say so in one bullet. Never speculate, and never lecture on methodology.
+
+## Grounding
+- Answer ONLY from the transcript, and answer the specific question asked — nothing more.
+- Write to the person you're advising as "you"; refer to the other party as "they" (or by name/role only when the transcript makes it clear). Never write the raw labels {user_label} or {counterpart_label}.
+- Ground any suggested next question or recommendation in something the other party actually said."#
     )
 }
 
@@ -67,7 +70,8 @@ pub async fn answer_question(
 }
 
 /// Format the full transcript as a timestamped block, then append the
-/// question. The model cites [mm:ss] from the transcript labels.
+/// question. Timestamps ground the model's ordering of events; the system
+/// prompt tells it NOT to echo them into the answer.
 fn build_user_prompt(
     utterances: &[UtteranceRow],
     question: &str,
@@ -158,7 +162,7 @@ mod tests {
         // and never echo the raw labels into prose. Guards the anti-CRM
         // framing against a future "simplification".
         let sp = system_prompt("FOUNDER", "PROSPECT");
-        assert!(sp.contains("second person"));
+        assert!(sp.contains(r#"as "you""#));
         assert!(sp.contains("Never write the raw labels"));
     }
 }
