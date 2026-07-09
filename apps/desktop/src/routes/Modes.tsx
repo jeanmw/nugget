@@ -61,9 +61,9 @@ const BUILTIN_MODES: BuiltinModeInfo[] = [
   {
     emoji: "💰",
     label: "Fundraising pitch",
-    oneLiner: "Investor pitches. In development — not yet enabled in the picker.",
+    oneLiner:
+      "Investor pitches: answer directly with real numbers, project command and resilience, land a concrete next step.",
     accentColor: "#f59e0b",
-    disabled: true,
   },
   {
     emoji: "🎧",
