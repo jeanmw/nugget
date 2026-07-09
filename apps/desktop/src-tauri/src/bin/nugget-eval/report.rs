@@ -18,6 +18,7 @@ use crate::study1::{
     runtime_eligible, selling_str, slug_str, swap_target, PrefixOutcome, SessionEval,
 };
 use crate::study2::Study2Session;
+use crate::study3::{RevisionClass, SessionSim, Study3Output};
 
 // ── CSV ──────────────────────────────────────────────────────────────
 
@@ -299,7 +300,9 @@ fn pct(num: usize, den: usize) -> String {
 // ── The report ───────────────────────────────────────────────────────
 
 pub struct ReportCtx<'a> {
-    pub db_path: &'a Path,
+    /// Display string for the run's input: the sqlite DB path on normal
+    /// runs, the replayed study1.csv path on a standalone Study 3 run.
+    pub input_note: &'a str,
     pub model: &'a str,
     pub cutoffs: &'a [u64],
     pub sessions: &'a [(SessionMeta, Vec<UtteranceRow>, Option<StoredClassification>)],
@@ -307,6 +310,7 @@ pub struct ReportCtx<'a> {
     pub modes_count: usize,
     pub study1: Option<&'a [SessionEval]>,
     pub study2: Option<&'a [Study2Session]>,
+    pub study3: Option<&'a Study3Output>,
     pub warnings: &'a [String],
     /// (calls, input_tokens, output_tokens, retries) from the direct client.
     pub usage: (u64, u64, u64, u64),
@@ -321,6 +325,9 @@ pub fn write_report(path: &Path, ctx: &ReportCtx<'_>) -> Result<()> {
     if let Some(s2) = ctx.study2 {
         study2_sections(&mut md, s2);
     }
+    if let Some(s3) = ctx.study3 {
+        study3_section(&mut md, s3);
+    }
     appendix_section(&mut md, ctx);
     std::fs::write(path, md).with_context(|| format!("write {}", path.display()))?;
     Ok(())
@@ -331,9 +338,9 @@ fn header_section(md: &mut String, ctx: &ReportCtx<'_>) {
     let cost = tin as f64 / 1e6 * 1.0 + tout as f64 / 1e6 * 5.0;
     md.push_str("# nugget-eval report\n\n");
     md.push_str(&format!(
-        "- generated: {}\n- db: `{}`\n- model: `{}` (classify / matcher / replay)\n- cutoffs (s): {}\n- corpus: {} session(s)\n- custom modes: {}\n- API usage: {} call(s), {} input tokens, {} output tokens, {} retr{} (~${:.2} at Haiku pricing; backend compiles not included)\n",
+        "- generated: {}\n- input: `{}`\n- model: `{}` (classify / matcher / replay)\n- cutoffs (s): {}\n- corpus: {} session(s)\n- custom modes: {}\n- API usage: {} call(s), {} input tokens, {} output tokens, {} retr{} (~${:.2} at Haiku pricing; backend compiles not included)\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-        ctx.db_path.display(),
+        ctx.input_note,
         ctx.model,
         ctx.cutoffs
             .iter()
@@ -887,7 +894,156 @@ fn study2_sections(md: &mut String, sessions: &[Study2Session]) {
     }
 }
 
+// ── Study 3 rendering ────────────────────────────────────────────────
+
+const STUDY3_HEADER: &[&str] = &[
+    "session_id",
+    "title",
+    "policy_consecutive",
+    "policy_allow_into_discovery",
+    "policy_max_revisions",
+    "ref_target",
+    "first_swap_cutoff_s",
+    "first_target",
+    "first_pick_correct",
+    "revisions_fired",
+    "revision_cutoff_s",
+    "revision_from",
+    "revision_to",
+    "revision_class",
+    "final_target",
+    "final_correct",
+];
+
+fn opt_bool(b: Option<bool>) -> String {
+    b.map(|v| v.to_string()).unwrap_or_default()
+}
+
+pub fn write_study3_csv(path: &Path, out: &Study3Output) -> Result<usize> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for (policy, sims) in &out.policies {
+        for sim in sims {
+            // The grid caps at one revision; join with ';' if a future
+            // policy fires more.
+            let join = |f: &dyn Fn(&crate::study3::Revision) -> String| -> String {
+                sim.revisions.iter().map(|r| f(r)).collect::<Vec<_>>().join(";")
+            };
+            rows.push(vec![
+                sim.session_id.clone(),
+                sim.title.clone(),
+                policy.consecutive.to_string(),
+                policy.allow_into_discovery.to_string(),
+                policy.max_revisions.to_string(),
+                sim.ref_target.clone().unwrap_or_default(),
+                sim.first_swap
+                    .as_ref()
+                    .map(|(c, _)| c.to_string())
+                    .unwrap_or_default(),
+                sim.first_swap
+                    .as_ref()
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or_default(),
+                opt_bool(sim.first_pick_correct()),
+                sim.revisions.len().to_string(),
+                join(&|r| r.cutoff_s.to_string()),
+                join(&|r| r.from.clone()),
+                join(&|r| r.to.clone()),
+                join(&|r| r.class.as_str().to_string()),
+                sim.final_target.clone().unwrap_or_default(),
+                opt_bool(sim.final_correct()),
+            ]);
+        }
+    }
+    let n = rows.len();
+    write_csv(path, STUDY3_HEADER, &rows)?;
+    Ok(n)
+}
+
+fn study3_section(md: &mut String, out: &Study3Output) {
+    md.push_str("## Study 3 — revision-policy simulation\n\n");
+    md.push_str(&format!(
+        "Source: {}. Pure replay of stored per-cutoff verdicts — zero API calls.\n\n",
+        md_cell(&out.source),
+    ));
+    let Some((_, first_sims)) = out.policies.first() else {
+        md.push_str("No policies simulated.\n\n");
+        return;
+    };
+    if first_sims.is_empty() {
+        md.push_str("No sessions had a usable verdict sequence.\n\n");
+        return;
+    }
+
+    // First-pick stats are policy-independent (the commit logic is the
+    // shipped SwapConfirmation in every cell) — state them once.
+    let n = first_sims.len();
+    let swapped: Vec<&SessionSim> =
+        first_sims.iter().filter(|s| s.first_swap.is_some()).collect();
+    let correct = swapped
+        .iter()
+        .filter(|s| s.first_pick_correct() == Some(true))
+        .count();
+    md.push_str(&format!(
+        "**First pick (policy-independent, shipped `SwapConfirmation` semantics):** \
+         {n} session(s); {} swapped; first pick matched the reference target in {}/{} \
+         swapped ({}); {} never swapped.\n\n",
+        swapped.len(),
+        correct,
+        swapped.len(),
+        pct(correct, swapped.len()),
+        n - swapped.len(),
+    ));
+
+    md.push_str(
+        "| consecutive | allow into discovery | revisions fired | corrected | flapped | worsened | median revision cutoff (s) | corrected : harmed |\n\
+         |---|---|---|---|---|---|---|---|\n",
+    );
+    for (policy, sims) in &out.policies {
+        let revisions: Vec<&crate::study3::Revision> =
+            sims.iter().flat_map(|s| s.revisions.iter()).collect();
+        let count_class = |c: RevisionClass| revisions.iter().filter(|r| r.class == c).count();
+        let corrected = count_class(RevisionClass::Corrected);
+        let flapped = count_class(RevisionClass::Flapped);
+        let worsened = count_class(RevisionClass::Worsened);
+        let median = if revisions.is_empty() {
+            "-".to_string()
+        } else {
+            median_p90(revisions.iter().map(|r| r.cutoff_s).collect())
+                .0
+                .to_string()
+        };
+        md.push_str(&format!(
+            "| {} | {} | {} | {corrected} | {flapped} | {worsened} | {median} | {corrected} : {} |\n",
+            policy.consecutive,
+            if policy.allow_into_discovery { "yes" } else { "no" },
+            revisions.len(),
+            flapped + worsened,
+        ));
+    }
+    md.push_str(
+        "\nEvery cell: max 1 revision per session, and revisions to a \"generated\" target \
+         NEVER fire (a mid-call compile costs an Opus call and a visible coach hiccup — hard \
+         rule, not a knob; matched `custom:<id>` targets are allowed). \"harmed\" = flapped \
+         (churned an already-correct coach) + worsened (wrong to wrong). Median revision cutoff \
+         is over ALL fired revisions in the cell.\n\n",
+    );
+    md.push_str(
+        "Caveats:\n\n\
+         - Cutoff slices approximate but do NOT equal the runtime's growth-gated attempt \
+         cadence (`should_attempt` re-attempts on transcript growth, not at fixed elapsed \
+         marks) — treat the sequence as attempt ORDER, not attempt timing.\n\
+         - The reference is itself model output and can flip between runs on adjacent-frame \
+         sessions — corrected/flapped/worsened labels inherit that noise.\n\n",
+    );
+    md.push_str("Per-session detail: `study3.csv` (one row per session × policy).\n\n");
+}
+
 fn appendix_section(md: &mut String, ctx: &ReportCtx<'_>) {
+    // A standalone Study 3 replay has no corpus of its own — the sessions
+    // are listed in the replayed run's report.
+    if ctx.sessions.is_empty() {
+        return;
+    }
     md.push_str("## Appendix — sessions evaluated\n\n");
     md.push_str("| session | title | live mode | duration | finalized utterances |\n|---|---|---|---|---|\n");
     for (meta, _, _) in ctx.sessions {
