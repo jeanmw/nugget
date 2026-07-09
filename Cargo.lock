@@ -3098,6 +3098,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nugget-eval"
+version = "0.2.0-internal.3"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures",
+ "hex",
+ "keyring",
+ "nugget",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

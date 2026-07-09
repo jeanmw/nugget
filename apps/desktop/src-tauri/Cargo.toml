@@ -4,10 +4,6 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-# Two [[bin]] targets exist (the app + the feature-gated nugget-eval
-# harness), so `tauri dev`'s bare `cargo run` needs to be told which one
-# is the app or it errors out before building.
-default-run = "nugget"
 
 [lib]
 name = "nugget_lib"
@@ -17,17 +13,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "nugget"
 path = "src/main.rs"
-
-# Dev-only eval harness for the live coach auto-selection design (Pass 3).
-# `required-features` keeps it out of every default build/test/bundle; run
-# with: cargo run -p nugget --features eval-bin --bin nugget-eval -- <args>
-[features]
-eval-bin = []
-
-[[bin]]
-name = "nugget-eval"
-path = "src/bin/nugget-eval/main.rs"
-required-features = ["eval-bin"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
