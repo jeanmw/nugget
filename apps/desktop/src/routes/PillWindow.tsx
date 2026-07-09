@@ -15,7 +15,8 @@ import type {
 // The pill floats compact for glanceable nudges, and grows when an answer
 // drawer is open so the answer has room. Width is fixed (Rust sets it on
 // show); only the height changes.
-const PILL_WIDTH = 360;
+const PILL_WIDTH_COMPACT = 360;
+const PILL_WIDTH_EXPANDED = 480;
 const PILL_HEIGHT_COMPACT = 240;
 const PILL_HEIGHT_EXPANDED = 520;
 
@@ -168,12 +169,13 @@ export default function PillWindow(): JSX.Element {
     setAskError(null);
   }
 
-  // Grow the pill while the drawer is open; shrink back to compact when it
-  // closes. Width is fixed; only height changes, so the pill grows downward
-  // from wherever the user parked it.
+  // Grow the pill while the drawer is open so the answer is readable; shrink
+  // back to compact when it closes. Grows wider AND taller from wherever the
+  // user parked it (the top-left origin stays put, so it expands right+down).
   useEffect(() => {
+    const w = askOpen ? PILL_WIDTH_EXPANDED : PILL_WIDTH_COMPACT;
     const h = askOpen ? PILL_HEIGHT_EXPANDED : PILL_HEIGHT_COMPACT;
-    void getCurrentWindow().setSize(new LogicalSize(PILL_WIDTH, h));
+    void getCurrentWindow().setSize(new LogicalSize(w, h));
   }, [askOpen]);
 
   function scrollFeedToBottom(): void {
