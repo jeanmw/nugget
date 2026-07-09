@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { startLiveSession } from "@/lib/ipc";
 import type { SessionMode } from "@/lib/types";
 import ModePickerModal from "@/components/ModePickerModal";
+import { useActiveSession } from "@/context/ActiveSessionContext";
 
 /** Payload of the Rust calendar poller's `calendar:meeting_soon` event. */
 interface MeetingSoonEvent {
@@ -44,6 +45,7 @@ function composeTitle(title: string): string | undefined {
  *  dedupes per event, so any event that reaches us is one to surface. */
 export default function CalendarReminderToast(): JSX.Element {
   const navigate = useNavigate();
+  const { refresh: refreshActiveSession } = useActiveSession();
   const [visible, setVisible] = useState<MeetingSoonEvent | null>(null);
   const [starting, setStarting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -68,6 +70,7 @@ export default function CalendarReminderToast(): JSX.Element {
         title: composeTitle(visible.title),
         mode,
       });
+      void refreshActiveSession();
       setPickerOpen(false);
       setVisible(null);
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);

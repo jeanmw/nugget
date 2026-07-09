@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-shell";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import ModePickerModal from "@/components/ModePickerModal";
+import { useActiveSession } from "@/context/ActiveSessionContext";
 import {
   recordUpcomingCallStarted,
   startLiveSession,
@@ -74,6 +75,7 @@ export function UpcomingCallsList({
   onSeeAll?: () => void;
 }): JSX.Element {
   const navigate = useNavigate();
+  const { refresh: refreshActiveSession } = useActiveSession();
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState<UpcomingEvent | null>(null);
   const [starting, setStarting] = useState(false);
@@ -96,6 +98,7 @@ export function UpcomingCallsList({
     try {
       void recordUpcomingCallStarted();
       const sid = await startLiveSession({ title: composeTitle(pending.title), mode });
+      void refreshActiveSession();
       setPending(null);
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {

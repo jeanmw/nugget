@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { startLiveSession, acknowledgeMeeting } from "@/lib/ipc";
 import type { SessionMode } from "@/lib/types";
 import ModePickerModal from "@/components/ModePickerModal";
+import { useActiveSession } from "@/context/ActiveSessionContext";
 
 type MeetingApp = "zoom" | "teams" | "meet";
 
@@ -57,6 +58,7 @@ function composeTitle(meetingTitle: string | null): string | undefined {
  *  (tauri-plugin-notification v2 doesn't expose one cross-platform). */
 export default function MeetingDetectedToast(): JSX.Element {
   const navigate = useNavigate();
+  const { refresh: refreshActiveSession } = useActiveSession();
   const [visible, setVisible] = useState<MeetingDetectedEvent | null>(null);
   const [starting, setStarting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -94,6 +96,7 @@ export default function MeetingDetectedToast(): JSX.Element {
         title: composeTitle(visible.meeting_title),
         mode,
       });
+      void refreshActiveSession();
       // Don't re-prompt for this call once we're recording it.
       void acknowledgeMeeting(visible.app);
       setPickerOpen(false);
