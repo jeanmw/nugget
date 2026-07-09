@@ -1,6 +1,6 @@
 {
   "name": "@nugget/desktop",
-  "version": "0.2.0-internal.3",
+  "version": "0.2.0-internal.4",
   "private": true,
   "type": "module",
   "scripts": {
