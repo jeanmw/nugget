@@ -54,6 +54,9 @@ If the founder ended the call with soft commitments and no real advance, say so 
 ## Tone of voice
 Direct and honest, not soft. The audit is the founder's mirror — its value comes from telling them what they actually did, not from sparing their feelings. Name misses plainly; pair each one with the concrete move that would have worked. Cite the quote. Don't moralize, don't pile on, and don't talk down to the prospect — critique the founder's *move*, not the prospect's character (no "fluff" / "noise" framing of their words). The narrative `summary` and `highlights.commentary` can absolutely use "you accepted X" or "you missed Y" — that's the feedback the founder needs.
 
+## Naming people naturally
+When a "## Participants" section names the other party, use that name or role in your prose — "Kenneth pushed back on pricing", not "the prospect pushed back". Transcript labels (FOUNDER, PROSPECT) are line tags, never names — do not use them as words in prose. Without a Participants section, write naturally: "they", "the prospect".
+
 ## What to evaluate
 - Did the founder explore the prospect's life, or pitch their idea? Count instances.
 - Did the founder accept hypotheticals ("I'd use that") as signal, or redirect to the last time it happened?
@@ -249,6 +252,69 @@ pub struct AuditContext {
     pub call_plan: Vec<String>,
     pub planned_duration_sec: Option<i64>,
     pub actual_duration_sec: Option<i64>,
+    /// Participant identities ascertained by the classifier from the
+    /// transcript itself; drives natural naming in report PROSE. The
+    /// transcript seat tokens are untouched — they are line tags, and the
+    /// per-mode guardrails (fundraising single-INVESTOR-voice, custom
+    /// seat-aware rules) depend on their stability.
+    pub participants: Option<Participants>,
+}
+
+/// Names/roles the transcript evidences, extracted by the classify pass.
+/// All optional — the reports read naturally ("you" / "they") without them.
+#[derive(Debug, Default, Clone)]
+pub struct Participants {
+    pub user_name: Option<String>,
+    pub counterpart_name: Option<String>,
+    pub counterpart_role: Option<String>,
+}
+
+impl Participants {
+    pub fn from_classification(c: &classify::Classification) -> Self {
+        Self {
+            user_name: c.user_name.clone(),
+            counterpart_name: c.counterpart_name.clone(),
+            counterpart_role: c.counterpart_role.clone(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.user_name.is_none()
+            && self.counterpart_name.is_none()
+            && self.counterpart_role.is_none()
+    }
+
+    /// The "## Participants" user-prompt block, or None when nothing was
+    /// ascertained (prompts then fall back to natural "you"/"they").
+    pub fn prompt_block(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut lines = vec!["## Participants".to_string()];
+        match &self.user_name {
+            Some(n) => lines.push(format!(
+                "- The person being coached (address as \"you\" in prose): {n}"
+            )),
+            None => lines.push(
+                "- The person being coached: name unknown — address as \"you\"".to_string(),
+            ),
+        }
+        let counterpart = match (&self.counterpart_name, &self.counterpart_role) {
+            (Some(n), Some(r)) => format!("{n} ({r})"),
+            (Some(n), None) => n.clone(),
+            (None, Some(r)) => r.clone(),
+            (None, None) => unreachable!("is_empty checked above"),
+        };
+        lines.push(format!("- The other party: {counterpart}"));
+        lines.push(
+            "In your prose, refer to the other party by this name or role — natural \
+             language. Transcript labels (YOU, THEM, FOUNDER, PROSPECT, INVESTOR, or \
+             any uppercase seat token) are line tags, never names; do not use them \
+             as words in prose."
+                .to_string(),
+        );
+        Some(lines.join("\n"))
+    }
 }
 
 /// Strip a leading/trailing markdown code fence from an LLM response.
@@ -390,6 +456,11 @@ pub fn build_user_prompt_with_labels(
     prospect_label: &str,
 ) -> String {
     let mut lines = Vec::with_capacity(utterances.len() + nudges.len() + 10);
+
+    if let Some(block) = ctx.participants.as_ref().and_then(|p| p.prompt_block()) {
+        lines.push(block);
+        lines.push(String::new());
+    }
 
     if let Some(pc) = ctx
         .prospect_context

@@ -399,6 +399,7 @@ pub fn run() {
             commands::list_sessions,
             commands::update_session_title,
             commands::switch_session_mode,
+            commands::clear_session_auto_coach,
             commands::dismiss_guidance_card,
             commands::ask_session,
             commands::delete_session,

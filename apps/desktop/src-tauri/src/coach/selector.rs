@@ -14,8 +14,9 @@
 //! session-lifecycle plumbing.
 //!
 //! Selection is FIRST-SHOT ONLY: once a swap happens the selector exits.
-//! Re-routing / self-verification after the swap is deliberately out of
-//! scope (Pass 4).
+//! Live re-routing after the swap was evaluated and deliberately SKIPPED
+//! (see docs/DECISIONS.md 2026-07-08 — simulated revisions did net harm;
+//! `nugget-eval --study 3` re-runs that evidence on new data).
 
 use std::time::Duration;
 
@@ -331,6 +332,9 @@ mod tests {
             reasoning: "YOU are interviewing a candidate for a role.".into(),
             selling_party: Some(SellingParty::Neither),
             overridden: false,
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: None,
         }
     }
 

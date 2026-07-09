@@ -135,7 +135,7 @@ struct FlexLlmResponse {
 
 // ── Prompts ──────────────────────────────────────────────────────────
 
-const FLEX_BASE_PROMPT: &str = r###"You are a post-call analyst. You produce an honest, quote-anchored debrief of ONE call for the person labeled YOU. THEM is the other party.
+const FLEX_BASE_PROMPT: &str = r###"You are a post-call analyst. You produce an honest, quote-anchored debrief of ONE call for the person being coached — address them as "you" in your prose. The transcript tags their lines YOU and the other party's lines THEM; those are LINE TAGS, not names — never use YOU or THEM as words in prose. When a "## Participants" section names the other party, refer to them by that name or role ("Kenneth asked about pricing"); otherwise write naturally: "they", "the other person".
 
 ## Hard guardrails — these override everything else
 - NEVER score this call against a named sales, discovery, or fundraising methodology. No MEDDPICC, MEDDIC, SPIN, BANT, Mom Test, or any other named rubric.
@@ -200,6 +200,10 @@ pub fn build_flex_user_prompt(
     general_state: Option<&GeneralCallState>,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
+
+    if let Some(block) = ctx.participants.as_ref().and_then(|p| p.prompt_block()) {
+        sections.push(block);
+    }
 
     if !ctx.call_plan.is_empty() {
         let mut s = String::from(
@@ -375,6 +379,9 @@ mod tests {
             reasoning: "THEM is selling to YOU.".into(),
             selling_party: None,
             overridden: false,
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: None,
         }
     }
 
@@ -455,6 +462,7 @@ mod tests {
             call_plan: vec!["Ask about pricing".into()],
             planned_duration_sec: None,
             actual_duration_sec: None,
+            participants: None,
         };
         let mut state = GeneralCallState::default();
         state.merge(&GeneralCallStatePatch {
