@@ -69,14 +69,35 @@ pub async fn complete_text(
         .await
         .context("failed to parse anthropic response")?;
 
+    // A safety refusal comes back as HTTP 200 with stop_reason="refusal" and
+    // no usable text block. The old parser coerced that to "" and the caller
+    // surfaced the misleading "model returned an empty answer" — so read the
+    // stop reason and say what actually happened. (Mirrors the audit path's
+    // stop_reason guard.)
+    let stop_reason = resp_json.get("stop_reason").and_then(|s| s.as_str());
+    if stop_reason == Some("refusal") {
+        anyhow::bail!(
+            "the model declined to answer this question (flagged by its content-safety system) — try rephrasing, or ask a more specific factual question about the call"
+        );
+    }
+
+    // Concatenate every text block, skipping thinking/tool_use blocks — the
+    // old `.first()` blindly took whichever block came first.
     let text = resp_json
         .get("content")
         .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|block| block.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string();
+        .map(|arr| {
+            arr.iter()
+                .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default();
+
+    if text.trim().is_empty() && stop_reason == Some("max_tokens") {
+        anyhow::bail!("the answer was cut off before any text was produced (hit the token limit)");
+    }
 
     let u = resp_json.get("usage");
     let field = |name: &str| {
