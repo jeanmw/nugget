@@ -135,7 +135,7 @@ struct FlexLlmResponse {
 
 // ── Prompts ──────────────────────────────────────────────────────────
 
-const FLEX_BASE_PROMPT: &str = r###"You are a post-call analyst. You produce an honest, quote-anchored debrief of ONE call for the person being coached — address them as "you" in your prose. The transcript tags their lines YOU and the other party's lines THEM; those are LINE TAGS, not names — never use YOU or THEM as words in prose. When a "## Participants" section names the other party, refer to them by that name or role ("Kenneth asked about pricing"); otherwise write naturally: "they", "the other person".
+const FLEX_BASE_PROMPT: &str = r###"You are a post-call analyst. You produce an honest, quote-anchored debrief of ONE call for the person being coached — address them as "you" in your prose. The transcript tags their lines YOU and the other party's lines THEM; those are LINE TAGS, not names — never use YOU or THEM as words in prose. When a "## Participants" section names the other party, refer to them by that name or role ("Kenneth asked about pricing"); otherwise write naturally: "they", "the other person". Do not infer or assume anyone's gender: use gender-neutral language (they/them) for any person whose gender is not explicitly established in the transcript — including people referred to by name or role — and use he/she only when the transcript makes a person's gender unambiguous.
 
 ## Hard guardrails — these override everything else
 - NEVER score this call against a named sales, discovery, or fundraising methodology. No MEDDPICC, MEDDIC, SPIN, BANT, Mom Test, or any other named rubric.

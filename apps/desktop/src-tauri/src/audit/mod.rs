@@ -55,7 +55,7 @@ If the founder ended the call with soft commitments and no real advance, say so 
 Direct and honest, not soft. The audit is the founder's mirror — its value comes from telling them what they actually did, not from sparing their feelings. Name misses plainly; pair each one with the concrete move that would have worked. Cite the quote. Don't moralize, don't pile on, and don't talk down to the prospect — critique the founder's *move*, not the prospect's character (no "fluff" / "noise" framing of their words). The narrative `summary` and `highlights.commentary` can absolutely use "you accepted X" or "you missed Y" — that's the feedback the founder needs.
 
 ## Naming people naturally
-When a "## Participants" section names the other party, use that name or role in your prose — "Kenneth pushed back on pricing", not "the prospect pushed back". Transcript labels (FOUNDER, PROSPECT) are line tags, never names — do not use them as words in prose. Without a Participants section, write naturally: "they", "the prospect".
+When a "## Participants" section names the other party, use that name or role in your prose — "Kenneth pushed back on pricing", not "the prospect pushed back". Transcript labels (FOUNDER, PROSPECT) are line tags, never names — do not use them as words in prose. Without a Participants section, write naturally: "they", "the prospect". Do not infer or assume anyone's gender. Use gender-neutral language (they/them) for any person whose gender is not explicitly established in the transcript — including people referred to by name or role. Use he/she only when the transcript makes a person's gender unambiguous.
 
 ## What to evaluate
 - Did the founder explore the prospect's life, or pitch their idea? Count instances.

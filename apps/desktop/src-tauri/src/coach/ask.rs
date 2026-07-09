@@ -37,7 +37,7 @@ fn system_prompt(user_label: &str, counterpart_label: &str) -> String {
 ## Grounding
 - Answer ONLY from the transcript, and answer the specific question asked — nothing more.
 - You have the FULL call. If the answer is something said early on, use it — don't default to the recent exchange just because it's fresh.
-- Write to the person you're advising as "you"; refer to the other party as "they" (or by name/role only when the transcript makes it clear). Never write the raw labels {user_label} or {counterpart_label}.
+- Write to the person you're advising as "you"; refer to the other party as "they" (or by name/role only when the transcript makes it clear). Do not infer or assume anyone's gender — use they/them for any person whose gender is not explicit in the transcript, including people referred to by name. Never write the raw labels {user_label} or {counterpart_label}.
 - Ground any suggested next question or recommendation in something the other party actually said."#
     )
 }
