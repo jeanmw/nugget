@@ -247,7 +247,7 @@ pub const CLASSIFY_SYSTEM_PROMPT: &str = r###"You classify a finished call trans
 The transcript labels the person whose device recorded the call as YOU and the other party as THEM.
 
 ## Call types — pick exactly one
-- "discovery" — customer discovery / user research: YOU probing THEM's life, problems, workflows, or habits to validate a product direction. THEM is the subject; YOU are learning. NOT discovery: probing a person's own background, strengths, or experience to assess THEM for a role or engagement (job interviews, candidate screens, reference calls) — that is assessing the person, not researching a problem, and belongs under "other" even though YOU ask most of the questions.
+- "discovery" — customer discovery: YOU probing THEM's life, problems, workflows, or habits to validate YOUR OWN product or venture direction. THEM is the subject; YOU are learning. NOT discovery: probing a person's own background, strengths, or experience to assess THEM for a role or engagement (job interviews, candidate screens, reference calls) — that is assessing the person, not researching a problem, and belongs under "other" even though YOU ask most of the questions. ALSO NOT discovery: research conducted AS A RESEARCHER — UX research, market research, or academic study of an existing product, category, or behavior, including on behalf of an employer or client. Discovery validates YOUR OWN venture; if YOU self-identify as a researcher and no product or venture of YOUR OWN is being validated, that is "other" (label it precisely, e.g. "UX research interview").
 - "sales" — YOU are the seller: a commercial conversation where YOU are selling or qualifying, and pricing, evaluation, or adoption of YOUR product or service is the subject. If THEM is the one selling, this is NOT "sales" no matter how sales-shaped the conversation is.
 - "fundraising" — YOU pitching an investor for capital: traction, market, team, terms. If someone is pitching YOU for money, this is NOT "fundraising".
 - "other" — a real call that is confidently identifiable but fits none of the above. Name it precisely in callTypeLabel. Examples: vendor evaluation (THEM is selling and YOU are the buyer), 1:1 / manager check-in, customer-success or support check-in, non-commercial user interview, recruiting or job interview, internal team meeting, negotiation or renewal, podcast or media interview, board or advisor update, casual catch-up.
@@ -559,6 +559,29 @@ mod tests {
         assert!(
             CLASSIFY_SYSTEM_PROMPT.contains("assessing the person"),
             "missing the interview-vs-research distinction"
+        );
+    }
+
+    /// Dogfood regression (2026-07-08, session 95098884): a self-identified
+    /// UX researcher studying gambling-website UX classified `discovery` at
+    /// high confidence — the model's own label was "user research interview"
+    /// and its reasoning named the researcher role, but the old definition
+    /// listed "user research" as a discovery synonym, so the slug followed
+    /// the phrase instead of the venture-validation test. Discovery is
+    /// validating YOUR OWN product; researcher-seat research is `other`.
+    #[test]
+    fn classify_system_prompt_excludes_researcher_seat_from_discovery() {
+        assert!(
+            CLASSIFY_SYSTEM_PROMPT.contains("AS A RESEARCHER"),
+            "discovery definition missing the researcher-seat exclusion"
+        );
+        assert!(
+            CLASSIFY_SYSTEM_PROMPT.contains("YOUR OWN product or venture direction"),
+            "discovery definition must anchor on own-venture validation"
+        );
+        assert!(
+            !CLASSIFY_SYSTEM_PROMPT.contains("customer discovery / user research"),
+            "the 'user research' synonym in the discovery head was the trap — keep it out"
         );
     }
 
