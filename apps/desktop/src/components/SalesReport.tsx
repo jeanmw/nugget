@@ -4,6 +4,7 @@ import MeddicGrid from "@/components/MeddicGrid";
 import SpinFlowCard from "@/components/SpinFlowCard";
 import CommitmentCard from "@/components/CommitmentCard";
 import SummaryBullets from "@/components/SummaryBullets";
+import { ClassificationFooter, ReportFrameMetaRow } from "@/components/ReportFrameMeta";
 import type { SalesAudit } from "@/lib/types";
 
 interface SalesReportProps {
@@ -13,13 +14,7 @@ interface SalesReportProps {
 export default function SalesReport({ audit }: SalesReportProps): JSX.Element {
   return (
     <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
-      <div className="text-[10px] uppercase tracking-[0.24em] text-text-faint">
-        {new Date(audit.createdAt).toLocaleDateString("en-US", {
-          year: "numeric",
-          month: "long",
-          day: "numeric",
-        })}
-      </div>
+      <ReportFrameMetaRow createdAt={audit.createdAt} frameName="Sales report" />
       <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
         {audit.headline}
       </h1>
@@ -153,6 +148,8 @@ export default function SalesReport({ audit }: SalesReportProps): JSX.Element {
           </ul>
         </section>
       )}
+
+      <ClassificationFooter classification={audit.classification} />
     </article>
   );
 }
