@@ -14,6 +14,7 @@ mod model;
 mod report;
 mod study1;
 mod study2;
+mod study3;
 
 use std::path::PathBuf;
 
@@ -31,13 +32,21 @@ const HELP: &str = r#"nugget-eval — live coach auto-selection eval harness (de
 
 USAGE:
   nugget-eval --db <path> --out <dir> [options]
+  nugget-eval --study 3 --from-csv <study1.csv> --out <dir>
 
 REQUIRED:
   --db <path>                  Path to a COPY of the local nugget SQLite DB
+                               (not needed for --study 3 with --from-csv)
   --out <dir>                  Output directory (report, CSVs, caches)
 
 OPTIONS:
-  --study 1|2|all              Which studies to run (default: all)
+  --study 1|2|3|all            Which studies to run (default: all).
+                               Study 3 (revision-policy simulation) is a
+                               pure replay of Study 1 verdicts — zero API
+                               calls; standalone it needs --from-csv, and
+                               "all" feeds it Study 1's in-memory results
+  --from-csv <path>            A prior run's study1.csv to re-simulate
+                               (Study 3 only)
   --sessions id1,id2,...       Comma-separated session-id prefixes (8+ chars
                                recommended); default: auto-select
   --min-final-utterances N     Auto-select floor on finalized utterances
@@ -71,13 +80,15 @@ ENVIRONMENT:
 enum Study {
     One,
     Two,
+    Three,
     All,
 }
 
 struct Config {
-    db: PathBuf,
+    db: Option<PathBuf>,
     out: PathBuf,
     study: Study,
+    from_csv: Option<PathBuf>,
     sessions: Vec<String>,
     min_final_utterances: usize,
     min_duration_sec: f64,
@@ -113,6 +124,7 @@ fn parse_args() -> Result<Config> {
     let mut db = None;
     let mut out = None;
     let mut study = Study::All;
+    let mut from_csv = None;
     let mut sessions = Vec::new();
     let mut min_final_utterances = 40usize;
     let mut min_duration_sec = 180.0f64;
@@ -143,10 +155,12 @@ fn parse_args() -> Result<Config> {
                 study = match value("--study")?.as_str() {
                     "1" => Study::One,
                     "2" => Study::Two,
+                    "3" => Study::Three,
                     "all" => Study::All,
-                    other => anyhow::bail!("--study must be 1, 2, or all (got '{other}')"),
+                    other => anyhow::bail!("--study must be 1, 2, 3, or all (got '{other}')"),
                 }
             }
+            "--from-csv" => from_csv = Some(PathBuf::from(value("--from-csv")?)),
             "--sessions" => {
                 sessions = value("--sessions")?
                     .split(',')
@@ -199,9 +213,10 @@ fn parse_args() -> Result<Config> {
     cutoffs.dedup();
 
     Ok(Config {
-        db: db.context("--db is required (see --help)")?,
+        db,
         out: out.context("--out is required (see --help)")?,
         study,
+        from_csv,
         sessions,
         min_final_utterances,
         min_duration_sec,
@@ -219,8 +234,8 @@ fn parse_args() -> Result<Config> {
 
 type CorpusEntry = (SessionMeta, Vec<UtteranceRow>, Option<StoredClassification>);
 
-fn load_corpus(cfg: &Config) -> Result<Vec<CorpusEntry>> {
-    let conn = corpus::open_readonly(&cfg.db)?;
+fn load_corpus(cfg: &Config, db: &std::path::Path) -> Result<Vec<CorpusEntry>> {
+    let conn = corpus::open_readonly(db)?;
     let metas = if cfg.sessions.is_empty() {
         corpus::select_sessions(
             &conn,
@@ -322,7 +337,7 @@ async fn dry_run(cfg: &Config, sessions: &[CorpusEntry], modes_count: usize) -> 
     let mut classify_calls = 0u64;
     let mut classify_in = 0u64;
     let sys_toks = est_tokens(CLASSIFY_SYSTEM_PROMPT.len());
-    if cfg.study != Study::Two {
+    if matches!(cfg.study, Study::One | Study::All) {
         for (meta, rows, _) in sessions {
             let mut datapoints = vec![rows.clone()];
             for c in study1::eligible_cutoffs(&cfg.cutoffs, rows, meta.last_t) {
@@ -350,7 +365,7 @@ async fn dry_run(cfg: &Config, sessions: &[CorpusEntry], modes_count: usize) -> 
     // longest ones.
     let mut replay_calls = 0u64;
     let mut s2_compiles = 0u64;
-    if cfg.study != Study::One {
+    if matches!(cfg.study, Study::Two | Study::All) {
         let mut by_len: Vec<&CorpusEntry> = sessions.iter().collect();
         by_len.sort_by(|a, b| b.0.final_count.cmp(&a.0.final_count));
         for (_, rows, _) in by_len.iter().take(cfg.study2_sessions) {
@@ -369,16 +384,19 @@ async fn dry_run(cfg: &Config, sessions: &[CorpusEntry], modes_count: usize) -> 
     let compile_cost = s2_compiles as f64 * 0.30;
 
     println!("\nPlanned calls:");
-    if cfg.study != Study::Two {
+    if matches!(cfg.study, Study::One | Study::All) {
         println!(
             "  Study 1 : {classify_calls} classify call(s) (+ up to {matcher_max} matcher call(s) — only Other@High verdicts fire the matcher)"
         );
     }
-    if cfg.study != Study::One {
+    if matches!(cfg.study, Study::Two | Study::All) {
         println!(
             "  Study 2 : ~{replay_calls} replay tick call(s) across 2 arms x {} session(s) (estimated on the longest sessions; actual picks depend on verdicts), {s2_compiles} backend compile(s) (cached compiles are free on re-runs)",
             cfg.study2_sessions.min(sessions.len()),
         );
+    }
+    if cfg.study == Study::All {
+        println!("  Study 3 : 0 API calls (pure revision-policy simulation over Study 1's verdicts)");
     }
     println!("\nRough cost (Haiku $1/MTok in, $5/MTok out; Opus compile ~$0.30 each):");
     println!("  ~{total_in} input tokens + ~{total_out} output tokens ≈ ${haiku_cost:.2}");
@@ -401,7 +419,29 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = parse_args()?;
-    let sessions = load_corpus(&cfg)?;
+
+    // Standalone Study 3: a pure simulation over a prior run's verdicts —
+    // no DB, no API key, zero API calls.
+    if cfg.study == Study::Three {
+        let Some(csv) = &cfg.from_csv else {
+            anyhow::bail!(
+                "--study 3 needs Study 1 verdicts to simulate over: either pass \
+                 --from-csv <path to a prior run's study1.csv>, or run --study all \
+                 so Study 3 consumes Study 1's in-memory results"
+            );
+        };
+        if cfg.dry_run {
+            println!("nugget-eval DRY RUN — Study 3 is a pure simulation: 0 API calls, no cost.");
+            return Ok(());
+        }
+        return run_study3_standalone(&cfg, csv);
+    }
+
+    let db = cfg
+        .db
+        .clone()
+        .context("--db is required (see --help)")?;
+    let sessions = load_corpus(&cfg, &db)?;
     if sessions.is_empty() {
         anyhow::bail!(
             "no sessions matched the corpus filters (min-final-utterances {}, min-duration-sec {})",
@@ -438,7 +478,7 @@ async fn main() -> Result<()> {
 
     let client = model::AnthropicClient::new(api_key, cfg.concurrency)?;
 
-    let study1_evals = if cfg.study != Study::Two {
+    let study1_evals = if matches!(cfg.study, Study::One | Study::All) {
         eprintln!(
             "[study1] classifying {} session(s) at {} cutoff(s) + full…",
             sessions.len(),
@@ -453,7 +493,7 @@ async fn main() -> Result<()> {
         None
     };
 
-    let study2_sessions = if cfg.study != Study::One {
+    let study2_sessions = if matches!(cfg.study, Study::Two | Study::All) {
         eprintln!("[study2] selecting up to {} curated@high session(s)…", cfg.study2_sessions);
         let results = study2::run(
             &client,
@@ -471,11 +511,34 @@ async fn main() -> Result<()> {
         None
     };
 
+    // Study 3 in an "all" run consumes Study 1's in-memory verdicts.
+    let study3_out = if cfg.study == Study::All {
+        study1_evals.as_deref().map(|evals| {
+            let verdicts = study3::from_evals(evals);
+            eprintln!(
+                "[study3] simulating revision policies over {} session(s) (0 API calls)…",
+                verdicts.len()
+            );
+            let out = study3::run(
+                &verdicts,
+                format!("in-memory Study 1 verdicts from this run ({} sessions)", verdicts.len()),
+            );
+            match report::write_study3_csv(&cfg.out.join("study3.csv"), &out) {
+                Ok(n) => eprintln!("[study3] wrote {n} session x policy row(s) to study3.csv"),
+                Err(e) => eprintln!("[study3] failed to write study3.csv: {e:#}"),
+            }
+            out
+        })
+    } else {
+        None
+    };
+
+    let input_note = format!("sqlite db {}", db.display());
     let report_path = cfg.out.join("eval_report.md");
     report::write_report(
         &report_path,
         &report::ReportCtx {
-            db_path: &cfg.db,
+            input_note: &input_note,
             model: &cfg.model,
             cutoffs: &cfg.cutoffs,
             sessions: &sessions,
@@ -483,6 +546,7 @@ async fn main() -> Result<()> {
             modes_count: modes.len(),
             study1: study1_evals.as_deref(),
             study2: study2_sessions.as_deref(),
+            study3: study3_out.as_ref(),
             warnings: &warnings,
             usage: client.usage_totals(),
         },
@@ -491,8 +555,62 @@ async fn main() -> Result<()> {
     let (calls, tin, tout, retries) = client.usage_totals();
     println!("done — {calls} API call(s), {tin} in / {tout} out tokens, {retries} retried attempt(s)");
     println!("report: {}", report_path.display());
-    if cfg.study != Study::Two {
+    if matches!(cfg.study, Study::One | Study::All) {
         println!("csv:    {}", cfg.out.join("study1.csv").display());
     }
+    if study3_out.is_some() {
+        println!("csv:    {}", cfg.out.join("study3.csv").display());
+    }
+    Ok(())
+}
+
+/// `--study 3 --from-csv …`: re-simulate a prior run's verdict sequences.
+/// Deliberately synchronous and offline — no DB, no credentials, no API.
+fn run_study3_standalone(cfg: &Config, csv: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(&cfg.out)
+        .with_context(|| format!("create out dir {}", cfg.out.display()))?;
+
+    let verdicts = study3::from_csv(csv)?;
+    if verdicts.is_empty() {
+        anyhow::bail!(
+            "no usable verdict sequences in {} (no sessions with a parseable reference)",
+            csv.display()
+        );
+    }
+    eprintln!(
+        "[study3] simulating revision policies over {} session(s) from {} (0 API calls)…",
+        verdicts.len(),
+        csv.display()
+    );
+    let out = study3::run(
+        &verdicts,
+        format!("replayed study1.csv at {} ({} sessions)", csv.display(), verdicts.len()),
+    );
+
+    let csv_path = cfg.out.join("study3.csv");
+    let n = report::write_study3_csv(&csv_path, &out)?;
+
+    let input_note = format!("study1.csv replay: {}", csv.display());
+    let report_path = cfg.out.join("eval_report.md");
+    report::write_report(
+        &report_path,
+        &report::ReportCtx {
+            input_note: &input_note,
+            model: &cfg.model,
+            cutoffs: &cfg.cutoffs,
+            sessions: &[],
+            modes_note: "n/a (study 3 replay)",
+            modes_count: 0,
+            study1: None,
+            study2: None,
+            study3: Some(&out),
+            warnings: &[],
+            usage: (0, 0, 0, 0),
+        },
+    )?;
+
+    println!("done — 0 API call(s) (pure simulation), {n} session x policy row(s)");
+    println!("report: {}", report_path.display());
+    println!("csv:    {}", csv_path.display());
     Ok(())
 }
