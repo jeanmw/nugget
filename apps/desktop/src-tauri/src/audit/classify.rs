@@ -103,6 +103,17 @@ pub struct Classification {
     /// instead" — the report's frame was chosen by the user, not inferred.
     #[serde(default)]
     pub overridden: bool,
+    /// Participant identities the transcript itself evidences
+    /// (introductions, being addressed by name, stated roles). Used so
+    /// report PROSE can say "Kenneth pushed back" instead of "THEM pushed
+    /// back". Local artifact only — never telemetry. All optional; the
+    /// model omits them when unsure.
+    #[serde(rename = "userName", default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
+    #[serde(rename = "counterpartName", default, skip_serializing_if = "Option::is_none")]
+    pub counterpart_name: Option<String>,
+    #[serde(rename = "counterpartRole", default, skip_serializing_if = "Option::is_none")]
+    pub counterpart_role: Option<String>,
 }
 
 /// Enforce cross-field coherence after parsing: `real_call == false` and
@@ -252,9 +263,16 @@ The transcript labels the person whose device recorded the call as YOU and the o
 - "low" — you are guessing.
 Judge ONLY from the transcript. Do not assume the call is a discovery or sales call because this transcript comes from a coaching tool — many recorded calls are neither.
 
+## Participants (optional — only when the transcript EVIDENCES them)
+If the transcript itself shows either party's name (an introduction, being addressed by name — "thanks, Kenneth") or the other party's role ("as the hiring manager here", "I'm with Acme"), report:
+- "userName" — the YOU seat's first name.
+- "counterpartName" — the THEM seat's first name.
+- "counterpartRole" — a 2-5 word natural phrase for who THEM is in this call ("prospect at Acme", "the candidate", "a potential therapist").
+Only what the transcript states — never guess, never infer from speaking style. Omit any field you are not sure of.
+
 ## Output
 Return ONLY a JSON object, no markdown fences:
-{"callType":"discovery|sales|fundraising|other|unclear|not_a_call","callTypeLabel":"short human phrase, e.g. vendor evaluation","sellingParty":"you|them|neither","confidence":"high|medium|low","realCall":true,"reasoning":"1-2 sentences that name who was selling, if anyone"}"###;
+{"callType":"discovery|sales|fundraising|other|unclear|not_a_call","callTypeLabel":"short human phrase, e.g. vendor evaluation","sellingParty":"you|them|neither","confidence":"high|medium|low","realCall":true,"reasoning":"1-2 sentences that name who was selling, if anyone","userName":null,"counterpartName":null,"counterpartRole":null}"###;
 
 /// LLM subset of [`Classification`] — `overridden` is never model-supplied.
 #[derive(Debug, Deserialize)]
@@ -270,6 +288,12 @@ struct ClassifyLlmResponse {
     real_call: bool,
     #[serde(default)]
     reasoning: String,
+    #[serde(rename = "userName", default)]
+    user_name: Option<String>,
+    #[serde(rename = "counterpartName", default)]
+    counterpart_name: Option<String>,
+    #[serde(rename = "counterpartRole", default)]
+    counterpart_role: Option<String>,
 }
 
 /// The single parse path for a classifier response — fence-strip, strict
@@ -280,6 +304,9 @@ pub fn parse_classification(raw_text: &str) -> Result<Classification> {
     let cleaned = strip_json_fences(raw_text);
     let resp: ClassifyLlmResponse = serde_json::from_str(cleaned)
         .map_err(|e| anyhow::anyhow!("failed to parse classification JSON: {e}"))?;
+    // Names/roles are pass-throughs — empty strings collapse to None so
+    // a model emitting "" doesn't produce blank names in report prose.
+    let clean = |s: Option<String>| s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     Ok(normalize(Classification {
         call_type: resp.call_type,
         call_type_label: resp.call_type_label,
@@ -288,6 +315,9 @@ pub fn parse_classification(raw_text: &str) -> Result<Classification> {
         reasoning: resp.reasoning,
         selling_party: resp.selling_party,
         overridden: false,
+        user_name: clean(resp.user_name),
+        counterpart_name: clean(resp.counterpart_name),
+        counterpart_role: clean(resp.counterpart_role),
     }))
 }
 
@@ -389,6 +419,9 @@ mod tests {
             reasoning: String::new(),
             selling_party: None,
             overridden: false,
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: None,
         }
     }
 
@@ -474,6 +507,9 @@ mod tests {
             reasoning: resp.reasoning,
             selling_party: resp.selling_party,
             overridden: false,
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: None,
         });
         assert_eq!(n.call_type, CallTypeSlug::Other, "them-selling is never `sales`");
         assert_eq!(n.call_type_label, "vendor pitch and close", "model's good label kept");

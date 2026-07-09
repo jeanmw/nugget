@@ -1229,7 +1229,8 @@ struct CoachAutoSelectedEvent {
 /// and on a high-confidence verdict silently swaps the coach layer:
 /// curated built-in first, then a strong match among the user's saved
 /// custom modes, then a coach generated live from the verdict. One-shot —
-/// every swap path returns; re-routing after the swap is Pass 4.
+/// every swap path returns; live re-routing was evaluated and skipped
+/// (docs/DECISIONS.md 2026-07-08).
 async fn run_coach_selector(
     ctx: CoachLayerCtx,
     initial_handle: CoachLayerHandle,
@@ -1378,6 +1379,7 @@ async fn run_coach_selector(
                         target: CoachTarget::Builtin(builtin),
                         persist_mode: Some(kind.wire().to_string()),
                         clear_general_state: false,
+                        persist_auto_coach: None,
                         event_mode: kind.wire().to_string(),
                         event_label: label.to_string(),
                         generated: false,
@@ -1420,6 +1422,7 @@ async fn run_coach_selector(
                             // are the wrong-match recovery).
                             persist_mode: Some(mode_wire.clone()),
                             clear_general_state: false,
+                            persist_auto_coach: None,
                             event_mode: mode_wire,
                             event_label: label,
                             generated: false,
@@ -1468,6 +1471,14 @@ async fn run_coach_selector(
                             .as_millis()
                             .min(u32::MAX as u128)
                             as u32;
+                        // Serialized BEFORE from_compiled consumes the
+                        // rulebook: this is the only durable copy — it
+                        // powers the post-call "Save this coach" flow.
+                        let auto_coach_json = serde_json::to_string(&serde_json::json!({
+                            "compiled": compiled,
+                            "description": description,
+                        }))
+                        .ok();
                         let cm = crate::coach::custom_mode::CustomMode::from_compiled(
                             format!("generated:{}", ctx.session_id),
                             "generated-live".to_string(),
@@ -1494,6 +1505,8 @@ async fn run_coach_selector(
                                 // (typed flex) is the correct frame here.
                                 persist_mode: None,
                                 clear_general_state: true,
+                                persist_auto_coach: auto_coach_json
+                                    .map(|json| (label.clone(), json)),
                                 event_mode: "general".to_string(),
                                 event_label: label,
                                 generated: true,
@@ -1544,6 +1557,11 @@ struct SwapPlan {
     /// frozen open-loops snapshot so the post-call flex report doesn't
     /// present a minute-N state as session-spanning fact.
     clear_general_state: bool,
+    /// Generated swaps only: `(label, rulebook_json)` persisted to the
+    /// session row — the label for review-surface display (the stored
+    /// mode stays "general") and the compiled rulebook for the post-call
+    /// "Save this coach" affordance.
+    persist_auto_coach: Option<(String, String)>,
     event_mode: String,
     event_label: String,
     generated: bool,
@@ -1610,6 +1628,18 @@ async fn perform_swap(
             .and_then(|r| r.map_err(|e| e.to_string()))
         {
             tracing::warn!(error = %e, "coach auto-select: failed to clear frozen general state");
+        }
+    }
+    if let Some((label, json)) = plan.persist_auto_coach {
+        let db = Arc::clone(&ctx.db);
+        let sid = ctx.session_id.clone();
+        if let Err(e) =
+            tokio::task::spawn_blocking(move || db.set_auto_coach(&sid, &label, &json))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+        {
+            tracing::warn!(error = %e, "coach auto-select: failed to persist generated coach");
         }
     }
 
@@ -2157,20 +2187,30 @@ async fn generate_audit_routed(
     let audit_provider = audit_assignment.provider;
     let audit_model = audit_assignment.model;
 
-    let ctx = audit::AuditContext {
+    let mut ctx = audit::AuditContext {
         prospect_context: session_data.prospect_context.clone(),
         call_context: session_data.call_context.clone(),
         call_plan: session_data.call_plan.clone(),
         planned_duration_sec: session_data.planned_duration_sec,
         actual_duration_sec: Some(session_data.session.duration_sec),
+        participants: None,
     };
     let wire_mode = session_data.session.mode.as_str();
 
     // User override: "Generate {X} report instead". Skips classification;
     // carries the prior verdict forward marked `overridden` so the report
-    // is honest that its frame was chosen by the user.
+    // is honest that its frame was chosen by the user. Prior loaded FIRST
+    // so its ascertained participant names feed the report prose.
     if let Some(kind) = mode_override {
         tracing::info!(session_id, kind = kind.wire(), "audit.routing: user override");
+        let prior = db
+            .get_audit(session_id)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+            .and_then(|v| v.get("classification").cloned())
+            .and_then(|c| serde_json::from_value::<cls::Classification>(c).ok());
+        ctx.participants = prior.as_ref().map(audit::Participants::from_classification);
         let (json, usage) = run_curated_generator(
             kind,
             &audit_provider,
@@ -2182,13 +2222,6 @@ async fn generate_audit_routed(
             &ctx,
         )
         .await?;
-        let prior = db
-            .get_audit(session_id)
-            .ok()
-            .flatten()
-            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-            .and_then(|v| v.get("classification").cloned())
-            .and_then(|c| serde_json::from_value::<cls::Classification>(c).ok());
         let meta = AuditGenMeta {
             classified_type: prior.as_ref().map(|c| tel_classified_type(c.call_type)),
             confidence: prior.as_ref().map(|c| tel_confidence(c.confidence)),
@@ -2207,10 +2240,24 @@ async fn generate_audit_routed(
 
     // Custom-mode sessions keep their user-authored rubric — classification
     // runs note-only so the report can surface a mismatch + the rerun
-    // affordance, but it never reroutes an explicit choice.
+    // affordance, but it never reroutes an explicit choice. It runs BEFORE
+    // the audit so the ascertained participant names feed the prose (same
+    // classify-then-generate serialization the classified path has).
     let parsed_mode = crate::coach::SessionMode::from_wire(wire_mode);
     if let crate::coach::SessionMode::Custom(id) = &parsed_mode {
         if let Some(cm) = load_custom_mode_sync(app_handle, id) {
+            let note_classification = run_classification(
+                app_handle,
+                install_id_str,
+                client,
+                snapshot,
+                session_id,
+                session_data,
+            )
+            .await;
+            ctx.participants = note_classification
+                .as_ref()
+                .map(audit::Participants::from_classification);
             let (a, usage) = audit::custom::generate_custom_audit(
                 &audit_provider,
                 install_id_str,
@@ -2224,16 +2271,7 @@ async fn generate_audit_routed(
             )
             .await?;
             let json = serde_json::to_string(&a)?;
-            let (json, meta) = match run_classification(
-                app_handle,
-                install_id_str,
-                client,
-                snapshot,
-                session_id,
-                session_data,
-            )
-            .await
-            {
+            let (json, meta) = match note_classification {
                 Some(c) => (
                     inject_classification(&json, &c),
                     AuditGenMeta {
@@ -2273,6 +2311,7 @@ async fn generate_audit_routed(
                 ?route,
                 "audit.routing: classified"
             );
+            ctx.participants = Some(audit::Participants::from_classification(&classification));
             match route {
                 ReportRoute::Curated(kind) => {
                     let (json, usage) = run_curated_generator(
@@ -2339,6 +2378,9 @@ async fn generate_audit_routed(
                     reasoning: "classification unavailable".to_string(),
                     selling_party: None,
                     overridden: false,
+                    user_name: None,
+                    counterpart_name: None,
+                    counterpart_role: None,
                 });
                 let general_state = load_general_state(db, session_id, wire_mode);
                 let (a, usage) = audit::flex::generate_flex_audit(
@@ -5700,6 +5742,22 @@ pub async fn switch_session_mode(
     Ok(())
 }
 
+/// Null the stored generated-coach rulebook after "Save this coach"
+/// succeeds, so the affordance disappears on reload (the display label
+/// stays — the session was still coached by that generated mode).
+#[tauri::command]
+pub async fn clear_session_auto_coach(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.clear_session_auto_coach(&session_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
 #[tauri::command]
 pub async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
@@ -8186,6 +8244,21 @@ pub async fn draft_followup_email(
             Some((m, r, g)) => (m.as_str(), r.as_str(), g.as_str()),
             None => builtin_framing,
         };
+    // Prefer the counterpart's real name — ascertained by the classifier
+    // from the transcript itself and stored in the audit — over the
+    // generic per-mode label: an email about "Kenneth" reads like a
+    // person wrote it. The no-invented-names self-check still applies;
+    // this name came from the transcript.
+    let named_recipient: Option<String> = audit_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+        .and_then(|v| {
+            v.get("classification")?
+                .get("counterpartName")?
+                .as_str()
+                .map(str::to_string)
+        });
+    let recipient_label: &str = named_recipient.as_deref().unwrap_or(recipient_label);
 
     let system = format!(
         r###"OUTPUT FORMAT — STRICT:
@@ -9638,6 +9711,7 @@ mod export_tests {
                 critical_flag_count: 0,
                 top_flag: None,
                 composite_score: None,
+                auto_coach_label: None,
             },
             utterances: vec![store::UtteranceRow {
                 id: 1,
@@ -9656,6 +9730,7 @@ mod export_tests {
             prospect_context: None,
             call_context: None,
             attachments: vec![],
+            auto_coach_json: None,
         }
     }
 
@@ -10050,6 +10125,9 @@ mod export_tests {
             reasoning: "THEM is selling to YOU.".into(),
             selling_party: Some(crate::audit::classify::SellingParty::Them),
             overridden: false,
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: None,
         }
     }
 

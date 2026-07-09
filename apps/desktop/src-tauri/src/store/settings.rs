@@ -50,8 +50,9 @@ pub struct CoachConfig {
     /// General-mode sessions run the post-call classifier on the live
     /// transcript and, at high confidence, silently hand off to the
     /// detected coach (curated built-in → the user's own custom modes →
-    /// generated). First selection only; no re-routing mid-call. Default
-    /// ON since Pass 3 acceptance (2026-07-08) — disable in Settings.
+    /// generated). First selection only; no re-routing mid-call
+    /// (deliberate — see docs/DECISIONS.md 2026-07-08). Default ON since
+    /// Pass 3 acceptance (2026-07-08) — disable in Settings.
     #[serde(default = "default_true")]
     pub auto_select_coach: bool,
 }

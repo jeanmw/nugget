@@ -316,13 +316,14 @@ pub enum CoachSelectionKind {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CoachAutoSelectedAttrs {
-    /// Always `general` in Pass 3; kept for Pass 4 re-routing.
+    /// Always `general` (re-routing was evaluated and skipped — see
+    /// docs/DECISIONS.md 2026-07-08; the field stays for a future revisit).
     pub from_mode: SessionModeKind,
     pub to_mode: SessionModeKind,
     pub selection: CoachSelectionKind,
     pub classified_type: ClassifiedCallType,
-    /// Always `high` in Pass 3 (the only swapping confidence); kept so a
-    /// Pass 4 threshold change is visible in the data.
+    /// Always `high` (the only swapping confidence); kept so a future
+    /// threshold change would be visible in the data.
     pub confidence: ClassifyConfidence,
     /// Wall seconds from session start to the swap.
     pub elapsed_sec: u32,
