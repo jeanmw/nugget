@@ -86,11 +86,18 @@ async fn tick(app: &AppHandle, fired: &mut HashSet<String>) -> anyhow::Result<()
 
     let now = now_epoch_ms();
     let lead_i = lead as i64;
+    // Don't nag the user to start a recording while one is already live.
+    let session_active = crate::commands::has_active_session(app.clone()).await;
     for ev in &resp.events {
         let secs_until = (ev.start_ts - now) / 1000;
         // Fire once, when the event is within the lead window and hasn't
-        // already started more than a minute ago.
+        // already started more than a minute ago. While a session is active,
+        // skip WITHOUT marking it fired, so the reminder can still surface
+        // once the current call ends.
         if secs_until <= lead_i && secs_until > -60 && !fired.contains(&ev.id) {
+            if session_active {
+                continue;
+            }
             fired.insert(ev.id.clone());
             fire_reminder(app, ev, lead);
         }

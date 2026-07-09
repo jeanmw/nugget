@@ -900,7 +900,12 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
         // cold-start banner can beat registration and fall back to the
         // legacy button-less path. Bounded so a wedged setup never blocks.
         await_notification_center_ready().await;
-        emit_in_priority_order(&app, &initial, "cold_start");
+        // Don't prompt to start a recording if one is already live.
+        if crate::commands::has_active_session((*app).clone()).await {
+            tracing::debug!("meeting detected at startup but a session is already active — suppressing prompt");
+        } else {
+            emit_in_priority_order(&app, &initial, "cold_start");
+        }
         let now = Instant::now();
         for (app_kind, obs) in &initial {
             fired.insert(*app_kind, now);
@@ -1015,7 +1020,12 @@ pub async fn run_meeting_detector(app: Arc<AppHandle>) {
             }
         }
         if !newly_fired.is_empty() {
-            emit_in_priority_order(&app, &newly_fired, "live");
+            // Don't prompt to start a recording if one is already live.
+            if crate::commands::has_active_session((*app).clone()).await {
+                tracing::debug!("meeting detected but a session is already active — suppressing prompt");
+            } else {
+                emit_in_priority_order(&app, &newly_fired, "live");
+            }
         }
     }
 }
