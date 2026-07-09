@@ -802,41 +802,39 @@ export default function ReviewSession(): JSX.Element {
                 mode={reviewData.mode}
                 autoLabel={reviewData.autoCoachLabel}
               />
-            </span>
-          }
-          actions={
-            <div className="flex items-center gap-2">
               {reviewData.autoCoachJson && coachSaveState !== "saved" && (
-                <Button
-                  size="sm"
-                  variant="secondary"
+                <button
+                  type="button"
                   disabled={coachSaveState === "saving"}
                   onClick={() => void handleSaveGeneratedCoach()}
                   title="This call was coached by a mode built live on the call. Save it to reuse and edit it."
+                  className="inline-flex items-center rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-accent transition-colors hover:bg-accent/25 disabled:opacity-60"
                 >
                   {coachSaveState === "saving"
-                    ? "Saving coach…"
+                    ? "Saving…"
                     : coachSaveState === "error"
-                      ? "Retry saving coach"
+                      ? "Retry save"
                       : "Save this coach"}
-                </Button>
+                </button>
               )}
               {coachSaveState === "saved" && (
-                <Button
-                  size="sm"
-                  variant="ghost"
+                <button
+                  type="button"
                   onClick={() => navigate("/modes")}
+                  className="inline-flex items-center rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-text-secondary transition-colors hover:text-text-primary"
                 >
-                  Coach saved — edit in Modes
-                </Button>
+                  Saved — edit in Modes
+                </button>
               )}
-              <ExportMenu
-                sessionId={activeSessionId}
-                sessionTitle={title}
-                hasAudit={hasAudit}
-                variant="secondary"
-              />
-            </div>
+            </span>
+          }
+          actions={
+            <ExportMenu
+              sessionId={activeSessionId}
+              sessionTitle={title}
+              hasAudit={hasAudit}
+              variant="secondary"
+            />
           }
         />
 
