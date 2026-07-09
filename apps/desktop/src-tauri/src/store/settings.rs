@@ -92,7 +92,7 @@ fn default_coaching_window_mode() -> String {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
+            theme: "light".into(),
             pill_position: "top-right".into(),
             coaching_window_mode: default_coaching_window_mode(),
             start_at_login: false,

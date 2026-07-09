@@ -4,7 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import "./styles.css";
 
-const savedTheme = localStorage.getItem("nugget-theme") ?? "dark";
+const savedTheme = localStorage.getItem("nugget-theme") ?? "light";
 document.documentElement.setAttribute("data-theme", savedTheme);
 
 const rootElement = document.getElementById("root");

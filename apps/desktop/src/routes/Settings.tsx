@@ -14,7 +14,7 @@ import { getSettings, updateSettings, setLaunchAtLogin } from "@/lib/ipc";
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
-    return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "dark";
+    return (localStorage.getItem("nugget-theme") as "dark" | "light") ?? "light";
   });
 
   function setTheme(t: "dark" | "light"): void {

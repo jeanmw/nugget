@@ -295,7 +295,7 @@ export default function PillWindow(): JSX.Element {
     // Re-apply on mount and follow theme:changed broadcasts.
     document.documentElement.setAttribute(
       "data-theme",
-      localStorage.getItem("nugget-theme") ?? "dark",
+      localStorage.getItem("nugget-theme") ?? "light",
     );
     unlisteners.push(
       listen<string>("theme:changed", (e) => {
