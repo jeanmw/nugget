@@ -57,6 +57,14 @@ export default function CalendarReminderToast(): JSX.Element {
     })
       .then((u) => unlisteners.push(u))
       .catch(() => {});
+    // Native-banner "Start call" click: skip the toast, open the picker
+    // straight away (an explicit "start now", mirroring meeting:start_requested).
+    listen<MeetingSoonEvent>("calendar:start_requested", (event) => {
+      setVisible(event.payload);
+      setPickerOpen(true);
+    })
+      .then((u) => unlisteners.push(u))
+      .catch(() => {});
     return () => {
       unlisteners.forEach((u) => u());
     };

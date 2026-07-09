@@ -9,7 +9,7 @@
 //! mid-session arms it within one poll interval without a restart.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -34,6 +34,35 @@ struct MeetingSoonEvent {
     start_ts: i64,
     join_url: Option<String>,
     lead_seconds: u32,
+}
+
+/// The most recent reminder we surfaced, stashed so a click on its native
+/// banner can start that event. Calendar reminders don't flow through the
+/// meeting detector's `LAST_MEETING`, so they need their own record.
+static LAST_CALENDAR: Mutex<Option<MeetingSoonEvent>> = Mutex::new(None);
+
+/// Surface the start-call prompt in response to a click on a native
+/// calendar-reminder banner. Brings the main window forward and re-emits
+/// the last reminder as `calendar:start_requested`, which the frontend
+/// opens the mode picker directly on. This is the calendar analogue of
+/// `meeting_detector::request_start_from_notification`'s meeting path —
+/// routed to from the shared notification delegate by identifier prefix.
+pub fn request_start_from_calendar_notification(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let last = LAST_CALENDAR.lock().ok().and_then(|g| g.clone());
+    match last {
+        Some(event) => {
+            let _ = app.emit("calendar:start_requested", &event);
+            tracing::info!(event_id = %event.event_id, "calendar start prompt surfaced from native banner click");
+        }
+        None => {
+            tracing::debug!("calendar banner clicked with no reminder on record — focused window only");
+        }
+    }
 }
 
 pub async fn run_calendar_poller(app: Arc<AppHandle>) {
@@ -117,6 +146,10 @@ fn fire_reminder(app: &AppHandle, ev: &backend::CalendarEvent, lead_seconds: u32
         join_url: ev.join_url.clone(),
         lead_seconds,
     };
+    // Remember it so a click on the native banner can start this event.
+    if let Ok(mut last) = LAST_CALENDAR.lock() {
+        *last = Some(payload.clone());
+    }
     // In-app surface: toast + mode picker (prefilled with the title).
     let _ = app.emit("calendar:meeting_soon", &payload);
 

@@ -106,11 +106,20 @@ define_class!(
         fn did_receive(
             &self,
             _center: &UNUserNotificationCenter,
-            _response: &UNNotificationResponse,
+            response: &UNNotificationResponse,
             handler: &block2::DynBlock<dyn Fn()>,
         ) {
             if let Some(app) = APP.get() {
-                crate::meeting_detector::request_start_from_notification(app);
+                // The banner's identifier tells us which start path to take:
+                // "nugget.calendar.*" → calendar reminder, else a detected
+                // meeting. Without this, calendar clicks hit the meeting path
+                // (empty LAST_MEETING) and started nothing.
+                let identifier = response
+                    .notification()
+                    .request()
+                    .identifier()
+                    .to_string();
+                crate::meeting_detector::request_start_from_notification(app, &identifier);
             }
             handler.call(());
         }

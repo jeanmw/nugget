@@ -775,7 +775,14 @@ fn fire_native_notification_macos(
 /// Called from the macOS `UNUserNotificationCenter` delegate
 /// (`notification_macos::did_receive`).
 #[cfg(target_os = "macos")]
-pub fn request_start_from_notification(app: &AppHandle) {
+pub fn request_start_from_notification(app: &AppHandle, identifier: &str) {
+    // Calendar reminders route to the calendar start path — LAST_MEETING holds
+    // detected meetings only and is empty for a calendar reminder, so the old
+    // code here just focused the window and started nothing (the reported bug).
+    if identifier.starts_with("nugget.calendar.") {
+        crate::calendar::request_start_from_calendar_notification(app);
+        return;
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
