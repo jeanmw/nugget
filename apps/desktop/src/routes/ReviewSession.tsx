@@ -3,15 +3,18 @@ import { useNavigate, useParams } from "react-router-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   askSession,
+  clearSessionAutoCoach,
   dismissGuidanceCard,
   getAudit,
   getSession,
   resumeLiveSession,
+  saveCustomMode,
   updateSessionTitle,
 } from "@/lib/ipc";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 import type {
   Audit as AuditType,
+  CompiledMode,
   GuidanceCardRow,
   SessionAskRow,
   SessionDetail,
@@ -93,6 +96,10 @@ export default function ReviewSession(): JSX.Element {
 
   const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
+  // "Save this coach" (generated-coach sessions): idle → saving → saved.
+  const [coachSaveState, setCoachSaveState] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
   const [titleDraft, setTitleDraft] = useState<string>(DEFAULT_SESSION_TITLE);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
@@ -274,6 +281,29 @@ export default function ReviewSession(): JSX.Element {
     setTitleDraft(title);
     setIsEditingTitle(false);
   }, [title]);
+
+  /** Persist the live-generated coach as a real custom mode (backend +
+   *  local cache via the existing save flow), then null the session's
+   *  stored rulebook so the affordance doesn't offer duplicate saves. */
+  const handleSaveGeneratedCoach = useCallback(async () => {
+    if (!reviewData?.autoCoachJson || !sessionId) return;
+    setCoachSaveState("saving");
+    try {
+      const parsed = JSON.parse(reviewData.autoCoachJson) as {
+        compiled: CompiledMode;
+        description: string;
+      };
+      await saveCustomMode(parsed.compiled, parsed.description);
+      await clearSessionAutoCoach(sessionId);
+      setReviewData((prev) =>
+        prev ? { ...prev, autoCoachJson: null } : prev,
+      );
+      setCoachSaveState("saved");
+    } catch (e) {
+      console.error("failed to save generated coach", e);
+      setCoachSaveState("error");
+    }
+  }, [reviewData, sessionId]);
 
   /** Display-side segmented transcript: stitch the granular utterances into
    *  readable paragraphs instead of one wall of text. A new paragraph starts
@@ -834,7 +864,10 @@ export default function ReviewSession(): JSX.Element {
                 {String(minutes).padStart(2, "0")}:{String(seconds).padStart(2, "0")}
               </span>
               <span aria-hidden="true">·</span>
-              <ModeBadge mode={reviewData.mode} />
+              <ModeBadge
+                mode={reviewData.mode}
+                autoLabel={reviewData.autoCoachLabel}
+              />
             </span>
           }
           actions={
@@ -853,6 +886,30 @@ export default function ReviewSession(): JSX.Element {
                     {isResuming ? "Resuming..." : "Resume call"}
                   </Button>
                 </div>
+              )}
+              {reviewData.autoCoachJson && coachSaveState !== "saved" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={coachSaveState === "saving"}
+                  onClick={() => void handleSaveGeneratedCoach()}
+                  title="This call was coached by a mode built live on the call. Save it to reuse and edit it."
+                >
+                  {coachSaveState === "saving"
+                    ? "Saving coach…"
+                    : coachSaveState === "error"
+                      ? "Retry saving coach"
+                      : "Save this coach"}
+                </Button>
+              )}
+              {coachSaveState === "saved" && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => navigate("/modes")}
+                >
+                  Coach saved — edit in Modes
+                </Button>
               )}
               <ExportMenu
                 sessionId={activeSessionId}

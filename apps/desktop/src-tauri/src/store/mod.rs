@@ -175,6 +175,12 @@ pub struct SessionSummary {
     /// — the UI doesn't surface that dimension.
     #[serde(rename = "compositeScore")]
     pub composite_score: Option<f64>,
+    /// Label of the live-generated coach that ran this session (the
+    /// stored mode stays "general" for generated swaps, so this is the
+    /// only durable record of what actually coached the call). None for
+    /// every other session.
+    #[serde(rename = "autoCoachLabel", default)]
+    pub auto_coach_label: Option<String>,
 }
 
 /// Minimal session metadata read when deciding whether a recently-ended (or
@@ -292,6 +298,13 @@ pub struct SessionDetail {
     pub call_context: Option<String>,
     /// All session attachments regardless of legacy bucket value.
     pub attachments: Vec<AttachmentRow>,
+    /// The live-generated coach's compiled rulebook, serialized as
+    /// `{"compiled": CompiledMode, "description": String}` at swap time —
+    /// what the review page's "Save this coach" affordance consumes.
+    /// Nulled after a successful save (button disappears; the label
+    /// column above stays for display).
+    #[serde(rename = "autoCoachJson", default)]
+    pub auto_coach_json: Option<String>,
 }
 
 /// Summary of a session that has been planned but not yet recorded.
@@ -426,6 +439,12 @@ impl Store {
         // — rows finished before this column existed have no recorded reason.
         // Feeds resume-eligibility signals and auto-stop timing tuning.
         add_column_if_missing(&conn, "sessions", "end_reason", "TEXT")?;
+        // Live-generated coach persistence (the stored mode stays "general"
+        // for generated swaps): label for display, and the compiled rulebook
+        // JSON that powers the post-call "Save this coach" affordance
+        // (nulled after a save).
+        add_column_if_missing(&conn, "sessions", "auto_coach_label", "TEXT")?;
+        add_column_if_missing(&conn, "sessions", "auto_coach_json", "TEXT")?;
         Ok(())
     }
 
@@ -609,6 +628,29 @@ impl Store {
         Ok(rows > 0)
     }
 
+    /// Persist the live-generated coach's identity: display label + the
+    /// compiled rulebook JSON the post-call "Save this coach" affordance
+    /// consumes. Written once at swap time.
+    pub fn set_auto_coach(&self, id: &str, label: &str, json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET auto_coach_label = ?2, auto_coach_json = ?3 WHERE id = ?1",
+            rusqlite::params![id, label, json],
+        )?;
+        Ok(())
+    }
+
+    /// Null the saved-coach rulebook after a successful "Save this coach"
+    /// so the affordance disappears (the label stays for display).
+    pub fn clear_session_auto_coach(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET auto_coach_json = NULL WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
+        Ok(())
+    }
+
     /// Drop the live state-loop checkpoint. Used when a generated-coach
     /// swap kills the General state loop mid-call: the frozen open-loops
     /// snapshot would otherwise be presented by the post-call flex report
@@ -710,7 +752,8 @@ impl Store {
                 (SELECT audit_json FROM audits a
                     WHERE a.session_id = s.id
                     ORDER BY a.created_at DESC
-                    LIMIT 1) AS audit_json
+                    LIMIT 1) AS audit_json,
+                s.auto_coach_label
              FROM sessions s WHERE s.status != 'planned' ORDER BY s.started_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -728,6 +771,7 @@ impl Store {
                 critical_flag_count: row.get(8)?,
                 top_flag: row.get(9)?,
                 composite_score,
+                auto_coach_label: row.get(11)?,
             })
         })?;
         let mut sessions = Vec::new();
@@ -753,7 +797,8 @@ impl Store {
                 (SELECT audit_json FROM audits a
                     WHERE a.session_id = s.id
                     ORDER BY a.created_at DESC
-                    LIMIT 1) AS audit_json
+                    LIMIT 1) AS audit_json,
+                s.auto_coach_label, s.auto_coach_json
              FROM sessions s WHERE s.id = ?1",
             rusqlite::params![id],
             |row| {
@@ -761,21 +806,27 @@ impl Store {
                 let composite_score = audit_json
                     .as_deref()
                     .and_then(composite_from_audit_json);
-                Ok(SessionSummary {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    started_at: row.get(2)?,
-                    ended_at: row.get(3)?,
-                    duration_sec: row.get(4)?,
-                    status: row.get(5)?,
-                    mode: row.get(6)?,
-                    nudge_count: row.get(7)?,
-                    critical_flag_count: row.get(8)?,
-                    top_flag: row.get(9)?,
-                    composite_score,
-                })
+                let auto_coach_json: Option<String> = row.get(12)?;
+                Ok((
+                    SessionSummary {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        started_at: row.get(2)?,
+                        ended_at: row.get(3)?,
+                        duration_sec: row.get(4)?,
+                        status: row.get(5)?,
+                        mode: row.get(6)?,
+                        nudge_count: row.get(7)?,
+                        critical_flag_count: row.get(8)?,
+                        top_flag: row.get(9)?,
+                        composite_score,
+                        auto_coach_label: row.get(11)?,
+                    },
+                    auto_coach_json,
+                ))
             },
         )?;
+        let (session, auto_coach_json) = session;
 
         let mut u_stmt = conn.prepare(
             "SELECT id, speaker, text, t_start, t_end, is_final
@@ -911,6 +962,7 @@ impl Store {
             prospect_context,
             call_context,
             attachments: all_attachments,
+            auto_coach_json,
         })
     }
 

@@ -407,7 +407,7 @@ export default function Sessions(): JSX.Element {
                           <span className="truncate text-sm text-text-primary">
                             {s.title}
                           </span>
-                          <ModeBadge mode={s.mode} size="sm" />
+                          <ModeBadge mode={s.mode} autoLabel={s.autoCoachLabel} size="sm" />
                         </div>
                         <span className="text-xs text-text-faint">
                           {formatDate(s.startedAt)} ·{" "}

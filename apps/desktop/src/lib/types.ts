@@ -253,6 +253,9 @@ export interface SessionSummary {
   /** Composite discovery score (0–100) derived from the session's latest
    *  audit. Null if no audit has been generated yet. */
   compositeScore: number | null;
+  /** Label of the live-GENERATED coach that ran this session (the stored
+   *  mode stays "general" for generated swaps). Null everywhere else. */
+  autoCoachLabel?: string | null;
 }
 
 export interface UtteranceRow {
@@ -321,6 +324,11 @@ export interface SessionDetail extends SessionSummary {
   callContext: string | null;
   /** All session attachments (merged; legacy bucket field ignored). */
   attachments: AttachmentRow[];
+  /** The live-generated coach's rulebook, serialized as
+   *  `{"compiled": CompiledMode, "description": string}` at swap time.
+   *  Powers the review page's "Save this coach" affordance; nulled after
+   *  a successful save. */
+  autoCoachJson?: string | null;
 }
 
 /** Live agenda question as managed by AgendaPanel. */

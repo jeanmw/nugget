@@ -284,7 +284,7 @@ export default function Home(): JSX.Element {
                           {/* s.mode is a wire-format string from the backend
                               (SessionSummary). ModeBadge accepts either
                               the discriminated union or the raw string. */}
-                          <ModeBadge mode={s.mode} size="sm" />
+                          <ModeBadge mode={s.mode} autoLabel={s.autoCoachLabel} size="sm" />
                         </span>
                       </div>
                     </button>
