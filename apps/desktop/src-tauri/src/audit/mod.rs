@@ -741,7 +741,16 @@ pub(crate) async fn call_anthropic_audit(
     }
 
     if !acc.saw_text {
-        anyhow::bail!("anthropic stream produced no text");
+        // Names the model + terminal state so a no-text response is
+        // diagnosable at a glance: an empty completion from a mis-assigned
+        // audit-surface model (stop_reason "end_turn", ~0 output tokens)
+        // reads differently from a model that spent its whole budget before
+        // emitting any text (stop_reason "max_tokens").
+        anyhow::bail!(
+            "anthropic stream produced no text (model={model}, stop_reason={}, output_tokens={})",
+            acc.stop_reason.as_deref().unwrap_or("none"),
+            acc.usage.completion_tokens
+        );
     }
 
     // Truncation guard. A complete response ends with stop_reason="end_turn".
