@@ -31,7 +31,7 @@
         "title": "Nugget Pill",
         "width": 360,
         "height": 240,
-        "resizable": false,
+        "resizable": true,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
