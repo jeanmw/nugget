@@ -7,7 +7,12 @@ use crate::coach::custom_mode::CustomMode;
 use crate::coach::providers::deepseek;
 use crate::store::{NudgeRow, UtteranceRow};
 
-const AUDIT_MAX_TOKENS: u32 = 4_500;
+// Parity with the discovery audit (audit/mod.rs). The custom-audit output is
+// the most verbose report surface — uncapped keyTakeaways/nextSteps plus one
+// quote-carrying assessment per user-defined rule — so a low cap truncates
+// even short calls. 4_500 was the lowest budget of any surface and caused
+// mid-JSON truncation on dense multi-rule modes; 8_000 gives it real headroom.
+const AUDIT_MAX_TOKENS: u32 = 8_000;
 
 /// Static framing shared by every custom-mode audit, spliced after the
 /// mode-derived role line and rubric. Carries the non-negotiable

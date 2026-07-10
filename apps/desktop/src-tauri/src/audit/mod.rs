@@ -752,7 +752,7 @@ pub(crate) async fn call_anthropic_audit(
     // before completion (dropped upstream); same broken outcome for the caller.
     match acc.stop_reason.as_deref() {
         Some("max_tokens") => anyhow::bail!(
-            "audit response truncated: model hit max_tokens ({} output tokens); transcript too long for the audit token budget",
+            "audit response truncated: the report exceeded its {}-token output budget before finishing",
             acc.usage.completion_tokens
         ),
         None => anyhow::bail!("audit response truncated: stream ended before completion"),
