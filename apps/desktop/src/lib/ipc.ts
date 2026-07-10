@@ -410,6 +410,12 @@ export async function collapseToOverlay(): Promise<void> {
   await invoke("collapse_to_overlay");
 }
 
+/** Resize the floating overlay and keep it anchored top-right (so it grows
+ *  leftward and stays on-screen instead of off the right edge). */
+export async function resizeOverlay(width: number, height: number): Promise<void> {
+  await invoke("resize_overlay", { width, height });
+}
+
 export async function setCoachingOverlayVisible(visible: boolean): Promise<void> {
   await invoke("set_coaching_overlay_visible", { visible });
 }

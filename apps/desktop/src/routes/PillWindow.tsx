@@ -2,8 +2,12 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LogicalSize } from "@tauri-apps/api/dpi";
-import { activeSessionId, askSession, expandToFull } from "@/lib/ipc";
+import {
+  activeSessionId,
+  askSession,
+  expandToFull,
+  resizeOverlay,
+} from "@/lib/ipc";
 import { renderMarkdown } from "@/lib/markdown";
 import type { SessionAskRow } from "@/lib/types";
 import type {
@@ -12,9 +16,10 @@ import type {
   UtteranceEvent,
 } from "@/lib/transcript";
 
-// The pill floats compact for glanceable nudges, and grows when an answer
-// drawer is open so the answer has room. Width is fixed (Rust sets it on
-// show); only the height changes.
+// The pill floats compact for glanceable nudges, and grows wider AND taller
+// when an answer drawer is open so the answer has room. The resize goes
+// through Rust (resizeOverlay) so it re-anchors top-right and grows leftward,
+// keeping the widened drawer on-screen instead of off the right edge.
 const PILL_WIDTH_COMPACT = 360;
 const PILL_WIDTH_EXPANDED = 480;
 const PILL_HEIGHT_COMPACT = 240;
@@ -28,9 +33,10 @@ const PILL_HEIGHT_EXPANDED = 520;
  *  It is a SEPARATE window from the main app, so it can't read the main
  *  window's React state — it consumes the same Rust events the main
  *  window does (`coach:nudge`, `coach:guidance`) directly, and gets its
- *  elapsed clock from `coaching:overlay_started`. Controls are minimal:
- *  Ask (bring the full window forward without ending the call) and Stop
- *  (ask the live session to end + expand to the summary). */
+ *  elapsed clock from `coaching:overlay_started`. Controls: an inline Ask
+ *  input (answers in a drawer that grows the pill in place), Expand (bring
+ *  the full window forward without ending the call), Pause, and Stop (ask
+ *  the live session to end + expand to the summary). */
 
 type FeedItem = {
   key: string;
@@ -170,12 +176,14 @@ export default function PillWindow(): JSX.Element {
   }
 
   // Grow the pill while the drawer is open so the answer is readable; shrink
-  // back to compact when it closes. Grows wider AND taller from wherever the
-  // user parked it (the top-left origin stays put, so it expands right+down).
+  // back to compact when it closes. Routed through Rust so it re-anchors the
+  // pill top-right on each resize — the pill hugs the right screen edge, so a
+  // plain setSize from a fixed top-left origin would push the extra width
+  // off-screen. Re-anchoring makes it grow leftward and stay fully visible.
   useEffect(() => {
     const w = askOpen ? PILL_WIDTH_EXPANDED : PILL_WIDTH_COMPACT;
     const h = askOpen ? PILL_HEIGHT_EXPANDED : PILL_HEIGHT_COMPACT;
-    void getCurrentWindow().setSize(new LogicalSize(w, h));
+    void resizeOverlay(w, h);
   }, [askOpen]);
 
   function scrollFeedToBottom(): void {

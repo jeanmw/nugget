@@ -9073,24 +9073,39 @@ pub async fn detach_custom_mode(
 // neither the overlay nor the main window leaks onto a screen-share while
 // a call is active.
 
-/// Best-effort: pin the overlay to the top-right of the primary monitor.
+const OVERLAY_MARGIN: f64 = 16.0;
+const OVERLAY_TOP: f64 = 48.0; // clear of the macOS menu bar
+
+/// Best-effort: pin the overlay to the top-right of the primary monitor,
+/// hugging the right edge at `win_logical_w` wide. Passing the width
+/// explicitly (rather than re-reading `outer_size`) lets callers re-anchor
+/// atomically with a resize, before the OS has committed the new size.
 /// Drag-to-reposition is out of scope for v1; a wrong placement is
 /// cosmetic, so failures are logged, not propagated.
-fn position_overlay_top_right(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+fn anchor_overlay_top_right(app: &tauri::AppHandle, win: &tauri::WebviewWindow, win_logical_w: f64) {
     let Ok(Some(monitor)) = app.primary_monitor() else {
         return;
     };
     let scale = monitor.scale_factor();
-    let mon = monitor.size();
-    let mon_logical_w = mon.width as f64 / scale;
+    let mon_logical_w = monitor.size().width as f64 / scale;
+    let x = (mon_logical_w - win_logical_w - OVERLAY_MARGIN).max(0.0);
+    let _ = win.set_position(tauri::LogicalPosition::new(x, OVERLAY_TOP));
+}
+
+/// Anchor top-right using the window's current width (for show/reset paths
+/// where the size isn't changing).
+fn position_overlay_top_right(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    let scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
     let win_logical_w = match win.outer_size() {
         Ok(s) => s.width as f64 / scale,
         Err(_) => 360.0,
     };
-    let margin = 16.0;
-    let x = (mon_logical_w - win_logical_w - margin).max(0.0);
-    let y = 48.0; // clear of the macOS menu bar
-    let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+    anchor_overlay_top_right(app, win, win_logical_w);
 }
 
 fn set_capture_protection(app: &tauri::AppHandle, label: &str, protected: bool) {
@@ -9240,6 +9255,22 @@ pub async fn expand_to_full(app: tauri::AppHandle, focus_ask: bool) -> Result<()
     if focus_ask {
         let _ = app.emit("coaching:focus_ask", ());
     }
+    Ok(())
+}
+
+/// Resize the floating overlay while keeping it anchored to the top-right of
+/// the screen. The pill's Ask drawer grows it wider + taller; because the pill
+/// hugs the right edge, growing from a fixed top-left origin would push the
+/// extra width off-screen (the widened drawer would be clipped). Re-anchoring
+/// with the new width makes it grow leftward instead, so it stays on-screen.
+#[tauri::command]
+pub async fn resize_overlay(app: tauri::AppHandle, width: f64, height: f64) -> Result<(), String> {
+    let pill = app
+        .get_webview_window("pill")
+        .ok_or_else(|| "pill window not found".to_string())?;
+    pill.set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|e| format!("resize overlay: {e}"))?;
+    anchor_overlay_top_right(&app, &pill, width);
     Ok(())
 }
 

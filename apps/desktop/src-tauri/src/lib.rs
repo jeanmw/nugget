@@ -475,6 +475,7 @@ pub fn run() {
             commands::open_coaching_overlay,
             commands::close_coaching_overlay,
             commands::expand_to_full,
+            commands::resize_overlay,
             commands::collapse_to_overlay,
             commands::set_coaching_overlay_visible,
             commands::set_launch_at_login,
