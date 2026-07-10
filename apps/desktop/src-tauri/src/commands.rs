@@ -3546,6 +3546,20 @@ struct ResumeContext {
     prior_state: Option<crate::coach::state::AnyCallState>,
 }
 
+/// The timestamp offset to add to a resumed segment's utterances. A resumed
+/// session opens a fresh Deepgram stream whose clock restarts at 0, so without
+/// this shift the resumed utterances land back in the prior segment's time
+/// range and interleave (rather than append) in the `t_start`-ordered
+/// transcript. Anchoring to the prior segment's last word (max `t_end`, robust
+/// to out-of-order arrival) keeps the whole timeline monotonic. A fresh start
+/// (empty slice) yields 0.0 — no shift.
+fn resume_time_offset(prior_utterances: &[crate::transcribe::Utterance]) -> f64 {
+    prior_utterances
+        .iter()
+        .map(|u| u.t_end)
+        .fold(0.0_f64, f64::max)
+}
+
 async fn run_live_recording(
     app: &tauri::AppHandle,
     session_id: String,
@@ -3769,6 +3783,17 @@ async fn run_live_recording(
     // Captured before `resume` moves into the `seed_prior` branch below —
     // `AnyCallState` is `Clone` so this is a cheap struct copy, not a DB hit.
     let prior_state = resume.as_ref().and_then(|r| r.prior_state.clone());
+    // A resumed session opens a FRESH Deepgram stream whose utterance
+    // timestamps restart at 0. Shift every resumed utterance past the prior
+    // segment's last word so the (t_start-ordered) transcript APPENDS the
+    // resumed tail instead of interleaving it back into the first segment's
+    // time range (which read as "the resumed transcript vanished"). Also keeps
+    // nudge anchors, DB rows, and the coach buffer on one monotonic timeline.
+    // Zero for a fresh start (no offset applied).
+    let resume_offset: f64 = resume
+        .as_ref()
+        .map(|r| resume_time_offset(&r.prior_utterances))
+        .unwrap_or(0.0);
     if let Some(ctx) = resume {
         initial_buffer.seed_prior(ctx.prior_utterances);
     }
@@ -4242,7 +4267,16 @@ async fn run_live_recording(
     tokio::spawn(async move {
         let mut echo_guard = EchoGuard::new();
         let mut lexical_matcher = lexical_matcher;
-        while let Some(u) = utterance_rx.recv().await {
+        while let Some(mut u) = utterance_rx.recv().await {
+            // Resumed segments arrive on a fresh Deepgram stream whose clock
+            // restarts at 0. Shift every field-carrying timestamp past the
+            // prior segment BEFORE anything downstream reads it — this single
+            // point covers the UI emit, lexical matcher, DB insert, and coach
+            // buffer, so the whole timeline stays monotonic across a resume.
+            if resume_offset > 0.0 {
+                u.t_start += resume_offset;
+                u.t_end += resume_offset;
+            }
             if u.is_final {
                 match u.speaker {
                     SpeakerId::Prospect => {
@@ -9400,6 +9434,27 @@ mod resume_tests {
         // 'recording' status.
         assert!(!resume_eligible(&meta("planned", None), now, true));
         assert!(resume_eligible(&meta("recording", None), now, true));
+    }
+
+    fn utt(t_start: f64, t_end: f64) -> crate::transcribe::Utterance {
+        crate::transcribe::Utterance {
+            speaker: crate::transcribe::SpeakerId::Founder,
+            text: String::new(),
+            t_start,
+            t_end,
+            is_final: true,
+        }
+    }
+
+    #[test]
+    fn resume_time_offset_appends_past_prior_segment() {
+        // Fresh start (no prior transcript) -> no shift.
+        assert_eq!(resume_time_offset(&[]), 0.0);
+        // Offset is the prior segment's last word (max t_end), robust to
+        // out-of-order arrival — so the resumed stream (which restarts near 0)
+        // is shifted to append after, not interleave into, the first segment.
+        let prior = vec![utt(0.0, 5.0), utt(10.0, 20.0), utt(6.0, 8.0)];
+        assert_eq!(resume_time_offset(&prior), 20.0);
     }
 }
 
