@@ -20,6 +20,8 @@ Pre-PMF, pre-commercial. Currently in the dogfooding phase.
 discovery/
 ├── apps/desktop/              # Tauri app
 │   ├── src/                   # React frontend (TS + Tailwind + Framer Motion)
+│   ├── eval/                  # nugget-eval: dev-only offline prompt eval harness (own workspace crate — see Conventions)
+│   ├── spike/                 # nugget-diar-spike: dev-only diarization provider spike harness (docs/DIARIZATION_RESEARCH.md → "Spike harness")
 │   └── src-tauri/             # Rust backend
 │       └── src/
 │           ├── audio/         # Cross-platform system audio capture

@@ -217,10 +217,13 @@ The most interesting *architectural* fit.
   (`StartRecognition` → `AddChannelAudio`/`ChannelAudioAdded` seq-ack →
   `AddTranscript`/`EndOfStream`), which is a bigger client than Deepgram's
   "open socket, stream raw binary PCM." The `Transcriber` trait absorbs it, but
-  this is a **new protocol module**, not a URL swap. (One detail to verify in
-  the spike: whether `AddChannelAudio` accepts raw binary or requires
-  base64-in-JSON framing — the latter adds ~33% egress overhead.)
-  [search-sourced — Speechmatics realtime API docs]
+  this is a **new protocol module**, not a URL swap. (Resolved July 2026 from
+  the official `speechmatics-python-sdk` source: `AddChannelAudio` is
+  **base64-in-JSON** — `{"message":"AddChannelAudio","channel":…,"data":<b64>}`
+  — so multichannel carries ~33% egress overhead; only mono/single-stream audio
+  goes as raw binary frames. Each channel also gets its own
+  `EndOfChannel {channel, last_seq_no}`.)
+  [verified against SDK source — implemented in `apps/desktop/spike/`]
 - **Realtime speaker identification with enrollment:** enroll known speakers
   from 5–30 s clips; streaming transcript segments come back tagged with the
   enrolled label (e.g. "Alice") — the second credible YOU-pinning mechanism,
@@ -419,15 +422,46 @@ retention/no-training controls contractually, not just in docs; (e) verify
 real pricing from the account console, including our MIP-opted-out Deepgram
 rate as the true baseline.
 
+### Spike harness (implemented July 2026)
+
+`apps/desktop/spike/` — dev-only workspace crate `nugget-diar-spike` (own
+crate for the same bundler reason as `nugget-eval`; deliberately independent
+of the `nugget` lib because the app's `Transcriber` erases raw provider
+speaker labels into Founder/Prospect, which is the very signal the spike
+measures). It implements shortlist items 1 and 4:
+
+```bash
+# keys: SPEECHMATICS_API_KEY / DEEPGRAM_API_KEY via env or a gitignored .env
+# (repo root, apps/desktop/, or apps/desktop/spike/)
+cargo run -p nugget-diar-spike -- --file call.m4a                      # both providers, mono, realtime pace
+cargo run -p nugget-diar-spike -- --file call.wav --sm-mode channels   # Speechmatics channel_and_speaker (stereo file: L=mic, R=system)
+cargo run -p nugget-diar-spike -- --file call.mp3 --pace fast          # quick transcript-quality pass, no latency numbers
+```
+
+Per run it writes `spike-out/<stem>/<run>.{jsonl,txt,summary.json}` — speaker
+turns, a readable transcript for WER eyeballing, and a summary (distinct
+speakers, label switches, per-speaker talk time, final-transcript latency
+p50/p95 vs stream time when paced realtime). `spike-out/` is gitignored:
+transcripts of real calls never get committed. The Deepgram baseline mirrors
+the production privacy posture (`dg-retention: none` + `mip_opt_out=true`);
+Speechmatics protocol facts (binary AddAudio for mono, base64-in-JSON
+`AddChannelAudio` + per-channel `EndOfChannel` for multichannel — resolving
+the open question below) were taken from the official `speechmatics-python-sdk`
+source. AssemblyAI (shortlist item 2) is not wired in yet — add an
+`assemblyai.rs` module beside the other two if the first spikes disappoint.
+
 ## Open questions
 
 - ~~What are we actually paying Deepgram today?~~ **Answered: $16.68 total last
   month.** Remaining gap: the billed-minutes behind it, to derive a true
   per-minute rate (needed only if a future decision turns on cents/min — at
   this scale it doesn't).
-- Speechmatics: retention/no-training posture; real streaming WER on our call
-  audio; does `channel_and_speaker` accept our exact interleaved-PCM shape or
-  require `AddChannelAudio` message framing (protocol change in the client)?
+- ~~Speechmatics: does `channel_and_speaker` accept our exact interleaved-PCM
+  shape or require `AddChannelAudio` message framing?~~ **Answered (July
+  2026, from SDK source):** base64-in-JSON `AddChannelAudio` framing, per-
+  channel `EndOfChannel` — implemented in the spike harness
+  (`apps/desktop/spike/`). Remaining: real streaming WER on our call audio —
+  run the harness on the Jul 8 recording.
 - ~~pyannoteAI: does voiceprint identification work on streaming or batch?
   Post-beta price?~~ **Answered:** identification is Precision-2, **batch
   only** today — the streaming beta emits anonymous labels; streaming price is

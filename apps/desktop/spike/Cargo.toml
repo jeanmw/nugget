@@ -1,0 +1,31 @@
+# Dev-only diarization spike harness (docs/DIARIZATION_RESEARCH.md, shortlist
+# item 1). Its own workspace crate for the same reason as nugget-eval: a
+# [[bin]] inside the `nugget` app package would break the macOS release
+# bundler. Deliberately does NOT depend on the nugget lib — it needs raw
+# provider speaker labels, which the app's Transcriber erases into
+# Founder/Prospect.
+#
+# Run with:
+#   cargo run -p nugget-diar-spike -- --file call.m4a --provider both
+# Keys come from SPEECHMATICS_API_KEY / DEEPGRAM_API_KEY, or a gitignored
+# apps/desktop/spike/.env file.
+[package]
+name = "nugget-diar-spike"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "diar-spike"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+futures = "0.3"
+base64 = "0.22"
+symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4"] }
