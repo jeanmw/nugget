@@ -1,8 +1,31 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useShortcut } from "@/lib/useShortcut";
 
 const SIDEBAR_EXPANDED_KEY = "nugget.sidebar.expanded";
+
+// Below this window width the expanded 22rem rail leaves the main column too
+// cramped to read (it's the app's own default window width — see
+// tauri.conf.json), so we auto-collapse the rail and restore the user's saved
+// preference once there's room again. `min-w-0` + `overflow-x-auto` on the
+// tab strip already stop the earlier tab-overlap; this is the readability half.
+const COMFORTABLE_MIN_PX = 900;
+
+function readExpandedPref(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_EXPANDED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function isNarrow(): boolean {
+  try {
+    return window.matchMedia(`(max-width: ${COMFORTABLE_MIN_PX - 1}px)`).matches;
+  } catch {
+    return false;
+  }
+}
 
 interface SidebarProps {
   /** Title shown in the rail when expanded. */
@@ -25,23 +48,39 @@ export default function Sidebar({
   pinned,
   children,
 }: SidebarProps): JSX.Element {
-  const [expanded, setExpanded] = useState(() => {
-    try {
-      return window.localStorage.getItem(SIDEBAR_EXPANDED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
+  // Effective open state: the saved preference, but never open while the
+  // window is too narrow to show the rail without cramping the main column.
+  const [expanded, setExpanded] = useState(
+    () => readExpandedPref() && !isNarrow(),
+  );
 
+  // A toggle is an explicit user choice, so it persists. The width-driven
+  // auto-collapse below must NOT persist, or widening the window back would
+  // no longer restore the rail.
+  const toggle = useCallback(() => {
+    setExpanded((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem(SIDEBAR_EXPANDED_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  // Collapse when the window crosses below the comfortable width; restore the
+  // saved preference when it crosses back above. Fires only on threshold
+  // crossings, so manual toggles between crossings are preserved, and neither
+  // transition writes to localStorage.
   useEffect(() => {
-    try {
-      window.localStorage.setItem(SIDEBAR_EXPANDED_KEY, expanded ? "1" : "0");
-    } catch {
-      /* ignore */
-    }
-  }, [expanded]);
+    const mq = window.matchMedia(`(max-width: ${COMFORTABLE_MIN_PX - 1}px)`);
+    const apply = () => setExpanded(mq.matches ? false : readExpandedPref());
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
 
-  useShortcut("cmd+\\", () => setExpanded((v) => !v));
+  useShortcut("cmd+\\", toggle);
 
   return (
     <aside
@@ -53,7 +92,7 @@ export default function Sidebar({
       <div className="flex items-center justify-between border-b border-border-subtle px-3 py-3">
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={toggle}
           className="flex h-7 w-7 items-center justify-center rounded text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
           aria-label={expanded ? "Collapse side panel" : "Expand side panel"}
           aria-expanded={expanded}
