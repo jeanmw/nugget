@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "nugget"
-version = "0.2.0-beta.6"
+version = "0.2.0-beta.8"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "nugget-eval"
-version = "0.2.0-beta.6"
+version = "0.2.0-beta.8"
 dependencies = [
  "anyhow",
  "chrono",
