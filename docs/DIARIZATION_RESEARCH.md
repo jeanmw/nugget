@@ -438,6 +438,26 @@ cargo run -p nugget-diar-spike -- --file call.wav --sm-mode channels   # Speechm
 cargo run -p nugget-diar-spike -- --file call.mp3 --pace fast          # quick transcript-quality pass, no latency numbers
 ```
 
+**First results (July 13 2026, synthetic 2-speaker clips — 3+ speaker test
+still pending):**
+
+- **Deepgram missed a real speaker; Speechmatics caught them.** On a 2-speaker
+  2-min clip where speaker 2 says one short line, Speechmatics labeled it S2;
+  Deepgram nova-3 `diarize=true` folded everything into one speaker.
+  Transcription quality was comparable (one misheard word each).
+- **Speechmatics latency is `max_delay`-dominated and the knob is safe (so
+  far).** Final-transcript p50 tracked `max_delay` almost exactly (1.0→1.29s,
+  2.0→2.16s, 4.0→4.15s) with *identical* speaker labels across the sweep —
+  `max_delay=1.0` cost no observable label quality on these clips. Deepgram
+  finals run ~0.3–0.5s; Speechmatics ~1.3s at best — slower, but well inside
+  the 12s coach tick.
+- **Deepgram's `diarize_model=latest` param appears not to exist on the
+  streaming endpoint** — the server returns 400 Bad Request when it's added
+  (auth was fine: same key works without it). The [unverified] claim above
+  should be treated as wrong for `v1/listen` streaming; the baseline's default
+  diarizer is what we compared against, and it's the one that collapses
+  speakers.
+
 Per run it writes `spike-out/<stem>/<run>.{jsonl,txt,summary.json}` — speaker
 turns, a readable transcript for WER eyeballing, and a summary (distinct
 speakers, label switches, per-speaker talk time, final-transcript latency
