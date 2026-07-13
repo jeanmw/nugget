@@ -46,7 +46,7 @@ OPTIONS:
   --dg-diarize-model <m>   Deepgram diarize_model param (e.g. latest); off by default
 
 KEYS (env, or a gitignored .env at repo root, apps/desktop/, apps/desktop/spike/, or services/backend/):
-  SPEECHMATICS_API_KEY, DEEPGRAM_API_KEY
+  SPEECHMATICS_API_KEY, DEEPGRAM_API_KEY (or DEEPGRAM_GRANT_KEY — the backend .env name)
 
 OUTPUT: per run, <name>.jsonl (turns), <name>.txt (readable transcript),
         <name>.summary.json (speakers, switches, talk time, latency p50/p95).
@@ -146,6 +146,16 @@ fn key(name: &str) -> Result<String> {
     })
 }
 
+/// The backend .env calls its Deepgram key DEEPGRAM_GRANT_KEY (the token-mint
+/// key — a plain Member-or-higher API key, so it authenticates the WebSocket
+/// directly too). Accept it so dogfooders don't need a duplicate entry.
+fn deepgram_key() -> Result<String> {
+    key("DEEPGRAM_API_KEY").or_else(|_| {
+        std::env::var("DEEPGRAM_GRANT_KEY")
+            .context("neither DEEPGRAM_API_KEY nor DEEPGRAM_GRANT_KEY is set (see --help)")
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     load_dotenv();
@@ -227,7 +237,7 @@ async fn main() -> Result<()> {
             }
             "deepgram" => {
                 let cfg = deepgram::DgConfig {
-                    api_key: key("DEEPGRAM_API_KEY")?,
+                    api_key: deepgram_key()?,
                     model: args.dg_model.clone(),
                     diarize_model: args.dg_diarize_model.clone(),
                 };
