@@ -23,6 +23,7 @@ struct Args {
     out_dir: Option<PathBuf>,
     max_speakers: Option<u32>,
     sm_op: String,
+    sm_max_delay: f64,
     dg_model: String,
     dg_diarize_model: Option<String>,
 }
@@ -42,6 +43,8 @@ OPTIONS:
   --out <dir>              output dir                       (default: spike-out/<file-stem>)
   --max-speakers <n>       Speechmatics speaker cap hint
   --sm-op <op>             Speechmatics operating point: standard | enhanced (default: enhanced)
+  --sm-max-delay <s>       Speechmatics max_delay seconds (default: 2.0; their server default ~4s
+                           dominates final-transcript latency)
   --dg-model <m>           Deepgram model                   (default: nova-3)
   --dg-diarize-model <m>   Deepgram diarize_model param (e.g. latest); off by default
 
@@ -61,6 +64,7 @@ fn parse_args() -> Result<Args> {
         out_dir: None,
         max_speakers: None,
         sm_op: "enhanced".into(),
+        sm_max_delay: 2.0,
         dg_model: "nova-3".into(),
         dg_diarize_model: None,
     };
@@ -96,6 +100,7 @@ fn parse_args() -> Result<Args> {
             "--out" => args.out_dir = Some(PathBuf::from(val("--out")?)),
             "--max-speakers" => args.max_speakers = Some(val("--max-speakers")?.parse()?),
             "--sm-op" => args.sm_op = val("--sm-op")?,
+            "--sm-max-delay" => args.sm_max_delay = val("--sm-max-delay")?.parse()?,
             "--dg-model" => args.dg_model = val("--dg-model")?,
             "--dg-diarize-model" => args.dg_diarize_model = Some(val("--dg-diarize-model")?),
             "--help" | "-h" => {
@@ -196,6 +201,7 @@ async fn main() -> Result<()> {
                     api_key: key("SPEECHMATICS_API_KEY")?,
                     operating_point: args.sm_op.clone(),
                     max_speakers: args.max_speakers,
+                    max_delay: Some(args.sm_max_delay),
                 };
                 let (words, wall, run_name, config) = if args.sm_mode == "channels" {
                     if decoded.channels.len() < 2 {
@@ -217,7 +223,10 @@ async fn main() -> Result<()> {
                         w,
                         wall,
                         "speechmatics-channels",
-                        format!("channel_and_speaker op={}", args.sm_op),
+                        format!(
+                            "channel_and_speaker op={} max_delay={}",
+                            args.sm_op, args.sm_max_delay
+                        ),
                     )
                 } else {
                     println!("running speechmatics mono diarization…");
@@ -227,7 +236,10 @@ async fn main() -> Result<()> {
                         w,
                         wall,
                         "speechmatics-mono",
-                        format!("diarization=speaker op={}", args.sm_op),
+                        format!(
+                            "diarization=speaker op={} max_delay={}",
+                            args.sm_op, args.sm_max_delay
+                        ),
                     )
                 };
                 let turns = report::group_turns(&words);

@@ -18,6 +18,9 @@ pub struct SmConfig {
     pub api_key: String,
     pub operating_point: String,
     pub max_speakers: Option<u32>,
+    /// Transcript buffering ceiling in seconds. Speechmatics' server default
+    /// (~4s) dominates measured final latency; production would tune this down.
+    pub max_delay: Option<f64>,
 }
 
 /// Mono mixed stream, `diarization: "speaker"`. Audio goes as raw binary
@@ -38,6 +41,7 @@ pub async fn run_mono(cfg: &SmConfig, samples: &[f32], pace: Pace) -> Result<(Ve
             "speaker_diarization_config": speaker_dz_config(cfg),
         },
     });
+    let start_msg = with_max_delay(start_msg, cfg);
     run_session(cfg, start_msg, &[samples.to_vec()], &[], pace).await
 }
 
@@ -67,6 +71,7 @@ pub async fn run_channels(
             "speaker_diarization_config": speaker_dz_config(cfg),
         },
     });
+    let start_msg = with_max_delay(start_msg, cfg);
     run_session(
         cfg,
         start_msg,
@@ -75,6 +80,13 @@ pub async fn run_channels(
         pace,
     )
     .await
+}
+
+fn with_max_delay(mut start_msg: Value, cfg: &SmConfig) -> Value {
+    if let Some(d) = cfg.max_delay {
+        start_msg["transcription_config"]["max_delay"] = json!(d);
+    }
+    start_msg
 }
 
 fn speaker_dz_config(cfg: &SmConfig) -> Value {
