@@ -142,3 +142,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
 ] }
+# Direct WinRT toast so we can attach a click (on_activated) handler that
+# tauri-plugin-notification v2 doesn't expose. Pinned to the same `windows`
+# 0.61 line above. See src/meeting_detector/notification_windows.rs.
+tauri-winrt-notification = "0.7"

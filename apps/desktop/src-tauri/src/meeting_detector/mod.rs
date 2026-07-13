@@ -33,6 +33,8 @@ const EMIT_ORDER: &[MeetingApp] = &[MeetingApp::Zoom, MeetingApp::Teams, Meeting
 
 #[cfg(target_os = "macos")]
 mod notification_macos;
+#[cfg(target_os = "windows")]
+mod notification_windows;
 #[cfg(target_os = "macos")]
 pub(crate) mod window_scan_macos;
 #[cfg(target_os = "windows")]
@@ -635,7 +637,11 @@ pub fn deliver_app_notification(app: &AppHandle, title: &str, body: &str, identi
             identifier.to_string(),
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        notification_windows::deliver(app, title, body, identifier)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, title, body, identifier);
         false
@@ -698,15 +704,27 @@ fn fire_native_notification(app: &AppHandle, obs: &Observation) {
         fire_native_notification_macos(app, &title_line, &body_line, obs.app);
     }
     #[cfg(not(target_os = "macos"))]
-    match app
-        .notification()
-        .builder()
-        .title(&title_line)
-        .body(&body_line)
-        .show()
     {
-        Ok(()) => tracing::debug!(title = %title_line, "native notification request accepted"),
-        Err(e) => tracing::warn!("meeting native notification failed: {e}"),
+        // Route through deliver_app_notification so the Windows toast carries
+        // a click handler (identifier "nugget.meeting.<app>" → the meeting
+        // start path, mirroring macOS). On platforms without a native path it
+        // returns false and we fall back to the plain plugin banner so the
+        // notification still displays.
+        let identifier = format!("nugget.meeting.{}", obs.app.slug());
+        if !deliver_app_notification(app, &title_line, &body_line, &identifier) {
+            match app
+                .notification()
+                .builder()
+                .title(&title_line)
+                .body(&body_line)
+                .show()
+            {
+                Ok(()) => {
+                    tracing::debug!(title = %title_line, "native notification request accepted")
+                }
+                Err(e) => tracing::warn!("meeting native notification failed: {e}"),
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -772,9 +790,11 @@ fn fire_native_notification_macos(
 /// A distinct event (not `meeting:detected`) keeps the passive-detection
 /// UX a soft toast and avoids the live-session auto-stop listener.
 ///
-/// Called from the macOS `UNUserNotificationCenter` delegate
-/// (`notification_macos::did_receive`).
-#[cfg(target_os = "macos")]
+/// Called from the native notification click handlers — the macOS
+/// `UNUserNotificationCenter` delegate (`notification_macos::did_receive`)
+/// and the Windows toast `on_activated` (`notification_windows::deliver`).
+/// The body is platform-agnostic, so it's shared by both.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn request_start_from_notification(app: &AppHandle, identifier: &str) {
     // Calendar reminders route to the calendar start path — LAST_MEETING holds
     // detected meetings only and is empty for a calendar reminder, so the old
