@@ -94,13 +94,21 @@ export default function Tabs({
   const activeTab = tabs.find((t) => t.id === activeId) ?? tabs[0];
 
   return (
-    <div className="flex flex-col">
+    // min-w-0 lets this column shrink inside its flex parent instead of
+    // forcing its intrinsic width; without it the tablist below can push the
+    // whole column wider than the space `main` was given and overflow a
+    // sibling (e.g. the review page's coaching sidebar).
+    <div className="flex min-w-0 flex-col">
+      {/* overflow-x-auto keeps the tab strip inside this column: when the
+          window is narrow (or a sibling rail is expanded) the tabs scroll
+          horizontally instead of spilling past the right edge and painting
+          over whatever sits beside them. */}
       <div
         ref={tablistRef}
         role="tablist"
         aria-label="Sections"
         onKeyDown={onKeyDown}
-        className="flex items-stretch gap-1 border-b border-border-subtle px-8"
+        className="flex items-stretch gap-1 overflow-x-auto border-b border-border-subtle px-8"
       >
         {tabs.map((tab) => {
           const isActive = tab.id === activeId;
@@ -113,7 +121,7 @@ export default function Tabs({
               aria-selected={isActive}
               tabIndex={isActive ? 0 : -1}
               onClick={() => setActive(tab.id)}
-              className={`relative inline-flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors ${
+              className={`relative inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap px-4 py-3 text-sm font-medium transition-colors ${
                 isActive
                   ? "text-text-primary"
                   : "text-text-muted hover:text-text-primary"
@@ -124,8 +132,11 @@ export default function Tabs({
                 <span className="text-xs">{tab.badge}</span>
               )}
               {isActive && (
+                // bottom-0 (not -bottom-px): under overflow-x-auto the strip's
+                // overflow-y computes to auto, so a sub-pixel-below indicator
+                // could trip a stray 1px scrollbar. Sit it flush on the border.
                 <span
-                  className="absolute inset-x-0 -bottom-px h-[2px] bg-brand"
+                  className="absolute inset-x-0 bottom-0 h-[2px] bg-brand"
                   aria-hidden="true"
                 />
               )}
