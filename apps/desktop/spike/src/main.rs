@@ -45,7 +45,7 @@ OPTIONS:
   --dg-model <m>           Deepgram model                   (default: nova-3)
   --dg-diarize-model <m>   Deepgram diarize_model param (e.g. latest); off by default
 
-KEYS (env, or a gitignored .env at repo root / apps/desktop/.env / apps/desktop/spike/.env):
+KEYS (env, or a gitignored .env at repo root, apps/desktop/, apps/desktop/spike/, or services/backend/):
   SPEECHMATICS_API_KEY, DEEPGRAM_API_KEY
 
 OUTPUT: per run, <name>.jsonl (turns), <name>.txt (readable transcript),
@@ -118,6 +118,7 @@ fn load_dotenv() {
         manifest_dir.join(".env"),                                  // apps/desktop/spike/.env
         manifest_dir.join("../.env"),                               // apps/desktop/.env
         manifest_dir.join("../../../.env"),                         // repo root .env
+        manifest_dir.join("../../../services/backend/.env"),        // backend .env (dogfood habit)
         PathBuf::from(".env"),
     ];
     for path in candidates {
