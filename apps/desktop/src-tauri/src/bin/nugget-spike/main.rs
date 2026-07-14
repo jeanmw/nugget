@@ -5,13 +5,29 @@
 //! precedent): feature-gated out of every default build/test/bundle.
 
 mod s2_tts;
+mod s5_bakeoff;
 
 use anyhow::Result;
 
 const HELP: &str = r#"nugget-spike — Practice Mode Pass-0 spike harness (dev only)
 
 USAGE:
-  nugget-spike s2-tts [options]     Deepgram grant-token scope + Aura-2 TTS probe
+  nugget-spike s2-tts [options]       Deepgram grant-token scope + Aura-2 TTS probe
+  nugget-spike s5-bakeoff [options]   Blind persona bake-off across candidate brains
+
+s5-bakeoff — answers: is Haiku a convincing counterpart, or does quality
+demand Sonnet (Opus = ceiling reference)? Plays a fixed scripted founder
+pitch (vague traction, churn dodge, inflated TAM, name-drop, rambling
+monologue, direct question back) against each model with the same
+hand-written "skeptical seed VC" persona. Emits a BLINDED side-by-side
+transcript + scoring sheet (report.md), the unblinding map (key.txt), and
+per-model token/latency numbers (costs.md). Score before unblinding.
+
+  --models a,b,c               Candidate model ids (default:
+                               claude-haiku-4-5,claude-sonnet-4-6,claude-opus-4-8)
+  --out <dir>                  Output directory (default: s5-bakeoff)
+  ANTHROPIC_API_KEY            Required (direct-API transport, the
+                               nugget-eval pattern)
 
 s2-tts — answers: does the short-lived Deepgram grant token (the same
 token-based auth the STT WebSocket uses) authenticate the Aura-2 TTS
@@ -46,6 +62,7 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("s2-tts") => s2_tts::run(&args[1..]).await,
+        Some("s5-bakeoff") => s5_bakeoff::run(&args[1..]).await,
         Some("--help") | Some("-h") | None => {
             print!("{HELP}");
             Ok(())
