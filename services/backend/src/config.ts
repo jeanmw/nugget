@@ -28,6 +28,7 @@ const ConfigSchema = z.object({
   // mid-rollout. Optional — when unset, /token returns 503 and nothing
   // else is affected.
   DEEPGRAM_GRANT_KEY: z.string().optional(),
+  SPEECHMATICS_API_KEY: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   // Google Calendar OAuth (optional integration). CLIENT_ID +
   // CLIENT_SECRET + TOKEN_ENCRYPTION_KEY must ALL be set for the

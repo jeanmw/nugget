@@ -1,0 +1,197 @@
+# Speechmatics diarization migration — design
+
+> Status: draft, 2026-07-14. Evidence base: `docs/DIARIZATION_RESEARCH.md`
+> (provider research + spike results, July 2026). Spike harness:
+> `apps/desktop/spike/`.
+
+## Problem
+
+Live speaker attribution runs on a two-channel layout (L=mic, R=system,
+`multichannel=true`) that maps channel → speaker. Two structural failures,
+both observed on real calls (Jul 8 2026):
+
+1. **≥2 remote speakers collapse into one label** — attribution is by channel,
+   so everyone on the system channel is one "COFOUNDER". The diarizer never
+   gets a vote.
+2. **Speaker-bleed echo becomes YOU** — on laptop speakers, remote voices leak
+   into the mic channel and are transcribed a second time as the founder.
+   Three mitigation layers (RMS gate, AEC3, EchoGuard) all failed or were
+   bypassed on that call.
+
+## Decision (spike-validated)
+
+Move the main transcription path to **mono mixed audio + Speechmatics
+streaming `diarization: "speaker"`**, with YOU pinned by a **non-biometric
+mic-energy correlation**. Deepgram stereo remains the in-product fallback
+during rollout, switched by the existing `settings.transcription.provider`.
+
+Why Speechmatics over the alternatives (see research doc for full table):
+zero attribution errors vs Deepgram's three on the 3-speaker echo clip;
+caught a sparse speaker Deepgram erased; user label stable across a
+12.5-minute silent gap on a 36-min stream; latency tunable to ~1.3s finals
+with no observed label-quality cost; diarization included in base price; GDPR
+processor / no-training-by-default posture with a self-hosted container
+escape hatch. Deepgram's streaming endpoint has no newer diarize model
+(`diarize_model` 400s) and its default one produced every observed failure.
+
+## Requirements
+
+- **Both platforms.** The mono path is platform-agnostic by construction: it
+  consumes the same two pre-interleave streams (mic + system) that macOS
+  (ScreenCaptureKit helper) and Windows (WASAPI loopback + AEC mic) already
+  produce, and mixes them in Rust. No new platform audio code.
+- **Headphones or speakers.**
+  - *Headphones:* no echo exists; mic carries only the user. Mic-energy
+    YOU-pinning is near-deterministic.
+  - *Speakers:* echo appears in the mono mix, but a voice-clustering diarizer
+    labels echoed speech as the *remote* speaker (verified in the spike) — so
+    echo degrades to occasional duplicate text, never a false YOU.
+- **Multiple speakers.** Remote speakers get distinct diarizer labels
+  (S1…Sn), preserved end-to-end (see data model).
+- **Existing fallbacks keep working.** Mic-only (no Screen Recording
+  permission / helper failure) is already mono — it just gets the better
+  diarizer. File replay (`audio/file_source.rs`) works unchanged.
+
+## Architecture
+
+### 1. `SpeechmaticsStream` (`transcribe/speechmatics.rs`)
+
+Same surface as `DeepgramStream` (`audio_tx: mpsc::Sender<Vec<i16>>`,
+`take_utterance_rx()`), so `commands.rs` swaps providers with a match on
+`settings.transcription.provider`. Protocol (validated in the spike client,
+`apps/desktop/spike/src/speechmatics.rs`): `StartRecognition` with
+`diarization: "speaker"`, `max_delay: 1.0`, `enable_partials: false` →
+binary AddAudio frames → `AddTranscript` finals with per-word `speaker`
+labels → `EndOfStream {last_seq_no}`.
+
+Auth: short-lived JWT from the backend (`GET /v1/speechmatics/token`, below) —
+the desktop never holds the org key, mirroring the Deepgram grant-token path.
+
+Connection lifecycle mirrors Deepgram's (reconnect-on-drop, cursor-safe
+resume) — the coach loops are downstream of the utterance channel and don't
+change.
+
+### 2. Audio path: mix instead of interleave
+
+Where the forwarder currently interleaves L/R for `multichannel=true`, the
+Speechmatics path:
+
+- mixes `mic + system → mono` (simple sum/2, both already 16 kHz), and
+- emits a **per-100ms `SeatEvidence` sample**: `(t, mic_rms, sys_rms)` into a
+  bounded ring shared with the utterance mapper.
+
+`channel_health.rs` RMS instrumentation already computes per-channel RMS in
+the forwarder — the evidence tap reuses that, it is not new DSP.
+
+### 3. YOU-pinning: mic-energy correlation (non-biometric)
+
+For each final utterance span `[t_start, t_end]` with diarizer label `Sx`,
+integrate the evidence ring over that span:
+
+- `mic_dominance = Σ max(0, mic_rms - sys_rms) / Σ (mic_rms + sys_rms)`
+
+Maintain a running per-label score. The label that accumulates sustained
+mic-dominant evidence is pinned as **Founder**; everything else maps to
+Prospect. Pinning is sticky (hysteresis: re-pin only on strong sustained
+contrary evidence) — label flips mid-call are worse than a slow first pin.
+
+- *Headphones:* mic_rms ≈ 0 whenever remote speakers talk → the founder's
+  label separates within their first sentence.
+- *Speakers:* echo raises mic_rms during remote speech, but sys_rms is high
+  in exactly those windows; founder speech is mic-high/sys-low. The
+  discriminator is the *difference*, which survives echo.
+- *Cold start:* until a label pins, utterances map to Prospect (safe default —
+  identical to today's mono-fallback behavior). In practice the founder
+  speaks first on discovery calls (the consent script is read aloud at call
+  start), so the pin lands in the opening seconds.
+- *Degenerate case* (founder never speaks): no pin, everything Prospect —
+  no worse than today's fallback, and the audit still runs.
+
+This deletes EchoGuard's attribution role on the new path (echo can no longer
+*be* YOU) and sidesteps the biometric/legal track entirely (research doc
+"Legal" section) — voiceprint enrollment stays parked.
+
+### 4. Data model: binary role + preserved remote label (FIRST PASS)
+
+**First-pass coaching decision:** coaching logic stays **founder vs
+everyone-else**; per-remote-speaker identity is *preserved and displayed* but
+not yet *reasoned about* per-speaker.
+
+- `Utterance` gains `remote_label: Option<u8>` (1-based diarizer index,
+  `None` for Founder/Unknown). `SpeakerId` role enum unchanged — every
+  existing consumer (talk-ratio, state loops, audit, UI dedupe via
+  `utteranceId(speaker, t_start)`) keeps working untouched.
+- DB: stored in the utterance JSON (additive, no migration).
+- UI: transcript renders "Prospect 2" style chips when `remote_label` is
+  present (mode-appropriate seat names stay — see custom-mode seat labels).
+- Prompt formatters (coach/guidance/audit): render distinct remote speakers
+  as `PROSPECT 1:` / `PROSPECT 2:` line tags instead of one merged
+  counterpart tag. No rubric changes; the LLM simply stops conflating two
+  people's words. (Log the prompt change in DECISIONS per CLAUDE.md.)
+- Talk-ratio and all deterministic General-mode rules stay founder-vs-all.
+
+**Per-speaker coaching later — yes, theoretically and practically:** once
+labels flow end-to-end, per-speaker moves become pure prompt/rule work, e.g.
+"the quiet stakeholder hasn't spoken in 15 min — bring them in" (General
+observation rule), MEDDPICC champion-vs-economic-buyer attribution (Sales),
+per-person question coverage (Discovery). Parked to `docs/ROADMAP.md` — not
+first pass, because every one of those needs its own methodology thinking,
+and the data model above already unblocks them.
+
+### 5. Backend: `GET /v1/speechmatics/token`
+
+Mirrors `/v1/deepgram/token`: install-auth + rate limit, mints a short-lived
+RT JWT from `POST https://mp.speechmatics.com/v1/api_keys?type=rt` with body
+`{ttl, region: "eu"}` using a backend-held `SPEECHMATICS_API_KEY` (Zod
+config, optional → 503 `provider_key_missing` when unset). TTL 60s (mint
+floor). Returns `{key_value, expires_in}`. The org key never reaches a
+device.
+
+### 6. Label revision semantics (verify in Phase 1)
+
+Speechmatics documents small retrospective label corrections at sentence
+boundaries. We consume finals only; the working assumption is finals are
+label-stable. **Phase 1 must verify this on a live session** — if finals can
+be revised post-emission, we either accept the provisional label (spike
+evidence: labels were already correct at final time) or add a
+`transcript:utterance_updated` event. Do not build the update event
+speculatively.
+
+### 7. Telemetry (no content, per CLAUDE.md)
+
+- `session_ended` gains: `transcription_provider` (enum),
+  `seat_pinned` (bool), `seat_pin_seconds` (number),
+  `remote_speaker_count` (number).
+- Fallback counter when Speechmatics connect fails and the session degrades
+  to Deepgram (`sm_fallback=true`).
+
+## Rollout phases
+
+- **Phase 0 — backend mint route.** Ships independently; dead until a desktop
+  uses it. (Implemented alongside this design.)
+- **Phase 1 — `SpeechmaticsStream` behind the provider setting.** Mono mix +
+  RMS pinning; ALL remote labels map to Prospect (`remote_label` populated
+  but unused by logic). Dogfood on real calls; verify finals-stability,
+  latency, WER by ear, seat-pin telemetry. Deepgram remains default.
+- **Phase 2 — labels through the stack.** `remote_label` → DB JSON → UI chips
+  → prompt line tags. This is the visible fix for the Jul 8 failure.
+- **Phase 3 — flip the default.** After ≥N clean dogfood calls (both
+  platforms, headphones AND speakers): `provider: "speechmatics"` default;
+  Deepgram stereo stays as automatic fallback on SM connect failure.
+  DECISIONS.md entry with the A/B evidence.
+- **Phase 4 — decide the leftovers.** `channel_and_speaker` (deterministic
+  YOU without pinning — only if Phase 1 pinning underperforms), Deepgram
+  removal or retention as permanent fallback, per-speaker coaching moves
+  (ROADMAP), EchoGuard/AEC3 simplification on the new path.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| WER regression vs Nova-3 on real calls | Phase 1 dogfood A/B before default flip; keep provider switch |
+| Finals latency ~1.3s vs ~0.4s | Inside the 12s coach tick; pill nudges unaffected in practice — measure in Phase 1 |
+| Seat pin wrong/slow on speakers | Sticky hysteresis + consent-script cold-start; telemetry `seat_pin_seconds`; worst case = today's mono fallback |
+| SM finals get label-revised | Phase 1 verification item (see §6) |
+| SM outage | Auto-fallback to Deepgram stereo path + `sm_fallback` telemetry |
+| Pricing/DPA unconfirmed | Paperwork item before Phase 3 — list rate ~$0.0067/min incl. diarization; free tier covers dogfood |
+| Long-call similar-voice merge (S1 absorbed a monologue in the 36-min spike run) | Affects remote-vs-remote only (never YOU); acceptable for coaching v1; `speaker_sensitivity` tunable if dogfood shows it matters |
