@@ -8,16 +8,24 @@
 //! without splitting natural mid-sentence pauses? Run with
 //! `--events-only` at several `--endpointing` values and read the CSV.
 //!
-//! Bonus S3a evidence: run on speakers and watch the event log while the
-//! counterpart talks — any transcribed echo appears as interim/final
-//! events during playback (on Windows the eCommunications driver AEC
-//! should suppress them; that's exactly the claim to verify).
+//! S3a evidence from dogfood run 1 (2026-07-14, Realtek speakers):
+//! the Windows driver AEC did NOT cancel our self-rendered cpal playback —
+//! the counterpart's voice came back through the mic as SpeechStarted
+//! storms AND as transcribed text that merged into the user's turns, and
+//! raw SpeechStarted-while-speaking hard-aborted the counterpart's own
+//! reply three times. Hence the current design:
+//! - SpeechStarted is NEVER a barge signal (poisoned by speaker echo).
+//! - Barge-in = a ≥2-word interim/final that does NOT fuzzy-match recently
+//!   played counterpart text, while audio is actually in the ring. This is
+//!   the plan's echo-ladder layer 2 (we know exactly what text is playing).
+//! - Mic finals/interims matching played text are dropped before they can
+//!   contaminate the user's turn.
 //!
 //! Spike-grade by design: single in-flight pipeline, hard abort on
 //! barge-in, sequential turns, no persistence.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,6 +55,7 @@ struct Opts {
     install_id: Option<String>,
     dg: TokenSource,
     events_only: bool,
+    no_barge_in: bool,
     csv: String,
 }
 
@@ -61,6 +70,7 @@ fn parse(args: &[String]) -> Result<Opts> {
         install_id: None,
         dg: TokenSource { token: None, backend: None, install_id: None },
         events_only: false,
+        no_barge_in: false,
         csv: "s1-events.csv".into(),
     };
     let mut i = 0;
@@ -86,6 +96,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--dg-token" => o.dg.token = Some(take(&mut i)?),
             "--dg-backend" => o.dg.backend = Some(take(&mut i)?),
             "--events-only" => o.events_only = true,
+            "--no-barge-in" => o.no_barge_in = true,
             "--csv" => o.csv = take(&mut i)?,
             other => bail!("unknown flag: {other}"),
         }
@@ -160,11 +171,16 @@ pub async fn run(args: &[String]) -> Result<()> {
     let (mut dg_sink, mut dg_source) = dg_ws.split();
 
     // mic → deepgram pump (mic channel only — the practice capture shape)
+    let mic_rms = Arc::new(AtomicU32::new(0));
+    let mic_rms_w = Arc::clone(&mic_rms);
     tokio::spawn(async move {
         while let Some(chunk) = audio_rx.recv().await {
             if chunk.channel != AudioChannel::Microphone {
                 continue;
             }
+            let sq: f32 = chunk.pcm.iter().map(|s| s * s).sum::<f32>()
+                / chunk.pcm.len().max(1) as f32;
+            mic_rms_w.store(sq.sqrt().to_bits(), Ordering::Relaxed);
             let bytes: Vec<u8> = chunk
                 .pcm
                 .iter()
@@ -234,37 +250,51 @@ pub async fn run(args: &[String]) -> Result<()> {
                 let Ok(Message::Text(text)) = msg else { continue };
                 let v: serde_json::Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => continue };
                 match v["type"].as_str().unwrap_or("") {
-                    "SpeechStarted" => {
-                        log.log("speech_started", "");
-                        if speaking.load(Ordering::Relaxed) {
-                            if let Some(p) = pipeline.take() {
-                                let t0 = Instant::now();
-                                p.abort(&ring, tts.as_ref(), &mut log).await;
-                                log.log("barge_in", &format!("to-silence {}ms", t0.elapsed().as_millis()));
-                            }
-                        }
-                    }
+                    // NEVER a barge signal: speaker echo of our own TTS trips
+                    // VAD constantly (proven in dogfood run 1). Log only.
+                    "SpeechStarted" => log.log("speech_started", ""),
                     "UtteranceEnd" => log.log("utterance_end", ""),
                     "Results" => {
                         let transcript = v["channel"]["alternatives"][0]["transcript"].as_str().unwrap_or("");
                         let is_final = v["is_final"].as_bool().unwrap_or(false);
                         let speech_final = v["speech_final"].as_bool().unwrap_or(false);
                         if transcript.is_empty() { continue; }
+                        // Echo-ladder layer 2: we know exactly what text is
+                        // playing — drop mic transcripts that match it so the
+                        // counterpart can't contaminate the user's turn or
+                        // barge itself.
+                        if is_played_echo(transcript) {
+                            log.log(if is_final {"echo_drop_final"} else {"echo_drop_interim"}, transcript);
+                            continue;
+                        }
                         if is_final {
                             log.log(if speech_final {"final_speech"} else {"final"}, transcript);
                             turn.push(transcript);
                             if speech_final { turn.pending_commit = true; }
                         } else {
                             log.log("interim", transcript);
-                            // interim while counterpart speaks = barge-in confirm
-                            if speaking.load(Ordering::Relaxed)
-                                && transcript.split_whitespace().count() >= 2 {
-                                if let Some(p) = pipeline.take() {
-                                    let t0 = Instant::now();
-                                    p.abort(&ring, tts.as_ref(), &mut log).await;
-                                    log.log("barge_in", &format!("interim-confirm, to-silence {}ms", t0.elapsed().as_millis()));
-                                }
+                        }
+                        // Barge-in: real (non-echo) speech with ≥2 words while
+                        // counterpart audio is actually in the ring.
+                        let audio_playing = !ring.lock().unwrap().is_empty();
+                        if audio_playing && !opts.no_barge_in
+                            && transcript.split_whitespace().count() >= 2 {
+                            let t0 = Instant::now();
+                            if let Some(p) = pipeline.take() {
+                                p.abort(&ring, tts.as_ref(), &mut log).await;
+                            } else if let Some(t) = tts.as_ref() {
+                                // playback-only barge: LLM already finished,
+                                // audio still in flight (run-1 gap: this case
+                                // was impossible before)
+                                let _ = t.text_tx.send(TtsCmd::Clear);
+                                ring.lock().unwrap().clear();
                             }
+                            let mic = f32::from_bits(mic_rms.load(Ordering::Relaxed));
+                            log.log("barge_in", &format!(
+                                "to-silence {}ms · mic_rms {mic:.4} · playback_rms {:.4}",
+                                t0.elapsed().as_millis(),
+                                f32::from_bits(PLAYBACK_RMS.load(Ordering::Relaxed)),
+                            ));
                         }
                     }
                     other => log.log("dg_event", other),
@@ -279,12 +309,24 @@ pub async fn run(args: &[String]) -> Result<()> {
                         log.log("tts_first_audio", &format!("{ms}ms after commit"));
                         latencies.push(ms);
                         speaking.store(true, Ordering::Relaxed);
+                        // run-1 bug: single-sentence replies finished the LLM
+                        // stream before their first audio frame arrived, and
+                        // dropping the pipeline on Done lost this sample. The
+                        // turn now finalizes only when BOTH have happened.
+                        let finalize = {
+                            let p = pipeline.as_mut().expect("stage from live pipeline");
+                            p.first_audio = true;
+                            p.done_text.is_some()
+                        };
+                        if finalize { finalize_turn(&mut pipeline, &mut history, &mut log); }
                     }
-                    Stage::Done(ref full) => {
-                        speaking.store(false, Ordering::Relaxed);
-                        history.push(serde_json::json!({"role":"assistant","content": full.clone()}));
-                        log.log("turn_done", full);
-                        pipeline = None;
+                    Stage::Done(full) => {
+                        let finalize = {
+                            let p = pipeline.as_mut().expect("stage from live pipeline");
+                            p.done_text = Some(full);
+                            p.first_audio
+                        };
+                        if finalize { finalize_turn(&mut pipeline, &mut history, &mut log); }
                     }
                 }
             }
@@ -338,6 +380,24 @@ enum Stage {
 struct Pipeline {
     handle: tokio::task::JoinHandle<()>,
     stage_rx: mpsc::UnboundedReceiver<Stage>,
+    /// First TTS audio frame reached the ring.
+    first_audio: bool,
+    /// LLM stream finished; the full reply text, pending finalization.
+    done_text: Option<String>,
+}
+
+/// A turn is over when the LLM finished AND its first audio frame arrived
+/// (in either order). Records the reply into history and clears the slot.
+fn finalize_turn(
+    pipeline: &mut Option<Pipeline>,
+    history: &mut Vec<serde_json::Value>,
+    log: &mut EventLog,
+) {
+    if let Some(p) = pipeline.take() {
+        let full = p.done_text.unwrap_or_default();
+        history.push(serde_json::json!({"role":"assistant","content": full.clone()}));
+        log.log("turn_done", &full);
+    }
 }
 
 async fn recv_stage(p: &mut Option<Pipeline>) -> Option<Stage> {
@@ -368,7 +428,7 @@ impl Pipeline {
                 eprintln!("pipeline error: {e:#}");
             }
         });
-        Self { handle, stage_rx }
+        Self { handle, stage_rx, first_audio: false, done_text: None }
     }
 
     /// Hard abort: kill the LLM task, clear TTS synthesis, flush playback.
@@ -553,6 +613,7 @@ impl TtsLink {
                                 .unwrap()
                                 .replace(waiter);
                         }
+                        remember_played(&text);
                         let msg = serde_json::json!({"type":"Speak","text": text}).to_string();
                         if sink.send(Message::Text(msg)).await.is_err() { break; }
                         if sink.send(Message::Text(r#"{"type":"Flush"}"#.into())).await.is_err() { break; }
@@ -606,6 +667,49 @@ static PLAYBACK_RING: std::sync::OnceLock<Arc<Mutex<VecDeque<f32>>>> = std::sync
 static FIRST_AUDIO_WAITER: std::sync::OnceLock<
     Mutex<Option<(Instant, mpsc::UnboundedSender<Stage>)>>,
 > = std::sync::OnceLock::new();
+/// Instantaneous RMS of what the speakers are playing (f32 bits) —
+/// diagnostic for barge-in tuning and the future dominance gate.
+static PLAYBACK_RMS: AtomicU32 = AtomicU32::new(0);
+/// Token sets of recently played counterpart sentences, for the echo drop.
+#[allow(clippy::type_complexity)]
+static PLAYED_TEXT: std::sync::OnceLock<Mutex<VecDeque<(Instant, HashSet<String>)>>> =
+    std::sync::OnceLock::new();
+
+const ECHO_WINDOW: Duration = Duration::from_secs(20);
+const ECHO_OVERLAP: f32 = 0.7;
+
+fn norm_tokens(s: &str) -> HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+fn remember_played(text: &str) {
+    let mut q = PLAYED_TEXT.get_or_init(Default::default).lock().unwrap();
+    q.push_back((Instant::now(), norm_tokens(text)));
+    while q.front().is_some_and(|(t, _)| t.elapsed() > ECHO_WINDOW) {
+        q.pop_front();
+    }
+}
+
+/// True when a mic transcript is (mostly) our own recently played TTS:
+/// ≥70% of its tokens appear in one recently played sentence. Same
+/// tradeoff as the live path's EchoGuard — a user genuinely parroting the
+/// counterpart verbatim gets dropped too; acceptable.
+fn is_played_echo(transcript: &str) -> bool {
+    let toks = norm_tokens(transcript);
+    if toks.len() < 2 {
+        return false;
+    }
+    let q = PLAYED_TEXT.get_or_init(Default::default).lock().unwrap();
+    q.iter().any(|(when, played)| {
+        when.elapsed() <= ECHO_WINDOW && {
+            let overlap = toks.iter().filter(|t| played.contains(*t)).count();
+            overlap as f32 / toks.len() as f32 >= ECHO_OVERLAP
+        }
+    })
+}
 
 /// Start the cpal output stream; drains the shared ring, resampling
 /// 16 kHz mono → device rate/channels.
@@ -641,9 +745,12 @@ fn start_output(
             if src.is_empty() {
                 out.fill(0.0);
                 speaking.store(false, Ordering::Relaxed);
+                PLAYBACK_RMS.store(0f32.to_bits(), Ordering::Relaxed);
                 return;
             }
             speaking.store(true, Ordering::Relaxed);
+            let sq: f32 = src.iter().map(|s| s * s).sum::<f32>() / src.len() as f32;
+            PLAYBACK_RMS.store(sq.sqrt().to_bits(), Ordering::Relaxed);
             let up = resample_linear(&src, TTS_SAMPLE_RATE, rate);
             for (i, frame) in out.chunks_mut(channels).enumerate() {
                 let s = up.get(i).copied().unwrap_or(0.0);

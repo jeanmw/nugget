@@ -36,7 +36,14 @@ platform AEC did NOT cancel our own output).
                                ANTHROPIC_API_KEY, proxy hop NOT measured.
   --dg-token / --dg-backend / --install-id / --voice   As s2-tts
   --events-only                No LLM/TTS/playback; just log Deepgram events
+  --no-barge-in                Disable barge-in (clean latency measurement)
   --csv <file>                 Event log path (default s1-events.csv)
+
+Echo handling (learned from dogfood run 1 on speakers): SpeechStarted is
+never a barge signal (speaker echo trips VAD constantly); mic transcripts
+matching recently played counterpart text are dropped (echo_drop_* events)
+so the counterpart can neither barge itself nor leak into your turns.
+Barge-in = a ≥2-word NON-echo transcript while audio is in the ring.
 
 s5-bakeoff — answers: is Haiku a convincing counterpart, or does quality
 demand Sonnet (Opus = ceiling reference)? Plays a fixed scripted founder
