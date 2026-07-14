@@ -438,25 +438,41 @@ cargo run -p nugget-diar-spike -- --file call.wav --sm-mode channels   # Speechm
 cargo run -p nugget-diar-spike -- --file call.mp3 --pace fast          # quick transcript-quality pass, no latency numbers
 ```
 
-**First results (July 13 2026, synthetic 2-speaker clips — 3+ speaker test
-still pending):**
+**First results (July 13 2026, short real recordings — user's mic + YouTube
+audio through laptop speakers, i.e. the dogfood echo condition):**
 
-- **Deepgram missed a real speaker; Speechmatics caught them.** On a 2-speaker
-  2-min clip where speaker 2 says one short line, Speechmatics labeled it S2;
-  Deepgram nova-3 `diarize=true` folded everything into one speaker.
-  Transcription quality was comparable (one misheard word each).
-- **Speechmatics latency is `max_delay`-dominated and the knob is safe (so
-  far).** Final-transcript p50 tracked `max_delay` almost exactly (1.0→1.29s,
-  2.0→2.16s, 4.0→4.15s) with *identical* speaker labels across the sweep —
-  `max_delay=1.0` cost no observable label quality on these clips. Deepgram
-  finals run ~0.3–0.5s; Speechmatics ~1.3s at best — slower, but well inside
-  the 12s coach tick.
+| Test | Condition | Speechmatics (mono, enhanced) | Deepgram (nova-3, diarize) |
+|---|---|---|---|
+| 2-spk sparse | 2 speakers; spk 2 says one line | ✓ found both | ✗ collapsed to 1 speaker |
+| 2-spk echo | user + 1 video voice on speakers | ✓ 2 speakers | ✓ 2 speakers |
+| 3-spk echo | user + 2 video voices on speakers | ✓ 3 speakers, **0 attribution errors**, labels stable 78s | ✓ 3 speakers, **3 attribution errors** |
+| latency | `max_delay` sweep 1.0/2.0/4.0 | p50 ≈ max_delay+0.2s; labels identical across sweep | p50 0.3–0.5s |
+
+- **The Jul 8 diagnosis sharpens: the collapse was the *stereo channel path*,
+  not (primarily) Deepgram's diarizer.** On mono + diarization both providers
+  held 3 echo-condition speakers apart. The structural fix is leaving
+  channel-only attribution; the vendor question is about the error margin.
+- **Where the vendors split:** Deepgram missed a *sparse* speaker entirely
+  (the "quiet cofounder who chimes in once" case), and on the 3-speaker clip
+  produced two **phantom one-word turns** assigned to the wrong speaker (one
+  handed the *user* a word from a remote monologue — exactly what poisons
+  talk-ratio and what-did-the-founder-say signals) plus one merged turn.
+  Speechmatics had zero attribution errors on the same audio and slightly
+  cleaner text ("self-harm" vs Deepgram's "self harp"). Independently
+  corroborates the "phantom turns" failure AssemblyAI's vendor comparison
+  claims for Deepgram.
+- **Speechmatics latency is `max_delay`-dominated and the knob was safe on
+  these clips:** `max_delay=1.0` → ~1.3s finals with labels identical to the
+  4.0 run. Slower than Deepgram's ~0.3–0.5s but well inside the 12s coach
+  tick. Echo on the mono mix produced no phantom *speaker* on either provider
+  (as predicted above — the echo/attribution decoupling holds).
 - **Deepgram's `diarize_model=latest` param appears not to exist on the
-  streaming endpoint** — the server returns 400 Bad Request when it's added
-  (auth was fine: same key works without it). The [unverified] claim above
-  should be treated as wrong for `v1/listen` streaming; the baseline's default
-  diarizer is what we compared against, and it's the one that collapses
-  speakers.
+  streaming endpoint** — 400 Bad Request when added (auth fine without it).
+  Treat the [unverified] claim above as wrong for `v1/listen` streaming; the
+  default diarizer is the only one, and it's what produced the errors here.
+- **Still open:** label stability on a 40+ min recording; `channel_and_speaker`
+  on a real stereo capture; WER on a real discovery call; DPA/retention
+  confirmation and console pricing.
 
 Per run it writes `spike-out/<stem>/<run>.{jsonl,txt,summary.json}` — speaker
 turns, a readable transcript for WER eyeballing, and a summary (distinct
