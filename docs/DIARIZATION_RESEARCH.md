@@ -470,9 +470,30 @@ audio through laptop speakers, i.e. the dogfood echo condition):**
   streaming endpoint** — 400 Bad Request when added (auth fine without it).
   Treat the [unverified] claim above as wrong for `v1/listen` streaming; the
   default diarizer is the only one, and it's what produced the errors here.
-- **Still open:** label stability on a 40+ min recording; `channel_and_speaker`
-  on a real stereo capture; WER on a real discovery call; DPA/retention
-  confirmation and console pricing.
+**Long-call result (July 14 2026, 36-min All-In podcast through laptop
+speakers + user interjecting twice, Speechmatics mono, `max_delay=1.0`):**
+
+- **Sparse-speaker label stability held across 12.5 quiet minutes.** The
+  user's two short interjections (22:37 and 35:04, 13.5s total talk) both came
+  back as the same label (S5) — the "silent founder rejoins" case, under echo,
+  on the label that matters most. This is the case Deepgram erased on the
+  short clip.
+- **Compact label set over 36 min:** 6 speakers vs ~5 ground truth (4 hosts +
+  user; S2 at 48s is plausibly intro/ad voice). No fragmentation. One visible
+  defect: S1 (51% talk share, mostly the moderator) appears to have absorbed
+  at least one monologue from the host with the most similar register —
+  partial merge of the two closest voices, needs an audio spot-check to
+  confirm.
+- **Speechmatics sustained ~2.8x realtime ingest** (2139s of audio in 776s
+  wall) on the realtime endpoint without dropping. **Deepgram's streaming
+  socket dies on sustained faster-than-realtime input** — a 36-min file got
+  'connection closed' both unthrottled and at 5x; the harness caps its fast
+  pace at 2x. (Deepgram long-call baseline still pending re-run at 2x.)
+
+- **Still open:** Deepgram's long-call baseline (2x re-run); audio spot-check
+  of the suspected S1 merge; `channel_and_speaker` on a real stereo capture;
+  WER on a real discovery call; DPA/retention confirmation and console
+  pricing.
 
 Per run it writes `spike-out/<stem>/<run>.{jsonl,txt,summary.json}` — speaker
 turns, a readable transcript for WER eyeballing, and a summary (distinct

@@ -162,6 +162,16 @@ fn deepgram_key() -> Result<String> {
 }
 
 
+/// Latency = wall-arrival minus stream-time, which is only meaningful when
+/// audio is paced at realtime — in fast mode it's a large negative artifact.
+fn strip_latency_unless_realtime(turns: &mut [report::Utt], pace: Pace) {
+    if pace != Pace::Realtime {
+        for t in turns.iter_mut() {
+            t.latency_s = None;
+        }
+    }
+}
+
 async fn run_provider(
     provider: &str,
     args: &Args,
@@ -216,7 +226,8 @@ async fn run_provider(
                         ),
                     )
                 };
-                let turns = report::group_turns(&words);
+                let mut turns = report::group_turns(&words);
+                strip_latency_unless_realtime(&mut turns, args.pace);
                 let summary = report::summarize("speechmatics", &config, &turns, duration, wall);
                 report::write_outputs(out_dir, run_name, &turns, &summary)?;
                 Ok(summary)
@@ -230,7 +241,8 @@ async fn run_provider(
                 println!("running deepgram mono diarization (baseline)…");
                 let mono = decoded.mono_mix();
                 let (words, wall) = deepgram::run_mono(&cfg, &mono, args.pace).await?;
-                let turns = report::group_turns(&words);
+                let mut turns = report::group_turns(&words);
+                strip_latency_unless_realtime(&mut turns, args.pace);
                 let config = format!(
                     "model={} diarize=true{}",
                     args.dg_model,
