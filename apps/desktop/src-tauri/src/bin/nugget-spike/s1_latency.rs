@@ -892,7 +892,13 @@ fn mic_dominates_playback() -> (bool, f32, f32) {
 static PLAYED_TEXT: std::sync::OnceLock<Mutex<VecDeque<(Instant, HashSet<String>)>>> =
     std::sync::OnceLock::new();
 
-const ECHO_WINDOW: Duration = Duration::from_secs(20);
+/// Run 6: a long reply is still PLAYING when a 20s window (anchored at
+/// enqueue time — all sentences enqueue within ~2s of generation) expires,
+/// so its tail echo leaked through, committed as a user turn, and even
+/// self-barged the reply's last words. 45s covers the longest replies.
+/// Spike-grade: the real build anchors echo suppression to per-sentence
+/// playback time, which it gets for free from injection-at-playback-start.
+const ECHO_WINDOW: Duration = Duration::from_secs(45);
 const ECHO_OVERLAP: f32 = 0.7;
 
 fn norm_tokens(s: &str) -> HashSet<String> {
