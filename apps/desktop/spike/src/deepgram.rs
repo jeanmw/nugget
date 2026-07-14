@@ -99,12 +99,19 @@ pub async fn run_mono(cfg: &DgConfig, samples: &[f32], pace: Pace) -> Result<(Ve
         Ok::<_, anyhow::Error>(words)
     });
 
-    let mut interval = tokio::time::interval(Duration::from_millis(100));
+    // Deepgram closes the socket when audio arrives too far ahead of
+    // realtime (observed on a 35-min file sent unthrottled), so "fast" is
+    // capped at ~5x realtime here; Speechmatics buffers unpaced input fine.
+    let tick_ms = match pace {
+        Pace::Realtime => 100,
+        Pace::Fast => 20,
+    };
+    let mut interval = tokio::time::interval(Duration::from_millis(tick_ms));
     for chunk in samples.chunks(CHUNK_SAMPLES) {
-        if matches!(pace, Pace::Realtime) {
-            interval.tick().await;
-        }
-        sink.send(Message::Binary(f32_to_s16le(chunk))).await?;
+        interval.tick().await;
+        sink.send(Message::Binary(f32_to_s16le(chunk)))
+            .await
+            .context("Deepgram dropped the connection mid-stream")?;
     }
     sink.send(Message::Text(json!({"type": "CloseStream"}).to_string()))
         .await?;

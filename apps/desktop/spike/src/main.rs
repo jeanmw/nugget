@@ -161,41 +161,15 @@ fn deepgram_key() -> Result<String> {
     })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    load_dotenv();
-    let args = parse_args()?;
 
-    let decoded = audio::decode(&args.file)?;
-    let duration = decoded.duration_secs();
-    println!(
-        "decoded {} — {:.1}s, {} channel(s), source rate {} Hz",
-        args.file.display(),
-        duration,
-        decoded.channels.len(),
-        decoded.source_rate
-    );
-    if matches!(args.pace, Pace::Realtime) {
-        println!(
-            "pace=realtime: each provider run will take ~{:.0} minutes of wall clock",
-            duration / 60.0
-        );
-    }
-
-    let stem = args
-        .file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("run");
-    let out_dir = args
-        .out_dir
-        .clone()
-        .unwrap_or_else(|| Path::new("spike-out").join(stem));
-
-    let mut summaries = Vec::new();
-
-    for provider in &args.providers {
-        match provider.as_str() {
+async fn run_provider(
+    provider: &str,
+    args: &Args,
+    decoded: &audio::DecodedAudio,
+    duration: f64,
+    out_dir: &Path,
+) -> Result<report::Summary> {
+    match provider {
             "speechmatics" => {
                 let cfg = speechmatics::SmConfig {
                     api_key: key("SPEECHMATICS_API_KEY")?,
@@ -244,8 +218,8 @@ async fn main() -> Result<()> {
                 };
                 let turns = report::group_turns(&words);
                 let summary = report::summarize("speechmatics", &config, &turns, duration, wall);
-                report::write_outputs(&out_dir, run_name, &turns, &summary)?;
-                summaries.push(summary);
+                report::write_outputs(out_dir, run_name, &turns, &summary)?;
+                return Ok(summary);
             }
             "deepgram" => {
                 let cfg = deepgram::DgConfig {
@@ -266,10 +240,56 @@ async fn main() -> Result<()> {
                         .unwrap_or_default()
                 );
                 let summary = report::summarize("deepgram", &config, &turns, duration, wall);
-                report::write_outputs(&out_dir, "deepgram-mono", &turns, &summary)?;
-                summaries.push(summary);
+                report::write_outputs(out_dir, "deepgram-mono", &turns, &summary)?;
+                return Ok(summary);
             }
-            other => bail!("unknown provider: {other}"),
+        other => bail!("unknown provider: {other}"),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    load_dotenv();
+    let args = parse_args()?;
+
+    let decoded = audio::decode(&args.file)?;
+    let duration = decoded.duration_secs();
+    println!(
+        "decoded {} — {:.1}s, {} channel(s), source rate {} Hz",
+        args.file.display(),
+        duration,
+        decoded.channels.len(),
+        decoded.source_rate
+    );
+    if matches!(args.pace, Pace::Realtime) {
+        println!(
+            "pace=realtime: each provider run will take ~{:.0} minutes of wall clock",
+            duration / 60.0
+        );
+    }
+
+    let stem = args
+        .file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("run");
+    let out_dir = args
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| Path::new("spike-out").join(stem));
+
+    let mut summaries = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+
+    for provider in &args.providers {
+        let result = run_provider(provider, &args, &decoded, duration, &out_dir).await;
+        match result {
+            Ok(summary) => summaries.push(summary),
+            // One provider failing must not eat the other's results.
+            Err(e) => {
+                eprintln!("{provider} run FAILED: {e:#}");
+                failures.push(provider.clone());
+            }
         }
     }
 
@@ -294,6 +314,9 @@ async fn main() -> Result<()> {
         for (spk, secs) in &s.talk_time_s {
             println!("    {spk}: {:.0}s talk time", secs);
         }
+    }
+    if !failures.is_empty() {
+        println!("\nFAILED (results above are still valid): {}", failures.join(", "));
     }
     println!(
         "\nspike protocol reminders (docs/DIARIZATION_RESEARCH.md): check label \
