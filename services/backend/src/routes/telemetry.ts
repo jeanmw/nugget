@@ -42,6 +42,36 @@ const eventSchema = z.discriminatedUnion('type', [
       // (never the user-authored mode name or description).
       mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']).optional(),
       custom_mode_id: z.string().min(1).max(64).optional(),
+      // Added later — optional so clients predating Practice Mode still
+      // validate. true = spoken AI-roleplay session; lets the retention
+      // universe exclude practice without new plumbing.
+      is_practice: z.boolean().optional(),
+    }),
+  }),
+  baseEvent.extend({
+    // Practice Mode: session start, paired with session_started
+    // {is_practice: true}. Enums/bools only — the persona is identified
+    // by kind, never by its label or prompt.
+    type: z.literal('practice_session_started'),
+    attrs: z.object({
+      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']),
+      persona_kind: z.enum(['archetype', 'user_authored']),
+      coached: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    // Practice Mode: session end — the practice engine's behavioral
+    // counters + commit→first-audio latency percentiles. Numbers only.
+    type: z.literal('practice_session_ended'),
+    attrs: z.object({
+      duration_sec: z.number().int().nonnegative().max(86_400),
+      counterpart_turns: z.number().int().nonnegative().max(10_000),
+      passes: z.number().int().nonnegative().max(10_000),
+      barge_ins: z.number().int().nonnegative().max(10_000),
+      echo_drops: z.number().int().nonnegative().max(100_000),
+      tts_chars: z.number().int().nonnegative().max(10_000_000),
+      response_latency_p50_ms: z.number().int().nonnegative().max(600_000).optional(),
+      response_latency_p95_ms: z.number().int().nonnegative().max(600_000).optional(),
     }),
   }),
   baseEvent.extend({

@@ -434,6 +434,8 @@ pub fn run() {
             commands::stop_file_session,
             commands::start_live_session,
             commands::stop_live_session,
+            commands::start_practice_session,
+            commands::stop_practice_session,
             commands::toggle_mic_mute,
             commands::get_mic_mute_state,
             commands::set_session_paused,

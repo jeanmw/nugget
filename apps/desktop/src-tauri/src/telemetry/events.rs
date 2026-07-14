@@ -118,6 +118,11 @@ pub struct SessionStartedAttrs {
     /// the no-content invariant holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_mode_id: Option<String>,
+    /// Spoken AI-roleplay session (Practice Mode). Additive so the
+    /// retention/updater plumbing keyed on this event keeps working
+    /// while the universe becomes segmentable. The full practice funnel
+    /// rides the dedicated practice_session_* events.
+    pub is_practice: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -326,6 +331,45 @@ pub struct CalendarReminderShownAttrs {
     pub lead_seconds: u32,
 }
 
+/// Where a practice persona came from. Pass 1 ships archetypes only;
+/// `user_authored` arrives with the Pass-2 persona compiler.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaKind {
+    Archetype,
+    UserAuthored,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticeSessionStartedAttrs {
+    /// Which coaching mode the practice ran against.
+    pub mode_kind: SessionModeKind,
+    pub persona_kind: PersonaKind,
+    /// Whether the live coach layer was spawned (the coached arm).
+    /// Always true in Pass 1; the uncoached arm arrives in Pass 2.
+    pub coached: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticeSessionEndedAttrs {
+    pub duration_sec: u32,
+    /// Counterpart replies actually spoken (excludes [PASS] silences).
+    pub counterpart_turns: u32,
+    /// Turns the counterpart answered with deliberate silence.
+    pub passes: u32,
+    pub barge_ins: u32,
+    /// Mic transcripts dropped as echo of our own TTS.
+    pub echo_drops: u32,
+    /// Synthesized characters — the TTS COGS proxy.
+    pub tts_chars: u32,
+    /// Commit→first-audio percentiles (the latency gate numbers).
+    /// Absent when no counterpart reply produced audio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_latency_p50_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_latency_p95_ms: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AskAskedAttrs {
     /// Which UI surface the ask came from.
@@ -420,6 +464,13 @@ pub enum Event {
     },
     /// The user hit "Start now" on an event in the Upcoming list. No content.
     UpcomingCallStarted {},
+    /// A practice (spoken AI roleplay) session started. Counts/enums
+    /// only; the persona is identified by kind, never by its label or
+    /// prompt. Pairs with `SessionStarted{is_practice: true}`.
+    PracticeSessionStarted(PracticeSessionStartedAttrs),
+    /// A practice session ended — the practice engine's behavioral
+    /// counters + latency percentiles. Numbers only.
+    PracticeSessionEnded(PracticeSessionEndedAttrs),
 }
 
 #[cfg(test)]
@@ -501,6 +552,7 @@ mod tests {
             platform_audio_fallback: false,
             mode_kind: SessionModeKind::Discovery,
             custom_mode_id: None,
+            is_practice: false,
         });
         let v = json_of(&ev);
         assert_eq!(v["type"], "session_started");
@@ -508,6 +560,7 @@ mod tests {
         assert_eq!(v["attrs"]["audio_layout"], "stereo_mic_system");
         assert_eq!(v["attrs"]["platform_audio_fallback"], false);
         assert_eq!(v["attrs"]["mode_kind"], "discovery");
+        assert_eq!(v["attrs"]["is_practice"], false);
         // Built-in modes omit the custom id entirely.
         assert!(v["attrs"].get("custom_mode_id").is_none());
     }
@@ -520,10 +573,53 @@ mod tests {
             platform_audio_fallback: true,
             mode_kind: SessionModeKind::Custom,
             custom_mode_id: Some("cm_abc123".into()),
+            is_practice: false,
         });
         let v = json_of(&ev);
         assert_eq!(v["attrs"]["mode_kind"], "custom");
         assert_eq!(v["attrs"]["custom_mode_id"], "cm_abc123");
+    }
+
+    #[test]
+    fn practice_events_serialise_with_typed_attrs() {
+        let v = json_of(&Event::PracticeSessionStarted(PracticeSessionStartedAttrs {
+            mode_kind: SessionModeKind::Fundraising,
+            persona_kind: PersonaKind::Archetype,
+            coached: true,
+        }));
+        assert_eq!(v["type"], "practice_session_started");
+        assert_eq!(v["attrs"]["mode_kind"], "fundraising");
+        assert_eq!(v["attrs"]["persona_kind"], "archetype");
+        assert_eq!(v["attrs"]["coached"], true);
+
+        let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
+            duration_sec: 600,
+            counterpart_turns: 14,
+            passes: 5,
+            barge_ins: 2,
+            echo_drops: 7,
+            tts_chars: 2_400,
+            response_latency_p50_ms: Some(950),
+            response_latency_p95_ms: Some(1_400),
+        }));
+        assert_eq!(v["type"], "practice_session_ended");
+        assert_eq!(v["attrs"]["counterpart_turns"], 14);
+        assert_eq!(v["attrs"]["passes"], 5);
+        assert_eq!(v["attrs"]["response_latency_p50_ms"], 950);
+
+        // A session where the counterpart never spoke omits latency —
+        // matches the Zod mirror's optional fields.
+        let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
+            duration_sec: 30,
+            counterpart_turns: 0,
+            passes: 0,
+            barge_ins: 0,
+            echo_drops: 0,
+            tts_chars: 0,
+            response_latency_p50_ms: None,
+            response_latency_p95_ms: None,
+        }));
+        assert!(v["attrs"].get("response_latency_p50_ms").is_none());
     }
 
     #[test]
