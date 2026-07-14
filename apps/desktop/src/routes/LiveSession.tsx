@@ -10,6 +10,7 @@ import {
   startFileSession,
   stopFileSession,
   stopLiveSession,
+  stopPracticeSession,
   switchSessionMode,
   toggleMicMute,
   updateSessionTitle,
@@ -364,6 +365,10 @@ export default function LiveSession(): JSX.Element {
     : null;
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
+  // Practice sessions ride the live-session surface (same events, same
+  // transcript) but stop through their own command and never float the
+  // pill overlay (full window only in v1).
+  const isPractice = searchParams.get("practice") === "1";
   const isReview = false as const;
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
@@ -1148,7 +1153,9 @@ export default function LiveSession(): JSX.Element {
     if (!sessionId) return;
     clearInterval(timerRef.current);
     try {
-      if (isLive) {
+      if (isPractice) {
+        await stopPracticeSession(sessionId);
+      } else if (isLive) {
         await stopLiveSession(sessionId);
       } else {
         await stopFileSession(sessionId);
@@ -1157,7 +1164,7 @@ export default function LiveSession(): JSX.Element {
       // Still navigate even if the stop call fails
     }
     navigate(`/session/${sessionId}`);
-  }, [sessionId, isLive, navigate]);
+  }, [sessionId, isLive, isPractice, navigate]);
 
   // Keep the latest handleStop reachable from the overlay listener below
   // without re-subscribing (which would re-open the overlay).
@@ -1221,12 +1228,14 @@ export default function LiveSession(): JSX.Element {
 
   // Compact mode: float the overlay + tuck the main window away when the
   // call starts. LiveSession only mounts for an active session, so
-  // compactMode alone gates this.
+  // compactMode alone gates this. Practice keeps the full window — the
+  // pill exists to be unobtrusive beside a real meeting, and practice
+  // has no meeting window to make room for.
   useEffect(() => {
-    if (isReview || !compactMode) return;
+    if (isReview || !compactMode || isPractice) return;
     void openCoachingOverlay(Date.now());
     setOverlayVisible(true);
-  }, [isReview, compactMode]);
+  }, [isReview, compactMode, isPractice]);
 
   const handleToggleOverlay = useCallback(() => {
     setOverlayVisible((prev) => {

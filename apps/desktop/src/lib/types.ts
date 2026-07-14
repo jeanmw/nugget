@@ -256,6 +256,8 @@ export interface SessionSummary {
   /** Label of the live-GENERATED coach that ran this session (the stored
    *  mode stays "general" for generated swaps). Null everywhere else. */
   autoCoachLabel?: string | null;
+  /** Spoken AI-roleplay session (Practice Mode). */
+  isPractice?: boolean;
 }
 
 export interface UtteranceRow {
@@ -329,6 +331,9 @@ export interface SessionDetail extends SessionSummary {
    *  Powers the review page's "Save this coach" affordance; nulled after
    *  a successful save. */
   autoCoachJson?: string | null;
+  /** Practice sessions only: the persona snapshot
+   *  `{id, label, role, voice}` taken at session start. */
+  practiceJson?: string | null;
 }
 
 /** Live agenda question as managed by AgendaPanel. */

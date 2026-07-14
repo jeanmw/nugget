@@ -336,6 +336,17 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
 }
 
+/** Start a practice (spoken AI roleplay) session. Pass 1: one archetype
+ *  persona + fundraising mode, chosen by the backend. Requires
+ *  settings.practice.enabled. Returns the session id. */
+export async function startPracticeSession(): Promise<string> {
+  return invoke<string>("start_practice_session");
+}
+
+export async function stopPracticeSession(sessionId: string): Promise<void> {
+  await invoke("stop_practice_session", { sessionId });
+}
+
 // ── Compact coaching overlay ──────────────────────────────────────────
 // Pure window operations; the caller decides when based on
 // ui.coaching_window_mode. See src-tauri/src/commands.rs.
