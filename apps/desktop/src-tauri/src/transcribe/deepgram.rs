@@ -37,6 +37,9 @@ struct DgResponse {
     channel_index: Option<Vec<u32>>,
     channel: Option<DgChannel>,
     is_final: Option<bool>,
+    /// Present on Results when `endpointing` is enabled: Deepgram's own
+    /// end-of-speech verdict for this final. Practice-mode only today.
+    speech_final: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +88,96 @@ fn build_listen_url(model: &str, layout: ChannelLayout) -> String {
     }
 }
 
+/// Options for the practice-mode listen stream (mic-only roleplay).
+#[derive(Debug, Clone, Copy)]
+pub struct DgOptions {
+    /// Deepgram endpointing window (ms) — how much silence promotes a
+    /// final to `speech_final`.
+    pub endpointing_ms: u32,
+    /// How much silence after the last word fires `UtteranceEnd`.
+    pub utterance_end_ms: u32,
+}
+
+impl Default for DgOptions {
+    fn default() -> Self {
+        // Field-validated in the Pass-0 spike (S4, six dogfood runs):
+        // endpointing 300 arms early; the real end-of-turn decision lives
+        // in the TurnGate's quiet windows (see practice::turn), not here.
+        Self {
+            endpointing_ms: 300,
+            utterance_end_ms: 1000,
+        }
+    }
+}
+
+/// Practice needs raw turn signals, not diarized utterances. `diarize`
+/// is deliberately ABSENT from this URL: on a mic-only practice stream
+/// the only second "voice" is our own TTS echo, and diarization would
+/// tag it as a real speaker — fabricating counterpart turns that
+/// duplicate the injected transcript. The practice engine hard-tags
+/// every mic utterance as Founder instead.
+fn build_practice_listen_url(model: &str, opts: DgOptions) -> String {
+    format!(
+        "{}?model={}&interim_results=true&punctuate=true&vad_events=true\
+         &encoding=linear16&sample_rate=16000&channels=1\
+         &endpointing={}&utterance_end_ms={}&mip_opt_out=true",
+        DEEPGRAM_WS_BASE, model, opts.endpointing_ms, opts.utterance_end_ms
+    )
+}
+
+/// Raw turn-relevant events for the practice turn engine. Everything the
+/// engine's commit logic consumes arrives through this one enum so the
+/// TurnGate can be driven (and unit-tested) off a recorded event stream.
+#[derive(Debug, Clone)]
+pub enum DgTurnEvent {
+    /// VAD fired. NEVER a barge/commit signal — speaker echo of our own
+    /// TTS trips it constantly (spike S3a) — but useful in logs.
+    SpeechStarted,
+    /// Deepgram's authoritative "they actually stopped" signal; fires
+    /// even when `speech_final` gets skipped (spike run 5).
+    UtteranceEnd,
+    /// A non-empty transcript. Empty keep-alive Results are filtered out
+    /// HERE, structurally: run 5's dead-air bug was empty results
+    /// resetting the engine's grace timer, so they never reach it.
+    Transcript {
+        text: String,
+        is_final: bool,
+        speech_final: bool,
+        t_start: f64,
+        t_end: f64,
+    },
+}
+
+/// Parse one Deepgram text message into a practice turn event.
+fn turn_event_from_message(text: &str) -> Option<DgTurnEvent> {
+    let resp: DgResponse = serde_json::from_str(text).ok()?;
+    match resp.response_type.as_deref() {
+        Some("SpeechStarted") => Some(DgTurnEvent::SpeechStarted),
+        Some("UtteranceEnd") => Some(DgTurnEvent::UtteranceEnd),
+        Some("Results") => {
+            let alt = resp.channel?.alternatives.into_iter().next()?;
+            if alt.transcript.is_empty() {
+                return None;
+            }
+            let (t_start, t_end) = match alt.words.as_deref() {
+                Some(words) if !words.is_empty() => (
+                    words.first().map(|w| w.start).unwrap_or(0.0),
+                    words.last().map(|w| w.end).unwrap_or(0.0),
+                ),
+                _ => (0.0, 0.0),
+            };
+            Some(DgTurnEvent::Transcript {
+                text: alt.transcript,
+                is_final: resp.is_final.unwrap_or(false),
+                speech_final: resp.speech_final.unwrap_or(false),
+                t_start,
+                t_end,
+            })
+        }
+        _ => None,
+    }
+}
+
 pub struct DeepgramStream {
     /// Send PCM i16 frames here; they'll be forwarded over the WebSocket.
     /// In `Stereo` layout the samples must already be L/R interleaved.
@@ -93,25 +186,33 @@ pub struct DeepgramStream {
     utterance_rx: Option<mpsc::UnboundedReceiver<Utterance>>,
 }
 
+/// Build the authenticated WS upgrade request for any Deepgram stream.
+/// The `dg-retention: none` header (post-processing storage opt-out) is
+/// set HERE so every Deepgram connection carries it — it is the second
+/// half of the privacy posture next to `mip_opt_out=true` in the URLs.
+fn ws_request(url: &str, token: &SecretString) -> Result<Request<()>> {
+    Request::builder()
+        .uri(url)
+        .header("Authorization", format!("Bearer {}", token.expose_secret()))
+        .header("dg-retention", "none")
+        .header(
+            "Sec-WebSocket-Key",
+            tungstenite::handshake::client::generate_key(),
+        )
+        .header("Sec-WebSocket-Version", "13")
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Host", "api.deepgram.com")
+        .body(())
+        .context("failed to build Deepgram WebSocket request")
+}
+
 impl DeepgramStream {
     /// Open a streaming connection to Deepgram with the given channel layout.
     pub async fn connect(token: &SecretString, model: &str, layout: ChannelLayout) -> Result<Self> {
         let url = build_listen_url(model, layout);
 
-        let request = Request::builder()
-            .uri(&url)
-            .header("Authorization", format!("Bearer {}", token.expose_secret()))
-            .header("dg-retention", "none")
-            .header(
-                "Sec-WebSocket-Key",
-                tungstenite::handshake::client::generate_key(),
-            )
-            .header("Sec-WebSocket-Version", "13")
-            .header("Connection", "Upgrade")
-            .header("Upgrade", "websocket")
-            .header("Host", "api.deepgram.com")
-            .body(())
-            .context("failed to build Deepgram WebSocket request")?;
+        let request = ws_request(&url, token)?;
 
         let (ws_stream, _response) = tokio_tungstenite::connect_async(request)
             .await
@@ -234,6 +335,71 @@ impl DeepgramStream {
     /// Take the utterance receiver. Can only be called once.
     pub fn take_utterance_rx(&mut self) -> Option<mpsc::UnboundedReceiver<Utterance>> {
         self.utterance_rx.take()
+    }
+}
+
+/// Mic-only listen stream for practice sessions: raw turn events out,
+/// PCM in. Unlike `DeepgramStream` there is no utterance parsing here —
+/// the practice turn engine owns end-of-turn semantics and synthesizes
+/// the session's `Utterance`s itself (mic hard-tagged Founder,
+/// counterpart injected at playback start).
+pub struct PracticeDgStream {
+    pub audio_tx: mpsc::Sender<Vec<i16>>,
+    pub event_rx: mpsc::UnboundedReceiver<DgTurnEvent>,
+}
+
+impl PracticeDgStream {
+    pub async fn connect(token: &SecretString, model: &str, opts: DgOptions) -> Result<Self> {
+        let url = build_practice_listen_url(model, opts);
+        let request = ws_request(&url, token)?;
+        let (ws_stream, _response) = tokio_tungstenite::connect_async(request)
+            .await
+            .context("failed to connect to Deepgram practice WebSocket")?;
+        let (mut ws_sink, mut ws_source) = ws_stream.split();
+
+        let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<i16>>(128);
+        let (event_tx, event_rx) = mpsc::unbounded_channel::<DgTurnEvent>();
+
+        tokio::spawn(async move {
+            while let Some(pcm_i16) = audio_rx.recv().await {
+                let bytes: Vec<u8> = pcm_i16.iter().flat_map(|s| s.to_le_bytes()).collect();
+                if ws_sink.send(Message::Binary(bytes)).await.is_err() {
+                    tracing::warn!("practice deepgram ws send failed, closing sender");
+                    break;
+                }
+            }
+            if let Err(e) = ws_sink
+                .send(Message::Text(r#"{"type":"CloseStream"}"#.into()))
+                .await
+            {
+                tracing::warn!("practice deepgram CloseStream send failed: {e}");
+            }
+        });
+
+        tokio::spawn(async move {
+            while let Some(msg) = ws_source.next().await {
+                let msg = match msg {
+                    Ok(m) => m,
+                    Err(e) => {
+                        tracing::warn!("practice deepgram ws recv error: {e}");
+                        break;
+                    }
+                };
+                let text = match msg {
+                    Message::Text(t) => t,
+                    Message::Close(_) => break,
+                    _ => continue,
+                };
+                if let Some(event) = turn_event_from_message(&text) {
+                    if event_tx.send(event).is_err() {
+                        break;
+                    }
+                }
+            }
+            tracing::debug!("practice deepgram event receiver finished");
+        });
+
+        Ok(Self { audio_tx, event_rx })
     }
 }
 
@@ -465,6 +631,12 @@ mod tests {
                 "missing MIP opt-out for {layout:?}: {url}"
             );
         }
+        // The practice stream is a third Deepgram URL — same posture.
+        let practice = build_practice_listen_url("nova-3", DgOptions::default());
+        assert!(
+            practice.contains("mip_opt_out=true"),
+            "missing MIP opt-out for practice: {practice}"
+        );
     }
 
     #[test]
@@ -473,6 +645,90 @@ mod tests {
         assert!(mono.contains("channels=1") && mono.contains("diarize=true"));
         let stereo = build_listen_url("nova-3", ChannelLayout::Stereo);
         assert!(stereo.contains("channels=2") && stereo.contains("multichannel=true"));
+    }
+
+    #[test]
+    fn practice_url_has_turn_signals_and_no_diarize() {
+        let url = build_practice_listen_url(
+            "nova-3",
+            DgOptions {
+                endpointing_ms: 300,
+                utterance_end_ms: 1000,
+            },
+        );
+        // Turn signals the practice engine depends on.
+        assert!(url.contains("vad_events=true"));
+        assert!(url.contains("endpointing=300"));
+        assert!(url.contains("utterance_end_ms=1000"));
+        assert!(url.contains("interim_results=true"));
+        assert!(url.contains("channels=1"));
+        // diarize must be ABSENT: on a mic-only stream the only second
+        // voice is our own TTS echo, and diarization would fabricate
+        // counterpart turns from it.
+        assert!(!url.contains("diarize"), "practice URL must not diarize: {url}");
+    }
+
+    // ── Practice turn-event parsing ──────────────────────────────────────
+
+    #[test]
+    fn turn_event_parses_vad_and_utterance_end() {
+        assert!(matches!(
+            turn_event_from_message(r#"{"type":"SpeechStarted"}"#),
+            Some(DgTurnEvent::SpeechStarted)
+        ));
+        assert!(matches!(
+            turn_event_from_message(r#"{"type":"UtteranceEnd"}"#),
+            Some(DgTurnEvent::UtteranceEnd)
+        ));
+        assert!(turn_event_from_message(r#"{"type":"Metadata"}"#).is_none());
+    }
+
+    #[test]
+    fn turn_event_carries_speech_final_and_timestamps() {
+        let json = serde_json::json!({
+            "type": "Results",
+            "is_final": true,
+            "speech_final": true,
+            "channel": { "alternatives": [{
+                "transcript": "Does that work?",
+                "words": [
+                    {"word": "does", "start": 1.0, "end": 1.2},
+                    {"word": "that", "start": 1.2, "end": 1.4},
+                    {"word": "work", "start": 1.4, "end": 1.8}
+                ]
+            }]}
+        })
+        .to_string();
+        match turn_event_from_message(&json) {
+            Some(DgTurnEvent::Transcript {
+                text,
+                is_final,
+                speech_final,
+                t_start,
+                t_end,
+            }) => {
+                assert_eq!(text, "Does that work?");
+                assert!(is_final && speech_final);
+                assert_eq!(t_start, 1.0);
+                assert_eq!(t_end, 1.8);
+            }
+            other => panic!("expected transcript event, got {other:?}"),
+        }
+    }
+
+    /// Run 5's dead-air bug: Deepgram's ~1/s empty keep-alive Results
+    /// reset the old grace timer so turns never committed. They are
+    /// filtered at the parse layer so the engine structurally can't see
+    /// them.
+    #[test]
+    fn turn_event_drops_empty_keepalive_results() {
+        let json = serde_json::json!({
+            "type": "Results",
+            "is_final": false,
+            "channel": { "alternatives": [{ "transcript": "", "words": [] }]}
+        })
+        .to_string();
+        assert!(turn_event_from_message(&json).is_none());
     }
 
     #[test]
