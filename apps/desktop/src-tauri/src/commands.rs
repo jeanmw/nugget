@@ -9116,6 +9116,7 @@ mod export_tests {
                 top_flag: None,
                 composite_score: None,
                 auto_coach_label: None,
+                is_practice: false,
             },
             utterances: vec![store::UtteranceRow {
                 id: 1,
@@ -9135,6 +9136,7 @@ mod export_tests {
             call_context: None,
             attachments: vec![],
             auto_coach_json: None,
+            practice_json: None,
         }
     }
 

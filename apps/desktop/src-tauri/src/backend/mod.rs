@@ -388,6 +388,15 @@ pub fn default_surface_models() -> HashMap<String, SurfaceAssignment> {
             model: "claude-haiku-4-5".into(),
         },
     );
+    // Practice-session counterpart brain: Haiku 4.5 confirmed over six
+    // spoken dogfood sessions (Pass-0 S5); latency + COGS both favor it.
+    m.insert(
+        "practice".into(),
+        SurfaceAssignment {
+            provider: "anthropic".into(),
+            model: "claude-haiku-4-5".into(),
+        },
+    );
     m
 }
 

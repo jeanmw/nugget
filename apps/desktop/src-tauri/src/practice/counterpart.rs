@@ -177,7 +177,7 @@ async fn drive_llm(
     // before any sentence can reach TTS.
     let mut pass_checked = false;
 
-    let mut emit_sentence = |text: String| {
+    let emit_sentence = |text: String| {
         let id = sentence_ids.fetch_add(1, Ordering::Relaxed);
         let _ = tx.send(CounterpartEvent::Sentence { id, text });
     };

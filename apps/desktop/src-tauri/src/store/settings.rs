@@ -254,6 +254,15 @@ pub struct IntegrationsConfig {
     pub google_calendar: GoogleCalendarConfig,
 }
 
+/// Practice Mode (spoken AI roleplay). Default OFF while it's in the
+/// walking-skeleton phase — flip `practice.enabled` in settings.json to
+/// surface the Home entry and allow `start_practice_session`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PracticeConfig {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -265,6 +274,7 @@ pub struct Settings {
     pub integrations: IntegrationsConfig,
     pub founder: FounderConfig,
     pub legal: LegalConfig,
+    pub practice: PracticeConfig,
 }
 
 pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {
