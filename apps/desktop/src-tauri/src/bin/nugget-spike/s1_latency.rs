@@ -233,15 +233,35 @@ pub async fn run(args: &[String]) -> Result<()> {
             _ = &mut grace, if turn.pending_commit => {
                 let text = turn.take();
                 if !text.trim().is_empty() {
-                    log.log("turn_commit", &text);
-                    if !opts.events_only {
-                        // barge any active pipeline (shouldn't happen here, but safe)
-                        if let Some(p) = pipeline.take() { p.abort(&ring, tts.as_ref(), &mut log).await; }
-                        history.push(serde_json::json!({"role":"user","content": text}));
-                        pipeline = Some(Pipeline::start(
-                            &opts, api_key.clone(), history.clone(),
-                            tts.as_ref().unwrap().text_tx.clone(),
-                        ));
+                    let audio_playing = !ring.lock().unwrap().is_empty();
+                    // Run 3: "Yeah." while the counterpart was mid-reply
+                    // committed as a turn and spawned a response QUEUED
+                    // behind the playing audio. A ≤2-word utterance during
+                    // playback is a listening noise, not a turn. (Tradeoff:
+                    // one-word barge commands don't work in the spike.)
+                    if audio_playing && text.split_whitespace().count() <= 2 {
+                        log.log("backchannel", &text);
+                    } else {
+                        log.log("turn_commit", &text);
+                        if !opts.events_only {
+                            if audio_playing {
+                                // The user moved the conversation on — the
+                                // rest of the old reply is stale. Preempt it
+                                // rather than queueing behind it (run 3).
+                                if let Some(t) = tts.as_ref() {
+                                    let _ = t.text_tx.send(TtsCmd::Clear);
+                                }
+                                ring.lock().unwrap().clear();
+                                log.log("preempt_playback", "");
+                            }
+                            // barge any active pipeline (shouldn't happen here, but safe)
+                            if let Some(p) = pipeline.take() { p.abort(&ring, tts.as_ref(), &mut log).await; }
+                            history.push(serde_json::json!({"role":"user","content": text}));
+                            pipeline = Some(Pipeline::start(
+                                &opts, api_key.clone(), history.clone(),
+                                tts.as_ref().unwrap().text_tx.clone(),
+                            ));
+                        }
                     }
                 }
             }
