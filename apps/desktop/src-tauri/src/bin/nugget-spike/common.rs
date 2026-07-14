@@ -5,6 +5,13 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
+/// Well-known install id for spike runs. Not a secret — an arbitrary UUID
+/// committed on purpose so every dev environment allowlists ONE stable row
+/// once (`PUT /admin/installs/<id>` on the local backend) instead of
+/// chasing a fresh random id per run. A random default here cost a debug
+/// cycle: the backend 403s unknown ids whenever the allowlist is non-empty.
+pub const SPIKE_INSTALL_ID: &str = "d0d6f00d-5e1f-4a11-8a55-9a9e00000001";
+
 /// Where a Deepgram access token comes from. Priority: pre-minted token >
 /// backend mint > DEEPGRAM_API_KEY direct grant.
 pub struct TokenSource {
@@ -22,8 +29,9 @@ impl TokenSource {
             let install_id = self
                 .install_id
                 .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                .unwrap_or_else(|| SPIKE_INSTALL_ID.to_string());
             let url = format!("{}/v1/deepgram/token", base.trim_end_matches('/'));
+            println!("minting deepgram token: GET {url} as install {install_id}");
             let resp = reqwest::Client::new()
                 .get(&url)
                 .header("x-install-id", &install_id)
@@ -35,7 +43,17 @@ impl TokenSource {
             let status = resp.status();
             if !status.is_success() {
                 let body = resp.text().await.unwrap_or_default();
-                bail!("backend token mint returned {status}: {body}");
+                if status == reqwest::StatusCode::FORBIDDEN {
+                    bail!(
+                        "backend token mint returned {status} for install {install_id}: {body}\n\
+                         → that id isn't on this backend's install_allowlist. Allowlist it once:\n\
+                           curl -X PUT {base}/admin/installs/{install_id} \\\n\
+                             -H \"Authorization: Bearer $ADMIN_TOKEN\" -H \"content-type: application/json\" \\\n\
+                             -d '{{\"install_id\":\"{install_id}\",\"note\":\"nugget-spike dev harness\"}}'",
+                        base = base.trim_end_matches('/'),
+                    );
+                }
+                bail!("backend token mint returned {status} for install {install_id}: {body}");
             }
             #[derive(serde::Deserialize)]
             struct R {

@@ -78,6 +78,14 @@ ENVIRONMENT:
                                POST /v1/auth/grant (requires Member+ key)
 
 Exactly one auth source is used, priority: --token > --backend > env.
+
+INSTALL AUTH: when minting via --backend / --dg-backend / --llm-backend,
+requests default to the well-known spike install id
+d0d6f00d-5e1f-4a11-8a55-9a9e00000001 (override with --install-id). The
+backend 403s ids that aren't on its install_allowlist whenever that table
+is non-empty (an empty allowlist IS the "auth disabled" dev state), so
+allowlist the spike id once per environment:
+  PUT /admin/installs/<id>  with  Authorization: Bearer $ADMIN_TOKEN
 "#;
 
 #[tokio::main]

@@ -360,7 +360,7 @@ impl Pipeline {
         let install_id = opts
             .install_id
             .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            .unwrap_or_else(|| crate::common::SPIKE_INSTALL_ID.to_string());
         let handle = tokio::spawn(async move {
             if let Err(e) =
                 drive_llm(model, backend, install_id, api_key, history, tts_text_tx, stage_tx).await
