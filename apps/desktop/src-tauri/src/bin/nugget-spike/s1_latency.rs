@@ -45,10 +45,28 @@ const DEFAULT_MODEL: &str = "claude-haiku-4-5";
 // Reuse the bake-off persona so replies have realistic conversational shape.
 use crate::s5_bakeoff::PERSONA_SYSTEM_PROMPT;
 
+/// Run-4 lesson: the counterpart responded to EVERY committed turn — even
+/// fragments and mid-pitch content — and each audible reply landed inside
+/// the founder's thinking pause. A real investor's default mid-pitch move
+/// is silence. [PASS] gives the model that move.
+const TURN_POLICY: &str = r#"TURN POLICY (session mechanics, separate from your persona):
+The founder speaks through an imperfect transcription pipeline — their turns may arrive as unfinished fragments, and they pause mid-thought.
+- If their latest turn is mid-pitch content with no question to you and no natural handoff, reply with exactly [PASS] and nothing else. Silence is what a real investor gives a founder mid-pitch.
+- If their turn is an unfinished fragment that trails off, reply [PASS] and let them finish the thought.
+- Speak only when a real investor actually would: they asked you something, handed you the turn, finished a point that genuinely warrants a reaction, or rambled long enough that a real VC would cut in.
+- If they complain about being interrupted or cut off: apologize in ONE short clause, yield, and do not explain or elaborate.
+- An assistant turn shown as "[stays silent, listening]" means you chose silence there — that was correct; keep choosing it when appropriate."#;
+
 struct Opts {
     endpointing_ms: u32,
     utterance_end_ms: u32,
     grace_ms: u64,
+    /// Grace when the accumulated turn looks INCOMPLETE (no terminal
+    /// punctuation / trailing connective). Run 4 on headphones showed the
+    /// product-killing failure: thinking pauses mid-pitch committed
+    /// fragments ("…an AI application for founders that") and every
+    /// commit drew an audible reply into the user's pause.
+    incomplete_grace_ms: u64,
     voice: String,
     model: String,
     llm_backend: Option<String>, // None → direct Anthropic via env key
@@ -63,7 +81,8 @@ fn parse(args: &[String]) -> Result<Opts> {
     let mut o = Opts {
         endpointing_ms: 300,
         utterance_end_ms: 1000,
-        grace_ms: 300,
+        grace_ms: 600,
+        incomplete_grace_ms: 2500,
         voice: "aura-2-thalia-en".into(),
         model: DEFAULT_MODEL.into(),
         llm_backend: None,
@@ -85,6 +104,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--endpointing" => o.endpointing_ms = take(&mut i)?.parse()?,
             "--utterance-end-ms" => o.utterance_end_ms = take(&mut i)?.parse()?,
             "--grace-ms" => o.grace_ms = take(&mut i)?.parse()?,
+            "--incomplete-grace-ms" => o.incomplete_grace_ms = take(&mut i)?.parse()?,
             "--voice" => o.voice = take(&mut i)?,
             "--model" => o.model = take(&mut i)?,
             "--llm-backend" => o.llm_backend = Some(take(&mut i)?),
@@ -225,7 +245,16 @@ pub async fn run(args: &[String]) -> Result<()> {
     println!("\nSpeak. Ctrl+C to finish and print the summary.\n");
 
     loop {
-        let grace = tokio::time::sleep(Duration::from_millis(opts.grace_ms));
+        // Two-tier commit grace: a turn whose last final looks finished
+        // commits quickly; one that trails off mid-thought gets a long
+        // window to continue — a real listener waits through a thinking
+        // pause, they don't jump into it.
+        let grace_dur = if turn.looks_complete() {
+            opts.grace_ms
+        } else {
+            opts.incomplete_grace_ms
+        };
+        let grace = tokio::time::sleep(Duration::from_millis(grace_dur));
         tokio::pin!(grace);
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
@@ -235,11 +264,10 @@ pub async fn run(args: &[String]) -> Result<()> {
                 if !text.trim().is_empty() {
                     let audio_playing = !ring.lock().unwrap().is_empty();
                     // Run 3: "Yeah." while the counterpart was mid-reply
-                    // committed as a turn and spawned a response QUEUED
-                    // behind the playing audio. A ≤2-word utterance during
-                    // playback is a listening noise, not a turn. (Tradeoff:
-                    // one-word barge commands don't work in the spike.)
-                    if audio_playing && text.split_whitespace().count() <= 2 {
+                    // committed as a turn. Run 4: the ≤2-word version of
+                    // this rule swallowed real reactions ("Why?" "Again?").
+                    // Now only known listening noises are dropped.
+                    if audio_playing && is_listening_noise(&text) {
                         log.log("backchannel", &text);
                     } else {
                         log.log("turn_commit", &text);
@@ -349,12 +377,23 @@ pub async fn run(args: &[String]) -> Result<()> {
                         if finalize { finalize_turn(&mut pipeline, &mut history, &mut log); }
                     }
                     Stage::Done(full) => {
-                        let finalize = {
-                            let p = pipeline.as_mut().expect("stage from live pipeline");
-                            p.done_text = Some(full);
-                            p.first_audio
-                        };
-                        if finalize { finalize_turn(&mut pipeline, &mut history, &mut log); }
+                        if full.is_empty() {
+                            // [PASS] — the counterpart chose silence. Record
+                            // the choice so the model sees silence working.
+                            log.log("counterpart_pass", "");
+                            history.push(serde_json::json!({
+                                "role": "assistant",
+                                "content": "[stays silent, listening]"
+                            }));
+                            pipeline = None;
+                        } else {
+                            let finalize = {
+                                let p = pipeline.as_mut().expect("stage from live pipeline");
+                                p.done_text = Some(full);
+                                p.first_audio
+                            };
+                            if finalize { finalize_turn(&mut pipeline, &mut history, &mut log); }
+                        }
                     }
                 }
             }
@@ -394,6 +433,50 @@ impl TurnAccum {
         self.parts.clear();
         s
     }
+    /// Does the accumulated turn read as a finished thought? Terminal
+    /// punctuation on the last final, and the last word isn't a connective
+    /// Deepgram sometimes punctuates anyway. Cheap lexical stand-in for
+    /// semantic endpointing — it would have caught every premature commit
+    /// in run 4 ("…for founders that", "uses real time coaching", …).
+    fn looks_complete(&self) -> bool {
+        let Some(last) = self.parts.last() else { return true };
+        let t = last.trim_end();
+        if !t.ends_with(['.', '?', '!']) {
+            return false;
+        }
+        let last_word = t
+            .trim_end_matches(['.', '?', '!', ','])
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '\'')
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        !matches!(
+            last_word.as_str(),
+            "and" | "but" | "so" | "or" | "that" | "to" | "for" | "with" | "of"
+                | "the" | "a" | "an" | "is" | "are" | "like" | "because" | "then"
+                | "if" | "when" | "while" | "which" | "by" | "at" | "in" | "on"
+        )
+    }
+}
+
+/// Pure listening noises — droppable while counterpart audio plays.
+/// Anything else short ("Why?", "Stop it.") is real content.
+fn is_listening_noise(text: &str) -> bool {
+    let toks: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect();
+    !toks.is_empty()
+        && toks.len() <= 3
+        && toks.iter().all(|t| {
+            matches!(
+                t.as_str(),
+                "yeah" | "yes" | "ok" | "okay" | "mhm" | "mm" | "hmm" | "uh" | "huh"
+                    | "right" | "sure" | "wow" | "cool" | "gotcha" | "totally" | "yep"
+                    | "nice" | "interesting" | "true" | "got" | "it"
+            )
+        })
 }
 
 // ── pipeline: streaming LLM → sentence splitter → TTS text channel ──
@@ -489,8 +572,11 @@ async fn drive_llm(
         "model": model,
         "max_tokens": 150,
         "stream": true,
-        "system": [{ "type": "text", "text": PERSONA_SYSTEM_PROMPT,
-                     "cache_control": { "type": "ephemeral" } }],
+        "system": [
+            { "type": "text", "text": PERSONA_SYSTEM_PROMPT },
+            { "type": "text", "text": TURN_POLICY,
+              "cache_control": { "type": "ephemeral" } }
+        ],
         "messages": history,
     });
     let client = reqwest::Client::new();
@@ -522,6 +608,9 @@ async fn drive_llm(
     let mut sentence = String::new();
     let mut first_token = false;
     let mut first_sentence = false;
+    // [PASS] handling: the token only ever leads a reply; strip it from
+    // the spoken stream before any sentence can reach TTS.
+    let mut pass_checked = false;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("llm stream")?;
         buf.push_str(&String::from_utf8_lossy(&chunk));
@@ -539,6 +628,15 @@ async fn drive_llm(
                     }
                     full.push_str(t);
                     sentence.push_str(t);
+                    if !pass_checked {
+                        let st = sentence.trim_start();
+                        if let Some(rest) = st.strip_prefix("[PASS]") {
+                            sentence = rest.trim_start().to_string();
+                            pass_checked = true;
+                        } else if st.len() >= 6 {
+                            pass_checked = true;
+                        }
+                    }
                     if let Some(split) = sentence_boundary(&sentence) {
                         let (head, tail) = sentence.split_at(split);
                         let head = head.trim().to_string();
@@ -561,6 +659,16 @@ async fn drive_llm(
             }
         }
     }
+    // Visible reply = the text minus a leading [PASS]. An empty visible
+    // reply means the counterpart chose silence — nothing goes to TTS.
+    let visible = {
+        let t = full.trim();
+        t.strip_prefix("[PASS]").unwrap_or(t).trim().to_string()
+    };
+    if visible.is_empty() {
+        let _ = stage_tx.send(Stage::Done(String::new()));
+        return Ok(());
+    }
     let tail = sentence.trim();
     if !tail.is_empty() {
         let first = if !first_sentence {
@@ -571,7 +679,7 @@ async fn drive_llm(
         let _ = tts_text_tx.send(TtsCmd::Speak { text: tail.to_string(), first });
     }
     let _ = tts_text_tx.send(TtsCmd::Flush);
-    let _ = stage_tx.send(Stage::Done(full));
+    let _ = stage_tx.send(Stage::Done(visible));
     Ok(())
 }
 

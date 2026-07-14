@@ -28,7 +28,10 @@ platform AEC did NOT cancel our own output).
 
   --endpointing <ms>           Deepgram endpointing (default 300)
   --utterance-end-ms <ms>      Deepgram utterance_end_ms (default 1000)
-  --grace-ms <ms>              Post-speech_final commit grace (default 300)
+  --grace-ms <ms>              Commit grace when the turn LOOKS FINISHED
+                               (terminal punctuation, default 600)
+  --incomplete-grace-ms <ms>   Commit grace when it doesn't — mid-thought
+                               pauses get room to continue (default 2500)
   --model <id>                 Counterpart brain (default claude-haiku-4-5)
   --llm-backend <url>          Route the LLM through <url>/v1/proxy/anthropic
                                (the TRUE latency path; use the Mode B local
@@ -43,7 +46,16 @@ Echo handling (learned from dogfood run 1 on speakers): SpeechStarted is
 never a barge signal (speaker echo trips VAD constantly); mic transcripts
 matching recently played counterpart text are dropped (echo_drop_* events)
 so the counterpart can neither barge itself nor leak into your turns.
-Barge-in = a ≥2-word NON-echo transcript while audio is in the ring.
+Barge-in = a ≥2-word NON-echo transcript while audio is in the ring, with
+recent mic energy ≥ half the playback level (RMS dominance).
+
+Turn-taking (learned from run 4, the pitch-practice run): a speech_final
+that reads unfinished (no terminal punctuation / trailing connective)
+waits --incomplete-grace-ms before committing, so thinking pauses aren't
+turned into fragments; and the counterpart may answer any turn with
+[PASS] (silence — logged as counterpart_pass), the correct mid-pitch
+move for a real investor. Pure listening noises ("yeah", "mhm") during
+playback are dropped; short real reactions ("Why?") are not.
 
 s5-bakeoff — answers: is Haiku a convincing counterpart, or does quality
 demand Sonnet (Opus = ceiling reference)? Plays a fixed scripted founder
