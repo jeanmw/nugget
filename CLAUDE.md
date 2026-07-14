@@ -12,6 +12,8 @@ Discovery is the default mode. There are also built-in **Sales** (MEDDPICC), **F
 
 **Live coach auto-selection (Pass 3, flag `coach.auto_select_coach`, default ON since acceptance 2026-07-08).** The SAME classifier runs periodically on the live partial transcript of a General session and, at high confidence only, silently swaps the coach — curated built-in first, then a strong match among the user's saved custom modes (abstain-biased matcher; a wrong match is worse than generating), then a coach compiled live from the verdict (ephemeral, never persisted). Rules to respect: `route_live` DELEGATES to `route_report` (never restate the confidence table); the swap is a **respawn** through `spawn_coach_layer` in `commands.rs` — the single place the mode-determined task set (coach loop / guidance / state loop / observer) is spawned for live AND file sessions, so never spawn those tasks anywhere else; the shared `SurfaceGate` is mutated in place on swap (never create a second gate); first-selection-only — live re-routing after the swap was evaluated and deliberately SKIPPED (simulated revisions did net harm; revisit trigger + the `--study 3` simulator in `docs/DECISIONS.md` 2026-07-08). Generated coaches persist their label + rulebook on the session row (`auto_coach_label`/`auto_coach_json`) for review display and the post-call "Save this coach" flow. See `docs/DECISIONS.md` (2026-07-08, "Live coach auto-selection" + "Live re-routing assessed and skipped").
 
+**Practice Mode (flag `practice.enabled`, default OFF — Pass 1 walking skeleton, 2026-07-14).** A spoken, interruptible AI roleplay: the user rehearses against an AI counterpart and gets the same coaching + report a real call would produce. Practice is a session *type* (`sessions.is_practice`), orthogonal to mode — it reuses `spawn_coach_layer`, the utterance→DB→buffer pipeline, and the report generators wholesale. Invariants to respect: capture is **mic-only** (`start_mic_only()`; the counterpart's audio is structurally never recorded, and its Deepgram stream runs diarize-OFF with mic utterances hard-tagged Founder — diarize would fabricate speakers from TTS echo); counterpart sentences are **injected into the merged utterance channel at playback start** (primes EchoGuard before mic echo can finalize; barge-in keeps the audible sentence, unplayed sentences never inject); practice reports **bypass classification** (`generate_audit_routed`'s practice branch routes by asserted mode — the classifier reads roleplay as `not_a_call`) and are **generate-on-view** (stop skips `spawn_audit_generation`; CoachingReport's open-triggered generation covers it — the practice-volume COGS answer); the counterpart brain rides the server-swappable `practice` model surface (Haiku 4.5); the persona safety floor (never deny being an AI, spoken-only output) is a Rust wrapper in `practice/counterpart.rs` no compiled persona can disable. The turn engine (`practice/turn.rs`: TurnGate, semantic completeness gating, backchannel lexicon, echo text-drop + RMS dominance) was field-earned across six spike dogfood runs — don't redesign it without offline validation against recorded event logs first (see `docs/DECISIONS.md`; interruption discipline, not latency, is the product).
+
 Pre-PMF, pre-commercial. Currently in the dogfooding phase.
 
 ## Repo layout
@@ -25,6 +27,7 @@ discovery/
 │           ├── audio/         # Cross-platform system audio capture
 │           ├── transcribe/    # Transcriber trait + Deepgram impl
 │           ├── coach/         # Live nudge loop + ModelProvider trait
+│           ├── practice/      # Practice Mode: spoken AI-roleplay engine (turn gate, counterpart LLM, Aura-2 TTS, playback)
 │           ├── audit/         # Post-call Methodology Audit pipeline
 │           ├── store/         # SQLite + field-level encryption
 │           ├── telemetry/     # Anonymous metrics-only client → backend
@@ -172,7 +175,6 @@ Update this file in the same PR. `CLAUDE.md` is treated as first-class — any c
 ## Non-goals (v1)
 
 - Mobile (iOS, Android)
-- Roleplay / practice mode
 - Sales closing coaching (MEDDIC, BANT)
 - Microsoft / Outlook calendar integration (Google Calendar shipped as an opt-in integration 2026-07-02 — see `docs/DECISIONS.md`; local auto-detect for Zoom / Teams / Meet is the always-on companion)
 - Team dashboards, cohort analytics, CRM integrations
