@@ -4,6 +4,8 @@
 //! plan before any pass is built. Throwaway by design (the `nugget-eval`
 //! precedent): feature-gated out of every default build/test/bundle.
 
+mod common;
+mod s1_latency;
 mod s2_tts;
 mod s5_bakeoff;
 
@@ -12,8 +14,29 @@ use anyhow::Result;
 const HELP: &str = r#"nugget-spike — Practice Mode Pass-0 spike harness (dev only)
 
 USAGE:
+  nugget-spike s1-latency [options]   Live cascade latency + endpointing harness (S1/S4)
   nugget-spike s2-tts [options]       Deepgram grant-token scope + Aura-2 TTS probe
   nugget-spike s5-bakeoff [options]   Blind persona bake-off across candidate brains
+
+s1-latency — the full mic → Deepgram → LLM → Aura-2 → speakers loop with
+every stage boundary timestamped. Speak; the counterpart answers; barge in
+by talking over it. Ctrl+C prints p50/p95 commit→first-audio (gate: p50
+≤800ms). Every Deepgram event lands in a CSV — run with --events-only at
+several --endpointing values for the S4 false-split analysis. Running on
+speakers doubles as S3a evidence (echo transcripts during playback = the
+platform AEC did NOT cancel our own output).
+
+  --endpointing <ms>           Deepgram endpointing (default 300)
+  --utterance-end-ms <ms>      Deepgram utterance_end_ms (default 1000)
+  --grace-ms <ms>              Post-speech_final commit grace (default 300)
+  --model <id>                 Counterpart brain (default claude-haiku-4-5)
+  --llm-backend <url>          Route the LLM through <url>/v1/proxy/anthropic
+                               (the TRUE latency path; use the Mode B local
+                               stack). Without it: direct Anthropic via
+                               ANTHROPIC_API_KEY, proxy hop NOT measured.
+  --dg-token / --dg-backend / --install-id / --voice   As s2-tts
+  --events-only                No LLM/TTS/playback; just log Deepgram events
+  --csv <file>                 Event log path (default s1-events.csv)
 
 s5-bakeoff — answers: is Haiku a convincing counterpart, or does quality
 demand Sonnet (Opus = ceiling reference)? Plays a fixed scripted founder
@@ -61,6 +84,7 @@ Exactly one auth source is used, priority: --token > --backend > env.
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("s1-latency") => s1_latency::run(&args[1..]).await,
         Some("s2-tts") => s2_tts::run(&args[1..]).await,
         Some("s5-bakeoff") => s5_bakeoff::run(&args[1..]).await,
         Some("--help") | Some("-h") | None => {

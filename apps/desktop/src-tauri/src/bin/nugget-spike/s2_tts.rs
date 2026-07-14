@@ -13,6 +13,8 @@ use anyhow::{bail, Context, Result};
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::{self, http::Request, Message};
 
+use crate::common::{write_wav, TokenSource};
+
 const DEFAULT_VOICE: &str = "aura-2-thalia-en";
 const DEFAULT_TEXT: &str =
     "Interesting. Walk me through how you actually landed your last three customers.";
@@ -67,7 +69,12 @@ fn parse(args: &[String]) -> Result<Opts> {
 pub async fn run(args: &[String]) -> Result<()> {
     let opts = parse(args)?;
 
-    let (token, source) = resolve_token(&opts).await?;
+    let source = TokenSource {
+        token: opts.token.clone(),
+        backend: opts.backend.clone(),
+        install_id: opts.install_id.clone(),
+    };
+    let (token, source) = source.resolve().await?;
     println!("token source: {source}");
 
     if opts.listen_probe {
@@ -100,62 +107,6 @@ pub async fn run(args: &[String]) -> Result<()> {
             std::process::exit(1);
         }
     }
-}
-
-/// Resolve an access token from the configured source (see HELP priority).
-async fn resolve_token(opts: &Opts) -> Result<(String, String)> {
-    if let Some(t) = &opts.token {
-        return Ok((t.clone(), "--token (pre-minted)".into()));
-    }
-    if let Some(base) = &opts.backend {
-        let install_id = opts
-            .install_id
-            .clone()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let url = format!("{}/v1/deepgram/token", base.trim_end_matches('/'));
-        let resp = reqwest::Client::new()
-            .get(&url)
-            .header("x-install-id", &install_id)
-            .header("x-nugget-version", env!("CARGO_PKG_VERSION"))
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-            .with_context(|| format!("GET {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("backend token mint returned {status}: {body}");
-        }
-        #[derive(serde::Deserialize)]
-        struct R {
-            access_token: String,
-        }
-        let body: R = resp.json().await.context("parse /v1/deepgram/token")?;
-        return Ok((body.access_token, format!("backend {base} (install {install_id})")));
-    }
-    if let Ok(key) = std::env::var("DEEPGRAM_API_KEY") {
-        let resp = reqwest::Client::new()
-            .post("https://api.deepgram.com/v1/auth/grant")
-            .header("authorization", format!("Token {key}"))
-            .header("content-type", "application/json")
-            .body(r#"{"ttl_seconds":60}"#)
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-            .context("POST /v1/auth/grant")?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("auth/grant returned {status} (key must be Member+): {body}");
-        }
-        #[derive(serde::Deserialize)]
-        struct R {
-            access_token: String,
-        }
-        let body: R = resp.json().await.context("parse auth/grant")?;
-        return Ok((body.access_token, "DEEPGRAM_API_KEY → /v1/auth/grant".into()));
-    }
-    bail!("no auth source: pass --token or --backend, or set DEEPGRAM_API_KEY")
 }
 
 struct WsReport {
@@ -238,7 +189,7 @@ async fn probe_speak_ws(token: &str, opts: &Opts) -> Result<WsReport> {
     if pcm.is_empty() {
         bail!("no audio frames received");
     }
-    write_wav(&opts.out, &pcm)?;
+    write_wav(&opts.out, &pcm, SAMPLE_RATE)?;
     Ok(WsReport {
         connect_ms,
         ttfb_ms: ttfb_ms.unwrap_or_default(),
@@ -302,26 +253,4 @@ async fn probe_speak_rest(token: &str, opts: &Opts) {
         }
         Err(e) => println!("REST speak probe: FAILED ({e})"),
     }
-}
-
-/// Minimal 16-bit mono PCM WAV writer — just enough to listen to the result.
-fn write_wav(path: &str, pcm: &[u8]) -> Result<()> {
-    let data_len = pcm.len() as u32;
-    let byte_rate = SAMPLE_RATE * 2;
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
-    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    wav.extend_from_slice(pcm);
-    std::fs::write(path, wav).with_context(|| format!("write {path}"))?;
-    Ok(())
 }

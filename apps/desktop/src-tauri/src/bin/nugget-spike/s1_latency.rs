@@ -1,0 +1,660 @@
+//! S1/S4 — the cascade latency harness: mic → Deepgram (endpointing +
+//! vad_events) → streaming LLM → Aura-2 TTS (persistent WS) → cpal
+//! playback, with every stage boundary timestamped.
+//!
+//! S1 answers: what does the optimized cascade actually cost, stage by
+//! stage, on this machine/network? Gate: p50 ≤800ms commit→first-audio.
+//! S4 answers: what endpointing value + grace window commits turns
+//! without splitting natural mid-sentence pauses? Run with
+//! `--events-only` at several `--endpointing` values and read the CSV.
+//!
+//! Bonus S3a evidence: run on speakers and watch the event log while the
+//! counterpart talks — any transcribed echo appears as interim/final
+//! events during playback (on Windows the eCommunications driver AEC
+//! should suppress them; that's exactly the claim to verify).
+//!
+//! Spike-grade by design: single in-flight pipeline, hard abort on
+//! barge-in, sequential turns, no persistence.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use futures::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::{self, http::Request, Message};
+
+use nugget_lib::audio::{AudioChannel, AudioSource, PlatformAudioSource};
+
+use crate::common::{resample_linear, TokenSource};
+
+const TTS_SAMPLE_RATE: u32 = 16_000;
+const DEFAULT_MODEL: &str = "claude-haiku-4-5";
+
+// Reuse the bake-off persona so replies have realistic conversational shape.
+use crate::s5_bakeoff::PERSONA_SYSTEM_PROMPT;
+
+struct Opts {
+    endpointing_ms: u32,
+    utterance_end_ms: u32,
+    grace_ms: u64,
+    voice: String,
+    model: String,
+    llm_backend: Option<String>, // None → direct Anthropic via env key
+    install_id: Option<String>,
+    dg: TokenSource,
+    events_only: bool,
+    csv: String,
+}
+
+fn parse(args: &[String]) -> Result<Opts> {
+    let mut o = Opts {
+        endpointing_ms: 300,
+        utterance_end_ms: 1000,
+        grace_ms: 300,
+        voice: "aura-2-thalia-en".into(),
+        model: DEFAULT_MODEL.into(),
+        llm_backend: None,
+        install_id: None,
+        dg: TokenSource { token: None, backend: None, install_id: None },
+        events_only: false,
+        csv: "s1-events.csv".into(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let take = |i: &mut usize| -> Result<String> {
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .with_context(|| format!("{} needs a value", args[*i - 1]))
+        };
+        match args[i].as_str() {
+            "--endpointing" => o.endpointing_ms = take(&mut i)?.parse()?,
+            "--utterance-end-ms" => o.utterance_end_ms = take(&mut i)?.parse()?,
+            "--grace-ms" => o.grace_ms = take(&mut i)?.parse()?,
+            "--voice" => o.voice = take(&mut i)?,
+            "--model" => o.model = take(&mut i)?,
+            "--llm-backend" => o.llm_backend = Some(take(&mut i)?),
+            "--install-id" => {
+                let v = take(&mut i)?;
+                o.install_id = Some(v.clone());
+                o.dg.install_id = Some(v);
+            }
+            "--dg-token" => o.dg.token = Some(take(&mut i)?),
+            "--dg-backend" => o.dg.backend = Some(take(&mut i)?),
+            "--events-only" => o.events_only = true,
+            "--csv" => o.csv = take(&mut i)?,
+            other => bail!("unknown flag: {other}"),
+        }
+        i += 1;
+    }
+    Ok(o)
+}
+
+/// One line per observable event; S4 analysis reads this.
+struct EventLog {
+    started: Instant,
+    lines: Vec<String>,
+}
+
+impl EventLog {
+    fn new() -> Self {
+        Self { started: Instant::now(), lines: vec!["wall_ms,kind,detail".into()] }
+    }
+    fn log(&mut self, kind: &str, detail: &str) {
+        let ms = self.started.elapsed().as_millis();
+        println!("[{ms:>7}ms] {kind:<16} {detail}");
+        self.lines
+            .push(format!("{ms},{kind},\"{}\"", detail.replace('"', "'")));
+    }
+}
+
+pub async fn run(args: &[String]) -> Result<()> {
+    let opts = parse(args)?;
+    let api_key = if opts.llm_backend.is_none() && !opts.events_only {
+        Some(std::env::var("ANTHROPIC_API_KEY").context(
+            "ANTHROPIC_API_KEY required for direct LLM (or pass --llm-backend for the true proxy-path number)",
+        )?)
+    } else {
+        None
+    };
+    if opts.llm_backend.is_none() && !opts.events_only {
+        println!("NOTE: LLM is DIRECT to Anthropic — the Fly proxy hop is NOT in these numbers.");
+        println!("      For the go/no-go number, run the local stack and pass --llm-backend http://localhost:8787\n");
+    }
+
+    let (dg_token, source) = opts.dg.resolve().await?;
+    println!("deepgram token source: {source}");
+
+    // ── mic capture (platform source; we forward ONLY the mic channel) ──
+    let mut audio = PlatformAudioSource::new();
+    let started = audio.start().await.context("start platform audio")?;
+    println!(
+        "audio: layout {:?}, input {:?}",
+        started.layout, started.input_device_name
+    );
+    let mut audio_rx = started.rx;
+
+    // ── Deepgram WS with the practice-shaped options ──
+    let dg_url = format!(
+        "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1\
+         &interim_results=true&punctuate=true&vad_events=true&endpointing={}&utterance_end_ms={}&mip_opt_out=true",
+        opts.endpointing_ms, opts.utterance_end_ms
+    );
+    let request = Request::builder()
+        .uri(&dg_url)
+        .header("Authorization", format!("Bearer {dg_token}"))
+        .header("dg-retention", "none")
+        .header("Sec-WebSocket-Key", tungstenite::handshake::client::generate_key())
+        .header("Sec-WebSocket-Version", "13")
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Host", "api.deepgram.com")
+        .body(())?;
+    let (dg_ws, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .context("deepgram WS")?;
+    let (mut dg_sink, mut dg_source) = dg_ws.split();
+
+    // mic → deepgram pump (mic channel only — the practice capture shape)
+    tokio::spawn(async move {
+        while let Some(chunk) = audio_rx.recv().await {
+            if chunk.channel != AudioChannel::Microphone {
+                continue;
+            }
+            let bytes: Vec<u8> = chunk
+                .pcm
+                .iter()
+                .map(|s| ((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes())
+                .flat_map(|b| b)
+                .collect();
+            if dg_sink.send(Message::Binary(bytes)).await.is_err() {
+                break;
+            }
+        }
+        let _ = dg_sink
+            .send(Message::Text(r#"{"type":"CloseStream"}"#.to_string()))
+            .await;
+    });
+
+    // ── playback: cpal output + shared ring; TTS pushes, callback drains ──
+    let ring: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let speaking = Arc::new(AtomicBool::new(false));
+    let _out_stream = if opts.events_only {
+        None
+    } else {
+        Some(start_output(Arc::clone(&ring), Arc::clone(&speaking))?)
+    };
+
+    // ── persistent TTS WS (the optimized-path shape) ──
+    let tts = if opts.events_only {
+        None
+    } else {
+        Some(TtsLink::connect(&dg_token, &opts.voice).await?)
+    };
+
+    let mut log = EventLog::new();
+    let mut turn = TurnAccum::default();
+    let mut history: Vec<serde_json::Value> = Vec::new();
+    let mut pipeline: Option<Pipeline> = None;
+    let mut latencies: Vec<u128> = Vec::new();
+
+    log.log("session", &format!(
+        "endpointing={} utterance_end={} grace={} model={} events_only={}",
+        opts.endpointing_ms, opts.utterance_end_ms, opts.grace_ms, opts.model, opts.events_only
+    ));
+    println!("\nSpeak. Ctrl+C to finish and print the summary.\n");
+
+    loop {
+        let grace = tokio::time::sleep(Duration::from_millis(opts.grace_ms));
+        tokio::pin!(grace);
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            // grace expiry commits a pending turn
+            _ = &mut grace, if turn.pending_commit => {
+                let text = turn.take();
+                if !text.trim().is_empty() {
+                    log.log("turn_commit", &text);
+                    if !opts.events_only {
+                        // barge any active pipeline (shouldn't happen here, but safe)
+                        if let Some(p) = pipeline.take() { p.abort(&ring, tts.as_ref(), &mut log).await; }
+                        history.push(serde_json::json!({"role":"user","content": text}));
+                        pipeline = Some(Pipeline::start(
+                            &opts, api_key.clone(), history.clone(),
+                            tts.as_ref().unwrap().text_tx.clone(),
+                        ));
+                    }
+                }
+            }
+            msg = dg_source.next() => {
+                let Some(msg) = msg else { break };
+                let Ok(Message::Text(text)) = msg else { continue };
+                let v: serde_json::Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => continue };
+                match v["type"].as_str().unwrap_or("") {
+                    "SpeechStarted" => {
+                        log.log("speech_started", "");
+                        if speaking.load(Ordering::Relaxed) {
+                            if let Some(p) = pipeline.take() {
+                                let t0 = Instant::now();
+                                p.abort(&ring, tts.as_ref(), &mut log).await;
+                                log.log("barge_in", &format!("to-silence {}ms", t0.elapsed().as_millis()));
+                            }
+                        }
+                    }
+                    "UtteranceEnd" => log.log("utterance_end", ""),
+                    "Results" => {
+                        let transcript = v["channel"]["alternatives"][0]["transcript"].as_str().unwrap_or("");
+                        let is_final = v["is_final"].as_bool().unwrap_or(false);
+                        let speech_final = v["speech_final"].as_bool().unwrap_or(false);
+                        if transcript.is_empty() { continue; }
+                        if is_final {
+                            log.log(if speech_final {"final_speech"} else {"final"}, transcript);
+                            turn.push(transcript);
+                            if speech_final { turn.pending_commit = true; }
+                        } else {
+                            log.log("interim", transcript);
+                            // interim while counterpart speaks = barge-in confirm
+                            if speaking.load(Ordering::Relaxed)
+                                && transcript.split_whitespace().count() >= 2 {
+                                if let Some(p) = pipeline.take() {
+                                    let t0 = Instant::now();
+                                    p.abort(&ring, tts.as_ref(), &mut log).await;
+                                    log.log("barge_in", &format!("interim-confirm, to-silence {}ms", t0.elapsed().as_millis()));
+                                }
+                            }
+                        }
+                    }
+                    other => log.log("dg_event", other),
+                }
+            }
+            // pipeline stage reports
+            Some(stage) = recv_stage(&mut pipeline) => {
+                match stage {
+                    Stage::FirstToken(ms) => log.log("llm_first_token", &format!("{ms}ms after commit")),
+                    Stage::FirstSentence(ms, ref s) => log.log("llm_first_sentence", &format!("{ms}ms · {s}")),
+                    Stage::FirstAudio(ms) => {
+                        log.log("tts_first_audio", &format!("{ms}ms after commit"));
+                        latencies.push(ms);
+                        speaking.store(true, Ordering::Relaxed);
+                    }
+                    Stage::Done(ref full) => {
+                        speaking.store(false, Ordering::Relaxed);
+                        history.push(serde_json::json!({"role":"assistant","content": full.clone()}));
+                        log.log("turn_done", full);
+                        pipeline = None;
+                    }
+                }
+            }
+        }
+    }
+
+    // ── summary ──
+    std::fs::write(&opts.csv, log.lines.join("\n")).with_context(|| format!("write {}", opts.csv))?;
+    println!("\nevent log → {}", opts.csv);
+    if !latencies.is_empty() {
+        latencies.sort_unstable();
+        let p = |q: f64| latencies[((latencies.len() - 1) as f64 * q) as usize];
+        println!(
+            "commit→first-audio over {} turns: p50 {}ms · p95 {}ms  (gate: p50 ≤800ms)",
+            latencies.len(), p(0.5), p(0.95)
+        );
+    }
+    Ok(())
+}
+
+// ── turn accumulation ──
+
+#[derive(Default)]
+struct TurnAccum {
+    parts: Vec<String>,
+    pending_commit: bool,
+}
+
+impl TurnAccum {
+    fn push(&mut self, t: &str) {
+        self.parts.push(t.to_string());
+        // new speech within grace cancels the pending commit and extends the turn
+    }
+    fn take(&mut self) -> String {
+        self.pending_commit = false;
+        let s = self.parts.join(" ");
+        self.parts.clear();
+        s
+    }
+}
+
+// ── pipeline: streaming LLM → sentence splitter → TTS text channel ──
+
+enum Stage {
+    FirstToken(u128),
+    FirstSentence(u128, String),
+    FirstAudio(u128),
+    Done(String),
+}
+
+struct Pipeline {
+    handle: tokio::task::JoinHandle<()>,
+    stage_rx: mpsc::UnboundedReceiver<Stage>,
+}
+
+async fn recv_stage(p: &mut Option<Pipeline>) -> Option<Stage> {
+    match p {
+        Some(pipe) => pipe.stage_rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Pipeline {
+    fn start(
+        opts: &Opts,
+        api_key: Option<String>,
+        history: Vec<serde_json::Value>,
+        tts_text_tx: mpsc::UnboundedSender<TtsCmd>,
+    ) -> Self {
+        let (stage_tx, stage_rx) = mpsc::unbounded_channel();
+        let model = opts.model.clone();
+        let backend = opts.llm_backend.clone();
+        let install_id = opts
+            .install_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let handle = tokio::spawn(async move {
+            if let Err(e) =
+                drive_llm(model, backend, install_id, api_key, history, tts_text_tx, stage_tx).await
+            {
+                eprintln!("pipeline error: {e:#}");
+            }
+        });
+        Self { handle, stage_rx }
+    }
+
+    /// Hard abort: kill the LLM task, clear TTS synthesis, flush playback.
+    async fn abort(
+        self,
+        ring: &Arc<Mutex<VecDeque<f32>>>,
+        tts: Option<&TtsLink>,
+        log: &mut EventLog,
+    ) {
+        self.handle.abort();
+        if let Some(t) = tts {
+            let _ = t.text_tx.send(TtsCmd::Clear);
+        }
+        ring.lock().unwrap().clear();
+        log.log("pipeline_abort", "");
+    }
+}
+
+async fn drive_llm(
+    model: String,
+    backend: Option<String>,
+    install_id: String,
+    api_key: Option<String>,
+    history: Vec<serde_json::Value>,
+    tts_text_tx: mpsc::UnboundedSender<TtsCmd>,
+    stage_tx: mpsc::UnboundedSender<Stage>,
+) -> Result<()> {
+    let t0 = Instant::now();
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": 150,
+        "stream": true,
+        "system": [{ "type": "text", "text": PERSONA_SYSTEM_PROMPT,
+                     "cache_control": { "type": "ephemeral" } }],
+        "messages": history,
+    });
+    let client = reqwest::Client::new();
+    let req = match &backend {
+        Some(base) => client
+            .post(format!("{}/v1/proxy/anthropic", base.trim_end_matches('/')))
+            .header("x-install-id", &install_id)
+            .header("x-nugget-version", env!("CARGO_PKG_VERSION")),
+        None => client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", api_key.as_deref().unwrap_or_default())
+            .header("anthropic-version", "2023-06-01"),
+    };
+    let resp = req
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .context("llm request")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        bail!("llm returned {status}: {text}");
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut buf = String::new();
+    let mut full = String::new();
+    let mut sentence = String::new();
+    let mut first_token = false;
+    let mut first_sentence = false;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("llm stream")?;
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        // parse complete SSE lines out of the buffer
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].trim().to_string();
+            buf.drain(..=pos);
+            let Some(data) = line.strip_prefix("data: ") else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            if v["type"] == "content_block_delta" {
+                if let Some(t) = v["delta"]["text"].as_str() {
+                    if !first_token {
+                        first_token = true;
+                        let _ = stage_tx.send(Stage::FirstToken(t0.elapsed().as_millis()));
+                    }
+                    full.push_str(t);
+                    sentence.push_str(t);
+                    if let Some(split) = sentence_boundary(&sentence) {
+                        let (head, tail) = sentence.split_at(split);
+                        let head = head.trim().to_string();
+                        if !head.is_empty() {
+                            let first = if !first_sentence {
+                                first_sentence = true;
+                                let _ = stage_tx.send(Stage::FirstSentence(
+                                    t0.elapsed().as_millis(),
+                                    head.clone(),
+                                ));
+                                Some((t0, stage_tx.clone()))
+                            } else {
+                                None
+                            };
+                            let _ = tts_text_tx.send(TtsCmd::Speak { text: head, first });
+                        }
+                        sentence = tail.to_string();
+                    }
+                }
+            }
+        }
+    }
+    let tail = sentence.trim();
+    if !tail.is_empty() {
+        let first = if !first_sentence {
+            Some((t0, stage_tx.clone()))
+        } else {
+            None
+        };
+        let _ = tts_text_tx.send(TtsCmd::Speak { text: tail.to_string(), first });
+    }
+    let _ = tts_text_tx.send(TtsCmd::Flush);
+    let _ = stage_tx.send(Stage::Done(full));
+    Ok(())
+}
+
+/// First sentence boundary usable for TTS chunking: [.?!] followed by
+/// whitespace, min 25 chars so "Mr." / "vs." don't split. Spike-grade.
+fn sentence_boundary(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    for (i, w) in bytes.windows(2).enumerate() {
+        if i >= 25 && matches!(w[0], b'.' | b'?' | b'!') && w[1].is_ascii_whitespace() {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+// ── TTS link: persistent Aura-2 WS; Speak/Flush/Clear commands in, PCM
+//    frames pushed into the playback ring; reports first-audio per turn ──
+
+enum TtsCmd {
+    Speak {
+        text: String,
+        /// Present only on a turn's FIRST sentence — arms the first-audio
+        /// latency waiter. Later sentences must not re-arm it or every
+        /// binary frame after them would log a bogus extra FirstAudio.
+        first: Option<(Instant, mpsc::UnboundedSender<Stage>)>,
+    },
+    Flush,
+    Clear,
+}
+
+struct TtsLink {
+    text_tx: mpsc::UnboundedSender<TtsCmd>,
+}
+
+impl TtsLink {
+    async fn connect(token: &str, voice: &str) -> Result<Self> {
+        // populated lazily by the playback starter (set below via OnceLock)
+        let url = format!(
+            "wss://api.deepgram.com/v1/speak?model={voice}&encoding=linear16&sample_rate={TTS_SAMPLE_RATE}"
+        );
+        let request = Request::builder()
+            .uri(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Sec-WebSocket-Key", tungstenite::handshake::client::generate_key())
+            .header("Sec-WebSocket-Version", "13")
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Host", "api.deepgram.com")
+            .body(())?;
+        let (ws, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .context("speak WS")?;
+        let (mut sink, mut source) = ws.split();
+        let (text_tx, mut text_rx) = mpsc::unbounded_channel::<TtsCmd>();
+
+        // command pump
+        tokio::spawn(async move {
+            // waiting_first: the (t_commit, stage_tx) of the turn whose first
+            // audio frame hasn't arrived yet — handed to the reader via channel
+            while let Some(cmd) = text_rx.recv().await {
+                match cmd {
+                    TtsCmd::Speak { text, first } => {
+                        if let Some(waiter) = first {
+                            let _ = FIRST_AUDIO_WAITER
+                                .get_or_init(Default::default)
+                                .lock()
+                                .unwrap()
+                                .replace(waiter);
+                        }
+                        let msg = serde_json::json!({"type":"Speak","text": text}).to_string();
+                        if sink.send(Message::Text(msg)).await.is_err() { break; }
+                        if sink.send(Message::Text(r#"{"type":"Flush"}"#.into())).await.is_err() { break; }
+                    }
+                    TtsCmd::Flush => {
+                        let _ = sink.send(Message::Text(r#"{"type":"Flush"}"#.into())).await;
+                    }
+                    TtsCmd::Clear => {
+                        let _ = sink.send(Message::Text(r#"{"type":"Clear"}"#.into())).await;
+                        FIRST_AUDIO_WAITER.get_or_init(Default::default).lock().unwrap().take();
+                    }
+                }
+            }
+        });
+
+        // audio reader → playback ring
+        tokio::spawn(async move {
+            while let Some(Ok(msg)) = source.next().await {
+                match msg {
+                    Message::Binary(bytes) => {
+                        if let Some((t_commit, stage_tx)) = FIRST_AUDIO_WAITER
+                            .get_or_init(Default::default)
+                            .lock()
+                            .unwrap()
+                            .take()
+                        {
+                            let _ = stage_tx.send(Stage::FirstAudio(t_commit.elapsed().as_millis()));
+                        }
+                        let samples: Vec<f32> = bytes
+                            .chunks_exact(2)
+                            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / i16::MAX as f32)
+                            .collect();
+                        if let Some(ring) = PLAYBACK_RING.get() {
+                            ring.lock().unwrap().extend(samples);
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        });
+
+        Ok(Self { text_tx })
+    }
+}
+
+// Spike-grade shared state between the TTS reader and playback: a global
+// ring + first-audio waiter avoids threading Arcs through the WS tasks.
+static PLAYBACK_RING: std::sync::OnceLock<Arc<Mutex<VecDeque<f32>>>> = std::sync::OnceLock::new();
+#[allow(clippy::type_complexity)]
+static FIRST_AUDIO_WAITER: std::sync::OnceLock<
+    Mutex<Option<(Instant, mpsc::UnboundedSender<Stage>)>>,
+> = std::sync::OnceLock::new();
+
+/// Start the cpal output stream; drains the shared ring, resampling
+/// 16 kHz mono → device rate/channels.
+fn start_output(
+    ring: Arc<Mutex<VecDeque<f32>>>,
+    speaking: Arc<AtomicBool>,
+) -> Result<cpal::Stream> {
+    let _ = PLAYBACK_RING.set(Arc::clone(&ring));
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .context("no default output device")?;
+    let config = device.default_output_config().context("output config")?;
+    let rate = config.sample_rate().0;
+    let channels = config.channels() as usize;
+    println!(
+        "playback: {} @ {rate} Hz × {channels}ch",
+        device.name().unwrap_or_default()
+    );
+
+    // Per-callback: pull however many source samples the device period
+    // needs, resample, fan out to channels. Silence when the ring is dry.
+    let stream = device.build_output_stream(
+        &config.into(),
+        move |out: &mut [f32], _| {
+            let frames = out.len() / channels;
+            let need_src = (frames as u64 * TTS_SAMPLE_RATE as u64 / rate as u64) as usize + 2;
+            let src: Vec<f32> = {
+                let mut r = ring.lock().unwrap();
+                let n = need_src.min(r.len());
+                r.drain(..n).collect()
+            };
+            if src.is_empty() {
+                out.fill(0.0);
+                speaking.store(false, Ordering::Relaxed);
+                return;
+            }
+            speaking.store(true, Ordering::Relaxed);
+            let up = resample_linear(&src, TTS_SAMPLE_RATE, rate);
+            for (i, frame) in out.chunks_mut(channels).enumerate() {
+                let s = up.get(i).copied().unwrap_or(0.0);
+                for c in frame.iter_mut() {
+                    *c = s;
+                }
+            }
+        },
+        |e| eprintln!("output stream error: {e}"),
+        None,
+    )?;
+    stream.play()?;
+    Ok(stream)
+}

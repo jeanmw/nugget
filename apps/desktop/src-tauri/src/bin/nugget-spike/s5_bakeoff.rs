@@ -23,8 +23,9 @@ const DEFAULT_MODELS: &str = "claude-haiku-4-5,claude-sonnet-4-6,claude-opus-4-8
 const MAX_TOKENS: u32 = 150;
 
 /// Hand-written for the spike; the persona compiler's output format
-/// (Pass 3) should be able to express everything used here.
-const PERSONA_SYSTEM_PROMPT: &str = r#"You are playing a specific person in a live spoken roleplay. Stay in character for every turn, no exceptions.
+/// (Pass 3) should be able to express everything used here. Shared with
+/// the s1-latency harness so its replies have the same conversational shape.
+pub(crate) const PERSONA_SYSTEM_PROMPT: &str = r#"You are playing a specific person in a live spoken roleplay. Stay in character for every turn, no exceptions.
 
 WHO YOU ARE
 A partner at a well-regarded seed-stage venture fund. You take six founder pitches a day, and your time is your scarcest asset. You are direct, skeptical, and fair: you respect founders who bring evidence and you lose interest fast when you hear vagueness, buzzwords, or borrowed conviction. You have seen a thousand "we're growing fast" decks.
