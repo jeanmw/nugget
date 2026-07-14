@@ -857,6 +857,12 @@ export default function LiveSession(): JSX.Element {
     }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<MeetingEndedPayload>("meeting:ended", (event) => {
+      // Practice sessions have no meeting window — an unrelated meeting
+      // closing must never arm auto-stop on a roleplay (a quiet thinking
+      // moment would sail past the recent-speech guard). Full detector
+      // suppression for practice is Pass 5; this gate is the session-side
+      // half. The 4h cap below still applies.
+      if (isPractice) return;
       if (!autoStopEnabledRef.current) return;
       if (userCancelledAutoStopRef.current) return;
       // The detector only emits meeting:ended for apps it previously
@@ -899,7 +905,7 @@ export default function LiveSession(): JSX.Element {
       cancelled = true;
       unlisteners.forEach((u) => u());
     };
-  }, [isReview]);
+  }, [isReview, isPractice]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
