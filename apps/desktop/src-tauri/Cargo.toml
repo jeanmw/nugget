@@ -23,11 +23,21 @@ path = "src/main.rs"
 # with: cargo run -p nugget --features eval-bin --bin nugget-eval -- <args>
 [features]
 eval-bin = []
+# Dev-only Practice Mode Pass-0 spike harness (S1 latency, S2 TTS grant
+# scope, S4 endpointing, S5 persona bake-off). Same exclusion mechanics as
+# eval-bin; run with:
+#   cargo run -p nugget --features spike-bin --bin nugget-spike -- <cmd>
+spike-bin = []
 
 [[bin]]
 name = "nugget-eval"
 path = "src/bin/nugget-eval/main.rs"
 required-features = ["eval-bin"]
+
+[[bin]]
+name = "nugget-spike"
+path = "src/bin/nugget-spike/main.rs"
+required-features = ["spike-bin"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
