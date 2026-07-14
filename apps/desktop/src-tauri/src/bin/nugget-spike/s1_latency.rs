@@ -51,21 +51,23 @@ use crate::s5_bakeoff::PERSONA_SYSTEM_PROMPT;
 /// is silence. [PASS] gives the model that move.
 const TURN_POLICY: &str = r#"TURN POLICY (session mechanics, separate from your persona):
 The founder speaks through an imperfect transcription pipeline — their turns may arrive as unfinished fragments, and they pause mid-thought.
-- If their latest turn is mid-pitch content with no question to you and no natural handoff, reply with exactly [PASS] and nothing else. Silence is what a real investor gives a founder mid-pitch.
+- NEVER reply [PASS] when the founder asked you anything, addressed you directly, or expressed confusion or frustration — even if their words arrived garbled. A question ALWAYS gets a spoken answer; if their question referred to something you said that they missed, repeat it plainly.
+- If their latest turn is mid-pitch content with no question to you and no handoff, reply with exactly [PASS] and nothing else. Silence is what a real investor gives a founder mid-pitch.
 - If their turn is an unfinished fragment that trails off, reply [PASS] and let them finish the thought.
-- Speak only when a real investor actually would: they asked you something, handed you the turn, finished a point that genuinely warrants a reaction, or rambled long enough that a real VC would cut in.
-- If they complain about being interrupted or cut off: apologize in ONE short clause, yield, and do not explain or elaborate.
-- An assistant turn shown as "[stays silent, listening]" means you chose silence there — that was correct; keep choosing it when appropriate."#;
+- If the founder sets an agenda (e.g., "I'll walk the deck, questions at the end"), acknowledge it in one short sentence and respect it: hold questions for section breaks or their invitation, unless something is truly critical.
+- Speak when a real investor actually would: they asked you something, handed you the turn, finished a point that genuinely warrants a reaction, or rambled long enough that a real VC would cut in.
+- If they complain about being interrupted or cut off: apologize in ONE short clause, then either answer their open question or yield — never explain or elaborate about the interruption.
+- An assistant turn shown as "[stays silent, listening]" means you chose silence there — that was correct for pitch flow; never choose it for questions."#;
 
 struct Opts {
     endpointing_ms: u32,
     utterance_end_ms: u32,
     grace_ms: u64,
-    /// Grace when the accumulated turn looks INCOMPLETE (no terminal
-    /// punctuation / trailing connective). Run 4 on headphones showed the
-    /// product-killing failure: thinking pauses mid-pitch committed
-    /// fragments ("…an AI application for founders that") and every
-    /// commit drew an audible reply into the user's pause.
+    /// Quiet window (since last real speech) before committing a turn that
+    /// looks INCOMPLETE (no terminal punctuation / trailing connective).
+    /// Run 4 showed thinking pauses committing fragments; run 5 showed the
+    /// complete-window must outlast Deepgram's ~1s interim cadence or a
+    /// hallucinated mid-sentence period commits under a continuing voice.
     incomplete_grace_ms: u64,
     voice: String,
     model: String,
@@ -81,8 +83,8 @@ fn parse(args: &[String]) -> Result<Opts> {
     let mut o = Opts {
         endpointing_ms: 300,
         utterance_end_ms: 1000,
-        grace_ms: 600,
-        incomplete_grace_ms: 2500,
+        grace_ms: 1100,
+        incomplete_grace_ms: 2200,
         voice: "aura-2-thalia-en".into(),
         model: DEFAULT_MODEL.into(),
         llm_backend: None,
@@ -244,22 +246,30 @@ pub async fn run(args: &[String]) -> Result<()> {
     ));
     println!("\nSpeak. Ctrl+C to finish and print the summary.\n");
 
+    let mut gate = TurnGate::default();
+
     loop {
-        // Two-tier commit grace: a turn whose last final looks finished
-        // commits quickly; one that trails off mid-thought gets a long
-        // window to continue — a real listener waits through a thinking
-        // pause, they don't jump into it.
-        let grace_dur = if turn.looks_complete() {
-            opts.grace_ms
-        } else {
-            opts.incomplete_grace_ms
-        };
-        let grace = tokio::time::sleep(Duration::from_millis(grace_dur));
-        tokio::pin!(grace);
+        // Commit deadline = last real speech + a quiet window (short when
+        // the turn reads finished, long when it trails off mid-thought).
+        // Anchored to speech activity, NOT to loop iterations: run 5's
+        // killer bug was the old per-iteration grace timer being reset by
+        // Deepgram's empty keep-alive results, so turns often never
+        // committed on their own ("Does that work?" → 13s of dead air).
+        let deadline = gate.deadline(
+            turn.looks_complete(),
+            opts.grace_ms,
+            opts.incomplete_grace_ms,
+        );
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
-            // grace expiry commits a pending turn
-            _ = &mut grace, if turn.pending_commit => {
+            // quiet window elapsed → commit the accumulated turn
+            _ = async {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                gate.reset();
                 let text = turn.take();
                 if !text.trim().is_empty() {
                     let audio_playing = !ring.lock().unwrap().is_empty();
@@ -301,11 +311,22 @@ pub async fn run(args: &[String]) -> Result<()> {
                     // NEVER a barge signal: speaker echo of our own TTS trips
                     // VAD constantly (proven in dogfood run 1). Log only.
                     "SpeechStarted" => log.log("speech_started", ""),
-                    "UtteranceEnd" => log.log("utterance_end", ""),
+                    // Deepgram's authoritative "they actually stopped"
+                    // signal, fired even when speech_final gets missed
+                    // (run 5: the opening agenda question never got a
+                    // speech_final at all). Arms the commit.
+                    "UtteranceEnd" => {
+                        log.log("utterance_end", "");
+                        if !turn.parts.is_empty() {
+                            gate.arm();
+                        }
+                    }
                     "Results" => {
                         let transcript = v["channel"]["alternatives"][0]["transcript"].as_str().unwrap_or("");
                         let is_final = v["is_final"].as_bool().unwrap_or(false);
                         let speech_final = v["speech_final"].as_bool().unwrap_or(false);
+                        // Empty keep-alive results carry no speech: they must
+                        // not touch the gate (run 5's dead-air bug).
                         if transcript.is_empty() { continue; }
                         // Echo-ladder layer 2: we know exactly what text is
                         // playing — drop mic transcripts that match it so the
@@ -315,10 +336,11 @@ pub async fn run(args: &[String]) -> Result<()> {
                             log.log(if is_final {"echo_drop_final"} else {"echo_drop_interim"}, transcript);
                             continue;
                         }
+                        gate.on_speech();
                         if is_final {
                             log.log(if speech_final {"final_speech"} else {"final"}, transcript);
                             turn.push(transcript);
-                            if speech_final { turn.pending_commit = true; }
+                            if speech_final { gate.arm(); }
                         } else {
                             log.log("interim", transcript);
                         }
@@ -414,21 +436,56 @@ pub async fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-// ── turn accumulation ──
+// ── turn accumulation + commit gating ──
+
+/// Decides WHEN an accumulated turn commits. Pure state so it's testable
+/// against recorded run patterns. Two inputs matter: real speech activity
+/// (anchors the quiet window) and an end-of-speech arm signal
+/// (speech_final OR UtteranceEnd — run 5 showed speech_final alone is
+/// unreliable). Empty keep-alive results never touch this.
+#[derive(Default)]
+struct TurnGate {
+    last_speech_at: Option<Instant>,
+    armed: bool,
+}
+
+impl TurnGate {
+    fn on_speech(&mut self) {
+        self.last_speech_at = Some(Instant::now());
+    }
+    fn arm(&mut self) {
+        self.armed = true;
+        if self.last_speech_at.is_none() {
+            self.last_speech_at = Some(Instant::now());
+        }
+    }
+    fn reset(&mut self) {
+        self.armed = false;
+        self.last_speech_at = None;
+    }
+    /// Commit is due `quiet_ms` after the LAST speech activity — so a
+    /// continuation interim automatically pushes the deadline out, and
+    /// nothing else can.
+    fn deadline(&self, complete: bool, complete_ms: u64, incomplete_ms: u64) -> Option<Instant> {
+        if !self.armed {
+            return None;
+        }
+        let quiet = if complete { complete_ms } else { incomplete_ms };
+        self.last_speech_at.map(|t| t + Duration::from_millis(quiet))
+    }
+}
 
 #[derive(Default)]
 struct TurnAccum {
     parts: Vec<String>,
-    pending_commit: bool,
 }
 
 impl TurnAccum {
     fn push(&mut self, t: &str) {
         self.parts.push(t.to_string());
-        // new speech within grace cancels the pending commit and extends the turn
+        // new speech within the quiet window extends the turn
     }
     fn take(&mut self) -> String {
-        self.pending_commit = false;
         let s = self.parts.join(" ");
         self.parts.clear();
         s
@@ -955,4 +1012,108 @@ fn build_output_stream(
     )?;
     stream.play()?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accum(parts: &[&str]) -> TurnAccum {
+        let mut t = TurnAccum::default();
+        for p in parts {
+            t.push(p);
+        }
+        t
+    }
+
+    /// Run 5, opening: "…questions as we go along, of course. Does that
+    /// work?" arrived as plain finals + UtteranceEnd — never a
+    /// speech_final. The old engine never armed and the user got 13s of
+    /// dead air. UtteranceEnd must arm the gate.
+    #[test]
+    fn utterance_end_arms_commit() {
+        let mut gate = TurnGate::default();
+        gate.on_speech(); // final arrived
+        assert!(gate.deadline(true, 1100, 2200).is_none(), "unarmed → no deadline");
+        gate.arm(); // UtteranceEnd
+        let d = gate.deadline(true, 1100, 2200).expect("armed → deadline");
+        assert!(d <= Instant::now() + Duration::from_millis(1100));
+    }
+
+    /// Run 5's killer bug: empty keep-alive results reset the old
+    /// per-iteration grace timer so commits never fired. The gate's
+    /// deadline is anchored to last speech and NOTHING else — recomputing
+    /// it (as the loop does every iteration) must not move it.
+    #[test]
+    fn deadline_is_stable_across_recomputation() {
+        let mut gate = TurnGate::default();
+        gate.on_speech();
+        gate.arm();
+        let d1 = gate.deadline(true, 1100, 2200).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        // loop iterations recompute; empty events never touch the gate
+        let d2 = gate.deadline(true, 1100, 2200).unwrap();
+        assert_eq!(d1, d2, "deadline moved without new speech");
+    }
+
+    /// A continuation interim during the quiet window pushes the deadline
+    /// out (run 5: 'First Round Capital.' + hallucinated period, then
+    /// 'Team member…' arriving ~1s later must extend, not collide).
+    #[test]
+    fn continuation_speech_extends_deadline() {
+        let mut gate = TurnGate::default();
+        gate.on_speech();
+        gate.arm();
+        let d1 = gate.deadline(true, 1100, 2200).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        gate.on_speech(); // continuation interim
+        let d2 = gate.deadline(true, 1100, 2200).unwrap();
+        assert!(d2 > d1, "continuation must extend the deadline");
+    }
+
+    #[test]
+    fn incomplete_turns_wait_longer() {
+        let mut gate = TurnGate::default();
+        gate.on_speech();
+        gate.arm();
+        let complete = gate.deadline(true, 1100, 2200).unwrap();
+        let incomplete = gate.deadline(false, 1100, 2200).unwrap();
+        assert!(incomplete > complete);
+    }
+
+    /// Run 4's fragments — every premature commit had a non-terminal
+    /// ending; the completeness check must catch all of them, and pass
+    /// genuinely finished turns.
+    #[test]
+    fn completeness_heuristic_on_run4_fragments() {
+        for frag in [
+            "But that's not really the natural way that",
+            "uses real time coaching",
+            "So the real time coaching helps",
+            "an AI application for founders that",
+            "Pitch practice,",
+        ] {
+            assert!(!accum(&[frag]).looks_complete(), "should read incomplete: {frag}");
+        }
+        for done in [
+            "Does that work?",
+            "We have about, ten users right now.",
+            "No. They're all beta users right now.",
+        ] {
+            assert!(accum(&[done]).looks_complete(), "should read complete: {done}");
+        }
+        // Deepgram's hallucinated period on a connective still reads
+        // incomplete thanks to the trailing-word check.
+        assert!(!accum(&["and then we can open it up to."]).looks_complete());
+    }
+
+    #[test]
+    fn listening_noise_lexicon() {
+        assert!(is_listening_noise("Yeah."));
+        assert!(is_listening_noise("Okay. Got it."));
+        // Run 4: real reactions must NOT be swallowed.
+        assert!(!is_listening_noise("Why?"));
+        assert!(!is_listening_noise("Again?"));
+        assert!(!is_listening_noise("Stop it."));
+    }
 }

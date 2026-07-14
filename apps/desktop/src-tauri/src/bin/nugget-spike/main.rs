@@ -28,10 +28,11 @@ platform AEC did NOT cancel our own output).
 
   --endpointing <ms>           Deepgram endpointing (default 300)
   --utterance-end-ms <ms>      Deepgram utterance_end_ms (default 1000)
-  --grace-ms <ms>              Commit grace when the turn LOOKS FINISHED
-                               (terminal punctuation, default 600)
-  --incomplete-grace-ms <ms>   Commit grace when it doesn't — mid-thought
-                               pauses get room to continue (default 2500)
+  --grace-ms <ms>              Quiet window (after last real speech) before
+                               committing a FINISHED-looking turn (default
+                               1100 — must outlast Deepgram's ~1s interim
+                               cadence or continuations collide)
+  --incomplete-grace-ms <ms>   Quiet window for mid-thought trails (default 2200)
   --model <id>                 Counterpart brain (default claude-haiku-4-5)
   --llm-backend <url>          Route the LLM through <url>/v1/proxy/anthropic
                                (the TRUE latency path; use the Mode B local
@@ -49,13 +50,15 @@ so the counterpart can neither barge itself nor leak into your turns.
 Barge-in = a ≥2-word NON-echo transcript while audio is in the ring, with
 recent mic energy ≥ half the playback level (RMS dominance).
 
-Turn-taking (learned from run 4, the pitch-practice run): a speech_final
-that reads unfinished (no terminal punctuation / trailing connective)
-waits --incomplete-grace-ms before committing, so thinking pauses aren't
-turned into fragments; and the counterpart may answer any turn with
-[PASS] (silence — logged as counterpart_pass), the correct mid-pitch
-move for a real investor. Pure listening noises ("yeah", "mhm") during
-playback are dropped; short real reactions ("Why?") are not.
+Turn-taking (learned from runs 4+5, the pitch-practice runs): commits are
+driven by a unit-tested TurnGate — the quiet window anchors to the LAST
+real speech (empty keep-alive results can't reset it; run 5's dead-air
+bug), arms on speech_final OR UtteranceEnd (Deepgram often skips
+speech_final; run 5's 13s unanswered opening), and waits longer when the
+turn reads unfinished. The counterpart may answer mid-pitch content with
+[PASS] (silence, logged counterpart_pass) but NEVER a question. Pure
+listening noises ("yeah", "mhm") during playback are dropped; short real
+reactions ("Why?") are not.
 
 s5-bakeoff — answers: is Haiku a convincing counterpart, or does quality
 demand Sonnet (Opus = ceiling reference)? Plays a fixed scripted founder
