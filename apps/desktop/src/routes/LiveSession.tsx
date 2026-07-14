@@ -367,8 +367,13 @@ export default function LiveSession(): JSX.Element {
   const isLive = Boolean(liveSid);
   // Practice sessions ride the live-session surface (same events, same
   // transcript) but stop through their own command and never float the
-  // pill overlay (full window only in v1).
-  const isPractice = searchParams.get("practice") === "1";
+  // pill overlay (full window only in v1). The URL param covers the
+  // normal navigation from /practice; getSession hydration below covers
+  // a reload or any other path into the session URL (the row's
+  // isPractice flag is the durable carrier).
+  const [isPractice, setIsPractice] = useState(
+    searchParams.get("practice") === "1",
+  );
   const isReview = false as const;
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
@@ -743,6 +748,7 @@ export default function LiveSession(): JSX.Element {
         if (cancelled) return;
         if (data.title) setTitle(data.title);
         if (data.mode) setSessionMode(sessionModeFromWire(data.mode));
+        if (data.isPractice) setIsPractice(true);
         if (data.callPlan.length > 0) {
           setAgendaQuestions(
             data.callPlan.map((text, i) => ({
@@ -1496,7 +1502,10 @@ export default function LiveSession(): JSX.Element {
       )}
 
       <AnimatePresence>
-        {showModeBanner && isLive && (
+        {/* Practice keeps the mode it started with — the persona/coach
+            pairing is fixed by construction and the report routes by the
+            asserted mode (the backend rejects the switch too). */}
+        {showModeBanner && isLive && !isPractice && (
           <ModeConfirmBanner
             mode={sessionMode}
             onSwitchRequest={() => setBannerPickerOpen(true)}

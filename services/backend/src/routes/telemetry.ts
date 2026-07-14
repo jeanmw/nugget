@@ -89,6 +89,8 @@ const eventSchema = z.discriminatedUnion('type', [
       // channel was active. Both content-free.
       sys_channel_silent: z.boolean().optional(),
       sys_active_pct: z.number().int().min(0).max(100).optional(),
+      // Mirrors session_started.is_practice — optional for old clients.
+      is_practice: z.boolean().optional(),
     }),
   }),
   baseEvent.extend({

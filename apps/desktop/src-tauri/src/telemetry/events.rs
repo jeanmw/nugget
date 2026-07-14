@@ -143,6 +143,9 @@ pub struct SessionEndedAttrs {
     /// `sys_channel_silent`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_active_pct: Option<u8>,
+    /// Mirrors `SessionStartedAttrs::is_practice` so started/ended stay a
+    /// joinable pair and completion-rate metrics can exclude practice.
+    pub is_practice: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -718,10 +721,12 @@ mod tests {
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
+            is_practice: false,
         }));
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
         assert!(v["attrs"].get("sys_active_pct").is_none());
+        assert_eq!(v["attrs"]["is_practice"], false);
     }
 
     #[test]
@@ -733,6 +738,7 @@ mod tests {
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
+            is_practice: false,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
         assert_eq!(v["attrs"]["sys_active_pct"], 0);

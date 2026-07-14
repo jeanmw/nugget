@@ -144,6 +144,21 @@ async fn drive_llm(
     tx: &mpsc::UnboundedSender<CounterpartEvent>,
     t0: Instant,
 ) -> Result<()> {
+    // Cache breakpoints: one after the static system prefix, one on the
+    // last history message — so each turn re-reads the whole prior
+    // conversation from cache instead of at full input price (turns are
+    // seconds apart, far inside the cache TTL; without this, TTFT and
+    // COGS grow with session length).
+    let mut messages = history;
+    if let Some(last) = messages.last_mut() {
+        if let Some(text) = last.get("content").and_then(|c| c.as_str()).map(str::to_string) {
+            last["content"] = serde_json::json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" }
+            }]);
+        }
+    }
     let body = serde_json::json!({
         "model": model,
         "max_tokens": 150,
@@ -153,7 +168,7 @@ async fn drive_llm(
             { "type": "text", "text": TURN_POLICY,
               "cache_control": { "type": "ephemeral" } }
         ],
-        "messages": history,
+        "messages": messages,
     });
     let resp = crate::backend::proxy_post(client, provider, install_id)?
         .json(&body)
@@ -168,7 +183,10 @@ async fn drive_llm(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
+    // Byte buffer, decoded only at complete-line boundaries: a multibyte
+    // char split across TCP chunks would be mangled by per-chunk lossy
+    // decoding (the audit stream accumulator hit exactly this).
+    let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
     let mut sentence = String::new();
     let mut first_token = false;
@@ -184,9 +202,9 @@ async fn drive_llm(
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("counterpart llm stream")?;
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&buf[..pos]).trim().to_string();
             buf.drain(..=pos);
             let Some(data) = line.strip_prefix("data: ") else {
                 continue;

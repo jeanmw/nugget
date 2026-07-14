@@ -186,11 +186,12 @@ pub struct DeepgramStream {
     utterance_rx: Option<mpsc::UnboundedReceiver<Utterance>>,
 }
 
-/// Build the authenticated WS upgrade request for any Deepgram stream.
-/// The `dg-retention: none` header (post-processing storage opt-out) is
-/// set HERE so every Deepgram connection carries it — it is the second
-/// half of the privacy posture next to `mip_opt_out=true` in the URLs.
-fn ws_request(url: &str, token: &SecretString) -> Result<Request<()>> {
+/// Build the authenticated WS upgrade request for any Deepgram stream —
+/// including the practice TTS `/v1/speak` socket. The `dg-retention:
+/// none` header (post-processing storage opt-out) is set HERE so every
+/// Deepgram connection carries it — it is the second half of the
+/// privacy posture next to `mip_opt_out=true` in the URLs.
+pub(crate) fn ws_request(url: &str, token: &SecretString) -> Result<Request<()>> {
     Request::builder()
         .uri(url)
         .header("Authorization", format!("Bearer {}", token.expose_secret()))

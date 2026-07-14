@@ -518,6 +518,16 @@ impl Store {
         Ok((nudge_count.max(0) as u32, dismissed_count.max(0) as u32))
     }
 
+    pub fn is_practice_session(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let v: i64 = conn.query_row(
+            "SELECT is_practice FROM sessions WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        Ok(v != 0)
+    }
+
     pub fn get_session_mode(&self, id: &str) -> Result<String> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mode: String = conn.query_row(

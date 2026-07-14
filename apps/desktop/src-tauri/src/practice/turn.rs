@@ -1,11 +1,11 @@
 //! Turn-taking logic for practice sessions — WHEN a user turn commits,
 //! WHAT counts as a backchannel, and WHICH mic transcripts are our own
 //! TTS echo. All of it is pure state, ported from the Pass-0 spike where
-//! it was earned across six dogfood runs (see docs/DECISIONS.md and the
-//! spike commit messages); the tests replay the recorded failure
-//! patterns from those runs. Don't redesign pieces of this without
-//! offline validation against recorded event logs first — spike run 5
-//! proved that live re-testing burns tester patience fast.
+//! it was earned across six dogfood runs (the `fix(spike):` commits on
+//! feat/practice-spikes carry the run-by-run evidence); the tests replay
+//! the recorded failure patterns from those runs. Don't redesign pieces
+//! of this without offline validation against recorded event logs first
+//! — spike run 5 proved that live re-testing burns tester patience fast.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -149,7 +149,9 @@ pub struct PlayedText {
 const ECHO_OVERLAP: f32 = 0.7;
 /// Min tokens before echo matching: spike run 2 showed 2-token snippets
 /// false-drop real speech ("You are" matched a played sentence). Short
-/// echo fragments that slip through are stopped by the RMS dominance gate.
+/// echo fragments that slip through can't BARGE (the RMS dominance gate
+/// stops that), and if one leaks into a committed turn the counterpart's
+/// [PASS] policy absorbs it — observed working in spike run 6.
 const ECHO_MIN_TOKENS: usize = 3;
 
 impl Default for PlayedText {

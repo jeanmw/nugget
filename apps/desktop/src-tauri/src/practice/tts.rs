@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use futures::{SinkExt, StreamExt};
+use secrecy::SecretString;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::{self, http::Request, Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use super::playback::{PlaybackRing, TTS_SAMPLE_RATE};
 
@@ -48,7 +49,10 @@ struct LinkState {
     /// Set at Clear-send, unset when the server confirms with a
     /// "Cleared" message. Everything received in between is stale audio
     /// for cancelled speech — dropping it prevents a cancelled
-    /// sentence's tail from playing (and from being injected).
+    /// sentence's tail from playing (and from being injected). The ack
+    /// is real: probed against the live /v1/speak endpoint 2026-07-14,
+    /// Clear mid-synthesis returns {"type":"Cleared"} and the cancelled
+    /// sentence's Flushed is never sent.
     dropping: AtomicBool,
 }
 
@@ -65,24 +69,28 @@ impl TtsBackend for AuraTts {
     }
 }
 
+/// The speak URL carries `mip_opt_out=true` like every listen URL — the
+/// synthesized text is conversation content (LLM replies shaped by the
+/// user's transcript). Probed against the live endpoint 2026-07-14: the
+/// param is accepted on /v1/speak (101 + audio flows).
+fn build_speak_url(voice: &str) -> String {
+    format!(
+        "wss://api.deepgram.com/v1/speak?model={voice}&encoding=linear16\
+         &sample_rate={TTS_SAMPLE_RATE}&mip_opt_out=true"
+    )
+}
+
 impl AuraTts {
-    pub async fn connect(token: &str, voice: &str, ring: Arc<PlaybackRing>) -> Result<Self> {
-        let url = format!(
-            "wss://api.deepgram.com/v1/speak?model={voice}&encoding=linear16&sample_rate={TTS_SAMPLE_RATE}"
-        );
-        let request = Request::builder()
-            .uri(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .header(
-                "Sec-WebSocket-Key",
-                tungstenite::handshake::client::generate_key(),
-            )
-            .header("Sec-WebSocket-Version", "13")
-            .header("Connection", "Upgrade")
-            .header("Upgrade", "websocket")
-            .header("Host", "api.deepgram.com")
-            .body(())
-            .context("build speak WS request")?;
+    pub async fn connect(
+        token: &SecretString,
+        voice: &str,
+        ring: Arc<PlaybackRing>,
+    ) -> Result<Self> {
+        let url = build_speak_url(voice);
+        // Shared builder = the dg-retention: none header rides along,
+        // same as every listen stream (both privacy controls required on
+        // every Deepgram stream — see CLAUDE.md).
+        let request = crate::transcribe::deepgram::ws_request(&url, token)?;
         let (ws, _) = tokio_tungstenite::connect_async(request)
             .await
             .context("connect speak WS")?;
@@ -194,5 +202,21 @@ impl AuraTts {
         });
 
         Ok(Self { cmd_tx })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compliance guard, sibling of the listen-URL tests in
+    /// transcribe::deepgram: the speak stream must opt out of Deepgram
+    /// model training too (retention rides the shared ws_request header).
+    #[test]
+    fn speak_url_opts_out_of_model_improvement_program() {
+        let url = build_speak_url("aura-2-thalia-en");
+        assert!(url.contains("mip_opt_out=true"), "missing MIP opt-out: {url}");
+        assert!(url.contains("model=aura-2-thalia-en"));
+        assert!(url.contains("sample_rate=16000"));
     }
 }

@@ -33,6 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use secrecy::SecretString;
 use tokio::sync::{mpsc, watch};
 
 use crate::audio::{AudioChannel, AudioChunk, AudioSource, PlatformAudioSource};
@@ -83,7 +84,14 @@ pub struct StartArgs {
     pub audio_rx: mpsc::Receiver<AudioChunk>,
     pub dg: PracticeDgStream,
     /// Deepgram grant token — the same one authenticates /v1/speak (S2).
-    pub tts_token: String,
+    pub tts_token: SecretString,
+    /// The session's mute / pause flags (the same Arcs registered in the
+    /// ActiveSession map, flipped by toggle_mic_mute /
+    /// set_session_paused). While either is set the pump sends SILENCE:
+    /// the stream stays alive but nothing the user says transcribes —
+    /// the same off-record contract the live pipeline honors.
+    pub mic_muted: Arc<AtomicBool>,
+    pub paused: Arc<AtomicBool>,
     /// Merged utterance channel into the practice forwarder. The engine
     /// is its only writer, so mic turns and injected counterpart turns
     /// arrive in one total order.
@@ -121,6 +129,8 @@ pub async fn start(args: StartArgs) -> Result<()> {
         args.dg.audio_tx.clone(),
         Arc::clone(&levels),
         Arc::clone(&clock),
+        args.mic_muted,
+        args.paused,
         args.cancel_rx.clone(),
     );
 
@@ -148,12 +158,15 @@ pub async fn start(args: StartArgs) -> Result<()> {
 /// Mic chunks → Deepgram, with level tracking for the dominance gate and
 /// the shared-clock anchor on the first chunk. Owns the audio source so
 /// capture is stopped when the session cancels.
+#[allow(clippy::too_many_arguments)]
 fn spawn_mic_pump(
     mut source: PlatformAudioSource,
     mut audio_rx: mpsc::Receiver<AudioChunk>,
     dg_audio_tx: mpsc::Sender<Vec<i16>>,
     levels: Arc<Levels>,
     clock: Arc<SessionClock>,
+    mic_muted: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     mut cancel_rx: watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
@@ -165,9 +178,17 @@ fn spawn_mic_pump(
                     }
                 }
                 chunk = audio_rx.recv() => {
-                    let Some(chunk) = chunk else { break };
+                    let Some(mut chunk) = chunk else { break };
                     if chunk.channel != AudioChannel::Microphone {
                         continue;
+                    }
+                    // Mute / pause = silence, not disconnect: the user's
+                    // off-record expectation is that NOTHING they say
+                    // transcribes, while the Deepgram stream stays alive
+                    // for resume. Zeroed samples also zero the mic level,
+                    // so muted speech can't barge the counterpart.
+                    if mic_muted.load(Ordering::Relaxed) || paused.load(Ordering::Relaxed) {
+                        chunk.pcm.iter_mut().for_each(|s| *s = 0.0);
                     }
                     let sq: f32 = chunk.pcm.iter().map(|s| s * s).sum::<f32>()
                         / chunk.pcm.len().max(1) as f32;
@@ -229,6 +250,12 @@ async fn run_engine(mut ctx: EngineCtx) {
     // Set at each commit; consumed by the reply's first SegmentStarted
     // for the commit→first-audio latency sample.
     let mut awaiting_first_audio: Option<Instant> = None;
+    // Sentences of the current reply that actually became audible, in
+    // order. When a reply is cut off (barge / preempt) before Done, the
+    // played prefix still enters history — the counterpart must remember
+    // what it audibly said, or "sorry, what did you ask?" gets a
+    // confabulated answer.
+    let mut spoken_this_reply: Vec<String> = Vec::new();
     let mut cancel_rx = ctx.cancel_rx.clone();
 
     tracing::info!(
@@ -269,10 +296,14 @@ async fn run_engine(mut ctx: EngineCtx) {
                 }
                 let audio_playing = !ctx.ring.is_empty();
                 // Pure listening noises while the counterpart is talking
+                // — or while its reply is still in the LLM/TTS pipe —
                 // never commit turns (run 3: "you reacted to my sound
                 // instead of finishing"); real short reactions ("Why?")
-                // do (run 4's over-broad ≤2-word rule).
-                if audio_playing && is_listening_noise(&text) {
+                // do (run 4's over-broad ≤2-word rule). The in-flight
+                // half matters most: a "yeah" during the ~1s synthesis
+                // window would otherwise abort the very answer the user
+                // is waiting for.
+                if (audio_playing || pipeline.is_some()) && is_listening_noise(&text) {
                     tracing::debug!(text = %text, "practice: backchannel — no commit");
                     continue;
                 }
@@ -287,6 +318,16 @@ async fn run_engine(mut ctx: EngineCtx) {
                     ctx.ring.clear();
                     pending.clear();
                     tracing::debug!("practice: preempted stale playback");
+                }
+                // A cut-off reply's audible prefix goes into history
+                // BEFORE the new user turn, so the alternation stays
+                // truthful to what was actually heard.
+                if !spoken_this_reply.is_empty() {
+                    history.push(serde_json::json!({
+                        "role": "assistant",
+                        "content": format!("{} —", spoken_this_reply.join(" ")),
+                    }));
+                    spoken_this_reply.clear();
                 }
                 tracing::info!(text = %text, "practice: turn commit");
                 history.push(serde_json::json!({"role": "user", "content": text}));
@@ -359,6 +400,17 @@ async fn run_engine(mut ctx: EngineCtx) {
                                 ctx.ring.clear();
                                 pending.clear();
                                 awaiting_first_audio = None;
+                                // The reply died before Done: record its
+                                // audible prefix so the counterpart
+                                // remembers what it said out loud. Empty
+                                // when Done already ran (it clears this).
+                                if !spoken_this_reply.is_empty() {
+                                    history.push(serde_json::json!({
+                                        "role": "assistant",
+                                        "content": format!("{} —", spoken_this_reply.join(" ")),
+                                    }));
+                                    spoken_this_reply.clear();
+                                }
                                 ctx.counters.barge_ins.fetch_add(1, Ordering::Relaxed);
                                 tracing::info!(
                                     mic_peak = mic,
@@ -408,6 +460,10 @@ async fn run_engine(mut ctx: EngineCtx) {
                                 "content": visible
                             }));
                         }
+                        // The reply is fully recorded; the played-prefix
+                        // tracker must not double-record it on a later
+                        // barge/preempt.
+                        spoken_this_reply.clear();
                         emit_model_call(&ctx.telemetry, &ctx.model, &usage, latency_ms, true);
                         pipeline = None;
                     }
@@ -426,6 +482,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                             }));
                         }
                         awaiting_first_audio = None;
+                        spoken_this_reply.clear();
                         pipeline = None;
                     }
                 }
@@ -439,6 +496,12 @@ async fn run_engine(mut ctx: EngineCtx) {
                 // inject.
                 if let Some(text) = pending.take(seg.id) {
                     played.remember(&text);
+                    // Track the audible prefix only while the reply is
+                    // still UNrecorded (pipeline alive) — after Done the
+                    // full text is already in history.
+                    if pipeline.is_some() {
+                        spoken_this_reply.push(text.clone());
+                    }
                     let t = ctx.clock.now_secs();
                     let dur = (seg.buffered_samples as f64 / TTS_SAMPLE_RATE as f64).max(0.5);
                     let _ = ctx.inject_tx.send(Utterance {

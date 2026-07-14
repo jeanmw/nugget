@@ -3573,6 +3573,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,
+                is_practice: false,
             }));
         }
 
@@ -3609,44 +3610,6 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
     let persona = crate::practice::persona::skeptical_seed_vc();
     let parsed_mode = crate::coach::SessionMode::from_wire(PRACTICE_PASS1_MODE);
 
-    if let Some(t) = telemetry_client(&app) {
-        let (mode_kind, custom_mode_id) = mode_telemetry(&parsed_mode);
-        t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
-            source: tel::SessionSource::Live,
-            audio_layout: tel::AudioLayout::Mono,
-            platform_audio_fallback: false,
-            mode_kind,
-            custom_mode_id,
-            is_practice: true,
-        }));
-        t.emit(telemetry::Event::PracticeSessionStarted(
-            tel::PracticeSessionStartedAttrs {
-                mode_kind,
-                persona_kind: tel::PersonaKind::Archetype,
-                coached: true,
-            },
-        ));
-    }
-
-    // Persist the session row with the persona snapshot.
-    let db = app.state::<Arc<Store>>();
-    let db = Arc::clone(&db);
-    let practice_json =
-        serde_json::to_string(&persona).map_err(|e| format!("persona serialize: {e}"))?;
-    {
-        let db = Arc::clone(&db);
-        let sid = session_id.clone();
-        let started = now.to_rfc3339();
-        let title = format!("Practice: {}", persona.label);
-        let json = practice_json.clone();
-        tokio::task::spawn_blocking(move || {
-            db.create_practice_session(&sid, &started, &title, PRACTICE_PASS1_MODE, &json)
-        })
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("db error: {e}"))?;
-    }
-
     // The counterpart brain rides the `practice` surface (server-
     // swappable model); the coach layer uses the same live/guidance
     // surfaces as every other session.
@@ -3672,6 +3635,12 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let founder_context = settings.founder.what_youre_working_on.clone();
 
+    // ALL fallible setup happens before any durable state exists —
+    // telemetry, the DB row, the session-map entry, and the coach layer
+    // only appear once every socket is up, so a failed start leaves no
+    // phantom "recording" row and never wedges has_active_session (the
+    // updater relaunch gate).
+
     // Mic-only capture: the counterpart's audio is never captured —
     // the system leg is structurally absent.
     let mut source = PlatformAudioSource::new();
@@ -3682,25 +3651,99 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
 
     // One short-lived grant token authenticates both the listen and the
     // speak WebSockets (Pass-0 S2 verdict).
-    let dg_token = backend::fetch_deepgram_token(&install_id_str)
+    let dg_token = SecretString::from(
+        backend::fetch_deepgram_token(&install_id_str)
+            .await
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
+    );
+    let dg = deepgram::PracticeDgStream::connect(&dg_token, "nova-3", deepgram::DgOptions::default())
         .await
-        .map_err(|e| format!("couldn't get a Deepgram token (is the backend reachable?): {e}"))?;
-    let dg = deepgram::PracticeDgStream::connect(
-        &SecretString::from(dg_token.clone()),
-        "nova-3",
-        deepgram::DgOptions::default(),
-    )
-    .await
-    .map_err(|e| format!("deepgram connect failed: {e}"))?;
+        .map_err(|e| format!("deepgram connect failed: {e}"))?;
 
-    // Session-level cancellation + tracking. Registering in the shared
-    // session map gives practice the updater relaunch gate
-    // (has_active_session) and the 4h cap watchdog for free.
+    // Session-level cancellation. The mute/pause flags are shared with
+    // the mic pump so the off-record controls actually silence input.
     let (cancel_tx, cancel_rx_coach_layer) = watch::channel(false);
     let cancel_rx_engine = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
     let cancel_rx_forwarder = cancel_tx.subscribe();
     let counters = Arc::new(crate::practice::turn::Counters::default());
+    let mic_muted = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+
+    // The merged utterance channel: the practice engine is its single
+    // writer, so mic turns and injected counterpart turns arrive at the
+    // forwarder in one total order.
+    let (inject_tx, mut inject_rx) =
+        tokio::sync::mpsc::unbounded_channel::<crate::transcribe::Utterance>();
+
+    // Connects the TTS socket (last fallible step) and spawns the engine
+    // + mic pump + playback thread.
+    crate::practice::start(crate::practice::StartArgs {
+        install_id: install_id_str.clone(),
+        provider: practice_provider,
+        model: practice_model,
+        persona: persona.clone(),
+        telemetry: telemetry_client(&app),
+        source,
+        audio_rx: started_audio.rx,
+        dg,
+        tts_token: dg_token,
+        mic_muted: Arc::clone(&mic_muted),
+        paused: Arc::clone(&paused),
+        inject_tx,
+        counters: Arc::clone(&counters),
+        cancel_rx: cancel_rx_engine,
+    })
+    .await
+    .map_err(|e| format!("practice engine start failed: {e}"))?;
+
+    if let Some(t) = telemetry_client(&app) {
+        let (mode_kind, custom_mode_id) = mode_telemetry(&parsed_mode);
+        t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
+            source: tel::SessionSource::Live,
+            audio_layout: tel::AudioLayout::Mono,
+            platform_audio_fallback: false,
+            mode_kind,
+            custom_mode_id,
+            is_practice: true,
+        }));
+        t.emit(telemetry::Event::PracticeSessionStarted(
+            tel::PracticeSessionStartedAttrs {
+                mode_kind,
+                persona_kind: tel::PersonaKind::Archetype,
+                coached: true,
+            },
+        ));
+    }
+
+    // Persist the session row with the persona snapshot. The engine is
+    // already running, so failures from here cancel it before erroring.
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let practice_json = serde_json::to_string(&persona).unwrap_or_default();
+    {
+        let db = Arc::clone(&db);
+        let sid = session_id.clone();
+        let started = now.to_rfc3339();
+        let title = format!("Practice: {}", persona.label);
+        let json = practice_json.clone();
+        let row = tokio::task::spawn_blocking(move || {
+            db.create_practice_session(&sid, &started, &title, PRACTICE_PASS1_MODE, &json)
+        })
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))
+        .and_then(|r| r.map_err(|e| format!("db error: {e}")));
+        if let Err(e) = row {
+            let _ = cancel_tx.send(true);
+            return Err(e);
+        }
+    }
+
+    // Registering in the shared session map gives practice the updater
+    // relaunch gate (has_active_session) and the 4h cap watchdog for
+    // free.
     let session_map = get_session_map(&app);
     {
         let mut map = session_map.lock().await;
@@ -3709,8 +3752,8 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
             ActiveSession {
                 cancel_tx,
                 started_at: now,
-                mic_muted: Arc::new(AtomicBool::new(false)),
-                paused: Arc::new(AtomicBool::new(false)),
+                mic_muted,
+                paused,
                 audio_health: Arc::new(crate::audio::channel_health::AudioChannelHealth::default()),
                 practice_counters: Some(Arc::clone(&counters)),
             },
@@ -3734,7 +3777,7 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
     // selector is ever spawned: the coach is chosen by construction.
     let coach_ctx = CoachLayerCtx {
         app: app.clone(),
-        install_id: install_id_str.clone(),
+        install_id: install_id_str,
         coach_model,
         guidance_model,
         founder_context,
@@ -3754,29 +3797,6 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         cancel_rx_coach_layer,
     )
     .await;
-
-    // The merged utterance channel: the practice engine is its single
-    // writer, so mic turns and injected counterpart turns arrive at the
-    // forwarder in one total order.
-    let (inject_tx, mut inject_rx) =
-        tokio::sync::mpsc::unbounded_channel::<crate::transcribe::Utterance>();
-
-    crate::practice::start(crate::practice::StartArgs {
-        install_id: install_id_str,
-        provider: practice_provider,
-        model: practice_model,
-        persona,
-        telemetry: telemetry_client(&app),
-        source,
-        audio_rx: started_audio.rx,
-        dg,
-        tts_token: dg_token,
-        inject_tx,
-        counters,
-        cancel_rx: cancel_rx_engine,
-    })
-    .await
-    .map_err(|e| format!("practice engine start failed: {e}"))?;
 
     // Utterance forwarder — mirrors the live forwarder: EchoGuard as the
     // transcript-level echo layer (primed by the injected Prospect final
@@ -3955,6 +3975,7 @@ pub async fn stop_practice_session(
 
         let db = app.state::<Arc<Store>>();
         let db = Arc::clone(&db);
+        let db_for_counts = Arc::clone(&db);
         let sid = session_id.clone();
         let ended = chrono::Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
@@ -3966,6 +3987,26 @@ pub async fn stop_practice_session(
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
 
         if let Some(t) = telemetry_client(&app) {
+            let sid_for_counts = session_id.clone();
+            let counts = tokio::task::spawn_blocking(move || {
+                db_for_counts.session_telemetry_counts(&sid_for_counts)
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or((0, 0));
+            // Paired with SessionStarted{is_practice:true} so
+            // started/ended joins stay whole; the practice-specific
+            // counters ride the dedicated event below.
+            t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
+                duration_sec: duration_sec.max(0) as u32,
+                nudge_count: counts.0,
+                dismissed_count: counts.1,
+                completed: true,
+                sys_channel_silent: None,
+                sys_active_pct: None,
+                is_practice: true,
+            }));
             if let Some(c) = &session.practice_counters {
                 use std::sync::atomic::Ordering;
                 let (p50, p95) = c.latency_percentiles();
@@ -4972,6 +5013,7 @@ pub async fn stop_live_session(app: tauri::AppHandle, session_id: String) -> Res
                 completed: true,
                 sys_channel_silent,
                 sys_active_pct,
+                is_practice: false,
             }));
         }
 
@@ -5806,10 +5848,21 @@ pub async fn switch_session_mode(
     let canonical_for_tel = canonical.clone();
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &canonical))
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("db error: {e}"))?;
+    // Practice sessions route their report by their asserted mode with
+    // no classification safety net — a mode rewrite here would silently
+    // regrade the roleplay against the wrong rubric. The persona/coach
+    // pairing is fixed at start by construction.
+    tokio::task::spawn_blocking(move || {
+        if db.is_practice_session(&session_id).unwrap_or(false) {
+            return Err(anyhow::anyhow!(
+                "practice sessions keep the mode they were started with"
+            ));
+        }
+        db.set_session_mode(&session_id, &canonical)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
     if let Some(t) = telemetry_client(&app) {
         let (mode_kind, custom_mode_id) =
             mode_telemetry(&crate::coach::SessionMode::from_wire(&canonical_for_tel));
