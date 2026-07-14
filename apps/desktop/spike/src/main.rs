@@ -219,7 +219,7 @@ async fn run_provider(
                 let turns = report::group_turns(&words);
                 let summary = report::summarize("speechmatics", &config, &turns, duration, wall);
                 report::write_outputs(out_dir, run_name, &turns, &summary)?;
-                return Ok(summary);
+                Ok(summary)
             }
             "deepgram" => {
                 let cfg = deepgram::DgConfig {
@@ -241,7 +241,7 @@ async fn run_provider(
                 );
                 let summary = report::summarize("deepgram", &config, &turns, duration, wall);
                 report::write_outputs(out_dir, "deepgram-mono", &turns, &summary)?;
-                return Ok(summary);
+                Ok(summary)
             }
         other => bail!("unknown provider: {other}"),
     }
