@@ -1,0 +1,496 @@
+//! Practice Mode: a spoken, two-way, interruptible roleplay against an
+//! AI counterpart. The engine here owns the whole voice loop —
+//!
+//!   mic → Deepgram turn events → TurnGate commit → counterpart LLM
+//!   (streaming, sentence-split) → Aura-2 TTS → playback ring
+//!
+//! — and is the SINGLE writer into the session's merged utterance
+//! channel: mic finals hard-tagged Founder as they arrive, counterpart
+//! sentences injected as Prospect finals at the moment their audio
+//! starts playing. Downstream (forwarder → UI event → DB → coach
+//! buffer) is the same pipeline every other session type uses; nothing
+//! there knows practice exists.
+//!
+//! The counterpart's audio is NEVER captured: the audio source is
+//! mic-only (`start_mic_only`), so a practice session is structurally
+//! incapable of recording its own playback. Echo of that playback
+//! through the user's speakers IS captured by the mic; the engine drops
+//! it with the played-text filter + RMS dominance gate (see `turn`).
+//!
+//! Interruption discipline is the product (spike runs 4–6): the
+//! TurnGate's completeness-aware quiet windows keep the counterpart out
+//! of mid-thought pauses, and the [PASS] policy lets it answer pitch
+//! content with silence.
+
+pub mod counterpart;
+pub mod persona;
+pub mod playback;
+pub mod tts;
+pub mod turn;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use tokio::sync::{mpsc, watch};
+
+use crate::audio::{AudioChannel, AudioChunk, AudioSource, PlatformAudioSource};
+use crate::telemetry::{self, events as tel, TelemetryClient};
+use crate::transcribe::deepgram::{self, DgTurnEvent, PracticeDgStream};
+use crate::transcribe::{SpeakerId, Utterance};
+
+use counterpart::{CounterpartEvent, Pipeline};
+use persona::PracticePersona;
+use playback::{PlaybackRing, SegmentStarted, TTS_SAMPLE_RATE};
+use tts::{AuraTts, TtsBackend};
+use turn::{
+    is_listening_noise, Counters, Levels, PendingSentences, PlayedText, TurnAccum, TurnGate,
+    COMPLETE_QUIET_MS, INCOMPLETE_QUIET_MS,
+};
+
+/// Timestamps for injected counterpart turns ride the same clock as
+/// Deepgram's word timings: seconds since the first mic chunk went out.
+struct SessionClock {
+    t0: OnceLock<Instant>,
+}
+
+impl SessionClock {
+    fn new() -> Self {
+        Self { t0: OnceLock::new() }
+    }
+    fn mark_first_chunk(&self) {
+        let _ = self.t0.set(Instant::now());
+    }
+    fn now_secs(&self) -> f64 {
+        self.t0
+            .get()
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0)
+    }
+}
+
+pub struct StartArgs {
+    pub install_id: String,
+    /// Provider slug for the proxy route. Pass 1 parses Anthropic SSE —
+    /// the command guards non-anthropic assignments back to "anthropic".
+    pub provider: String,
+    pub model: String,
+    pub persona: PracticePersona,
+    pub telemetry: Option<Arc<TelemetryClient>>,
+    /// The mic-only source (already started) + its chunk stream.
+    pub source: PlatformAudioSource,
+    pub audio_rx: mpsc::Receiver<AudioChunk>,
+    pub dg: PracticeDgStream,
+    /// Deepgram grant token — the same one authenticates /v1/speak (S2).
+    pub tts_token: String,
+    /// Merged utterance channel into the practice forwarder. The engine
+    /// is its only writer, so mic turns and injected counterpart turns
+    /// arrive in one total order.
+    pub inject_tx: mpsc::UnboundedSender<Utterance>,
+    pub counters: Arc<Counters>,
+    pub cancel_rx: watch::Receiver<bool>,
+}
+
+/// Connect TTS, start playback + mic pump, and spawn the engine loop.
+/// Fails (before the session is live) if the TTS WebSocket can't open.
+pub async fn start(args: StartArgs) -> Result<()> {
+    let ring = Arc::new(PlaybackRing::default());
+    let levels = Arc::new(Levels::default());
+    let clock = Arc::new(SessionClock::new());
+
+    let aura = AuraTts::connect(&args.tts_token, &args.persona.voice, Arc::clone(&ring))
+        .await
+        .context("connect Aura-2 TTS")?;
+    let tts: Arc<dyn TtsBackend> = Arc::new(aura);
+
+    // Playback thread — follows the default output device; stops when
+    // the session cancels.
+    let (segment_tx, segment_rx) = mpsc::unbounded_channel::<SegmentStarted>();
+    let playback_stop = Arc::new(AtomicBool::new(false));
+    playback::spawn_output_thread(
+        Arc::clone(&ring),
+        Arc::clone(&levels),
+        segment_tx,
+        Arc::clone(&playback_stop),
+    );
+
+    spawn_mic_pump(
+        args.source,
+        args.audio_rx,
+        args.dg.audio_tx.clone(),
+        Arc::clone(&levels),
+        Arc::clone(&clock),
+        args.cancel_rx.clone(),
+    );
+
+    tokio::spawn(run_engine(EngineCtx {
+        install_id: args.install_id,
+        provider: args.provider,
+        model: args.model,
+        persona: args.persona,
+        telemetry: args.telemetry,
+        dg_events: args.dg.event_rx,
+        segment_rx,
+        ring,
+        tts,
+        levels,
+        clock,
+        inject_tx: args.inject_tx,
+        counters: args.counters,
+        cancel_rx: args.cancel_rx,
+        playback_stop,
+    }));
+
+    Ok(())
+}
+
+/// Mic chunks → Deepgram, with level tracking for the dominance gate and
+/// the shared-clock anchor on the first chunk. Owns the audio source so
+/// capture is stopped when the session cancels.
+fn spawn_mic_pump(
+    mut source: PlatformAudioSource,
+    mut audio_rx: mpsc::Receiver<AudioChunk>,
+    dg_audio_tx: mpsc::Sender<Vec<i16>>,
+    levels: Arc<Levels>,
+    clock: Arc<SessionClock>,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                res = cancel_rx.changed() => {
+                    if res.is_err() || *cancel_rx.borrow() {
+                        break;
+                    }
+                }
+                chunk = audio_rx.recv() => {
+                    let Some(chunk) = chunk else { break };
+                    if chunk.channel != AudioChannel::Microphone {
+                        continue;
+                    }
+                    let sq: f32 = chunk.pcm.iter().map(|s| s * s).sum::<f32>()
+                        / chunk.pcm.len().max(1) as f32;
+                    levels.note_mic(sq.sqrt());
+                    clock.mark_first_chunk();
+                    if dg_audio_tx
+                        .send(deepgram::f32_to_i16(&chunk.pcm))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        source.stop().await;
+        // dg_audio_tx drops here → the Deepgram sender task sends
+        // CloseStream → the event stream ends → the engine unblocks.
+        tracing::info!("practice mic pump stopped");
+    });
+}
+
+struct EngineCtx {
+    install_id: String,
+    provider: String,
+    model: String,
+    persona: PracticePersona,
+    telemetry: Option<Arc<TelemetryClient>>,
+    dg_events: mpsc::UnboundedReceiver<DgTurnEvent>,
+    segment_rx: mpsc::UnboundedReceiver<SegmentStarted>,
+    ring: Arc<PlaybackRing>,
+    tts: Arc<dyn TtsBackend>,
+    levels: Arc<Levels>,
+    clock: Arc<SessionClock>,
+    inject_tx: mpsc::UnboundedSender<Utterance>,
+    counters: Arc<Counters>,
+    cancel_rx: watch::Receiver<bool>,
+    playback_stop: Arc<AtomicBool>,
+}
+
+async fn recv_counterpart(p: &mut Option<Pipeline>) -> Option<CounterpartEvent> {
+    match p {
+        Some(pipe) => pipe.rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn run_engine(mut ctx: EngineCtx) {
+    let persona_block = Arc::new(counterpart::persona_system_block(&ctx.persona));
+    let client = reqwest::Client::new();
+    let sentence_ids = Arc::new(AtomicU64::new(1));
+
+    let mut gate = TurnGate::default();
+    let mut accum = TurnAccum::default();
+    let mut played = PlayedText::default();
+    let mut pending = PendingSentences::default();
+    let mut history: Vec<serde_json::Value> = Vec::new();
+    let mut pipeline: Option<Pipeline> = None;
+    // Set at each commit; consumed by the reply's first SegmentStarted
+    // for the commit→first-audio latency sample.
+    let mut awaiting_first_audio: Option<Instant> = None;
+    let mut cancel_rx = ctx.cancel_rx.clone();
+
+    tracing::info!(
+        persona = %ctx.persona.label,
+        model = %ctx.model,
+        "practice engine started"
+    );
+
+    loop {
+        // Commit deadline = last real speech + a quiet window (short when
+        // the turn reads finished, long when it trails off mid-thought).
+        // Anchored to speech activity, NOT loop iterations — recomputing
+        // it here every pass cannot move it (see TurnGate).
+        let deadline = gate.deadline(
+            accum.looks_complete(),
+            COMPLETE_QUIET_MS,
+            INCOMPLETE_QUIET_MS,
+        );
+
+        tokio::select! {
+            res = cancel_rx.changed() => {
+                if res.is_err() || *cancel_rx.borrow() {
+                    break;
+                }
+            }
+
+            // Quiet window elapsed → commit the accumulated turn.
+            _ = async {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                gate.reset();
+                let text = accum.take();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let audio_playing = !ctx.ring.is_empty();
+                // Pure listening noises while the counterpart is talking
+                // never commit turns (run 3: "you reacted to my sound
+                // instead of finishing"); real short reactions ("Why?")
+                // do (run 4's over-broad ≤2-word rule).
+                if audio_playing && is_listening_noise(&text) {
+                    tracing::debug!(text = %text, "practice: backchannel — no commit");
+                    continue;
+                }
+                // The user moved the conversation on — anything unplayed
+                // or in-flight is stale. Preempt instead of queueing
+                // behind it (run 3).
+                if let Some(p) = pipeline.take() {
+                    p.abort();
+                }
+                if audio_playing || !pending.is_empty() {
+                    ctx.tts.clear();
+                    ctx.ring.clear();
+                    pending.clear();
+                    tracing::debug!("practice: preempted stale playback");
+                }
+                tracing::info!(text = %text, "practice: turn commit");
+                history.push(serde_json::json!({"role": "user", "content": text}));
+                awaiting_first_audio = Some(Instant::now());
+                pipeline = Some(Pipeline::start(
+                    client.clone(),
+                    ctx.install_id.clone(),
+                    ctx.provider.clone(),
+                    ctx.model.clone(),
+                    Arc::clone(&persona_block),
+                    history.clone(),
+                    Arc::clone(&sentence_ids),
+                ));
+            }
+
+            ev = ctx.dg_events.recv() => {
+                let Some(ev) = ev else { break };
+                match ev {
+                    // NEVER a barge/commit signal — speaker echo of our
+                    // own TTS trips VAD constantly (S3a).
+                    DgTurnEvent::SpeechStarted => {}
+                    // Deepgram's authoritative end-of-speech; fires even
+                    // when speech_final is skipped (run 5). Arms commit.
+                    DgTurnEvent::UtteranceEnd => {
+                        if !accum.is_empty() {
+                            gate.arm();
+                        }
+                    }
+                    DgTurnEvent::Transcript { text, is_final, speech_final, t_start, t_end } => {
+                        // Echo-ladder layer 2: we know exactly what text
+                        // is playing — drop mic transcripts of it before
+                        // they contaminate the turn or barge the
+                        // counterpart. (Layer 3 = the forwarder's
+                        // EchoGuard, primed by injection-at-playback-start.)
+                        if played.is_echo(&text) {
+                            ctx.counters.echo_drops.fetch_add(1, Ordering::Relaxed);
+                            tracing::debug!(text = %text, is_final, "practice: echo drop");
+                            continue;
+                        }
+                        gate.on_speech();
+                        if is_final {
+                            accum.push(&text);
+                            if speech_final {
+                                gate.arm();
+                            }
+                        }
+                        // Mic utterances are hard-tagged Founder: diarize
+                        // is off (it would fabricate speakers from echo).
+                        let _ = ctx.inject_tx.send(Utterance {
+                            speaker: SpeakerId::Founder,
+                            text: text.clone(),
+                            t_start,
+                            t_end,
+                            is_final,
+                        });
+
+                        // Barge-in: ≥2-word non-echo speech while audio
+                        // is in the ring, AND recent mic energy at least
+                        // half the playback level — ASR-garbled echo
+                        // evades the text filter but not the energy gate
+                        // (run 2).
+                        let audio_playing = !ctx.ring.is_empty();
+                        if audio_playing && text.split_whitespace().count() >= 2 {
+                            let (dominates, mic, pb) = ctx.levels.mic_dominates_playback();
+                            if dominates {
+                                if let Some(p) = pipeline.take() {
+                                    p.abort();
+                                }
+                                ctx.tts.clear();
+                                ctx.ring.clear();
+                                pending.clear();
+                                awaiting_first_audio = None;
+                                ctx.counters.barge_ins.fetch_add(1, Ordering::Relaxed);
+                                tracing::info!(
+                                    mic_peak = mic,
+                                    playback = pb,
+                                    "practice: barge-in — playback stopped"
+                                );
+                            } else {
+                                tracing::debug!(
+                                    mic_peak = mic,
+                                    playback = pb,
+                                    text = %text,
+                                    "practice: barge suppressed (mic below dominance)"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            Some(cev) = recv_counterpart(&mut pipeline) => {
+                match cev {
+                    CounterpartEvent::FirstToken { ms_after_commit } => {
+                        tracing::debug!(ms = ms_after_commit as u64, "practice: llm first token");
+                    }
+                    CounterpartEvent::Sentence { id, text } => {
+                        ctx.counters
+                            .tts_chars
+                            .fetch_add(text.len().min(u32::MAX as usize) as u32, Ordering::Relaxed);
+                        pending.insert(id, text.clone());
+                        ctx.tts.speak(id, &text);
+                    }
+                    CounterpartEvent::Done { visible, usage, latency_ms } => {
+                        if visible.is_empty() {
+                            // [PASS] — the counterpart chose silence.
+                            // Recorded so the model sees silence working.
+                            ctx.counters.passes.fetch_add(1, Ordering::Relaxed);
+                            tracing::info!("practice: counterpart passed (silence)");
+                            history.push(serde_json::json!({
+                                "role": "assistant",
+                                "content": "[stays silent, listening]"
+                            }));
+                            awaiting_first_audio = None;
+                        } else {
+                            ctx.counters.counterpart_turns.fetch_add(1, Ordering::Relaxed);
+                            history.push(serde_json::json!({
+                                "role": "assistant",
+                                "content": visible
+                            }));
+                        }
+                        emit_model_call(&ctx.telemetry, &ctx.model, &usage, latency_ms, true);
+                        pipeline = None;
+                    }
+                    CounterpartEvent::Failed { code, latency_ms } => {
+                        emit_model_call(
+                            &ctx.telemetry,
+                            &ctx.model,
+                            &tel::ModelUsage::default(),
+                            latency_ms,
+                            false,
+                        );
+                        if let Some(t) = &ctx.telemetry {
+                            t.emit(telemetry::Event::ProviderError(tel::ProviderErrorAttrs {
+                                surface: tel::ProviderSurface::Practice,
+                                code,
+                            }));
+                        }
+                        awaiting_first_audio = None;
+                        pipeline = None;
+                    }
+                }
+            }
+
+            Some(seg) = ctx.segment_rx.recv() => {
+                // A sentence just became audible: inject it into the
+                // transcript AND prime echo suppression — both anchored
+                // to real playback time. Sentences cleared before
+                // playing were removed from `pending`, so they can never
+                // inject.
+                if let Some(text) = pending.take(seg.id) {
+                    played.remember(&text);
+                    let t = ctx.clock.now_secs();
+                    let dur = (seg.buffered_samples as f64 / TTS_SAMPLE_RATE as f64).max(0.5);
+                    let _ = ctx.inject_tx.send(Utterance {
+                        speaker: SpeakerId::Prospect,
+                        text,
+                        t_start: t,
+                        t_end: t + dur,
+                        is_final: true,
+                    });
+                    if let Some(t_commit) = awaiting_first_audio.take() {
+                        let ms = t_commit.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        ctx.counters
+                            .latencies_ms
+                            .lock()
+                            .expect("latency mutex poisoned")
+                            .push(ms);
+                        tracing::info!(ms, "practice: commit → first audio");
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(p) = pipeline.take() {
+        p.abort();
+    }
+    ctx.tts.clear();
+    ctx.ring.clear();
+    ctx.playback_stop.store(true, Ordering::Relaxed);
+    // Dropping inject_tx ends the practice forwarder, which emits
+    // session:complete / session:stream_lost by cancel state.
+    tracing::info!("practice engine stopped");
+}
+
+fn emit_model_call(
+    telemetry: &Option<Arc<TelemetryClient>>,
+    model: &str,
+    usage: &tel::ModelUsage,
+    latency_ms: u32,
+    success: bool,
+) {
+    if let Some(t) = telemetry {
+        t.emit(telemetry::Event::ModelCallCompleted(
+            tel::ModelCallCompletedAttrs {
+                surface: tel::ProviderSurface::Practice,
+                model: model.to_string(),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                cached_tokens: usage.cached_tokens,
+                latency_ms,
+                success,
+            },
+        ));
+    }
+}

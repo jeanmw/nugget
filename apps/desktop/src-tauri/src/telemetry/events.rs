@@ -39,6 +39,9 @@ pub enum ProviderSurface {
     Ask,
     /// The post-call classification pass that routes report generation.
     Classify,
+    /// The practice-session counterpart brain (one call per committed
+    /// user turn).
+    Practice,
 }
 
 // ── Report-routing mirrors ────────────────────────────────────────────

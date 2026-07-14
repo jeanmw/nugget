@@ -2608,7 +2608,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
 /// that doesn't match a known prefix becomes `unknown` so we never
 /// leak raw provider error text (which can contain account ids,
 /// stack traces, or other sensitive bits).
-fn classify_error(msg: &str) -> String {
+pub(crate) fn classify_error(msg: &str) -> String {
     let lc = msg.to_ascii_lowercase();
     if lc.contains("rate limit") || lc.contains("429") {
         "rate_limited"

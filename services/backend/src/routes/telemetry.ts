@@ -96,7 +96,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('provider_error'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify', 'practice']),
       code: shortCode,
     }),
   }),
@@ -107,7 +107,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('model_call_completed'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify', 'practice']),
       model: shortCode,
       prompt_tokens: z.number().int().nonnegative().max(2_000_000),
       completion_tokens: z.number().int().nonnegative().max(2_000_000),

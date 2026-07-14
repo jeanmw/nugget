@@ -7,6 +7,7 @@ pub mod commands;
 pub mod meeting_detector;
 #[cfg(target_os = "macos")]
 pub mod pill_panel;
+pub mod practice;
 pub mod share;
 pub mod store;
 pub mod telemetry;
