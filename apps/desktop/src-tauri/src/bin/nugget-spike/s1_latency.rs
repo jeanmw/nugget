@@ -171,8 +171,6 @@ pub async fn run(args: &[String]) -> Result<()> {
     let (mut dg_sink, mut dg_source) = dg_ws.split();
 
     // mic → deepgram pump (mic channel only — the practice capture shape)
-    let mic_rms = Arc::new(AtomicU32::new(0));
-    let mic_rms_w = Arc::clone(&mic_rms);
     tokio::spawn(async move {
         while let Some(chunk) = audio_rx.recv().await {
             if chunk.channel != AudioChannel::Microphone {
@@ -180,7 +178,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             }
             let sq: f32 = chunk.pcm.iter().map(|s| s * s).sum::<f32>()
                 / chunk.pcm.len().max(1) as f32;
-            mic_rms_w.store(sq.sqrt().to_bits(), Ordering::Relaxed);
+            decay_peak(&MIC_PEAK, sq.sqrt());
             let bytes: Vec<u8> = chunk
                 .pcm
                 .iter()
@@ -199,11 +197,13 @@ pub async fn run(args: &[String]) -> Result<()> {
     // ── playback: cpal output + shared ring; TTS pushes, callback drains ──
     let ring: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
     let speaking = Arc::new(AtomicBool::new(false));
-    let _out_stream = if opts.events_only {
-        None
-    } else {
-        Some(start_output(Arc::clone(&ring), Arc::clone(&speaking))?)
-    };
+    if !opts.events_only {
+        // Dedicated thread owns the cpal stream and follows the default
+        // output device: run 2 showed a stream built on the speakers keeps
+        // playing there after headphones are plugged in (cpal never follows
+        // default-device changes), stranding the user in echo-land.
+        spawn_output_thread(Arc::clone(&ring), Arc::clone(&speaking));
+    }
 
     // ── persistent TTS WS (the optimized-path shape) ──
     let tts = if opts.events_only {
@@ -274,27 +274,35 @@ pub async fn run(args: &[String]) -> Result<()> {
                         } else {
                             log.log("interim", transcript);
                         }
-                        // Barge-in: real (non-echo) speech with ≥2 words while
-                        // counterpart audio is actually in the ring.
+                        // Barge-in: non-echo speech with ≥2 words while
+                        // counterpart audio is in the ring, AND the mic has
+                        // recently been at least half as loud as the speakers
+                        // — run 2 showed ASR-garbled echo evades the text
+                        // filter but is unmistakable in energy (mic ~silent).
                         let audio_playing = !ring.lock().unwrap().is_empty();
                         if audio_playing && !opts.no_barge_in
                             && transcript.split_whitespace().count() >= 2 {
-                            let t0 = Instant::now();
-                            if let Some(p) = pipeline.take() {
-                                p.abort(&ring, tts.as_ref(), &mut log).await;
-                            } else if let Some(t) = tts.as_ref() {
-                                // playback-only barge: LLM already finished,
-                                // audio still in flight (run-1 gap: this case
-                                // was impossible before)
-                                let _ = t.text_tx.send(TtsCmd::Clear);
-                                ring.lock().unwrap().clear();
+                            let (dominates, mic, pb) = mic_dominates_playback();
+                            if dominates {
+                                let t0 = Instant::now();
+                                if let Some(p) = pipeline.take() {
+                                    p.abort(&ring, tts.as_ref(), &mut log).await;
+                                } else if let Some(t) = tts.as_ref() {
+                                    // playback-only barge: LLM already finished,
+                                    // audio still in flight (run-1 gap: this case
+                                    // was impossible before)
+                                    let _ = t.text_tx.send(TtsCmd::Clear);
+                                    ring.lock().unwrap().clear();
+                                }
+                                log.log("barge_in", &format!(
+                                    "to-silence {}ms · mic_peak {mic:.4} · pb_eff {pb:.4}",
+                                    t0.elapsed().as_millis(),
+                                ));
+                            } else {
+                                log.log("barge_suppressed", &format!(
+                                    "mic_peak {mic:.4} < 0.5×pb_eff {pb:.4} · {transcript}"
+                                ));
                             }
-                            let mic = f32::from_bits(mic_rms.load(Ordering::Relaxed));
-                            log.log("barge_in", &format!(
-                                "to-silence {}ms · mic_rms {mic:.4} · playback_rms {:.4}",
-                                t0.elapsed().as_millis(),
-                                f32::from_bits(PLAYBACK_RMS.load(Ordering::Relaxed)),
-                            ));
                         }
                     }
                     other => log.log("dg_event", other),
@@ -670,6 +678,30 @@ static FIRST_AUDIO_WAITER: std::sync::OnceLock<
 /// Instantaneous RMS of what the speakers are playing (f32 bits) —
 /// diagnostic for barge-in tuning and the future dominance gate.
 static PLAYBACK_RMS: AtomicU32 = AtomicU32::new(0);
+/// Decayed peaks (~1s memory): "how loud has the mic / playback been
+/// recently". Run 2 proved the dominance gate on these separates real
+/// speech from ASR-garbled echo perfectly: bad barges showed mic ~0.001-
+/// 0.002 vs playback 0.01-0.08; legit barges showed mic ≥ playback.
+static MIC_PEAK: AtomicU32 = AtomicU32::new(0);
+static PLAYBACK_PEAK: AtomicU32 = AtomicU32::new(0);
+
+/// Decayed-peak update: peak decays a little every audio callback/chunk
+/// (~10-100ms cadence) and snaps up to the current level.
+fn decay_peak(peak: &AtomicU32, current: f32) {
+    let old = f32::from_bits(peak.load(Ordering::Relaxed));
+    peak.store((old * 0.97).max(current).to_bits(), Ordering::Relaxed);
+}
+
+/// Barge admission: recent mic energy must be at least half of what the
+/// speakers are putting out (instantaneous, floored by 30% of the recent
+/// playback peak so inter-word dips don't open the gate to echo).
+fn mic_dominates_playback() -> (bool, f32, f32) {
+    let mic = f32::from_bits(MIC_PEAK.load(Ordering::Relaxed));
+    let pb_inst = f32::from_bits(PLAYBACK_RMS.load(Ordering::Relaxed));
+    let pb_peak = f32::from_bits(PLAYBACK_PEAK.load(Ordering::Relaxed));
+    let pb_eff = pb_inst.max(0.3 * pb_peak).max(1e-4);
+    (mic >= 0.5 * pb_eff, mic, pb_eff)
+}
 /// Token sets of recently played counterpart sentences, for the echo drop.
 #[allow(clippy::type_complexity)]
 static PLAYED_TEXT: std::sync::OnceLock<Mutex<VecDeque<(Instant, HashSet<String>)>>> =
@@ -699,7 +731,10 @@ fn remember_played(text: &str) {
 /// counterpart verbatim gets dropped too; acceptable.
 fn is_played_echo(transcript: &str) -> bool {
     let toks = norm_tokens(transcript);
-    if toks.len() < 2 {
+    // Min 3 tokens: run 2 showed 2-token snippets false-drop real speech
+    // ("You are" matched a played sentence). Short echo fragments that now
+    // slip through are still stopped by the RMS dominance gate.
+    if toks.len() < 3 {
         return false;
     }
     let q = PLAYED_TEXT.get_or_init(Default::default).lock().unwrap();
@@ -711,17 +746,43 @@ fn is_played_echo(transcript: &str) -> bool {
     })
 }
 
-/// Start the cpal output stream; drains the shared ring, resampling
-/// 16 kHz mono → device rate/channels.
-fn start_output(
+/// Playback thread: owns the cpal stream (streams aren't reliably Send, so
+/// build/drop stays on one thread) and rebuilds it whenever the default
+/// output device changes — headphones plugged in mid-session take over
+/// within ~a second.
+fn spawn_output_thread(ring: Arc<Mutex<VecDeque<f32>>>, speaking: Arc<AtomicBool>) {
+    let _ = PLAYBACK_RING.set(Arc::clone(&ring));
+    std::thread::spawn(move || {
+        let mut current_name = String::new();
+        let mut stream: Option<cpal::Stream> = None;
+        loop {
+            let host = cpal::default_host();
+            if let Some(device) = host.default_output_device() {
+                let name = device.name().unwrap_or_default();
+                if stream.is_none() || name != current_name {
+                    stream = None; // drop the old stream first
+                    match build_output_stream(&device, Arc::clone(&ring), Arc::clone(&speaking)) {
+                        Ok(s) => {
+                            println!("playback device → {name}");
+                            stream = Some(s);
+                            current_name = name;
+                        }
+                        Err(e) => eprintln!("output stream rebuild failed on {name}: {e:#}"),
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+    });
+}
+
+/// Build the output stream on a specific device; drains the shared ring,
+/// resampling 16 kHz mono → device rate/channels.
+fn build_output_stream(
+    device: &cpal::Device,
     ring: Arc<Mutex<VecDeque<f32>>>,
     speaking: Arc<AtomicBool>,
 ) -> Result<cpal::Stream> {
-    let _ = PLAYBACK_RING.set(Arc::clone(&ring));
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .context("no default output device")?;
     let config = device.default_output_config().context("output config")?;
     let rate = config.sample_rate().0;
     let channels = config.channels() as usize;
@@ -750,7 +811,9 @@ fn start_output(
             }
             speaking.store(true, Ordering::Relaxed);
             let sq: f32 = src.iter().map(|s| s * s).sum::<f32>() / src.len() as f32;
-            PLAYBACK_RMS.store(sq.sqrt().to_bits(), Ordering::Relaxed);
+            let rms = sq.sqrt();
+            PLAYBACK_RMS.store(rms.to_bits(), Ordering::Relaxed);
+            decay_peak(&PLAYBACK_PEAK, rms);
             let up = resample_linear(&src, TTS_SAMPLE_RATE, rate);
             for (i, frame) in out.chunks_mut(channels).enumerate() {
                 let s = up.get(i).copied().unwrap_or(0.0);
