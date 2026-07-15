@@ -292,8 +292,11 @@ impl RemoteSpeakerCount {
 /// word-confetti (163 one-word utterances on a 2-min dogfood session).
 const MERGE_GAP_S: f64 = 1.2;
 /// Cap a merged utterance's span so a long monologue still reaches the UI and
-/// coach in readable chunks rather than one giant paragraph at the end.
-const MERGE_MAX_SPAN_S: f64 = 6.0;
+/// coach in readable chunks rather than one giant paragraph at the end. This
+/// also bounds live latency for a continuous speaker: their text surfaces in
+/// chunks of at most this span (a monologue at 6.0s felt laggy in dogfood —
+/// 3.5s halves the wait while staying well above word-confetti granularity).
+const MERGE_MAX_SPAN_S: f64 = 3.5;
 /// Wall-clock flush: emit the pending utterance after this idle gap rather
 /// than sitting on it through a silence.
 const FLUSH_IDLE_MS: u64 = 1_300;
