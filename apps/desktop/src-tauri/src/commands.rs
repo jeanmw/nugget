@@ -4051,6 +4051,9 @@ async fn run_live_recording(
                 // window that would clip the founder's first words.
                 const GATE_EMA_ALPHA: f32 = 0.3;
                 let mut sys_rms_ema: f32 = 0.0;
+                // Onset-sensitive mic-echo suppression state for the
+                // Speechmatics channel path (frames of hangover remaining).
+                let mut sm_mic_hangover: u32 = 0;
 
                 // Diagnostic state
                 let mut last_gate_open: bool = false;
@@ -4336,18 +4339,34 @@ async fn run_live_recording(
                                     // channel to the founder, so ANY audio on
                                     // it is transcribed as YOU. On laptop
                                     // speakers the mic hears the remote party's
-                                    // echo — which would then double every
-                                    // remote sentence as founder text. Gate the
-                                    // mic to silence when the loopback is
-                                    // clearly active and the mic isn't dominant
-                                    // (pure echo); `gate_open` already encodes
-                                    // exactly that and is false when the
-                                    // founder is genuinely speaking (incl. over
-                                    // the remote), so founder speech still
-                                    // passes. Headphones never trip it (mic is
-                                    // silent while the remote talks).
+                                    // echo — which would double remote speech as
+                                    // founder text. Suppress the mic while the
+                                    // remote is speaking, EXCEPT when the
+                                    // founder is genuinely the dominant voice
+                                    // (`founder_speaking`), so real founder
+                                    // speech — including over the remote — still
+                                    // passes. Two refinements over the plain
+                                    // `gate_open` (EMA-smoothed) so the onset/
+                                    // offset echo words don't leak: react to the
+                                    // INSTANTANEOUS loopback level too (catches
+                                    // the first word of a remote turn), and hold
+                                    // a short hangover (catches the trailing
+                                    // word as the EMA decays). Headphones never
+                                    // trip it (mic is silent while the remote
+                                    // talks); the paused-video test keeps the
+                                    // loopback silent so the founder passes.
                                     // Downstream EchoGuard is the backstop.
-                                    let mic_src = if gate_open {
+                                    let remote_active_now = sys_rms
+                                        > crate::audio::echo_gate::LOOPBACK_ACTIVE_RMS;
+                                    if remote_active_now || gate_open {
+                                        sm_mic_hangover = 4; // ~400ms @ 100ms frames
+                                    }
+                                    let suppress_mic = (remote_active_now
+                                        || gate_open
+                                        || sm_mic_hangover > 0)
+                                        && !founder_speaking;
+                                    sm_mic_hangover = sm_mic_hangover.saturating_sub(1);
+                                    let mic_src = if suppress_mic {
                                         vec![0.0f32; mic_out.len()]
                                     } else {
                                         mic_out.clone()
