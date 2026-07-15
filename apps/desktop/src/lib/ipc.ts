@@ -3,11 +3,13 @@ import type {
   AttachmentRow,
   Audit,
   CompiledMode,
+  CompiledPersona,
   CustomMode,
   CustomModeShareInfo,
   IngestedUrl,
   NudgeRow,
   PlannedSessionSummary,
+  PracticePersona,
   Session,
   SessionAskRow,
   SessionDetail,
@@ -345,6 +347,40 @@ export async function startPracticeSession(): Promise<string> {
 
 export async function stopPracticeSession(sessionId: string): Promise<void> {
   await invoke("stop_practice_session", { sessionId });
+}
+
+// ── Practice personas ─────────────────────────────────────────────────
+
+/** The built-in archetype cards. Compiled-in fixtures — instant, offline. */
+export async function listPracticeArchetypes(): Promise<PracticePersona[]> {
+  return invoke<PracticePersona[]>("list_practice_archetypes");
+}
+
+/** User-authored personas. Backend is source of truth; falls back to the
+ *  local write-through cache offline (same semantics as listCustomModes). */
+export async function listPracticePersonas(): Promise<PracticePersona[]> {
+  return invoke<PracticePersona[]>("list_practice_personas");
+}
+
+/** Compile a free-form counterpart description into a CompiledPersona
+ *  draft for preview. Does not persist. */
+export async function compilePracticePersona(
+  description: string,
+): Promise<CompiledPersona> {
+  return invoke<CompiledPersona>("compile_practice_persona", { description });
+}
+
+/** Persist a CompiledPersona as a new PracticePersona (mints the id,
+ *  records the description as compile provenance). */
+export async function savePracticePersona(
+  compiled: CompiledPersona,
+  description: string,
+): Promise<PracticePersona> {
+  return invoke<PracticePersona>("save_practice_persona", { compiled, description });
+}
+
+export async function deletePracticePersona(id: string): Promise<void> {
+  await invoke("delete_practice_persona", { id });
 }
 
 // ── Compact coaching overlay ──────────────────────────────────────────

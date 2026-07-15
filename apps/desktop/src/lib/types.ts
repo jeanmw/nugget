@@ -232,6 +232,37 @@ export interface SharedModePreviewUrl {
   summary: string;
 }
 
+// ── Practice personas ────────────────────────────────────────────────
+// Mirrors the Rust PracticePersona serde shape (snake_case fields).
+// Archetypes are compiled-in fixtures (`builtin:` ids); user-authored
+// personas come from the compiler and live on the backend + local cache.
+
+export interface PersonaSource {
+  free_form_description: string;
+  compiled_at: number;
+  compiler_model: string;
+}
+
+export interface PracticePersona {
+  id: string;
+  label: string;
+  role: string;
+  voice: string;
+  prompt: string;
+  /** Built-in wire modes this archetype is suggested under (UI grouping
+   *  only — any persona can practice any mode). */
+  suggested_modes: string[];
+  source?: PersonaSource | null;
+}
+
+/** What the persona compiler emits — no id/source until saved. */
+export interface CompiledPersona {
+  label: string;
+  role: string;
+  voice: string;
+  prompt: string;
+}
+
 export interface SessionSummary {
   id: SessionId;
   title: string;

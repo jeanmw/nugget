@@ -4028,6 +4028,274 @@ pub async fn stop_practice_session(
     }
 }
 
+// ── Practice personas ────────────────────────────────────────────────
+//
+// Same shape as the custom-modes chain: backend (/v1/personas/*) is the
+// source of truth, practice_personas.json is a write-through cache so
+// session start resolves a persona offline. Archetypes are compiled-in
+// fixtures and never touch the backend or the cache.
+
+/// Resolve a persona id at session start: `builtin:` ids come from the
+/// compiled-in archetype fixtures, anything else from the local cache.
+fn load_practice_persona_sync(
+    app: &tauri::AppHandle,
+    id: &str,
+) -> Option<crate::practice::persona::PracticePersona> {
+    if id.starts_with("builtin:") {
+        return crate::practice::persona::find_archetype(id);
+    }
+    let data_dir = app.path().app_data_dir().ok()?;
+    store::practice_personas::load_by_id(&data_dir, id)
+        .map_err(|e| tracing::warn!(error = %e, id, "practice persona cache read failed"))
+        .ok()
+        .flatten()
+}
+
+async fn persona_upsert_cache(
+    data_dir: std::path::PathBuf,
+    persona: crate::practice::persona::PracticePersona,
+) {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut existing = store::practice_personas::load_all(&data_dir)?;
+        if let Some(slot) = existing.iter_mut().find(|p| p.id == persona.id) {
+            *slot = persona.clone();
+        } else {
+            existing.push(persona);
+        }
+        store::practice_personas::save_all(&data_dir, &existing)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "practice_personas cache upsert failed"),
+        Err(e) => tracing::warn!(error = %e, "practice_personas cache upsert task panicked"),
+    }
+}
+
+/// The built-in archetype cards for the setup screen. Compiled-in
+/// fixtures — no network, no cache.
+#[tauri::command]
+pub fn list_practice_archetypes() -> Vec<crate::practice::persona::PracticePersona> {
+    crate::practice::persona::archetypes().to_vec()
+}
+
+/// User-authored personas: backend list with cache write-through,
+/// cache fallback offline (mirrors `list_custom_modes`).
+#[tauri::command]
+pub async fn list_practice_personas(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::practice::persona::PracticePersona>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let response = match backend::authed_request(
+        &client,
+        reqwest::Method::GET,
+        "/v1/personas",
+        &install_id_str,
+    ) {
+        Ok(req) => match req.send().await {
+            Ok(resp) => Some(resp),
+            Err(e) => {
+                tracing::warn!(error = %e, "list_practice_personas network error; serving cache");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "list_practice_personas build failed; serving cache");
+            None
+        }
+    };
+
+    if let Some(resp) = response {
+        #[derive(serde::Deserialize)]
+        struct R {
+            personas: Vec<crate::practice::persona::PracticePersona>,
+        }
+        match backend_json::<R>(resp, "list practice personas").await {
+            Ok(parsed) => {
+                let personas = parsed.personas;
+                let data_dir_for_cache = data_dir.clone();
+                let for_cache = personas.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    store::practice_personas::save_all(&data_dir_for_cache, &for_cache)
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!(error = %e, "practice_personas cache write failed"),
+                    Err(e) => tracing::warn!(error = %e, "practice_personas cache write task panicked"),
+                }
+                return Ok(personas);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "list_practice_personas backend call failed; serving cache");
+            }
+        }
+    }
+
+    store::practice_personas::load_all(&data_dir)
+        .map_err(|e| format!("load practice personas cache: {e}"))
+}
+
+#[tauri::command]
+pub async fn compile_practice_persona(
+    app: tauri::AppHandle,
+    description: String,
+) -> Result<crate::practice::persona::CompiledPersona, String> {
+    let trimmed = description.trim();
+    if trimmed.is_empty() {
+        return Err("description is empty".into());
+    }
+    if trimmed.len() > 8_000 {
+        return Err("description exceeds 8000 character limit".into());
+    }
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    // `research_profile` is the v1.1 seam — always absent from v1
+    // requests, but part of the wire contract from day one.
+    let body = serde_json::json!({
+        "description": trimmed,
+        "research_profile": serde_json::Value::Null,
+    });
+
+    let started = std::time::Instant::now();
+    let result: Result<crate::practice::persona::CompiledPersona, String> = async {
+        let resp = backend::authed_request(
+            &client,
+            reqwest::Method::POST,
+            "/v1/personas/compile",
+            &install_id_str,
+        )
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("compile request failed: {e}"))?;
+        #[derive(serde::Deserialize)]
+        struct R {
+            compiled: crate::practice::persona::CompiledPersona,
+        }
+        let parsed: R = backend_json(resp, "compile practice persona").await?;
+        Ok(parsed.compiled)
+    }
+    .await;
+
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PracticePersonaCompiled(
+            tel::PracticePersonaCompiledAttrs {
+                success: result.is_ok(),
+                latency_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+            },
+        ));
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn save_practice_persona(
+    app: tauri::AppHandle,
+    compiled: crate::practice::persona::CompiledPersona,
+    description: String,
+) -> Result<crate::practice::persona::PracticePersona, String> {
+    use crate::practice::persona::{PersonaSource, PracticePersona};
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+
+    let id = format!("pp_{}", uuid::Uuid::new_v4().simple());
+    let payload = PracticePersona::from_compiled(
+        id,
+        compiled,
+        PersonaSource {
+            free_form_description: description,
+            compiled_at: chrono::Utc::now().timestamp_millis(),
+            // Must match the model pinned in the backend's persona
+            // compile route (services/backend/src/routes/personas.ts).
+            compiler_model: "claude-opus-4-8".to_string(),
+        },
+    );
+    let label = payload.label.clone();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "label": label,
+    });
+
+    let resp =
+        backend::authed_request(&client, reqwest::Method::POST, "/v1/personas", &install_id_str)
+            .map_err(|e| format!("build request: {e}"))?
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("save request failed: {e}"))?;
+
+    let saved: PracticePersona = backend_json(resp, "save practice persona").await?;
+    persona_upsert_cache(data_dir, saved.clone()).await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PracticePersonaSaved {});
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_practice_persona(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/personas/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::DELETE, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("delete request failed: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("delete practice persona: {status} {body}"));
+    }
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let existing = store::practice_personas::load_all(&data_dir)?;
+        let next: Vec<_> = existing.into_iter().filter(|p| p.id != id).collect();
+        store::practice_personas::save_all(&data_dir, &next)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "practice_personas cache remove failed"),
+        Err(e) => tracing::warn!(error = %e, "practice_personas cache remove task panicked"),
+    }
+    Ok(())
+}
+
 // ── Live session pipeline ────────────────────────────────────────────
 
 /// Shared pipeline for every live session: starts audio capture, connects to

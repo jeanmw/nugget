@@ -75,6 +75,20 @@ const eventSchema = z.discriminatedUnion('type', [
     }),
   }),
   baseEvent.extend({
+    // Practice persona lifecycle: a user-authored counterpart was
+    // compiled from a description. Success/latency only — never the
+    // description, label, or compiled prose.
+    type: z.literal('practice_persona_compiled'),
+    attrs: z.object({
+      success: z.boolean(),
+      latency_ms: z.number().int().nonnegative().max(600_000),
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('practice_persona_saved'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
     type: z.literal('session_ended'),
     attrs: z.object({
       duration_sec: z.number().int().nonnegative().max(86_400),

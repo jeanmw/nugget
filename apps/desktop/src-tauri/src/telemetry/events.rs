@@ -373,6 +373,14 @@ pub struct PracticeSessionEndedAttrs {
     pub response_latency_p95_ms: Option<u32>,
 }
 
+/// A user-authored practice persona was compiled from a description.
+/// Success/latency only — never the description or the compiled prose.
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticePersonaCompiledAttrs {
+    pub success: bool,
+    pub latency_ms: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AskAskedAttrs {
     /// Which UI surface the ask came from.
@@ -474,6 +482,11 @@ pub enum Event {
     /// A practice session ended — the practice engine's behavioral
     /// counters + latency percentiles. Numbers only.
     PracticeSessionEnded(PracticeSessionEndedAttrs),
+    /// A practice persona was compiled from a user description (the
+    /// preview step). Fires on both success and failure.
+    PracticePersonaCompiled(PracticePersonaCompiledAttrs),
+    /// A user-authored practice persona was persisted.
+    PracticePersonaSaved {},
 }
 
 #[cfg(test)]
@@ -482,6 +495,20 @@ mod tests {
 
     fn json_of<T: Serialize>(v: &T) -> serde_json::Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn practice_persona_events_serialise() {
+        let v = json_of(&Event::PracticePersonaCompiled(PracticePersonaCompiledAttrs {
+            success: true,
+            latency_ms: 4321,
+        }));
+        assert_eq!(v["type"], "practice_persona_compiled");
+        assert_eq!(v["attrs"]["success"], true);
+        assert_eq!(v["attrs"]["latency_ms"], 4321);
+
+        let v = json_of(&Event::PracticePersonaSaved {});
+        assert_eq!(v["type"], "practice_persona_saved");
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod auth_token;
 pub mod crypto;
 pub mod custom_modes;
 pub mod migrate_legacy;
+pub mod practice_personas;
 pub mod settings;
 
 /// Where debug builds keep dev-only copies of the keychain-managed
