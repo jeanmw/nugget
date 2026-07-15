@@ -95,14 +95,12 @@ export default function Practice(): JSX.Element {
 
   const visiblePersonas = useMemo(
     () => allPersonas.filter(matchesMode),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [allPersonas, modeWire, isWildcardMode],
   );
   // Personas tagged to OTHER call types — offered for duplication so one
   // can be reused deliberately under this call type.
   const reusablePersonas = useMemo(
     () => allPersonas.filter((p) => !matchesMode(p)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [allPersonas, modeWire, isWildcardMode],
   );
 

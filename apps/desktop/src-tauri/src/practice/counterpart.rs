@@ -205,6 +205,14 @@ async fn drive_llm(
     let mut lead_checked = false;
 
     let emit_sentence = |text: String| {
+        // Markdown emphasis (*word*, _word_) is never meant to be spoken —
+        // Aura-2 reads the asterisks aloud as "star" (dogfood test 3/5:
+        // "you spoke the stars out loud"). Strip it before TTS and before
+        // the sentence is injected into the transcript.
+        let text = strip_spoken_markup(&text);
+        if text.trim().is_empty() {
+            return;
+        }
         let id = sentence_ids.fetch_add(1, Ordering::Relaxed);
         let _ = tx.send(CounterpartEvent::Sentence { id, text });
     };
@@ -278,10 +286,11 @@ async fn drive_llm(
         }
     }
 
-    // Visible reply = the text minus any bracketed lead token. An empty
-    // visible reply means the counterpart chose silence — nothing goes
-    // to TTS and the engine records the canonical placeholder.
-    let visible = strip_bracketed_lead(&full).to_string();
+    // Visible reply = the text minus any bracketed lead token and any
+    // markdown emphasis (kept out of the counterpart's own memory too).
+    // Empty means the counterpart chose silence — nothing goes to TTS and
+    // the engine records the canonical placeholder.
+    let visible = strip_spoken_markup(strip_bracketed_lead(&full));
     if !visible.is_empty() {
         let tail = sentence.trim().to_string();
         if !tail.is_empty() {
@@ -309,6 +318,15 @@ fn strip_bracketed_lead(s: &str) -> &str {
         }
     }
     t
+}
+
+/// Strip markdown emphasis markers from spoken text. `*` and `_` are
+/// only ever formatting in a counterpart reply, and Aura-2 voices them
+/// ("star", "underscore") — neither belongs in speech or the injected
+/// transcript. Collapses the doubled spaces a removal can leave behind.
+fn strip_spoken_markup(s: &str) -> String {
+    let stripped: String = s.chars().filter(|c| *c != '*' && *c != '_').collect();
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// First sentence boundary usable for TTS chunking: [.?!] followed by
@@ -358,6 +376,20 @@ mod tests {
             strip_bracketed_lead("So, who's bought one so far?"),
             "So, who's bought one so far?"
         );
+    }
+
+    /// Dogfood test 3/5: Aura-2 spoke markdown emphasis aloud ("star").
+    /// It must never reach TTS or the transcript.
+    #[test]
+    fn spoken_markup_is_stripped() {
+        assert_eq!(
+            strip_spoken_markup("How does it know what's sensitive *for you* specifically?"),
+            "How does it know what's sensitive for you specifically?"
+        );
+        assert_eq!(strip_spoken_markup("that's the *existing* market"), "that's the existing market");
+        assert_eq!(strip_spoken_markup("use _italics_ here"), "use italics here");
+        // Clean text is untouched.
+        assert_eq!(strip_spoken_markup("So who's actually buying this?"), "So who's actually buying this?");
     }
 
     #[test]

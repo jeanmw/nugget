@@ -7,6 +7,7 @@ import {
   dismissGuidanceCard,
   getAudit,
   getSession,
+  regenerateAudit,
   saveCustomMode,
   updateSessionTitle,
 } from "@/lib/ipc";
@@ -133,13 +134,37 @@ export default function ReviewSession(): JSX.Element {
         setHasAudit(true);
       } else {
         setHasAudit(false);
-        // Session is complete but the audit hasn't materialized yet —
-        // it's almost certainly still being generated upstream (every
-        // session with a transcript gets a report post-Pass-2, General
-        // included). Show the loading spinner; session:audit_ready /
-        // _skipped / _failed will flip this back off.
+        // Session is complete but the audit hasn't materialized yet.
+        // Practice sessions skip background generation (generate-on-view),
+        // so the Summary tab must TRIGGER generation itself — otherwise
+        // sitting on Summary spins forever and only opening the Coaching
+        // tab (which does generate-on-view) ever kicks it off. Mirror
+        // CoachingReport: if there's a transcript, start generation now;
+        // the backend dedupes a concurrent Coaching-tab generation via
+        // its in-flight guard, and session:audit_ready settles the state.
         if (data.status === "complete") {
           setSummaryLoading(true);
+          const hasTranscript = data.utterances.some((u) => u.isFinal);
+          if (hasTranscript) {
+            regenerateAudit(id)
+              .then((generated) => {
+                if (cancelled) return;
+                setAudit(generated);
+                setHasAudit(true);
+                setSummaryLoading(false);
+              })
+              .catch((err) => {
+                if (cancelled) return;
+                // Another surface is already generating — the shared
+                // session:audit_ready listener will deliver the result.
+                if (String(err).includes("generation_in_flight")) return;
+                setSummaryLoading(false);
+                setAuditError(String(err));
+              });
+          } else {
+            setSummaryLoading(false);
+            setSummarySkipped(true);
+          }
         }
       }
     });
