@@ -325,20 +325,25 @@ fn role_of(raw: &RawUtterance) -> SpeakerId {
 /// consecutive fragments of the same channel+speaker merge into readable
 /// utterances; mic → Founder, system → Prospect. (Phase 2 carries the remote
 /// speaker index through as `remote_label` for multi-prospect display.)
+///
+/// Each channel has its OWN pending buffer: on laptop speakers the mic (echo)
+/// and system (clean) fragments interleave word-by-word, and a single shared
+/// buffer would flush them into one-word confetti (144 fragments / 65s
+/// observed) — which then defeats the downstream text-level EchoGuard that
+/// removes echoed founder text. Per-channel buffering keeps each side's
+/// utterances coherent so EchoGuard can match them.
 fn spawn_channel_mapper(
     mut raw_rx: mpsc::UnboundedReceiver<RawUtterance>,
     counter: RemoteSpeakerCount,
 ) -> mpsc::UnboundedReceiver<Utterance> {
     let (tx, rx) = mpsc::unbounded_channel::<Utterance>();
     tokio::spawn(async move {
-        let mut pending: Option<RawUtterance> = None;
+        // Index 0 = mic (founder), 1 = system (remote).
+        let mut slots: [Option<(RawUtterance, tokio::time::Instant)>; 2] = [None, None];
         let mut remote_speakers: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let flush = |pending: &mut Option<RawUtterance>,
-                     tx: &mpsc::UnboundedSender<Utterance>|
-         -> bool {
-            let Some(raw) = pending.take() else {
-                return true;
-            };
+        let idle = std::time::Duration::from_millis(FLUSH_IDLE_MS);
+
+        let emit = |raw: RawUtterance, tx: &mpsc::UnboundedSender<Utterance>| -> bool {
             tx.send(Utterance {
                 speaker: role_of(&raw),
                 text: raw.text,
@@ -348,48 +353,79 @@ fn spawn_channel_mapper(
             })
             .is_ok()
         };
+
         loop {
-            let next = if pending.is_some() {
-                match tokio::time::timeout(
-                    std::time::Duration::from_millis(FLUSH_IDLE_MS),
-                    raw_rx.recv(),
-                )
-                .await
-                {
-                    Ok(v) => v,
-                    Err(_idle) => {
-                        if !flush(&mut pending, &tx) {
-                            break;
+            // Wake at the earliest pending flush deadline (or block if idle).
+            let now = tokio::time::Instant::now();
+            let next_deadline = slots
+                .iter()
+                .flatten()
+                .map(|(_, last)| *last + idle)
+                .min();
+
+            let recv = async {
+                match next_deadline {
+                    Some(dl) => {
+                        tokio::select! {
+                            v = raw_rx.recv() => Some(v),
+                            _ = tokio::time::sleep_until(dl.max(now)) => None,
                         }
-                        continue;
+                    }
+                    None => Some(raw_rx.recv().await),
+                }
+            }
+            .await;
+
+            match recv {
+                // Timeout: flush any slot that has gone idle.
+                None => {
+                    let now = tokio::time::Instant::now();
+                    for slot in slots.iter_mut() {
+                        if slot.as_ref().is_some_and(|(_, last)| now.duration_since(*last) >= idle) {
+                            let (raw, _) = slot.take().expect("checked");
+                            if !emit(raw, &tx) {
+                                return;
+                            }
+                        }
                     }
                 }
-            } else {
-                raw_rx.recv().await
-            };
-            match next {
-                Some(raw) => {
+                // Stream closed: flush both slots and exit.
+                Some(None) => {
+                    for slot in slots.iter_mut() {
+                        if let Some((raw, _)) = slot.take() {
+                            let _ = emit(raw, &tx);
+                        }
+                    }
+                    break;
+                }
+                Some(Some(raw)) => {
                     if raw.chan == Chan::System {
                         remote_speakers.insert(raw.speaker.clone());
                         counter.observe(remote_speakers.len().min(u8::MAX as usize) as u8);
                     }
-                    match pending.as_mut() {
-                        Some(p) if should_merge(p, &raw) => {
-                            p.text.push(' ');
-                            p.text.push_str(&raw.text);
-                            p.t_end = p.t_end.max(raw.t_end);
+                    let idx = match raw.chan {
+                        Chan::Mic => 0,
+                        Chan::System => 1,
+                    };
+                    let now = tokio::time::Instant::now();
+                    match &mut slots[idx] {
+                        Some((pending, last)) if should_merge(pending, &raw) => {
+                            pending.text.push(' ');
+                            pending.text.push_str(&raw.text);
+                            pending.t_end = pending.t_end.max(raw.t_end);
+                            *last = now;
                         }
                         _ => {
-                            if !flush(&mut pending, &tx) {
-                                break;
+                            // Speaker change within the system slot, or a
+                            // fresh turn: flush the old, start the new.
+                            if let Some((old, _)) = slots[idx].take() {
+                                if !emit(old, &tx) {
+                                    return;
+                                }
                             }
-                            pending = Some(raw);
+                            slots[idx] = Some((raw, now));
                         }
                     }
-                }
-                None => {
-                    let _ = flush(&mut pending, &tx);
-                    break;
                 }
             }
         }

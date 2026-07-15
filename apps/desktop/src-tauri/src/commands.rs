@@ -4332,7 +4332,27 @@ async fn run_live_recording(
                             let send_ok = match &audio_sink {
                                 AudioSink::Deepgram(tx) => tx.send(pcm_i16).await.is_ok(),
                                 AudioSink::Speechmatics(tx) => {
-                                    let mic_i16 = deepgram::f32_to_i16(&mic_out);
+                                    // channel_and_speaker forces the mic
+                                    // channel to the founder, so ANY audio on
+                                    // it is transcribed as YOU. On laptop
+                                    // speakers the mic hears the remote party's
+                                    // echo — which would then double every
+                                    // remote sentence as founder text. Gate the
+                                    // mic to silence when the loopback is
+                                    // clearly active and the mic isn't dominant
+                                    // (pure echo); `gate_open` already encodes
+                                    // exactly that and is false when the
+                                    // founder is genuinely speaking (incl. over
+                                    // the remote), so founder speech still
+                                    // passes. Headphones never trip it (mic is
+                                    // silent while the remote talks).
+                                    // Downstream EchoGuard is the backstop.
+                                    let mic_src = if gate_open {
+                                        vec![0.0f32; mic_out.len()]
+                                    } else {
+                                        mic_out.clone()
+                                    };
+                                    let mic_i16 = deepgram::f32_to_i16(&mic_src);
                                     let sys_i16 = deepgram::f32_to_i16(&sys_out);
                                     tx.send(speechmatics::ChannelFrame {
                                         chan: Chan::Mic,
