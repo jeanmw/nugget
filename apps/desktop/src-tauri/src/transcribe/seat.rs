@@ -2,12 +2,16 @@
 //!
 //! The diarizer returns anonymous labels (S1, S2, …). This module decides
 //! which label is the founder by correlating each label's speech spans with
-//! mic-channel energy: we hold mic and system audio separately *before* the
-//! mono mix, so windows where the mic dominates are windows where the local
-//! user was speaking. Echo doesn't break this — echoed remote speech raises
-//! mic RMS but raises system RMS in the same windows, so the *difference*
-//! stays negative. See docs/superpowers/specs/
-//! 2026-07-14-diarization-speechmatics-design.md §3.
+//! **system-channel (loopback) activity**: the loopback IS the remote audio,
+//! so a remote label's speech always co-occurs with an active system channel,
+//! while the founder's speech happens over a quiet one. Crucially this is
+//! immune to mic gain: an earlier amplitude-comparison design (mic RMS vs
+//! sys RMS) inverted on setups where the mic's room pickup of the laptop
+//! speakers was louder than the loopback's digital level, pinning YOU onto a
+//! remote voice (first dogfood run, 2026-07-15). Activity thresholds reuse
+//! the calibrated audio constants (`channel_health::ACTIVE_RMS_FLOOR` for
+//! the mic, `echo_gate::LOOPBACK_ACTIVE_RMS` for the system channel). See
+//! docs/superpowers/specs/2026-07-14-diarization-speechmatics-design.md §3.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -51,21 +55,43 @@ impl EvidenceRing {
         self.samples.push_back(s);
     }
 
-    /// Sum mic/system energy over a time span. Returns None when no samples
-    /// overlap the span (evidence already evicted, or clock mismatch).
-    fn integrate(&self, t_start: f64, t_end: f64) -> Option<(f32, f32)> {
-        let mut mic = 0.0f32;
-        let mut sys = 0.0f32;
-        let mut n = 0u32;
+    /// Classify a time span's frames by channel activity. Returns None when
+    /// no samples overlap the span (evidence evicted, or clock mismatch).
+    fn activity(&self, t_start: f64, t_end: f64) -> Option<SpanActivity> {
+        let mut out = SpanActivity::default();
         for s in &self.samples {
             if s.t >= t_start && s.t <= t_end {
-                mic += s.mic_rms;
-                sys += s.sys_rms;
-                n += 1;
+                out.frames += 1;
+                out.mic_sum += s.mic_rms;
+                out.sys_sum += s.sys_rms;
+                let sys_active =
+                    s.sys_rms > crate::audio::echo_gate::LOOPBACK_ACTIVE_RMS;
+                let mic_active =
+                    s.mic_rms > crate::audio::channel_health::ACTIVE_RMS_FLOOR;
+                if sys_active {
+                    // Remote audio is playing — whatever the diarizer heard in
+                    // this window came (at least partly) from the far side.
+                    // Echo makes the mic active in exactly these windows, so
+                    // mic activity here proves nothing.
+                    out.remote_frames += 1;
+                } else if mic_active {
+                    // Mic active while the loopback is quiet: only the local
+                    // user can do that.
+                    out.founder_frames += 1;
+                }
             }
         }
-        (n > 0).then_some((mic, sys))
+        (out.frames > 0).then_some(out)
     }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct SpanActivity {
+    frames: u32,
+    founder_frames: u32,
+    remote_frames: u32,
+    mic_sum: f32,
+    sys_sum: f32,
 }
 
 /// How the pinner decides. MicEvidence needs a real system stream to compare
@@ -84,8 +110,6 @@ const PIN_THRESHOLD: f64 = 3.0;
 /// A challenger label must beat the pinned label's score by this much to
 /// steal the pin. Label flips mid-call are worse than a slow first pin.
 const REPIN_MARGIN: f64 = 10.0;
-/// Ignore spans where both channels are essentially silent.
-const ENERGY_FLOOR: f32 = 1e-4;
 
 /// Decides which diarizer label is the founder.
 pub struct SeatPinner {
@@ -141,16 +165,19 @@ impl SeatPinner {
     }
 
     fn observe(&mut self, label: &str, t_start: f64, t_end: f64, evidence: &EvidenceRing) {
-        let Some((mic, sys)) = evidence.integrate(t_start, t_end) else {
+        let Some(act) = evidence.activity(t_start, t_end) else {
             return;
         };
-        if mic + sys < ENERGY_FLOOR {
+        if act.founder_frames == 0 && act.remote_frames == 0 {
+            // Silence on both channels — nothing to learn from this span.
             return;
         }
-        // Dominance in [-1, 1]: +1 = pure mic (local voice), -1 = pure
-        // system (remote voice). Weight by span length so one long turn
-        // counts more than a grunt.
-        let dominance = f64::from((mic - sys) / (mic + sys));
+        // Dominance in [-1, 1]: +1 = the span is entirely mic-while-loopback-
+        // quiet (only the local user can produce that), -1 = entirely
+        // loopback-active (remote speech, echo included). Weight by span
+        // length so one long turn counts more than a grunt.
+        let dominance = (f64::from(act.founder_frames) - f64::from(act.remote_frames))
+            / f64::from(act.frames);
         let weight = (t_end - t_start).max(0.1);
         let score = {
             let entry = self.scores.entry(label.to_string()).or_default();
@@ -162,8 +189,11 @@ impl SeatPinner {
             label,
             t_start,
             t_end,
-            mic,
-            sys,
+            founder_frames = act.founder_frames,
+            remote_frames = act.remote_frames,
+            frames = act.frames,
+            mic_sum = act.mic_sum,
+            sys_sum = act.sys_sum,
             dominance,
             score,
             pinned = self.pinned.as_deref().unwrap_or("-"),
@@ -266,7 +296,7 @@ mod tests {
         // Laptop speakers: remote speech raises mic RMS (echo) but system RMS
         // is higher in the same windows; founder speech is mic-high/sys-low.
         let mut pattern = span(0.0, 6.0, 0.3, 0.6); // remote, with echo bleed
-        pattern.extend(span(6.0, 12.0, 0.5, 0.05)); // founder
+        pattern.extend(span(6.0, 12.0, 0.5, 0.02)); // founder (loopback quiet)
         let ring = ring_with(&pattern);
 
         let mut pinner = SeatPinner::new(PinMode::MicEvidence);
@@ -276,7 +306,7 @@ mod tests {
 
     #[test]
     fn three_remote_speakers_all_map_to_prospect() {
-        let mut pattern = span(0.0, 4.0, 0.5, 0.05); // founder
+        let mut pattern = span(0.0, 4.0, 0.5, 0.02); // founder
         pattern.extend(span(4.0, 8.0, 0.0, 0.5)); // remote A
         pattern.extend(span(8.0, 12.0, 0.0, 0.4)); // remote B
         pattern.extend(span(12.0, 16.0, 0.0, 0.6)); // remote C
@@ -315,6 +345,35 @@ mod tests {
         assert_eq!(pinner.assign("S1", 0.0, 2.0, &ring), SpeakerId::Founder);
         assert_eq!(pinner.assign("S2", 2.0, 4.0, &ring), SpeakerId::Prospect);
         assert_eq!(pinner.assign("S1", 4.0, 6.0, &ring), SpeakerId::Founder);
+    }
+
+    #[test]
+    fn loud_echo_cannot_pin_a_remote_label() {
+        // The 2026-07-15 dogfood failure: the mic's room pickup of the
+        // laptop speakers was LOUDER than the loopback's digital level, so
+        // an amplitude comparison called remote speech mic-dominant and
+        // pinned YOU onto a podcast voice within seconds. Activity-based
+        // scoring must not: the loopback is active during every remote span,
+        // however loud the echo.
+        let mut pattern = span(0.0, 20.0, 0.6, 0.2); // remote; echo 3x louder than loopback
+        pattern.extend(span(20.0, 24.0, 0.5, 0.01)); // founder, video paused
+        let ring = ring_with(&pattern);
+
+        let mut pinner = SeatPinner::new(PinMode::MicEvidence);
+        assert_eq!(pinner.assign("S1", 0.0, 20.0, &ring), SpeakerId::Prospect);
+        assert!(!pinner.is_pinned(), "remote label must never pin");
+        assert_eq!(pinner.assign("S2", 20.0, 24.0, &ring), SpeakerId::Founder);
+    }
+
+    #[test]
+    fn overlap_speech_is_ambiguous_not_founder() {
+        // Founder talking OVER the remote party: loopback is active, so the
+        // span teaches nothing (counts remote) — the pin must wait for a
+        // clean founder span rather than guess.
+        let ring = ring_with(&span(0.0, 10.0, 0.7, 0.5));
+        let mut pinner = SeatPinner::new(PinMode::MicEvidence);
+        assert_eq!(pinner.assign("S1", 0.0, 10.0, &ring), SpeakerId::Prospect);
+        assert!(!pinner.is_pinned());
     }
 
     #[test]
