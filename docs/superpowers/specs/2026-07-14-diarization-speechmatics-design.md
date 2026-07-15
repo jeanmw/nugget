@@ -168,11 +168,20 @@ speculatively.
 ## Rollout phases
 
 - **Phase 0 — backend mint route.** Ships independently; dead until a desktop
-  uses it. (Implemented alongside this design.)
+  uses it. **Implemented 2026-07-14** (`/v1/speechmatics/token`; the
+  `SPEECHMATICS_API_KEY` Fly secret is already staged).
 - **Phase 1 — `SpeechmaticsStream` behind the provider setting.** Mono mix +
-  RMS pinning; ALL remote labels map to Prospect (`remote_label` populated
-  but unused by logic). Dogfood on real calls; verify finals-stability,
-  latency, WER by ear, seat-pin telemetry. Deepgram remains default.
+  RMS pinning; ALL remote labels map to Prospect (`remote_label` deferred to
+  Phase 2 — Phase 1 as built doesn't populate it yet). **Implemented
+  2026-07-15**: `transcribe/speechmatics.rs` + `transcribe/seat.rs`
+  (unit-tested), `connect_transcription` + `run_mono_mix_forwarder` in
+  commands.rs (both live + file sessions), Deepgram auto-fallback,
+  `session_ended` telemetry fields (`transcription_provider`, `sm_fallback`,
+  `seat_pinned`, `seat_pin_seconds`, `remote_speaker_count`) with the backend
+  Zod schema extended. EchoGuard still runs on the utterance stream as a
+  belt-and-suspenders text dedupe (removal is Phase 4). **Dogfood pending**:
+  set `"provider": "speechmatics"` in settings.json's `transcription` block;
+  verify finals-stability, latency, WER by ear, seat-pin telemetry.
 - **Phase 2 — labels through the stack.** `remote_label` → DB JSON → UI chips
   → prompt line tags. This is the visible fix for the Jul 8 failure.
 - **Phase 3 — flip the default.** After ≥N clean dogfood calls (both

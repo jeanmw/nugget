@@ -156,6 +156,31 @@ pub struct SessionEndedAttrs {
     /// Why the session ended — manual stop, auto-stop (meeting detector or
     /// cap watchdog), or (later) orphan cleanup on relaunch.
     pub end_reason: EndReason,
+    /// Which transcription provider ran the session. Absent on events from
+    /// builds predating the Speechmatics migration (implicitly deepgram).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcription_provider: Option<TranscriptionProvider>,
+    /// `true` when Speechmatics was configured but connect/token failed and
+    /// the session fell back to Deepgram — the provider-outage signal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sm_fallback: Option<bool>,
+    /// Speechmatics sessions: did the mic-evidence seat pinner identify the
+    /// founder's diarizer label, and at what stream time (seconds). Counts
+    /// and bools only — never labels or content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seat_pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seat_pin_seconds: Option<u32>,
+    /// Distinct non-founder diarizer labels seen this session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_speaker_count: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionProvider {
+    Deepgram,
+    Speechmatics,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -670,6 +695,11 @@ mod tests {
             sys_channel_silent: None,
             sys_active_pct: None,
             end_reason: EndReason::UserStop,
+            transcription_provider: None,
+            sm_fallback: None,
+            seat_pinned: None,
+            seat_pin_seconds: None,
+            remote_speaker_count: None,
         }));
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
@@ -687,6 +717,11 @@ mod tests {
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
             end_reason: EndReason::AutoStop,
+            transcription_provider: None,
+            sm_fallback: None,
+            seat_pinned: None,
+            seat_pin_seconds: None,
+            remote_speaker_count: None,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
         assert_eq!(v["attrs"]["sys_active_pct"], 0);
@@ -709,6 +744,11 @@ mod tests {
                 sys_channel_silent: None,
                 sys_active_pct: None,
                 end_reason: reason,
+                transcription_provider: None,
+                sm_fallback: None,
+                seat_pinned: None,
+                seat_pin_seconds: None,
+                remote_speaker_count: None,
             }));
             assert_eq!(v["attrs"]["end_reason"], expected);
         }

@@ -65,6 +65,16 @@ const eventSchema = z.discriminatedUnion('type', [
       // watchdog), or orphan (Task 8: relaunch-time cleanup of a session
       // left "active" with no live process behind it).
       end_reason: z.enum(['user_stop', 'auto_stop', 'cap', 'orphan']).optional(),
+      // Added with the Speechmatics diarization migration (2026-07) — all
+      // optional for back-compat. Which provider transcribed the session,
+      // whether a configured Speechmatics session degraded to Deepgram, and
+      // the mic-evidence seat-pinning outcome (bool + seconds + count — no
+      // labels, no content).
+      transcription_provider: z.enum(['deepgram', 'speechmatics']).optional(),
+      sm_fallback: z.boolean().optional(),
+      seat_pinned: z.boolean().optional(),
+      seat_pin_seconds: z.number().int().nonnegative().max(86_400).optional(),
+      remote_speaker_count: z.number().int().nonnegative().max(64).optional(),
     }),
   }),
   baseEvent.extend({

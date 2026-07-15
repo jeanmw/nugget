@@ -100,7 +100,9 @@ Nugget has two audio input modes, both feeding the same `Transcriber` trait:
 
 2. **Audio file replay (testing)** — loads an MP3/WAV, decodes via symphonia, streams to Deepgram at real-time pace. Implemented in `audio/file_source.rs`.
 
-Both modes produce PCM audio that goes to the same Deepgram streaming WebSocket. The coach loop, transcript rendering, and nudge display are identical regardless of the audio source.
+Both modes produce PCM audio that goes to the same transcription WebSocket (provider-selected — see below). The coach loop, transcript rendering, and nudge display are identical regardless of the audio source.
+
+**Transcription provider switch (diarization migration, in rollout — Phase 1).** `settings.transcription.provider` selects `deepgram` (default — the stereo interleave path above) or `speechmatics` (mono mix + streaming `diarization: "speaker"`, `transcribe/speechmatics.rs`), with automatic Deepgram fallback on token/connect failure (`sm_fallback` in `session_ended` telemetry, plus `transcription_provider`/`seat_*` fields). On the Speechmatics path the stereo forwarder is replaced by `run_mono_mix_forwarder` (commands.rs) which deliberately has NO echo gate / AEC / bleed cleanup — echo on a mono mix is labeled as the *remote* speaker by the diarizer itself, so the attribution-repair stack is unnecessary there. YOU is pinned **non-biometrically** by mic-vs-system RMS evidence (`transcribe/seat.rs`; sticky, hysteresis on re-pin; first-speaker heuristic on mono capture where no system stream exists — unchanged legacy behavior). Provider connect for BOTH live and file sessions goes through `connect_transcription` in commands.rs — don't add a third connect path. Coaching stays founder-vs-everyone in Phase 1 (all remote labels → Prospect); per-remote-speaker labels through DB/UI/prompts are Phase 2. Design: `docs/superpowers/specs/2026-07-14-diarization-speechmatics-design.md`; provider evidence + spike results: `docs/DIARIZATION_RESEARCH.md`.
 
 ## Security posture
 
