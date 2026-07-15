@@ -91,7 +91,7 @@ mod tests {
             role: "CFO at a mid-market manufacturer".into(),
             voice: "aura-2-zeus-en".into(),
             prompt: "WHO YOU ARE\nA CFO who has killed twelve software purchases.".into(),
-            suggested_modes: vec![],
+            modes: vec!["sales".into()],
             source: Some(PersonaSource {
                 free_form_description: "a grumpy CFO".into(),
                 compiled_at: 1_700_000_000_000,

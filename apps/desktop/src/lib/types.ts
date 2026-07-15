@@ -249,9 +249,11 @@ export interface PracticePersona {
   role: string;
   voice: string;
   prompt: string;
-  /** Built-in wire modes this archetype is suggested under (UI grouping
-   *  only — any persona can practice any mode). */
-  suggested_modes: string[];
+  /** Wire modes (call types) this persona belongs to — the picker filters
+   *  by the selected call type. Empty = legacy/untagged (shown
+   *  everywhere). Duplicating into another call type re-saves with a
+   *  different mode. */
+  modes: string[];
   source?: PersonaSource | null;
 }
 

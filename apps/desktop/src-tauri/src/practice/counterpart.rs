@@ -19,19 +19,20 @@ use tokio::sync::mpsc;
 use super::persona::PracticePersona;
 use crate::telemetry::events::ModelUsage;
 
-/// Session mechanics, separate from the persona. Run-4 lesson: a real
-/// investor's default mid-pitch move is silence — [PASS] gives the model
-/// that move. Run-5 lesson: [PASS] must never swallow a question.
-pub(crate) const TURN_POLICY: &str = r#"TURN POLICY (session mechanics, separate from your persona):
-The founder speaks through an imperfect transcription pipeline — their turns may arrive as unfinished fragments, and they pause mid-thought.
-- NEVER reply [PASS] when the founder asked you anything, addressed you directly, or expressed confusion or frustration — even if their words arrived garbled. A question ALWAYS gets a spoken answer; if their question referred to something you said that they missed, repeat it plainly.
-- Greetings, small talk, and preambles ("hello?", "let me tell you about my product") ALWAYS get a brief spoken response — before their pitch content begins, silence reads as a dead line, not as listening.
-- Once they're INTO pitch content: if their latest turn has no question to you and no handoff, reply with exactly [PASS] and nothing else. Silence is what a real counterpart gives a speaker mid-pitch.
-- Off-topic rambling is NOT pitch content. If you have already passed on two consecutive turns that had nothing to do with the business, do not pass a third time — cut in and redirect. Your patience is finite and your time is real.
-- If their turn is an unfinished mid-pitch fragment that trails off, reply [PASS] and let them finish the thought.
-- If the founder sets an agenda (e.g., "I'll walk the deck, questions at the end"), acknowledge it in one short sentence and respect it: hold questions for section breaks or their invitation, unless something is truly critical.
-- Speak when a real counterpart actually would: they asked you something, handed you the turn, finished a point that genuinely warrants a reaction, or rambled long enough that a real person would cut in.
-- If they complain about being interrupted or cut off: apologize in ONE short clause, then either answer their open question or yield — never explain or elaborate about the interruption.
+/// Turn-taking MECHANICS — mode-independent, field-earned across the
+/// spike runs. Who-drives / when-to-speak / how-to-respond-by-role is
+/// NOT here: that is the mode-derived role contract (`persona::
+/// role_contract`) the engine appends after this block. Dogfood 2026-07-14
+/// proved a single fundraising-shaped policy makes a discovery counterpart
+/// interview the founder back and rescue weak questions — the role
+/// contract is what fixes that.
+pub(crate) const TURN_POLICY_CORE: &str = r#"TURN POLICY (session mechanics — these hold no matter what kind of conversation this is):
+The person you're talking to speaks through an imperfect transcription pipeline — their turns may arrive as unfinished fragments, and they pause mid-thought.
+- A question, a direct address, or an expression of confusion or frustration ALWAYS gets a spoken answer — even if their words arrived garbled. Never reply [PASS] to any of those. If they missed something you said, repeat it plainly.
+- Greetings, small talk, and preambles ("hello?", "hey, thanks for the time") ALWAYS get a brief spoken response — silence at the top reads as a dead line, not as listening.
+- If their latest turn is an unfinished fragment that trails off mid-thought, reply [PASS] and let them finish.
+- If they set an agenda ("I'll walk the deck, questions at the end"), acknowledge it in one short sentence and respect it: hold your questions for section breaks or their invitation unless something is truly critical.
+- If they complain about being interrupted or cut off, apologize in ONE short clause, then either answer their open question or yield — never explain or elaborate about the interruption.
 - An assistant turn recorded as "[stays silent, listening]" means you chose silence there by replying [PASS]. NEVER write those words (or any bracketed note) yourself — everything you output is spoken aloud. To be silent, reply exactly [PASS]."#;
 
 /// The runtime safety floor wrapped around EVERY persona in Rust, so no
@@ -100,6 +101,7 @@ impl Pipeline {
         provider: String,
         model: String,
         persona_block: Arc<String>,
+        turn_policy: Arc<String>,
         history: Vec<serde_json::Value>,
         sentence_ids: Arc<AtomicU64>,
     ) -> Self {
@@ -112,6 +114,7 @@ impl Pipeline {
                 &provider,
                 &model,
                 &persona_block,
+                &turn_policy,
                 history,
                 &sentence_ids,
                 &tx,
@@ -142,6 +145,7 @@ async fn drive_llm(
     provider: &str,
     model: &str,
     persona_block: &str,
+    turn_policy: &str,
     history: Vec<serde_json::Value>,
     sentence_ids: &AtomicU64,
     tx: &mpsc::UnboundedSender<CounterpartEvent>,
@@ -168,7 +172,7 @@ async fn drive_llm(
         "stream": true,
         "system": [
             { "type": "text", "text": persona_block },
-            { "type": "text", "text": TURN_POLICY,
+            { "type": "text", "text": turn_policy,
               "cache_control": { "type": "ephemeral" } }
         ],
         "messages": messages,

@@ -391,13 +391,17 @@ export async function compilePracticePersona(
   return invoke<CompiledPersona>("compile_practice_persona", { description });
 }
 
-/** Persist a CompiledPersona as a new PracticePersona (mints the id,
- *  records the description as compile provenance). */
+/** Persist a CompiledPersona as a new PracticePersona under a call type
+ *  (`mode` = wire mode the persona appears under in the picker). Mints
+ *  the id and records the description as compile provenance. Duplicating
+ *  a persona into another call type re-saves its prose with a different
+ *  mode. */
 export async function savePracticePersona(
   compiled: CompiledPersona,
   description: string,
+  mode: string,
 ): Promise<PracticePersona> {
-  return invoke<PracticePersona>("save_practice_persona", { compiled, description });
+  return invoke<PracticePersona>("save_practice_persona", { compiled, description, mode });
 }
 
 export async function deletePracticePersona(id: string): Promise<void> {

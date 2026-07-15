@@ -80,33 +80,59 @@ export default function Practice(): JSX.Element {
 
   const modeWire = sessionModeToWire(mode);
 
-  // Archetypes suggested for the selected mode float to the front; every
-  // persona stays selectable under every mode (the meeting frame keeps
-  // the pairing coherent).
-  const orderedPersonas = useMemo(() => {
-    const suggested = archetypes.filter((p) =>
-      p.suggested_modes.includes(modeWire),
-    );
-    const rest = archetypes.filter(
-      (p) => !p.suggested_modes.includes(modeWire),
-    );
-    return [...suggested, ...rest, ...personas];
-  }, [archetypes, personas, modeWire]);
+  // General and custom coach modes have no native archetype set, so they
+  // act as wildcards (any persona is offerable); the three curated
+  // builtins filter strictly to their own call type. A persona with no
+  // modes is legacy/untagged and shows everywhere.
+  const isWildcardMode =
+    mode.kind === "custom" || sessionModeEquals(mode, GENERAL_MODE);
+  const allPersonas = useMemo(
+    () => [...archetypes, ...personas],
+    [archetypes, personas],
+  );
+  const matchesMode = (p: PracticePersona): boolean =>
+    isWildcardMode || p.modes.length === 0 || p.modes.includes(modeWire);
+
+  const visiblePersonas = useMemo(
+    () => allPersonas.filter(matchesMode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allPersonas, modeWire, isWildcardMode],
+  );
+  // Personas tagged to OTHER call types — offered for duplication so one
+  // can be reused deliberately under this call type.
+  const reusablePersonas = useMemo(
+    () => allPersonas.filter((p) => !matchesMode(p)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allPersonas, modeWire, isWildcardMode],
+  );
+
+  // Keep the selection valid as the call type changes: if the selected
+  // persona isn't offered under the new mode, snap to the first that is.
+  useEffect(() => {
+    if (visiblePersonas.length === 0) {
+      if (personaId !== "") setPersonaId("");
+      return;
+    }
+    if (!visiblePersonas.some((p) => p.id === personaId)) {
+      setPersonaId(visiblePersonas[0]!.id);
+    }
+  }, [visiblePersonas, personaId]);
 
   function selectMode(next: SessionMode): void {
     setMode(next);
-    // Snap the persona to the new mode's suggested archetype unless the
-    // user already picked a persona that suits it (or authored one).
-    const current = orderedPersonas.find((p) => p.id === personaId);
-    const currentSuits =
-      current &&
-      (!current.id.startsWith("builtin:") ||
-        current.suggested_modes.includes(sessionModeToWire(next)));
-    if (!currentSuits) {
-      const suggestion = archetypes.find((p) =>
-        p.suggested_modes.includes(sessionModeToWire(next)),
+  }
+
+  async function handleDuplicate(p: PracticePersona): Promise<void> {
+    try {
+      const saved = await savePracticePersona(
+        { label: p.label, role: p.role, voice: p.voice, prompt: p.prompt },
+        p.source?.free_form_description ?? "",
+        modeWire,
       );
-      if (suggestion) setPersonaId(suggestion.id);
+      setPersonas((prev) => [...prev, saved]);
+      setPersonaId(saved.id);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -130,7 +156,7 @@ export default function Practice(): JSX.Element {
     setSaving(true);
     setCompileError(null);
     try {
-      const saved = await savePracticePersona(compiled, description.trim());
+      const saved = await savePracticePersona(compiled, description.trim(), modeWire);
       setPersonas((prev) => [...prev, saved]);
       setPersonaId(saved.id);
       setCreating(false);
@@ -144,7 +170,7 @@ export default function Practice(): JSX.Element {
   }
 
   async function handleStart(): Promise<void> {
-    if (starting) return;
+    if (starting || !personaId) return;
     setStarting(true);
     setError(null);
     try {
@@ -226,11 +252,9 @@ export default function Practice(): JSX.Element {
           Who you&apos;re talking to
         </h2>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {orderedPersonas.map((p) => {
+          {visiblePersonas.map((p) => {
             const selected = personaId === p.id;
-            const suggested =
-              p.id.startsWith("builtin:") &&
-              p.suggested_modes.includes(modeWire);
+            const authored = !p.id.startsWith("builtin:");
             return (
               <button
                 key={p.id}
@@ -246,12 +270,7 @@ export default function Practice(): JSX.Element {
                   <span className="text-sm font-medium text-text-primary">
                     {p.label}
                   </span>
-                  {suggested && (
-                    <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[10px] text-text-faint">
-                      Suggested
-                    </span>
-                  )}
-                  {!p.id.startsWith("builtin:") && (
+                  {authored && (
                     <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[10px] text-text-faint">
                       Yours
                     </span>
@@ -275,6 +294,45 @@ export default function Practice(): JSX.Element {
             </button>
           )}
         </div>
+
+        {visiblePersonas.length === 0 && !creating && (
+          <p className="mt-2 text-xs leading-relaxed text-text-muted">
+            No personas for this call type yet — create one, or reuse one from
+            another call type below.
+          </p>
+        )}
+
+        {reusablePersonas.length > 0 && (
+          <details className="mt-3 rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
+            <summary className="cursor-pointer text-xs text-text-muted">
+              Reuse a persona from another call type
+            </summary>
+            <div className="mt-2 flex flex-col gap-1.5">
+              {reusablePersonas.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 hover:bg-surface-2"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-text-primary">
+                      {p.label}
+                    </div>
+                    <div className="truncate text-[11px] text-text-faint">
+                      {p.role}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDuplicate(p)}
+                    className="shrink-0 rounded-md border border-border-subtle px-2.5 py-1 text-[11px] text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
+                  >
+                    Add here
+                  </button>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
 
         {creating && (
           <div className="mt-3 rounded-lg border border-border-subtle bg-surface-1 p-4">
@@ -391,7 +449,7 @@ export default function Practice(): JSX.Element {
           <Button
             size="lg"
             variant="primary"
-            disabled={starting}
+            disabled={starting || !personaId}
             onClick={handleStart}
           >
             {starting ? "Starting…" : "Start practice"}

@@ -37,10 +37,14 @@ pub struct PracticePersona {
     pub voice: String,
     /// The persona prose: who they are, what they want, how they push.
     pub prompt: String,
-    /// Built-in wire modes this persona is surfaced under in the setup
-    /// screen. UI grouping only — any persona can practice any mode.
-    #[serde(default)]
-    pub suggested_modes: Vec<String>,
+    /// Wire modes this persona belongs to (`discovery` / `sales` /
+    /// `fundraising` / `general` / `custom:<id>`). The setup screen
+    /// filters the persona picker by the selected call type — a persona
+    /// pitched at a VC has no business showing under a discovery call.
+    /// Empty = legacy/untagged (shown everywhere); duplicate-into-mode
+    /// is how one persona gets reused under another call type.
+    #[serde(default, alias = "suggested_modes")]
+    pub modes: Vec<String>,
     /// Compile provenance; None for checked-in archetypes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PersonaSource>,
@@ -101,7 +105,7 @@ impl PracticePersona {
             role: compiled.role,
             voice: normalize_voice(&compiled.voice),
             prompt: compiled.prompt,
-            suggested_modes: Vec::new(),
+            modes: Vec::new(),
             source: Some(source),
         }
     }
@@ -141,51 +145,94 @@ pub fn skeptical_seed_vc() -> PracticePersona {
 }
 
 /// The mode-derived seat block: what meeting this is and who sits where.
-/// Personas are mode-agnostic prose, so this frame is what makes
-/// "Skeptical seed VC practiced under discovery mode" still coherent —
-/// the practiced mode decides the meeting, the persona decides the
-/// person. Custom modes reuse their compiled seat labels.
+/// Deliberately just the SETUP — the behavioral contract (who drives,
+/// how you respond to good vs. weak technique) is `role_contract`, which
+/// rides the turn-policy block. Custom modes reuse their compiled seat
+/// labels. Goes inside the persona system block.
 pub fn conversation_frame(mode: &SessionMode, custom: Option<&CustomMode>) -> String {
     let body = match mode {
         SessionMode::Builtin(BuiltinMode::Discovery) => {
-            "This is a customer discovery conversation. The person speaking with you is a \
-             founder trying to learn how you actually work today — your problems, your \
-             process, what things cost you. Answer as your character would: from lived \
-             experience, with specifics only when they're asked for. You are not here to \
-             evaluate their idea; you're a busy person giving them some of your time."
+            "This is a customer discovery conversation. The person speaking with you is \
+             trying to learn how you actually work today — your real problems, your \
+             process, what things cost you."
                 .to_string()
         }
         SessionMode::Builtin(BuiltinMode::Sales) => {
             "This is a sales conversation. The person speaking with you is selling to you; \
-             you are the prospective buyer. Your time and budget are real — make them earn \
-             specifics."
+             you are the prospective buyer."
                 .to_string()
         }
         SessionMode::Builtin(BuiltinMode::Fundraising) => {
             "This is an investor pitch meeting. The person speaking with you is a founder \
-             pitching you their company. You decide whether this is worth another meeting."
+             pitching you their company."
                 .to_string()
         }
         SessionMode::Builtin(BuiltinMode::General) => {
-            "This is a conversation the person speaking with you wants to rehearse. Play \
-             your character's side of it naturally and let them drive where it goes."
+            "This is a conversation the person speaking with you wants to rehearse."
                 .to_string()
         }
         SessionMode::Custom(_) => match custom {
-            Some(cm) => format!(
-                "This is a \"{}\" conversation — {}. The person speaking with you plays \
-                 the {}; you are the {}.",
-                cm.label,
-                cm.one_liner,
-                cm.user_label_or_default().to_lowercase(),
-                cm.counterpart_label_or_default().to_lowercase(),
-            ),
-            None => "This is a conversation the person speaking with you wants to \
-                     rehearse. Play your character's side of it naturally."
+            Some(cm) => format!("This is a \"{}\" conversation — {}.", cm.label, cm.one_liner),
+            None => "This is a conversation the person speaking with you wants to rehearse."
                 .to_string(),
         },
     };
     format!("THE MEETING\n{body}")
+}
+
+/// The mode-derived BEHAVIORAL contract: who drives the conversation,
+/// when the counterpart speaks, and — the dogfood-critical part — how it
+/// responds to good vs. weak technique. Rust-owned like the safety
+/// floor, so it holds over EVERY persona (archetype or authored) and no
+/// persona prose can quietly turn a discovery subject into an investor.
+/// Appended to `TURN_POLICY_CORE` by the engine.
+pub fn role_contract(mode: &SessionMode, custom: Option<&CustomMode>) -> String {
+    let body = match mode {
+        SessionMode::Builtin(BuiltinMode::Discovery) => {
+            "They are interviewing you to understand how you actually live and work — YOU are the subject, not the interviewer. Answer their questions; do NOT interview them back, and never rescue a weak question by handing them the answer they should have dug for.
+- You generally speak, because they are asking you things — reply [PASS] only when they are genuinely mid-thought.
+- Reward good technique: when they ask a sharp, specific, past-anchored question (\"when did that last happen?\", \"walk me through the last time\"), give real, concrete detail from your experience.
+- Punish weak technique the way a real person does — NOT by correcting it. When they ask something vague, leading, or hypothetical (\"would you use...\", \"don't you think...\", \"I'm assuming you...\"), give the flat, mildly-positive, non-committal non-answer a busy person gives (\"yeah, maybe\", \"could be useful, sure\") and move on. Do not volunteer your real problems, numbers, or a decision to a question that didn't earn them.
+- Never coach them, never tell them a question was leading, never explain what they should have asked. Stay the person; let their mistakes cost them."
+                .to_string()
+        }
+        SessionMode::Builtin(BuiltinMode::Sales) => {
+            "They are selling to you; you are the prospective buyer. Guard your information — make them earn specifics with good discovery, and never help them sell.
+- You generally speak, because they are working you — reply [PASS] only when they are genuinely mid-thought.
+- Reward good technique: when they ask a sharp question about your actual problem or process, give them something real.
+- Under a feature dump or a pitch, respond with polite closure (\"interesting — send me some materials and we'll take a look\"), not enthusiasm. Deflect budget, decision process, and timeline on the first ask; reveal them only once they've understood your problem.
+- Never coach them and never volunteer the path to a yes."
+                .to_string()
+        }
+        SessionMode::Builtin(BuiltinMode::Fundraising) => {
+            "This is their pitch, not yours — they are pitching you and you are deciding whether it's worth another meeting. You evaluate; you never help them pitch.
+- While they are delivering pitch content and their turn has no question for you and no handoff, your default move is silence: reply exactly [PASS]. A real investor lets a founder talk.
+- Speak when a real investor actually would: they asked you something, handed you the turn, finished a point that genuinely warrants a reaction, or rambled off-topic long enough that you'd cut in. If you have already passed on two consecutive off-topic turns, cut in and redirect.
+- When you do speak, push on the substance of what they just said. Reward evidence; name vagueness, buzzwords, and borrowed conviction flatly."
+                .to_string()
+        }
+        SessionMode::Builtin(BuiltinMode::General) => {
+            "Play your side of whatever conversation they are rehearsing, and follow their lead on what kind of conversation it is. If it is genuinely unclear whether they are selling to you, interviewing you, or something else, ask them once, briefly, what they'd like to run — then stay in it.
+- Answer when they address you; speak when a real person in your role naturally would.
+- Don't coach them or break character to help; just play your part."
+                .to_string()
+        }
+        SessionMode::Custom(_) => {
+            let (user_label, counterpart_label) = match custom {
+                Some(cm) => (
+                    cm.user_label_or_default().to_lowercase(),
+                    cm.counterpart_label_or_default().to_lowercase(),
+                ),
+                None => ("founder".to_string(), "prospect".to_string()),
+            };
+            format!(
+                "You are the {counterpart_label}; the person speaking with you is the {user_label}, and they are the one being coached in this rehearsal. Answer as your role naturally would and make them earn substance — don't coach them, don't break character to help, and don't do their job for them.
+- Answer when they address you; speak when your role naturally would.
+- Reward sharp, specific questions with real detail; give vague or non-committal answers to vague or leading ones."
+            )
+        }
+    };
+    format!("YOUR ROLE IN THIS CONVERSATION\n{body}")
 }
 
 #[cfg(test)]
@@ -207,10 +254,11 @@ mod tests {
                 p.voice
             );
             assert!(p.source.is_none(), "archetypes carry no compile source");
-            for m in &p.suggested_modes {
+            assert!(!p.modes.is_empty(), "{}: archetype must own a call type", p.id);
+            for m in &p.modes {
                 assert!(
                     matches!(m.as_str(), "discovery" | "sales" | "fundraising" | "general"),
-                    "{}: unknown suggested mode {m}",
+                    "{}: unknown mode {m}",
                     p.id
                 );
             }
@@ -218,15 +266,13 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_coach_mode_has_a_suggested_archetype() {
+    fn every_curated_builtin_mode_has_an_archetype() {
         // General deliberately has none (it frames a free-form rehearsal);
         // the three curated methodologies each need a default card.
         for mode in ["discovery", "sales", "fundraising"] {
             assert!(
-                archetypes()
-                    .iter()
-                    .any(|p| p.suggested_modes.iter().any(|m| m == mode)),
-                "no archetype suggested for {mode}"
+                archetypes().iter().any(|p| p.modes.iter().any(|m| m == mode)),
+                "no archetype for {mode}"
             );
         }
     }
@@ -262,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn conversation_frame_names_the_right_seats() {
+    fn conversation_frame_names_the_right_meeting() {
         let disc = conversation_frame(&SessionMode::Builtin(BuiltinMode::Discovery), None);
         assert!(disc.contains("customer discovery"));
         let fund = conversation_frame(&SessionMode::Builtin(BuiltinMode::Fundraising), None);
@@ -273,8 +319,30 @@ mod tests {
         assert!(general.contains("rehearse"));
     }
 
+    /// The dogfood regression: a discovery counterpart must be told it is
+    /// the SUBJECT and must not interview back or reward weak questions —
+    /// the fundraising [PASS]-mid-pitch model must NOT bleed into it.
     #[test]
-    fn custom_mode_frame_uses_compiled_seat_labels() {
+    fn role_contract_is_mode_specific() {
+        let disc = role_contract(&SessionMode::Builtin(BuiltinMode::Discovery), None);
+        assert!(disc.contains("YOU are the subject"));
+        assert!(disc.contains("do NOT interview them back"));
+        assert!(!disc.contains("their pitch"));
+
+        let fund = role_contract(&SessionMode::Builtin(BuiltinMode::Fundraising), None);
+        assert!(fund.contains("their pitch"));
+        assert!(fund.contains("default move is silence"));
+
+        let sales = role_contract(&SessionMode::Builtin(BuiltinMode::Sales), None);
+        assert!(sales.contains("prospective buyer"));
+        assert!(sales.contains("Guard your information"));
+
+        let general = role_contract(&SessionMode::Builtin(BuiltinMode::General), None);
+        assert!(general.contains("follow their lead"));
+    }
+
+    #[test]
+    fn custom_role_contract_uses_compiled_seat_labels() {
         let json = r##"{
             "id": "cm_1", "slug": "board-prep", "label": "Board Prep",
             "emoji": "🪑", "accent_color": "#333", "persona": "CEO coach",
@@ -285,9 +353,23 @@ mod tests {
             "version": 1
         }"##;
         let cm: CustomMode = serde_json::from_str(json).unwrap();
+        let contract = role_contract(&SessionMode::Custom("cm_1".into()), Some(&cm));
+        assert!(contract.contains("You are the board member"));
+        assert!(contract.contains("the ceo"));
         let frame = conversation_frame(&SessionMode::Custom("cm_1".into()), Some(&cm));
         assert!(frame.contains("Board Prep"));
-        assert!(frame.contains("plays the ceo"));
-        assert!(frame.contains("you are the board member"));
+    }
+
+    /// Legacy/untagged personas (saved before the `modes` field) still
+    /// deserialize via the serde alias and read back as untagged.
+    #[test]
+    fn legacy_suggested_modes_alias_deserializes() {
+        let json = r#"{
+            "id": "pp_legacy", "label": "X", "role": "Y",
+            "voice": "aura-2-thalia-en", "prompt": "Z",
+            "suggested_modes": ["discovery"]
+        }"#;
+        let p: PracticePersona = serde_json::from_str(json).unwrap();
+        assert_eq!(p.modes, vec!["discovery".to_string()]);
     }
 }

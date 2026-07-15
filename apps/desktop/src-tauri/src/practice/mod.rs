@@ -129,6 +129,10 @@ pub struct StartArgs {
     /// Mode-derived meeting frame (`persona::conversation_frame`) — the
     /// seat block that makes any persona coherent under any mode.
     pub frame: String,
+    /// Full turn-policy block: `TURN_POLICY_CORE` + the mode-derived
+    /// `persona::role_contract`. Mode behavior lives here, not in the
+    /// persona, so it holds over every persona.
+    pub turn_policy: String,
     pub telemetry: Option<Arc<TelemetryClient>>,
     /// The mic-only source (already started) + its chunk stream.
     pub source: PlatformAudioSource,
@@ -208,6 +212,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
         model: args.model,
         persona: args.persona,
         frame: args.frame,
+        turn_policy: args.turn_policy,
         telemetry: args.telemetry,
         dg_events: args.dg.event_rx,
         segment_rx,
@@ -287,6 +292,7 @@ struct EngineCtx {
     model: String,
     persona: PracticePersona,
     frame: String,
+    turn_policy: String,
     telemetry: Option<Arc<TelemetryClient>>,
     dg_events: mpsc::UnboundedReceiver<DgTurnEvent>,
     segment_rx: mpsc::UnboundedReceiver<SegmentStarted>,
@@ -310,6 +316,7 @@ async fn recv_counterpart(p: &mut Option<Pipeline>) -> Option<CounterpartEvent> 
 
 async fn run_engine(mut ctx: EngineCtx) {
     let persona_block = Arc::new(counterpart::persona_system_block(&ctx.persona, &ctx.frame));
+    let turn_policy = Arc::new(ctx.turn_policy.clone());
     let client = reqwest::Client::new();
     let sentence_ids = Arc::new(AtomicU64::new(1));
 
@@ -424,6 +431,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                     ctx.provider.clone(),
                     ctx.model.clone(),
                     Arc::clone(&persona_block),
+                    Arc::clone(&turn_policy),
                     history.clone(),
                     Arc::clone(&sentence_ids),
                 ));

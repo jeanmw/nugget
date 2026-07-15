@@ -3780,6 +3780,13 @@ pub async fn start_practice_session(
         model: practice_model,
         persona: persona.clone(),
         frame: crate::practice::persona::conversation_frame(&parsed_mode, custom_for_frame.as_ref()),
+        // Mode behavior (who drives, when to speak, reward-good/punish-weak)
+        // is a Rust-owned contract over EVERY persona — not persona prose.
+        turn_policy: format!(
+            "{}\n\n{}",
+            crate::practice::counterpart::TURN_POLICY_CORE,
+            crate::practice::persona::role_contract(&parsed_mode, custom_for_frame.as_ref()),
+        ),
         telemetry: telemetry_client(&app),
         source,
         audio_rx: started_audio.rx,
@@ -4448,11 +4455,15 @@ pub async fn compile_practice_persona(
     result
 }
 
+/// Persist a compiled persona under a call type. `mode` is the wire mode
+/// the persona appears in the picker for; duplicating into another call
+/// type re-saves the same prose with a different `mode`.
 #[tauri::command]
 pub async fn save_practice_persona(
     app: tauri::AppHandle,
     compiled: crate::practice::persona::CompiledPersona,
     description: String,
+    mode: String,
 ) -> Result<crate::practice::persona::PracticePersona, String> {
     use crate::practice::persona::{PersonaSource, PracticePersona};
 
@@ -4463,7 +4474,7 @@ pub async fn save_practice_persona(
     let install_id_str = install_id(&app);
 
     let id = format!("pp_{}", uuid::Uuid::new_v4().simple());
-    let payload = PracticePersona::from_compiled(
+    let mut payload = PracticePersona::from_compiled(
         id,
         compiled,
         PersonaSource {
@@ -4474,6 +4485,9 @@ pub async fn save_practice_persona(
             compiler_model: "claude-opus-4-8".to_string(),
         },
     );
+    if !mode.trim().is_empty() {
+        payload.modes = vec![mode];
+    }
     let label = payload.label.clone();
 
     let client = reqwest::Client::builder()
