@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::audio::AudioChunk;
 
 pub mod deepgram;
-pub mod seat;
 pub mod speechmatics;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

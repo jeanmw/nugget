@@ -164,14 +164,9 @@ pub struct SessionEndedAttrs {
     /// the session fell back to Deepgram — the provider-outage signal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sm_fallback: Option<bool>,
-    /// Speechmatics sessions: did the mic-evidence seat pinner identify the
-    /// founder's diarizer label, and at what stream time (seconds). Counts
-    /// and bools only — never labels or content.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seat_pinned: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seat_pin_seconds: Option<u32>,
-    /// Distinct non-founder diarizer labels seen this session.
+    /// Distinct remote diarizer speakers seen this session (Speechmatics
+    /// channel_and_speaker; the system channel diarized into remotes). Count
+    /// only — never labels or content. None on Deepgram.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_speaker_count: Option<u8>,
 }
@@ -697,8 +692,6 @@ mod tests {
             end_reason: EndReason::UserStop,
             transcription_provider: None,
             sm_fallback: None,
-            seat_pinned: None,
-            seat_pin_seconds: None,
             remote_speaker_count: None,
         }));
         assert_eq!(v["type"], "session_ended");
@@ -719,8 +712,6 @@ mod tests {
             end_reason: EndReason::AutoStop,
             transcription_provider: None,
             sm_fallback: None,
-            seat_pinned: None,
-            seat_pin_seconds: None,
             remote_speaker_count: None,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
@@ -746,8 +737,6 @@ mod tests {
                 end_reason: reason,
                 transcription_provider: None,
                 sm_fallback: None,
-                seat_pinned: None,
-                seat_pin_seconds: None,
                 remote_speaker_count: None,
             }));
             assert_eq!(v["attrs"]["end_reason"], expected);

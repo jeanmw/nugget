@@ -20,10 +20,21 @@ both observed on real calls (Jul 8 2026):
 
 ## Decision (spike-validated)
 
-Move the main transcription path to **mono mixed audio + Speechmatics
-streaming `diarization: "speaker"`**, with YOU pinned by a **non-biometric
-mic-energy correlation**. Deepgram stereo remains the in-product fallback
-during rollout, switched by the existing `settings.transcription.provider`.
+Move the main transcription path to **Speechmatics `channel_and_speaker`
+diarization**: send the mic and system streams as SEPARATE channels — mic →
+channel "you" (the founder, by construction, exactly as today's Deepgram
+stereo path attributes YOU), system → diarized into distinct remote speakers.
+Deepgram stereo remains the in-product fallback during rollout, switched by
+the existing `settings.transcription.provider`.
+
+> **Superseded approach (mono+pinning).** The original design mixed mic+system
+> to mono, ran `diarization: "speaker"`, and pinned YOU by mic-vs-loopback
+> energy. Dogfood (2026-07-15, §5c) killed it: single-stream diarization of a
+> mono mix *merges short founder interjections into the adjacent remote
+> speaker* — an upstream failure no seat heuristic can recover. It also can't
+> attribute founder-over-remote overlap. `channel_and_speaker` keeps the
+> founder on its own channel, so neither can happen. The seat-pinning module
+> (`transcribe/seat.rs`) was deleted.
 
 Why Speechmatics over the alternatives (see research doc for full table):
 zero attribution errors vs Deepgram's three on the 3-speaker echo clip;
@@ -184,6 +195,54 @@ their first (session A) or second (session B) speaking turn.
    calibrated on one machine's sessions. Guard: grow a seat-evidence replay
    corpus from the debug JSONL dumps across setups (headphones, Windows,
    background music) before Phase 3 tightens anything.
+
+### 5c. Pivot to channel_and_speaker (2026-07-15, after mono dogfood)
+
+The mono+pinning path was dogfooded through four rounds (§5b). It fixed each
+surface bug (amplitude inversion, dead-tap capture bug, word-confetti) but
+round 4 exposed the fatal one: **Speechmatics single-stream diarization gives
+a short founder interjection the SAME label as the podcast speaker** when the
+interjection follows a long same-voice stretch, on both speakers and
+headphones. That's upstream of any seat logic — the utterance is already
+stamped as the remote speaker.
+
+Root realisation: mono+diarize **throws away channel separation we already
+have**. The mic stream is the founder and the system stream is the remote
+party — the app has held them apart since before the interleave step forever.
+`channel_and_speaker` uses that directly:
+
+- **mic → channel "you"** = founder by construction. IDENTICAL attribution to
+  today's shipped Deepgram stereo path (channel index → speaker), so it
+  inherits the same cross-platform correctness (Mac/Windows, speakers/
+  headphones) and the same echo handling (Windows hardware-AEC mic; macOS raw
+  mic + downstream EchoGuard text-dedup — both untouched by this change).
+- **system → diarized** into S1/S2/S3 = the ONE thing that was missing (the
+  original Jul 8 multi-remote-collapse goal).
+
+This is a strict superset of shipped behavior, not a scenario trade-off — the
+explicit requirement (§Requirements: must work for *every* combination of
+speakers/headphones × Mac/Windows × any speaker count, none prioritised). It
+also fixes all three mono failures at once: echo can't invert (channel
+attribution + EchoGuard, same as today), short interjections can't merge
+(separate channel), and founder-over-remote overlap is captured (both
+channels transcribed independently — the one thing mono fundamentally
+couldn't do).
+
+**Implementation (2026-07-15):**
+- `transcribe/speechmatics.rs`: `channel_and_speaker`, per-channel
+  `AddChannelAudio` (base64), channel→role map (mic=Founder, system=Prospect),
+  same-channel/same-speaker fragment merge, `RemoteSpeakerCount` for
+  telemetry. No seat pinning.
+- `commands.rs`: `AudioSink` enum; the EXISTING stereo echo forwarder (all
+  proven gate/AEC/bleed logic intact) sends its `mic_out`/`sys_out` as two
+  channels for Speechmatics instead of interleaving for Deepgram — same audio
+  preprocessing, only the wire framing differs. Speechmatics is stereo-only
+  (mono capture / file replay → Deepgram). `seat.rs` deleted;
+  seat_pinned/seat_pin_seconds telemetry removed (never shipped).
+- **Residual, identical to today's shipped path:** macOS laptop-speaker echo
+  relies on EchoGuard text-dedup; Windows mic is hardware-AEC'd. We did not
+  make echo worse — we kept the exact founder-attribution mechanism and added
+  remote separation.
 
 ### 6. Label revision semantics (verify in Phase 1)
 

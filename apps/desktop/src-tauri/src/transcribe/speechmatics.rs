@@ -1,102 +1,87 @@
-//! Speechmatics real-time transcription over WebSocket.
+//! Speechmatics real-time transcription over WebSocket, `channel_and_speaker`
+//! diarization — the migration path replacing stereo channel attribution
+//! (docs/superpowers/specs/2026-07-14-diarization-speechmatics-design.md;
+//! provider evidence in docs/DIARIZATION_RESEARCH.md).
 //!
-//! Mono mixed audio + `diarization: "speaker"` — the migration path replacing
-//! stereo channel attribution (docs/superpowers/specs/
-//! 2026-07-14-diarization-speechmatics-design.md; provider evidence in
-//! docs/DIARIZATION_RESEARCH.md). Anonymous diarizer labels (S1, S2, …) are
-//! mapped to Founder/Prospect by `seat::SeatPinner` in the mapper task —
-//! this module only speaks the wire protocol.
+//! Two audio channels are sent separately: **mic → channel "you"** (the
+//! founder, by construction — identical attribution to today's Deepgram
+//! stereo path) and **system → channel "them"**, which Speechmatics diarizes
+//! into distinct remote speakers (S1, S2, …). This keeps the founder-
+//! attribution mechanism the product already ships with (channel-based, plus
+//! the existing echo handling upstream) and adds only remote-speaker
+//! separation — the original Jul 8 goal. No YOU-pinning heuristic is
+//! involved; that mono-mix approach was dropped after dogfood showed single-
+//! stream diarization merges short founder interjections into the remote
+//! speaker (2026-07-15). See design doc §5c.
 //!
 //! Protocol (validated by the spike client in apps/desktop/spike/):
-//! `StartRecognition` → wait `RecognitionStarted` → binary AddAudio frames →
-//! `AddTranscript` finals with per-word `speaker` labels → `EndOfStream
-//! {last_seq_no}` → `EndOfTranscript`. Partials are disabled; every emitted
-//! utterance is final.
+//! `StartRecognition` (diarization=channel_and_speaker,
+//! channel_diarization_labels=[you, them]) → wait `RecognitionStarted` →
+//! per-channel `AddChannelAudio` (base64-in-JSON — multichannel has no binary
+//! path) → `AddTranscript` finals carrying a `channel` field + per-word
+//! `speaker` labels → per-channel `EndOfChannel {last_seq_no}`.
 
 use anyhow::{bail, Context, Result};
+use base64::Engine;
 use futures::{SinkExt, StreamExt};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, handshake::client::Request, Message};
 
-use super::seat::{EvidenceRing, PinMode, SeatPinner};
-use super::Utterance;
+use super::{SpeakerId, Utterance};
 
 const DEFAULT_RT_URL: &str = "wss://eu2.rt.speechmatics.com/v2";
+const CHANNEL_YOU: &str = "you";
+const CHANNEL_THEM: &str = "them";
 
 /// Finals-latency ceiling. The spike's max_delay sweep (1.0/2.0/4.0) showed
 /// identical labels at every setting, so we run at the floor that leaves a
 /// little headroom; measured finals arrive ~0.3s after this.
 const MAX_DELAY_SECS: f64 = 1.0;
 
-/// A diarized final span, pre-seat-mapping.
+/// Which capture channel a frame belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chan {
+    /// Founder mic → labeled "you".
+    Mic,
+    /// System/loopback (remote party) → diarized into remote speakers.
+    System,
+}
+
+impl Chan {
+    fn label(self) -> &'static str {
+        match self {
+            Chan::Mic => CHANNEL_YOU,
+            Chan::System => CHANNEL_THEM,
+        }
+    }
+}
+
+/// One channel-tagged PCM frame from the audio forwarder.
+pub struct ChannelFrame {
+    pub chan: Chan,
+    pub pcm: Vec<i16>,
+}
+
+/// A diarized final span before role mapping.
 #[derive(Debug, Clone)]
-pub struct RawUtterance {
-    /// Diarizer label ("S1", "S2", … or "UU" for unknown).
-    pub label: String,
-    pub text: String,
-    pub t_start: f64,
-    pub t_end: f64,
-}
-
-/// Shared state between the audio forwarder (pushes mic/system RMS
-/// evidence) and the seat mapper (consumes it to pin YOU). One mutex, held
-/// for microseconds on either side.
-pub struct SeatContext {
-    inner: Mutex<SeatContextInner>,
-}
-
-struct SeatContextInner {
-    evidence: EvidenceRing,
-    pinner: SeatPinner,
-}
-
-impl SeatContext {
-    pub fn new(mode: PinMode) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(SeatContextInner {
-                evidence: EvidenceRing::default(),
-                pinner: SeatPinner::new(mode),
-            }),
-        })
-    }
-
-    /// Called by the audio forwarder once per 100ms frame.
-    pub fn push_evidence(&self, t: f64, mic_rms: f32, sys_rms: f32) {
-        let mut inner = self.inner.lock().expect("seat context poisoned");
-        inner.evidence.push(super::seat::EvidenceSample {
-            t,
-            mic_rms,
-            sys_rms,
-        });
-    }
-
-    fn assign(&self, raw: &RawUtterance) -> super::SpeakerId {
-        let mut inner = self.inner.lock().expect("seat context poisoned");
-        // Split borrow: evidence is read-only during assignment.
-        let SeatContextInner { evidence, pinner } = &mut *inner;
-        pinner.assign(&raw.label, raw.t_start, raw.t_end, evidence)
-    }
-
-    /// Telemetry accessors (numbers only, per the no-content rule).
-    pub fn seat_pinned(&self) -> bool {
-        self.inner.lock().expect("seat context poisoned").pinner.is_pinned()
-    }
-    pub fn seat_pin_seconds(&self) -> Option<f64> {
-        self.inner.lock().expect("seat context poisoned").pinner.pinned_at_secs()
-    }
-    pub fn labels_seen(&self) -> usize {
-        self.inner.lock().expect("seat context poisoned").pinner.labels_seen()
-    }
+struct RawUtterance {
+    /// Which channel produced it (mic = founder, system = remote).
+    chan: Chan,
+    /// Within-channel diarizer label ("S1", "S2", …). Only meaningful on the
+    /// system channel; on the mic channel it's ignored (all founder).
+    speaker: String,
+    text: String,
+    t_start: f64,
+    t_end: f64,
 }
 
 pub struct SpeechmaticsStream {
-    /// Send mono 16 kHz PCM i16 frames here (~100ms cadence). Dropping the
-    /// sender ends the stream: EndOfStream is sent and the server flushes
-    /// its final transcripts.
-    pub audio_tx: mpsc::Sender<Vec<i16>>,
+    /// Send channel-tagged 16 kHz PCM i16 frames here (~100ms cadence).
+    /// Dropping the sender ends the stream: EndOfChannel is sent for both
+    /// channels and the server flushes its final transcripts.
+    pub audio_tx: mpsc::Sender<ChannelFrame>,
     raw_rx: Option<mpsc::UnboundedReceiver<RawUtterance>>,
 }
 
@@ -143,7 +128,8 @@ impl SpeechmaticsStream {
             "transcription_config": {
                 "language": "en",
                 "operating_point": "enhanced",
-                "diarization": "speaker",
+                "diarization": "channel_and_speaker",
+                "channel_diarization_labels": [CHANNEL_YOU, CHANNEL_THEM],
                 "enable_partials": false,
                 "max_delay": MAX_DELAY_SECS,
             },
@@ -172,15 +158,17 @@ impl SpeechmaticsStream {
         .await
         .context("timed out waiting for RecognitionStarted")??;
 
-        let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<i16>>(128);
+        let (audio_tx, mut audio_rx) = mpsc::channel::<ChannelFrame>(256);
         let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
 
-        // Sender task: forward audio as binary frames, count them, and close
-        // the session properly when the channel drops.
+        // Sender task: base64-encode each channel frame into an
+        // AddChannelAudio message; on drop, EndOfChannel for both channels.
         tokio::spawn(async move {
-            let mut seq: u64 = 0;
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let mut seq_mic: u64 = 0;
+            let mut seq_sys: u64 = 0;
             let mut last_send = std::time::Instant::now();
-            while let Some(pcm_i16) = audio_rx.recv().await {
+            while let Some(frame) = audio_rx.recv().await {
                 let now = std::time::Instant::now();
                 let gap_ms = now.duration_since(last_send).as_millis();
                 if gap_ms > 500 {
@@ -191,21 +179,31 @@ impl SpeechmaticsStream {
                     );
                 }
                 last_send = now;
-                let bytes: Vec<u8> = pcm_i16.iter().flat_map(|s| s.to_le_bytes()).collect();
-                seq += 1;
-                if ws_sink.send(Message::Binary(bytes)).await.is_err() {
+                let bytes: Vec<u8> = frame.pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+                match frame.chan {
+                    Chan::Mic => seq_mic += 1,
+                    Chan::System => seq_sys += 1,
+                }
+                let msg = json!({
+                    "message": "AddChannelAudio",
+                    "channel": frame.chan.label(),
+                    "data": b64.encode(&bytes),
+                });
+                if ws_sink.send(Message::Text(msg.to_string())).await.is_err() {
                     tracing::warn!("speechmatics ws send failed, closing sender");
                     return;
                 }
             }
-            let eos = json!({"message": "EndOfStream", "last_seq_no": seq});
-            if let Err(e) = ws_sink.send(Message::Text(eos.to_string())).await {
-                tracing::warn!("speechmatics EndOfStream send failed: {e}");
+            for (label, seq) in [(CHANNEL_YOU, seq_mic), (CHANNEL_THEM, seq_sys)] {
+                let eoc = json!({"message": "EndOfChannel", "channel": label, "last_seq_no": seq});
+                if let Err(e) = ws_sink.send(Message::Text(eoc.to_string())).await {
+                    tracing::warn!("speechmatics EndOfChannel({label}) send failed: {e}");
+                }
             }
             tracing::debug!("speechmatics audio sender finished");
         });
 
-        // Reader task: AddTranscript finals → per-speaker-run RawUtterances.
+        // Reader task: AddTranscript finals → per-channel-run RawUtterances.
         tokio::spawn(async move {
             while let Some(msg) = ws_source.next().await {
                 let msg = match msg {
@@ -226,8 +224,14 @@ impl SpeechmaticsStream {
                 };
                 match v["message"].as_str() {
                     Some("AddTranscript") => {
+                        let chan = match v["channel"].as_str() {
+                            Some(CHANNEL_YOU) => Chan::Mic,
+                            // Any non-"you" channel (incl. absent) is the
+                            // remote side — never mis-seat the founder.
+                            _ => Chan::System,
+                        };
                         let mut receiver_gone = false;
-                        for raw in raw_utterances_from_results(&v["results"]) {
+                        for raw in raw_utterances_from_results(chan, &v["results"]) {
                             if raw_tx.send(raw).is_err() {
                                 receiver_gone = true;
                                 break;
@@ -257,54 +261,86 @@ impl SpeechmaticsStream {
         })
     }
 
-    /// Take the raw utterance receiver. Can only be called once; normally
-    /// consumed by [`spawn_seat_mapper`].
-    pub fn take_raw_rx(&mut self) -> Option<mpsc::UnboundedReceiver<RawUtterance>> {
-        self.raw_rx.take()
+    /// Wire the raw stream into the app `Utterance` stream + remote-speaker
+    /// counter. Can only be called once.
+    pub fn take_stream(&mut self) -> Option<(mpsc::UnboundedReceiver<Utterance>, RemoteSpeakerCount)> {
+        let raw_rx = self.raw_rx.take()?;
+        let counter = RemoteSpeakerCount::default();
+        let rx = spawn_channel_mapper(raw_rx, counter.clone());
+        Some((rx, counter))
     }
 }
 
-/// Merge window: a same-speaker fragment arriving within this many stream-
-/// seconds of the pending utterance's end extends it instead of starting a
-/// new one. Speechmatics emits AddTranscript messages every ~max_delay, so
-/// without aggregation a monologue becomes word-confetti (163 one-word
-/// utterances on a 2-min dogfood session).
+/// Shared count of distinct remote diarizer speakers seen this session
+/// (telemetry `remote_speaker_count`; numbers only, no content).
+#[derive(Clone, Default)]
+pub struct RemoteSpeakerCount(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl RemoteSpeakerCount {
+    fn observe(&self, distinct: u8) {
+        self.0
+            .fetch_max(distinct, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn get(&self) -> u8 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Merge window: a same-channel/same-speaker fragment arriving within this
+/// many stream-seconds extends the pending utterance. Speechmatics emits
+/// AddTranscript every ~max_delay, so without aggregation a monologue becomes
+/// word-confetti (163 one-word utterances on a 2-min dogfood session).
 const MERGE_GAP_S: f64 = 1.2;
-/// Cap a merged utterance's span so a long monologue still reaches the UI
-/// and coach in readable chunks rather than one giant paragraph at the end.
+/// Cap a merged utterance's span so a long monologue still reaches the UI and
+/// coach in readable chunks rather than one giant paragraph at the end.
 const MERGE_MAX_SPAN_S: f64 = 6.0;
-/// Wall-clock flush: if no new fragment arrives for this long, emit the
-/// pending utterance rather than sitting on it through a silence.
+/// Wall-clock flush: emit the pending utterance after this idle gap rather
+/// than sitting on it through a silence.
 const FLUSH_IDLE_MS: u64 = 1_300;
 
+/// Utterances merge only within the same channel AND same remote speaker, so
+/// two remote speakers never collapse and a founder interjection never joins
+/// a remote turn.
+fn merge_key(u: &RawUtterance) -> (Chan, &str) {
+    match u.chan {
+        Chan::Mic => (Chan::Mic, CHANNEL_YOU), // speaker label irrelevant for founder
+        Chan::System => (Chan::System, u.speaker.as_str()),
+    }
+}
+
 fn should_merge(pending: &RawUtterance, next: &RawUtterance) -> bool {
-    pending.label == next.label
+    merge_key(pending) == merge_key(next)
         && next.t_start - pending.t_end <= MERGE_GAP_S
         && next.t_end - pending.t_start <= MERGE_MAX_SPAN_S
 }
 
-/// Bridge raw diarizer labels to the app's `Utterance` stream: consecutive
-/// same-speaker fragments are merged into readable utterances, and each
-/// merged utterance is seat-assigned at FLUSH time — so the pin state
-/// reflects the full span (no mid-sentence Prospect→Founder splits). Phase 2
-/// will additionally carry the raw label through as `remote_label`.
-pub fn spawn_seat_mapper(
+fn role_of(raw: &RawUtterance) -> SpeakerId {
+    match raw.chan {
+        Chan::Mic => SpeakerId::Founder,
+        Chan::System => SpeakerId::Prospect,
+    }
+}
+
+/// Bridge channel-tagged diarizer output to the app `Utterance` stream:
+/// consecutive fragments of the same channel+speaker merge into readable
+/// utterances; mic → Founder, system → Prospect. (Phase 2 carries the remote
+/// speaker index through as `remote_label` for multi-prospect display.)
+fn spawn_channel_mapper(
     mut raw_rx: mpsc::UnboundedReceiver<RawUtterance>,
-    ctx: Arc<SeatContext>,
+    counter: RemoteSpeakerCount,
 ) -> mpsc::UnboundedReceiver<Utterance> {
     let (tx, rx) = mpsc::unbounded_channel::<Utterance>();
     tokio::spawn(async move {
         let mut pending: Option<RawUtterance> = None;
+        let mut remote_speakers: std::collections::HashSet<String> = std::collections::HashSet::new();
         let flush = |pending: &mut Option<RawUtterance>,
-                     tx: &mpsc::UnboundedSender<Utterance>,
-                     ctx: &SeatContext|
+                     tx: &mpsc::UnboundedSender<Utterance>|
          -> bool {
             let Some(raw) = pending.take() else {
                 return true;
             };
-            let speaker = ctx.assign(&raw);
             tx.send(Utterance {
-                speaker,
+                speaker: role_of(&raw),
                 text: raw.text,
                 t_start: raw.t_start,
                 t_end: raw.t_end,
@@ -322,7 +358,7 @@ pub fn spawn_seat_mapper(
                 {
                     Ok(v) => v,
                     Err(_idle) => {
-                        if !flush(&mut pending, &tx, &ctx) {
+                        if !flush(&mut pending, &tx) {
                             break;
                         }
                         continue;
@@ -332,34 +368,40 @@ pub fn spawn_seat_mapper(
                 raw_rx.recv().await
             };
             match next {
-                Some(raw) => match pending.as_mut() {
-                    Some(p) if should_merge(p, &raw) => {
-                        p.text.push(' ');
-                        p.text.push_str(&raw.text);
-                        p.t_end = p.t_end.max(raw.t_end);
+                Some(raw) => {
+                    if raw.chan == Chan::System {
+                        remote_speakers.insert(raw.speaker.clone());
+                        counter.observe(remote_speakers.len().min(u8::MAX as usize) as u8);
                     }
-                    _ => {
-                        if !flush(&mut pending, &tx, &ctx) {
-                            break;
+                    match pending.as_mut() {
+                        Some(p) if should_merge(p, &raw) => {
+                            p.text.push(' ');
+                            p.text.push_str(&raw.text);
+                            p.t_end = p.t_end.max(raw.t_end);
                         }
-                        pending = Some(raw);
+                        _ => {
+                            if !flush(&mut pending, &tx) {
+                                break;
+                            }
+                            pending = Some(raw);
+                        }
                     }
-                },
+                }
                 None => {
-                    let _ = flush(&mut pending, &tx, &ctx);
+                    let _ = flush(&mut pending, &tx);
                     break;
                 }
             }
         }
-        tracing::debug!("speechmatics seat mapper finished");
+        tracing::debug!("speechmatics channel mapper finished");
     });
     rx
 }
 
 /// Group one AddTranscript's word/punctuation results into contiguous
-/// same-speaker runs. Punctuation attaches to the current run without a
-/// leading space and never opens one.
-fn raw_utterances_from_results(results: &Value) -> Vec<RawUtterance> {
+/// same-speaker runs within a channel. Punctuation attaches to the current
+/// run without a leading space and never opens one.
+fn raw_utterances_from_results(chan: Chan, results: &Value) -> Vec<RawUtterance> {
     let mut out: Vec<RawUtterance> = Vec::new();
     for r in results.as_array().into_iter().flatten() {
         let alt = &r["alternatives"][0];
@@ -369,10 +411,10 @@ fn raw_utterances_from_results(results: &Value) -> Vec<RawUtterance> {
         let t_start = r["start_time"].as_f64().unwrap_or(0.0);
         let t_end = r["end_time"].as_f64().unwrap_or(t_start);
         let is_punct = r["type"].as_str() == Some("punctuation");
-        let label = alt["speaker"].as_str().unwrap_or("UU");
+        let speaker = alt["speaker"].as_str().unwrap_or("UU");
 
         let extend_current = match out.last() {
-            Some(last) => is_punct || last.label == label,
+            Some(last) => is_punct || last.speaker == speaker,
             None => false,
         };
         if extend_current {
@@ -386,7 +428,8 @@ fn raw_utterances_from_results(results: &Value) -> Vec<RawUtterance> {
             last.t_end = last.t_end.max(t_end);
         } else if !is_punct {
             out.push(RawUtterance {
-                label: label.to_string(),
+                chan,
+                speaker: speaker.to_string(),
                 text: content.to_string(),
                 t_start,
                 t_end,
@@ -418,89 +461,85 @@ mod tests {
         })
     }
 
+    fn raw(chan: Chan, speaker: &str, t0: f64, t1: f64) -> RawUtterance {
+        RawUtterance {
+            chan,
+            speaker: speaker.into(),
+            text: "x".into(),
+            t_start: t0,
+            t_end: t1,
+        }
+    }
+
     #[test]
-    fn groups_results_into_speaker_runs() {
+    fn mic_channel_is_always_founder() {
+        let u = raw(Chan::Mic, "S1", 0.0, 1.0);
+        assert_eq!(role_of(&u), SpeakerId::Founder);
+    }
+
+    #[test]
+    fn system_channel_is_always_prospect() {
+        let u = raw(Chan::System, "S2", 0.0, 1.0);
+        assert_eq!(role_of(&u), SpeakerId::Prospect);
+    }
+
+    #[test]
+    fn two_remote_speakers_never_merge() {
+        // The Jul 8 failure in miniature: distinct system-channel speakers
+        // must stay distinct utterances.
+        let s1 = raw(Chan::System, "S1", 0.0, 1.0);
+        let s2 = raw(Chan::System, "S2", 1.1, 2.0);
+        assert!(!should_merge(&s1, &s2));
+    }
+
+    #[test]
+    fn founder_never_merges_into_remote() {
+        // A short founder interjection right after a remote turn must NOT be
+        // absorbed — the exact mono-diarization failure channel mode fixes.
+        let them = raw(Chan::System, "S1", 0.0, 2.0);
+        let you = raw(Chan::Mic, "S1", 2.1, 2.6);
+        assert!(!should_merge(&them, &you));
+    }
+
+    #[test]
+    fn same_remote_speaker_merges_within_gap() {
+        let a = raw(Chan::System, "S1", 0.0, 1.0);
+        let close = raw(Chan::System, "S1", 1.5, 2.0);
+        let far = raw(Chan::System, "S1", 4.0, 4.5);
+        assert!(should_merge(&a, &close));
+        assert!(!should_merge(&a, &far));
+    }
+
+    #[test]
+    fn groups_results_into_speaker_runs_within_channel() {
         let results = json!([
             word("hey", "S1", 0.0, 0.3),
             word("there", "S1", 0.3, 0.6),
             punct(".", "S1", 0.6),
             word("hi", "S2", 1.0, 1.2),
-            word("back", "S1", 2.0, 2.3),
         ]);
-        let out = raw_utterances_from_results(&results);
-        assert_eq!(out.len(), 3);
-        assert_eq!(out[0].label, "S1");
+        let out = raw_utterances_from_results(Chan::System, &results);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].speaker, "S1");
         assert_eq!(out[0].text, "hey there.");
-        assert_eq!(out[1].label, "S2");
-        assert_eq!(out[1].text, "hi");
-        assert_eq!(out[2].label, "S1");
-        assert!((out[0].t_end - 0.6).abs() < 1e-9);
+        assert_eq!(out[1].speaker, "S2");
+        assert!(out.iter().all(|u| u.chan == Chan::System));
     }
 
     #[test]
     fn leading_punctuation_never_opens_a_run() {
         let results = json!([punct(",", "S1", 0.0), word("so", "S1", 0.1, 0.3)]);
-        let out = raw_utterances_from_results(&results);
+        let out = raw_utterances_from_results(Chan::Mic, &results);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "so");
     }
 
     #[test]
-    fn merges_same_speaker_fragments_within_gap() {
-        let a = RawUtterance {
-            label: "S1".into(),
-            text: "hello".into(),
-            t_start: 0.0,
-            t_end: 1.0,
-        };
-        let close = RawUtterance {
-            label: "S1".into(),
-            text: "there".into(),
-            t_start: 1.5,
-            t_end: 2.0,
-        };
-        let far = RawUtterance {
-            label: "S1".into(),
-            text: "later".into(),
-            t_start: 4.0,
-            t_end: 4.5,
-        };
-        let other = RawUtterance {
-            label: "S2".into(),
-            text: "hi".into(),
-            t_start: 1.2,
-            t_end: 1.6,
-        };
-        assert!(should_merge(&a, &close));
-        assert!(!should_merge(&a, &far), "gap beyond MERGE_GAP_S splits");
-        assert!(!should_merge(&a, &other), "speaker change splits");
-        let long = RawUtterance {
-            label: "S1".into(),
-            text: "x".into(),
-            t_start: 5.9,
-            t_end: 6.5,
-        };
-        let pending_long = RawUtterance {
-            label: "S1".into(),
-            text: "y".into(),
-            t_start: 0.0,
-            t_end: 5.8,
-        };
-        assert!(
-            !should_merge(&pending_long, &long),
-            "span beyond MERGE_MAX_SPAN_S splits"
-        );
-    }
-
-    #[test]
-    fn missing_speaker_tag_becomes_uu() {
-        let results = json!([{
-            "type": "word",
-            "start_time": 0.0,
-            "end_time": 0.4,
-            "alternatives": [{"content": "hello"}]
-        }]);
-        let out = raw_utterances_from_results(&results);
-        assert_eq!(out[0].label, "UU");
+    fn remote_speaker_count_tracks_distinct_labels() {
+        let c = RemoteSpeakerCount::default();
+        c.observe(1);
+        c.observe(3);
+        c.observe(2);
+        assert_eq!(c.get(), 3);
     }
 }

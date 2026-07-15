@@ -72,9 +72,13 @@ const eventSchema = z.discriminatedUnion('type', [
       // labels, no content).
       transcription_provider: z.enum(['deepgram', 'speechmatics']).optional(),
       sm_fallback: z.boolean().optional(),
+      // Distinct remote speakers from Speechmatics channel_and_speaker (the
+      // system channel diarized). The earlier seat_pinned/seat_pin_seconds
+      // fields belonged to the abandoned mono+pinning approach and were never
+      // shipped; channel mode has no pin. Kept lenient for any straggler.
+      remote_speaker_count: z.number().int().nonnegative().max(64).optional(),
       seat_pinned: z.boolean().optional(),
       seat_pin_seconds: z.number().int().nonnegative().max(86_400).optional(),
-      remote_speaker_count: z.number().int().nonnegative().max(64).optional(),
     }),
   }),
   baseEvent.extend({
