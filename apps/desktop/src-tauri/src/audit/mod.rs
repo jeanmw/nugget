@@ -299,13 +299,18 @@ impl Participants {
                 "- The person being coached: name unknown — address as \"you\"".to_string(),
             ),
         }
+        // `is_empty()` is false when only the user's name is known, so the
+        // counterpart can legitimately be fully unknown here — don't assume
+        // it's Some (this `unreachable!` panicked a worker on such a session).
         let counterpart = match (&self.counterpart_name, &self.counterpart_role) {
-            (Some(n), Some(r)) => format!("{n} ({r})"),
-            (Some(n), None) => n.clone(),
-            (None, Some(r)) => r.clone(),
-            (None, None) => unreachable!("is_empty checked above"),
+            (Some(n), Some(r)) => Some(format!("{n} ({r})")),
+            (Some(n), None) => Some(n.clone()),
+            (None, Some(r)) => Some(r.clone()),
+            (None, None) => None,
         };
-        lines.push(format!("- The other party: {counterpart}"));
+        if let Some(counterpart) = counterpart {
+            lines.push(format!("- The other party: {counterpart}"));
+        }
         lines.push(
             "In your prose, refer to the other party by this name or role — natural \
              language. Transcript labels (YOU, THEM, FOUNDER, PROSPECT, INVESTOR, or \
@@ -856,6 +861,39 @@ impl AnthropicStreamAccumulator {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod participants_tests {
+    use super::Participants;
+
+    #[test]
+    fn user_name_only_does_not_panic_and_omits_counterpart() {
+        let p = Participants {
+            user_name: Some("Jean".into()),
+            counterpart_name: None,
+            counterpart_role: None,
+        };
+        let block = p.prompt_block().expect("non-empty");
+        assert!(block.contains("Jean"));
+        assert!(!block.contains("The other party"));
+    }
+
+    #[test]
+    fn all_none_yields_no_block() {
+        assert!(Participants::default().prompt_block().is_none());
+    }
+
+    #[test]
+    fn counterpart_role_only_renders() {
+        let p = Participants {
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: Some("VP Eng".into()),
+        };
+        let block = p.prompt_block().expect("non-empty");
+        assert!(block.contains("The other party: VP Eng"));
     }
 }
 

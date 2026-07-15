@@ -3985,17 +3985,6 @@ async fn run_live_recording(
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
         let audio_sink = audio_sink;
-        // Speechmatics channel_and_speaker labels the mic channel as the
-        // founder, so echo on the mic (laptop speakers) would become founder
-        // text. On this path we run acoustic echo cancellation on the mic
-        // ALWAYS (using the system loopback as the exact reference) — the
-        // most bulletproof echo removal, and the only one that preserves the
-        // founder's words when they talk OVER the remote (amplitude gates
-        // and text/temporal dedup both fail that case). Headphones have no
-        // echo path so AEC finds nothing to cancel and passes the mic
-        // through; Windows mics are already OS-AEC'd (eCommunications).
-        #[cfg(target_os = "macos")]
-        let sm_session = matches!(audio_sink, AudioSink::Speechmatics(_));
         match audio_layout {
             AudioLayout::StereoMicSystem => {
                 const FRAME_SAMPLES: usize = 1_600; // 100ms @ 16 kHz
@@ -4255,10 +4244,7 @@ async fn run_live_recording(
                             #[cfg(target_os = "macos")]
                             let mic_out = if paused_now || muted_now {
                                 vec![0.0f32; mic.len()]
-                            } else if cleanup_active || sm_session {
-                                // SM: always-on AEC (see sm_session above).
-                                // Deepgram: only once sustained bleed is
-                                // detected (unchanged behavior).
+                            } else if cleanup_active {
                                 aec.process(&mic, &sys_for_cleanup)
                             } else {
                                 mic
@@ -4346,16 +4332,12 @@ async fn run_live_recording(
                             let send_ok = match &audio_sink {
                                 AudioSink::Deepgram(tx) => tx.send(pcm_i16).await.is_ok(),
                                 AudioSink::Speechmatics(tx) => {
-                                    // The mic is the founder channel. Echo
-                                    // removal is done at the AUDIO level by
-                                    // always-on AEC (macOS, see sm_session) /
-                                    // OS AEC (Windows comms mic), which is the
-                                    // only method that also preserves founder
-                                    // speech during overlap. Any residual echo
-                                    // is caught by the downstream text-level
-                                    // EchoGuard — same layering as the shipped
-                                    // Deepgram macOS path, no amplitude gate
-                                    // (which would clip founder-over-remote).
+                                    // Same mic_out as the Deepgram path (macOS:
+                                    // raw + conditional AEC on detected bleed;
+                                    // Windows: OS-AEC'd comms mic). Echo on the
+                                    // mic is removed downstream by the text-
+                                    // level EchoGuard — same layering as the
+                                    // shipped Deepgram stereo path.
                                     let mic_i16 = deepgram::f32_to_i16(&mic_out);
                                     let sys_i16 = deepgram::f32_to_i16(&sys_out);
                                     tx.send(speechmatics::ChannelFrame {
