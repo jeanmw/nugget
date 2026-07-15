@@ -3679,7 +3679,13 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         tokio::sync::mpsc::unbounded_channel::<crate::transcribe::Utterance>();
 
     // Connects the TTS socket (last fallible step) and spawns the engine
-    // + mic pump + playback thread.
+    // + mic pump + playback thread. The per-session event log is the
+    // diagnostic artifact for spoken-test triage.
+    let event_log_path = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("logs").join(format!("practice-{session_id}.log")));
     crate::practice::start(crate::practice::StartArgs {
         install_id: install_id_str.clone(),
         provider: practice_provider,
@@ -3695,6 +3701,7 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         inject_tx,
         counters: Arc::clone(&counters),
         cancel_rx: cancel_rx_engine,
+        event_log_path,
     })
     .await
     .map_err(|e| format!("practice engine start failed: {e}"))?;

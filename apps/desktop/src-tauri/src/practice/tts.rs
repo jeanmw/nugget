@@ -1,25 +1,36 @@
 //! Text-to-speech for the practice counterpart, behind a `TtsBackend`
 //! trait so the vendor can change without touching the engine.
 //!
-//! The shipped backend is Deepgram Aura-2 over one persistent WebSocket
-//! per session (spike S2: the same short-lived grant token that
-//! authenticates /v1/listen authenticates /v1/speak; first-audio ~80ms
-//! after Flush). Sentences stream in as `Speak`+`Flush` pairs and the
-//! synthesized PCM lands in the session's `PlaybackRing` under the
-//! sentence's segment id — which is what lets the engine inject each
-//! sentence's transcript at the moment its audio starts playing.
+//! The shipped backend is Deepgram Aura-2 over a `/v1/speak` WebSocket
+//! (spike S2: the same short-lived grant token that authenticates
+//! /v1/listen authenticates /v1/speak; first-audio ~80ms after Flush).
+//! Sentences stream in as `Speak`+`Flush` pairs and the synthesized PCM
+//! lands in the session's `PlaybackRing` under the sentence's segment
+//! id — which is what lets the engine inject each sentence's transcript
+//! at the moment its audio starts playing.
+//!
+//! The link is SELF-HEALING: test 5 went permanently mute mid-session —
+//! the symptom of the socket dying (idle timeout / network blip) while
+//! the old pump and reader exited silently, leaving every later speak()
+//! posting into a dead channel. A manager task now owns the connection
+//! lifecycle: a failed send reconnects with a freshly minted grant
+//! token (the original expires in ~60s) and retries the sentence once.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::playback::{PlaybackRing, TTS_SAMPLE_RATE};
+use super::PracticeEventLog;
 
 pub trait TtsBackend: Send + Sync {
     /// Queue one sentence for synthesis; its audio lands in the ring
@@ -36,24 +47,9 @@ enum TtsCmd {
     Clear,
 }
 
-/// Deepgram Aura-2 over a persistent `/v1/speak` WebSocket.
+/// Deepgram Aura-2 over a self-healing `/v1/speak` WebSocket.
 pub struct AuraTts {
     cmd_tx: mpsc::UnboundedSender<TtsCmd>,
-}
-
-/// Shared between the command pump and the frame reader: which segment
-/// ids are awaiting audio (FIFO — the WS is ordered), and whether frames
-/// currently arriving belong to speech that was cancelled by a Clear.
-struct LinkState {
-    pending: Mutex<VecDeque<u64>>,
-    /// Set at Clear-send, unset when the server confirms with a
-    /// "Cleared" message. Everything received in between is stale audio
-    /// for cancelled speech — dropping it prevents a cancelled
-    /// sentence's tail from playing (and from being injected). The ack
-    /// is real: probed against the live /v1/speak endpoint 2026-07-14,
-    /// Clear mid-synthesis returns {"type":"Cleared"} and the cancelled
-    /// sentence's Flushed is never sent.
-    dropping: AtomicBool,
 }
 
 impl TtsBackend for AuraTts {
@@ -80,11 +76,37 @@ fn build_speak_url(voice: &str) -> String {
     )
 }
 
-impl AuraTts {
-    pub async fn connect(
+/// How long a Clear may keep dropping frames while waiting for the
+/// server's "Cleared" ack. The ack is real (probed live, busy AND idle
+/// Clears both ack in <100ms), but if it ever goes missing this bounds
+/// the damage to one glitch instead of a permanently mute counterpart.
+const DROPPING_WATCHDOG: Duration = Duration::from_millis(2_500);
+
+/// Shared between one connection's writer half and its frame reader:
+/// which segment ids are awaiting audio (FIFO — the WS is ordered), and
+/// since when frames belong to Clear-cancelled speech.
+struct LinkState {
+    pending: Mutex<VecDeque<u64>>,
+    /// Some(clear-sent-at) while discarding stale audio; cleared by the
+    /// server's "Cleared" ack or the watchdog.
+    dropping: Mutex<Option<Instant>>,
+}
+
+type WsSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+
+/// One live connection: the writer half plus the state its reader task
+/// shares. Dropping the struct leaves the reader to die with the socket.
+struct SpeakConn {
+    sink: WsSink,
+    state: Arc<LinkState>,
+}
+
+impl SpeakConn {
+    async fn open(
         token: &SecretString,
         voice: &str,
         ring: Arc<PlaybackRing>,
+        log: Option<PracticeEventLog>,
     ) -> Result<Self> {
         let url = build_speak_url(voice);
         // Shared builder = the dg-retention: none header rides along,
@@ -94,56 +116,11 @@ impl AuraTts {
         let (ws, _) = tokio_tungstenite::connect_async(request)
             .await
             .context("connect speak WS")?;
-        let (mut sink, mut source) = ws.split();
+        let (sink, mut source) = ws.split();
 
         let state = Arc::new(LinkState {
             pending: Mutex::new(VecDeque::new()),
-            dropping: AtomicBool::new(false),
-        });
-
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TtsCmd>();
-
-        // Command pump: engine → WS.
-        let pump_state = Arc::clone(&state);
-        tokio::spawn(async move {
-            while let Some(cmd) = cmd_rx.recv().await {
-                match cmd {
-                    TtsCmd::Speak { id, text } => {
-                        pump_state
-                            .pending
-                            .lock()
-                            .expect("tts pending poisoned")
-                            .push_back(id);
-                        let msg = serde_json::json!({"type": "Speak", "text": text}).to_string();
-                        if sink.send(Message::Text(msg)).await.is_err() {
-                            break;
-                        }
-                        if sink
-                            .send(Message::Text(r#"{"type":"Flush"}"#.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    TtsCmd::Clear => {
-                        pump_state
-                            .pending
-                            .lock()
-                            .expect("tts pending poisoned")
-                            .clear();
-                        pump_state.dropping.store(true, Ordering::Relaxed);
-                        if sink
-                            .send(Message::Text(r#"{"type":"Clear"}"#.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-            tracing::debug!("aura tts command pump finished");
+            dropping: Mutex::new(None),
         });
 
         // Frame reader: WS → playback ring, attributed to the front
@@ -153,8 +130,24 @@ impl AuraTts {
             while let Some(Ok(msg)) = source.next().await {
                 match msg {
                     Message::Binary(bytes) => {
-                        if reader_state.dropping.load(Ordering::Relaxed) {
-                            continue; // stale audio for cancelled speech
+                        {
+                            let mut dropping =
+                                reader_state.dropping.lock().expect("tts dropping poisoned");
+                            match *dropping {
+                                Some(since) if since.elapsed() < DROPPING_WATCHDOG => {
+                                    continue; // stale audio for cancelled speech
+                                }
+                                Some(_) => {
+                                    tracing::warn!(
+                                        "aura tts: Cleared ack never arrived — watchdog re-opened audio"
+                                    );
+                                    if let Some(l) = &log {
+                                        l.write("tts_watchdog", "dropping released without Cleared");
+                                    }
+                                    *dropping = None;
+                                }
+                                None => {}
+                            }
                         }
                         let id = reader_state
                             .pending
@@ -179,7 +172,12 @@ impl AuraTts {
                             .unwrap_or_default();
                         match kind.as_str() {
                             "Flushed" => {
-                                if !reader_state.dropping.load(Ordering::Relaxed) {
+                                let dropping = reader_state
+                                    .dropping
+                                    .lock()
+                                    .expect("tts dropping poisoned")
+                                    .is_some();
+                                if !dropping {
                                     reader_state
                                         .pending
                                         .lock()
@@ -188,7 +186,8 @@ impl AuraTts {
                                 }
                             }
                             "Cleared" => {
-                                reader_state.dropping.store(false, Ordering::Relaxed);
+                                *reader_state.dropping.lock().expect("tts dropping poisoned") =
+                                    None;
                             }
                             "Warning" => tracing::warn!(msg = %text, "aura tts warning"),
                             _ => tracing::debug!(msg = %text, "aura tts message"),
@@ -198,7 +197,145 @@ impl AuraTts {
                     _ => {}
                 }
             }
-            tracing::debug!("aura tts reader finished");
+            tracing::info!("aura tts reader finished (socket closed)");
+            if let Some(l) = &log {
+                l.write("tts_socket_closed", "");
+            }
+        });
+
+        Ok(Self { sink, state })
+    }
+
+    async fn speak(&mut self, id: u64, text: &str) -> Result<()> {
+        self.state
+            .pending
+            .lock()
+            .expect("tts pending poisoned")
+            .push_back(id);
+        let msg = serde_json::json!({"type": "Speak", "text": text}).to_string();
+        self.sink
+            .send(Message::Text(msg))
+            .await
+            .context("speak send")?;
+        self.sink
+            .send(Message::Text(r#"{"type":"Flush"}"#.into()))
+            .await
+            .context("flush send")?;
+        Ok(())
+    }
+
+    async fn clear(&mut self) -> Result<()> {
+        // Nothing pending upstream and not already dropping → the server
+        // has delivered everything it was asked for; there is nothing to
+        // cancel, and the engine clears the local ring itself.
+        {
+            let pending = self.state.pending.lock().expect("tts pending poisoned");
+            let dropping = self.state.dropping.lock().expect("tts dropping poisoned");
+            if pending.is_empty() && dropping.is_none() {
+                return Ok(());
+            }
+        }
+        self.state
+            .pending
+            .lock()
+            .expect("tts pending poisoned")
+            .clear();
+        *self.state.dropping.lock().expect("tts dropping poisoned") = Some(Instant::now());
+        self.sink
+            .send(Message::Text(r#"{"type":"Clear"}"#.into()))
+            .await
+            .context("clear send")?;
+        Ok(())
+    }
+}
+
+impl AuraTts {
+    /// Open the first connection (failing fast so a broken TTS path
+    /// aborts session start), then hand the link to a manager task that
+    /// reconnects on demand for the rest of the session.
+    pub async fn connect(
+        install_id: String,
+        voice: String,
+        ring: Arc<PlaybackRing>,
+        initial_token: &SecretString,
+        log: Option<PracticeEventLog>,
+    ) -> Result<Self> {
+        let conn = SpeakConn::open(initial_token, &voice, Arc::clone(&ring), log.clone())
+            .await
+            .context("initial speak connection")?;
+
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TtsCmd>();
+
+        tokio::spawn(async move {
+            let mut conn = Some(conn);
+            while let Some(cmd) = cmd_rx.recv().await {
+                match cmd {
+                    TtsCmd::Speak { id, text } => {
+                        let sent = match conn.as_mut() {
+                            Some(c) => c.speak(id, &text).await.is_ok(),
+                            None => false,
+                        };
+                        if sent {
+                            continue;
+                        }
+                        // The socket died under us (idle timeout /
+                        // network blip). Reconnect with a fresh grant
+                        // token — the session's original expired long
+                        // ago — and retry this sentence once.
+                        conn = None;
+                        tracing::warn!("aura tts send failed — reconnecting");
+                        if let Some(l) = &log {
+                            l.write("tts_reconnect", "send failed; minting fresh token");
+                        }
+                        match crate::backend::fetch_deepgram_token(&install_id).await {
+                            Ok(token) => {
+                                match SpeakConn::open(
+                                    &SecretString::from(token),
+                                    &voice,
+                                    Arc::clone(&ring),
+                                    log.clone(),
+                                )
+                                .await
+                                {
+                                    Ok(mut fresh) => {
+                                        if let Err(e) = fresh.speak(id, &text).await {
+                                            tracing::warn!(
+                                                "aura tts retry after reconnect failed: {e:#}"
+                                            );
+                                        }
+                                        conn = Some(fresh);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!("aura tts reconnect failed: {e:#}");
+                                        if let Some(l) = &log {
+                                            l.write("tts_reconnect_failed", &format!("{e:#}"));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("aura tts token re-mint failed: {e:#}");
+                                if let Some(l) = &log {
+                                    l.write("tts_reconnect_failed", &format!("token: {e:#}"));
+                                }
+                            }
+                        }
+                    }
+                    TtsCmd::Clear => {
+                        if let Some(c) = conn.as_mut() {
+                            if let Err(e) = c.clear().await {
+                                // A failed Clear means the socket is dead;
+                                // the next Speak will reconnect. Nothing
+                                // stale can play — the engine already
+                                // cleared the local ring.
+                                tracing::debug!("aura tts clear send failed: {e:#}");
+                                conn = None;
+                            }
+                        }
+                    }
+                }
+            }
+            tracing::debug!("aura tts manager finished");
         });
 
         Ok(Self { cmd_tx })

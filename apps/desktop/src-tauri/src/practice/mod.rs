@@ -72,6 +72,52 @@ impl SessionClock {
     }
 }
 
+/// Spike-style per-session event log: one plain-text line per engine
+/// event, written with std::fs so diagnosis never depends on the
+/// tracing file appender (which wrote 0 bytes across the Pass-1 test
+/// sessions). Every spike dogfood failure was cracked from exactly this
+/// artifact — a muted counterpart, a swallowed turn, or a wedged TTS
+/// link all leave distinct line patterns here.
+#[derive(Clone)]
+pub struct PracticeEventLog {
+    file: Arc<std::sync::Mutex<std::fs::File>>,
+    clock: Arc<SessionClock>,
+}
+
+impl PracticeEventLog {
+    fn create(path: &std::path::Path, clock: Arc<SessionClock>) -> Option<Self> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::File::create(path) {
+            Ok(file) => Some(Self {
+                file: Arc::new(std::sync::Mutex::new(file)),
+                clock,
+            }),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), "practice event log create failed: {e}");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn write(&self, kind: &str, detail: &str) {
+        use std::io::Write;
+        let t = self.clock.now_secs();
+        if let Ok(mut f) = self.file.lock() {
+            let _ = writeln!(f, "[{t:>9.2}s] {kind:<18} {detail}");
+            let _ = f.flush();
+        }
+    }
+}
+
+/// Log helper usable from inside the engine's select arms.
+fn log_ev(log: &Option<PracticeEventLog>, kind: &str, detail: &str) {
+    if let Some(l) = log {
+        l.write(kind, detail);
+    }
+}
+
 pub struct StartArgs {
     pub install_id: String,
     /// Provider slug for the proxy route. Pass 1 parses Anthropic SSE —
@@ -99,6 +145,9 @@ pub struct StartArgs {
     pub inject_tx: mpsc::UnboundedSender<Utterance>,
     pub counters: Arc<Counters>,
     pub cancel_rx: watch::Receiver<bool>,
+    /// Where the per-session event log lands (logs/practice-<sid>.log in
+    /// the app data dir). None disables it.
+    pub event_log_path: Option<std::path::PathBuf>,
 }
 
 /// Connect TTS, start playback + mic pump, and spawn the engine loop.
@@ -107,10 +156,23 @@ pub async fn start(args: StartArgs) -> Result<()> {
     let ring = Arc::new(PlaybackRing::default());
     let levels = Arc::new(Levels::default());
     let clock = Arc::new(SessionClock::new());
+    let event_log = args
+        .event_log_path
+        .as_deref()
+        .and_then(|p| PracticeEventLog::create(p, Arc::clone(&clock)));
+    if let Some(p) = &args.event_log_path {
+        tracing::info!(path = %p.display(), "practice event log");
+    }
 
-    let aura = AuraTts::connect(&args.tts_token, &args.persona.voice, Arc::clone(&ring))
-        .await
-        .context("connect Aura-2 TTS")?;
+    let aura = AuraTts::connect(
+        args.install_id.clone(),
+        args.persona.voice.clone(),
+        Arc::clone(&ring),
+        &args.tts_token,
+        event_log.clone(),
+    )
+    .await
+    .context("connect Aura-2 TTS")?;
     let tts: Arc<dyn TtsBackend> = Arc::new(aura);
 
     // Playback thread — follows the default output device; stops when
@@ -152,6 +214,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
         counters: args.counters,
         cancel_rx: args.cancel_rx,
         playback_stop,
+        log: event_log,
     }));
 
     Ok(())
@@ -229,6 +292,7 @@ struct EngineCtx {
     counters: Arc<Counters>,
     cancel_rx: watch::Receiver<bool>,
     playback_stop: Arc<AtomicBool>,
+    log: Option<PracticeEventLog>,
 }
 
 async fn recv_counterpart(p: &mut Option<Pipeline>) -> Option<CounterpartEvent> {
@@ -313,6 +377,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                 // is waiting for.
                 if (audio_playing || pipeline.is_some()) && is_listening_noise(&text) {
                     tracing::debug!(text = %text, "practice: backchannel — no commit");
+                    log_ev(&ctx.log, "backchannel", &text);
                     continue;
                 }
                 // The user moved the conversation on — anything unplayed
@@ -329,6 +394,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                     ctx.ring.clear_queued();
                     pending.clear();
                     tracing::debug!("practice: preempted queued playback");
+                    log_ev(&ctx.log, "preempt", "queued playback cleared");
                 }
                 // A cut-off reply's audible prefix goes into history
                 // BEFORE the new user turn, so the alternation stays
@@ -341,6 +407,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                     spoken_this_reply.clear();
                 }
                 tracing::info!(text = %text, "practice: turn commit");
+                log_ev(&ctx.log, "turn_commit", &text);
                 history.push(serde_json::json!({"role": "user", "content": text}));
                 awaiting_first_audio = Some(Instant::now());
                 pipeline = Some(Pipeline::start(
@@ -384,9 +451,11 @@ async fn run_engine(mut ctx: EngineCtx) {
                             if !dominates {
                                 ctx.counters.echo_drops.fetch_add(1, Ordering::Relaxed);
                                 tracing::debug!(text = %text, is_final, mic_peak = mic, playback = pb, "practice: echo drop");
+                                log_ev(&ctx.log, "echo_drop", &format!("mic {mic:.4} pb {pb:.4} · {text}"));
                                 continue;
                             }
                             tracing::debug!(text = %text, mic_peak = mic, playback = pb, "practice: echo-shaped text kept — mic dominant (repeat-back)");
+                            log_ev(&ctx.log, "echo_kept", &format!("mic {mic:.4} pb {pb:.4} · {text}"));
                         }
                         gate.on_speech();
                         if is_final {
@@ -394,6 +463,11 @@ async fn run_engine(mut ctx: EngineCtx) {
                             if speech_final {
                                 gate.arm();
                             }
+                            log_ev(
+                                &ctx.log,
+                                if speech_final { "final_speech" } else { "final" },
+                                &text,
+                            );
                         }
                         // Mic utterances are hard-tagged Founder: diarize
                         // is off (it would fabricate speakers from echo).
@@ -447,6 +521,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                                     playback = pb,
                                     "practice: barge-in — playback stopped"
                                 );
+                                log_ev(&ctx.log, "barge_in", &format!("mic {mic:.4} pb {pb:.4} · {text}"));
                             } else {
                                 tracing::debug!(
                                     mic_peak = mic,
@@ -454,6 +529,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                                     text = %text,
                                     "practice: barge suppressed (mic below dominance)"
                                 );
+                                log_ev(&ctx.log, "barge_suppressed", &format!("mic {mic:.4} pb {pb:.4} · {text}"));
                             }
                         }
                     }
@@ -464,11 +540,13 @@ async fn run_engine(mut ctx: EngineCtx) {
                 match cev {
                     CounterpartEvent::FirstToken { ms_after_commit } => {
                         tracing::debug!(ms = ms_after_commit as u64, "practice: llm first token");
+                        log_ev(&ctx.log, "llm_first_token", &format!("{ms_after_commit}ms"));
                     }
                     CounterpartEvent::Sentence { id, text } => {
                         ctx.counters
                             .tts_chars
                             .fetch_add(text.len().min(u32::MAX as usize) as u32, Ordering::Relaxed);
+                        log_ev(&ctx.log, "sentence", &format!("#{id} {text}"));
                         pending.insert(id, text.clone());
                         ctx.tts.speak(id, &text);
                     }
@@ -478,6 +556,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                             // Recorded so the model sees silence working.
                             ctx.counters.passes.fetch_add(1, Ordering::Relaxed);
                             tracing::info!("practice: counterpart passed (silence)");
+                            log_ev(&ctx.log, "counterpart_pass", "");
                             history.push(serde_json::json!({
                                 "role": "assistant",
                                 "content": "[stays silent, listening]"
@@ -485,6 +564,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                             awaiting_first_audio = None;
                         } else {
                             ctx.counters.counterpart_turns.fetch_add(1, Ordering::Relaxed);
+                            log_ev(&ctx.log, "counterpart_done", &visible);
                             history.push(serde_json::json!({
                                 "role": "assistant",
                                 "content": visible
@@ -498,6 +578,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                         pipeline = None;
                     }
                     CounterpartEvent::Failed { code, latency_ms } => {
+                        log_ev(&ctx.log, "counterpart_failed", &code);
                         emit_model_call(
                             &ctx.telemetry,
                             &ctx.model,
@@ -541,6 +622,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                         t_end: t + dur,
                         is_final: true,
                     });
+                    log_ev(&ctx.log, "segment_started", &format!("#{} dur~{dur:.1}s", seg.id));
                     if let Some(t_commit) = awaiting_first_audio.take() {
                         playback_onset = t;
                         let ms = t_commit.elapsed().as_millis().min(u32::MAX as u128) as u32;
@@ -550,6 +632,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                             .expect("latency mutex poisoned")
                             .push(ms);
                         tracing::info!(ms, "practice: commit → first audio");
+                        log_ev(&ctx.log, "first_audio", &format!("{ms}ms after commit"));
                     }
                 }
             }
@@ -562,6 +645,7 @@ async fn run_engine(mut ctx: EngineCtx) {
     ctx.tts.clear();
     ctx.ring.clear();
     ctx.playback_stop.store(true, Ordering::Relaxed);
+    log_ev(&ctx.log, "engine_stopped", "");
     // Dropping inject_tx ends the practice forwarder, which emits
     // session:complete / session:stream_lost by cancel state.
     tracing::info!("practice engine stopped");
