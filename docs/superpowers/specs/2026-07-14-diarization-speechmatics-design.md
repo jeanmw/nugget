@@ -147,6 +147,44 @@ config, optional → 503 `provider_key_missing` when unset). TTL 60s (mint
 floor). Returns `{key_value, expires_in}`. The org key never reaches a
 device.
 
+### 5b. Phase 1 dogfood findings (2026-07-15, macOS speakers + YouTube)
+
+Four rounds; each fixed something real. Final state: **speakers case works**
+— remote speech (echo included) labels PROSPECT, user labels FOUNDER from
+their first (session A) or second (session B) speaking turn.
+
+- Round 1 exposed the **amplitude-inversion** failure (mic room pickup
+  louder than loopback level) → scoring rebased on loopback *activity*.
+- Round 2 exposed a **pre-existing capture bug**: the macOS system-audio
+  reader treated a momentarily-full channel as a dead receiver and killed
+  the stream ~2s in (plausibly the historical silent-tap culprit). Fixed;
+  plus the pinner now requires loopback liveness before any pin.
+- Round 3 exposed **word-confetti** (one utterance per AddTranscript) →
+  same-label merge in the mapper + flush-time seat assignment; pin
+  threshold 3.0→2.0 (first-sentence pinning).
+- Round 4 (adversarial): user speaking **over** un-paused audio — the
+  diarizer merged overlapped words into the remote label and no pin can
+  land without a clean founder span. All-Prospect is the designed safe
+  degradation. The old stereo path also mangled overlap (gated or
+  double-transcribed); this failure shape is milder (dilutes the prospect
+  record, never puts remote words in the founder's mouth).
+
+**Known limitations, accepted for Phase 1:**
+1. **Pre-pin utterances keep their Prospect label permanently** (a very
+   early/short first interjection, or a consent script read before any
+   remote audio). Fix is retroactive relabel on pin — fold into Phase 2's
+   `utterance_updated` mechanism rather than tuning thresholds tighter.
+2. **Sustained founder-over-remote overlap is unattributable** on the mono
+   mix (backchannel words land in THEM). Structural fix if dogfood shows it
+   matters: `channel_and_speaker` (mic channel = YOU by construction) —
+   evaluable offline today by running a stereo debug dump
+   (`NUGGET_AUDIO_DEBUG_DIR`, Deepgram path) through the spike harness's
+   `--sm-mode channels`.
+3. Constants (pin threshold 2.0, liveness 2s, merge gap 1.2s/6s) are
+   calibrated on one machine's sessions. Guard: grow a seat-evidence replay
+   corpus from the debug JSONL dumps across setups (headphones, Windows,
+   background music) before Phase 3 tightens anything.
+
 ### 6. Label revision semantics (verify in Phase 1)
 
 Speechmatics documents small retrospective label corrections at sentence
