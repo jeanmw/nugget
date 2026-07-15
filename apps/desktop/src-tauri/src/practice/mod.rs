@@ -50,9 +50,10 @@ use turn::{
     COMPLETE_QUIET_MS, INCOMPLETE_QUIET_MS,
 };
 
-/// Timestamps for injected counterpart turns ride the same clock as
-/// Deepgram's word timings: seconds since the first mic chunk went out.
-struct SessionClock {
+/// Timestamps for injected counterpart turns AND the level histories
+/// ride the same clock as Deepgram's word timings: seconds since the
+/// first mic chunk went out.
+pub(crate) struct SessionClock {
     t0: OnceLock<Instant>,
 }
 
@@ -63,7 +64,7 @@ impl SessionClock {
     fn mark_first_chunk(&self) {
         let _ = self.t0.set(Instant::now());
     }
-    fn now_secs(&self) -> f64 {
+    pub(crate) fn now_secs(&self) -> f64 {
         self.t0
             .get()
             .map(|t| t.elapsed().as_secs_f64())
@@ -119,6 +120,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
     playback::spawn_output_thread(
         Arc::clone(&ring),
         Arc::clone(&levels),
+        Arc::clone(&clock),
         segment_tx,
         Arc::clone(&playback_stop),
     );
@@ -190,10 +192,10 @@ fn spawn_mic_pump(
                     if mic_muted.load(Ordering::Relaxed) || paused.load(Ordering::Relaxed) {
                         chunk.pcm.iter_mut().for_each(|s| *s = 0.0);
                     }
+                    clock.mark_first_chunk();
                     let sq: f32 = chunk.pcm.iter().map(|s| s * s).sum::<f32>()
                         / chunk.pcm.len().max(1) as f32;
-                    levels.note_mic(sq.sqrt());
-                    clock.mark_first_chunk();
+                    levels.note_mic(clock.now_secs(), sq.sqrt());
                     if dg_audio_tx
                         .send(deepgram::f32_to_i16(&chunk.pcm))
                         .await
@@ -250,6 +252,12 @@ async fn run_engine(mut ctx: EngineCtx) {
     // Set at each commit; consumed by the reply's first SegmentStarted
     // for the commit→first-audio latency sample.
     let mut awaiting_first_audio: Option<Instant> = None;
+    // Session-clock time the current reply became audible. Speech that
+    // STARTED before this is overlap the user was already producing —
+    // it must never hard-kill the reply (test 2: continuing speech
+    // executed every counterpart interruption mid-word). Only speech
+    // initiated after the counterpart started talking is a barge.
+    let mut playback_onset: f64 = 0.0;
     // Sentences of the current reply that actually became audible, in
     // order. When a reply is cut off (barge / preempt) before Done, the
     // played prefix still enters history — the counterpart must remember
@@ -309,15 +317,18 @@ async fn run_engine(mut ctx: EngineCtx) {
                 }
                 // The user moved the conversation on — anything unplayed
                 // or in-flight is stale. Preempt instead of queueing
-                // behind it (run 3).
+                // behind it (run 3) — but let the currently AUDIBLE
+                // sentence finish: cutting it mid-word was test 2's
+                // dominant complaint ("you cut yourself off"), and the
+                // sentence is already in the transcript.
                 if let Some(p) = pipeline.take() {
                     p.abort();
                 }
                 if audio_playing || !pending.is_empty() {
                     ctx.tts.clear();
-                    ctx.ring.clear();
+                    ctx.ring.clear_queued();
                     pending.clear();
-                    tracing::debug!("practice: preempted stale playback");
+                    tracing::debug!("practice: preempted queued playback");
                 }
                 // A cut-off reply's audible prefix goes into history
                 // BEFORE the new user turn, so the alternation stays
@@ -358,15 +369,18 @@ async fn run_engine(mut ctx: EngineCtx) {
                     }
                     DgTurnEvent::Transcript { text, is_final, speech_final, t_start, t_end } => {
                         // Echo drop needs BOTH field signals: the text
-                        // matches recently played TTS AND the mic has
-                        // been near-silent (real echo leaves it at
-                        // ~1/10th of playback level — run 2 data). Text
-                        // alone ate the user's real answers in test 1:
-                        // repeating the counterpart's own words back
-                        // ("who's bought what") is a 100% token match,
-                        // but a live voice dominates the mic.
+                        // matches recently played TTS AND the mic was
+                        // near-silent WHILE THOSE WORDS WERE SPOKEN
+                        // (real echo sits ~10x below playback — run 2
+                        // data). Text alone ate real repeat-backs in
+                        // test 1; an instantaneous energy check leaked
+                        // echo in test 2 (short sentences finish before
+                        // their echo transcript arrives, so playback
+                        // had already decayed) — the comparison must be
+                        // aligned to the utterance's own time window.
                         if played.is_echo(&text) {
-                            let (dominates, mic, pb) = ctx.levels.mic_dominates_playback();
+                            let (dominates, mic, pb) =
+                                ctx.levels.mic_dominated_during(t_start, t_end);
                             if !dominates {
                                 ctx.counters.echo_drops.fetch_add(1, Ordering::Relaxed);
                                 tracing::debug!(text = %text, is_final, mic_peak = mic, playback = pb, "practice: echo drop");
@@ -393,11 +407,20 @@ async fn run_engine(mut ctx: EngineCtx) {
 
                         // Barge-in: ≥2-word non-echo speech while audio
                         // is in the ring, AND recent mic energy at least
-                        // half the playback level — ASR-garbled echo
-                        // evades the text filter but not the energy gate
-                        // (run 2).
+                        // half the playback level (ASR-garbled echo
+                        // evades the text filter but not the energy
+                        // gate — run 2), AND the speech STARTED after
+                        // the reply became audible. Speech the user was
+                        // already producing when the counterpart began
+                        // talking is overlap, not an interruption — it
+                        // plays out like real conversational overlap
+                        // (test 2: every counterpart interjection died
+                        // mid-word to the user's ongoing monologue).
                         let audio_playing = !ctx.ring.is_empty();
-                        if audio_playing && text.split_whitespace().count() >= 2 {
+                        if audio_playing
+                            && text.split_whitespace().count() >= 2
+                            && t_start >= playback_onset
+                        {
                             let (dominates, mic, pb) = ctx.levels.mic_dominates_playback();
                             if dominates {
                                 if let Some(p) = pipeline.take() {
@@ -519,6 +542,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                         is_final: true,
                     });
                     if let Some(t_commit) = awaiting_first_audio.take() {
+                        playback_onset = t;
                         let ms = t_commit.elapsed().as_millis().min(u32::MAX as u128) as u32;
                         ctx.counters
                             .latencies_ms

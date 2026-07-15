@@ -206,18 +206,31 @@ impl PlayedText {
     }
 }
 
-/// Decayed mic/playback energy levels shared between the mic pump, the
-/// playback output callback, and the engine's barge admission. Run 2's
-/// finding: ASR-garbled echo evades the text filter but is unmistakable
-/// in energy — echoed "speech" leaves the mic nearly silent (0.0002–
-/// 0.0024 RMS) while playback runs 0.0076–0.076; legitimate barge-ins
-/// show mic ≥ playback.
+/// Mic/playback energy shared between the mic pump, the playback output
+/// callback, and the engine. Run 2's finding: ASR-garbled echo evades
+/// the text filter but is unmistakable in energy — echoed "speech"
+/// leaves the mic nearly silent (0.0002–0.0024 RMS) while playback runs
+/// 0.0076–0.076; legitimate speech shows mic ≥ playback.
+///
+/// Two views, for two different questions:
+/// - decayed peaks (instantaneous) → barge admission WHILE audio plays;
+/// - time-stamped history → echo decisions, which must compare energies
+///   AT THE TIME THE WORDS WERE SPOKEN. Test 2: short sentences finish
+///   playing before their echo transcript arrives (~1–2s ASR lag), so an
+///   instantaneous check saw decayed playback and kept the echo ("Yeah.
+///   I'm an AI." landed as a founder turn and the counterpart answered
+///   its own voice).
 #[derive(Default)]
 pub struct Levels {
     mic_peak: AtomicU32,
     playback_rms: AtomicU32,
     playback_peak: AtomicU32,
+    /// (session-clock seconds, rms) samples, pruned to ~20s.
+    mic_history: std::sync::Mutex<VecDeque<(f64, f32)>>,
+    playback_history: std::sync::Mutex<VecDeque<(f64, f32)>>,
 }
+
+const LEVEL_HISTORY_SECS: f64 = 20.0;
 
 /// Decayed-peak update: decays a little every audio callback/chunk
 /// (~10–100ms cadence) and snaps up to the current level.
@@ -226,14 +239,38 @@ fn decay_peak(peak: &AtomicU32, current: f32) {
     peak.store((old * 0.97).max(current).to_bits(), Ordering::Relaxed);
 }
 
+fn push_history(history: &std::sync::Mutex<VecDeque<(f64, f32)>>, t: f64, rms: f32) {
+    let mut h = history.lock().expect("level history poisoned");
+    h.push_back((t, rms));
+    while h.front().is_some_and(|(t0, _)| t - t0 > LEVEL_HISTORY_SECS) {
+        h.pop_front();
+    }
+}
+
+fn peak_in_window(
+    history: &std::sync::Mutex<VecDeque<(f64, f32)>>,
+    t0: f64,
+    t1: f64,
+) -> f32 {
+    history
+        .lock()
+        .expect("level history poisoned")
+        .iter()
+        .filter(|(t, _)| *t >= t0 && *t <= t1)
+        .map(|(_, rms)| *rms)
+        .fold(0.0, f32::max)
+}
+
 impl Levels {
-    pub fn note_mic(&self, rms: f32) {
+    pub fn note_mic(&self, t: f64, rms: f32) {
         decay_peak(&self.mic_peak, rms);
+        push_history(&self.mic_history, t, rms);
     }
 
-    pub fn note_playback(&self, rms: f32) {
+    pub fn note_playback(&self, t: f64, rms: f32) {
         self.playback_rms.store(rms.to_bits(), Ordering::Relaxed);
         decay_peak(&self.playback_peak, rms);
+        push_history(&self.playback_history, t, rms);
     }
 
     pub fn note_playback_idle(&self) {
@@ -250,6 +287,18 @@ impl Levels {
         let pb_inst = f32::from_bits(self.playback_rms.load(Ordering::Relaxed));
         let pb_peak = f32::from_bits(self.playback_peak.load(Ordering::Relaxed));
         let pb_eff = pb_inst.max(0.3 * pb_peak).max(1e-4);
+        (mic >= 0.5 * pb_eff, mic, pb_eff)
+    }
+
+    /// Echo decision: was the mic actually louder than playback DURING
+    /// the utterance's own time window? Windows are padded for the
+    /// mic-clock vs Deepgram-clock skew, and the playback window starts
+    /// earlier because echo lags the audio that caused it. No playback
+    /// in the window ⇒ nothing to echo ⇒ the speech is real.
+    pub fn mic_dominated_during(&self, t_start: f64, t_end: f64) -> (bool, f32, f32) {
+        let mic = peak_in_window(&self.mic_history, t_start - 0.3, t_end + 0.3);
+        let pb = peak_in_window(&self.playback_history, t_start - 0.7, t_end + 0.3);
+        let pb_eff = pb.max(1e-4);
         (mic >= 0.5 * pb_eff, mic, pb_eff)
     }
 }
@@ -448,12 +497,12 @@ mod tests {
         let levels = Levels::default();
         // Playback loud, mic nearly silent → echo shape (run 2's data:
         // mic 0.0002–0.0024 vs playback 0.0076–0.076). Suppress.
-        levels.note_playback(0.05);
-        levels.note_mic(0.001);
+        levels.note_playback(1.0, 0.05);
+        levels.note_mic(1.0, 0.001);
         let (dominates, _, _) = levels.mic_dominates_playback();
         assert!(!dominates, "near-silent mic must not barge");
         // Real speech over playback: mic at least comparable. Admit.
-        levels.note_mic(0.06);
+        levels.note_mic(1.1, 0.06);
         let (dominates, _, _) = levels.mic_dominates_playback();
         assert!(dominates, "loud mic over playback must barge");
     }
@@ -463,12 +512,42 @@ mod tests {
         let levels = Levels::default();
         // A loud playback peak, then an inter-word dip to near-zero
         // instantaneous RMS: the 30%-of-peak floor keeps quiet echo out.
-        levels.note_playback(0.08);
-        levels.note_playback(0.001);
-        levels.note_mic(0.002);
+        levels.note_playback(1.0, 0.08);
+        levels.note_playback(1.1, 0.001);
+        levels.note_mic(1.1, 0.002);
         let (dominates, _, pb_eff) = levels.mic_dominates_playback();
         assert!(pb_eff > 0.01, "effective playback must be floored by the peak");
         assert!(!dominates);
+    }
+
+    /// Test 2's speakers leak: "Yeah, I'm an AI practice counterpart."
+    /// finished playing at ~t=3.5; its echo transcript arrived at
+    /// t≈5 with word timestamps [2.8, 3.4]. An instantaneous check at
+    /// arrival time sees decayed playback and keeps the echo; the
+    /// time-aligned check sees the playback that was live DURING those
+    /// words and drops it.
+    #[test]
+    fn echo_dominance_is_time_aligned_not_arrival_time() {
+        let levels = Levels::default();
+        // Sentence plays t=1.0..3.5 at healthy level; mic hears only its
+        // faint echo the whole way through.
+        for i in 0..25 {
+            let t = 1.0 + i as f64 * 0.1;
+            levels.note_playback(t, 0.05);
+            levels.note_mic(t, 0.002);
+        }
+        // Echo transcript with word timings inside the playback window.
+        let (dominates, mic, pb) = levels.mic_dominated_during(2.8, 3.4);
+        assert!(!dominates, "echo must not dominate (mic {mic} vs pb {pb})");
+
+        // The user's real repeat-back AFTER playback ended: loud mic at
+        // t=5.5..6.5, no playback in that window → real speech, kept.
+        for i in 0..10 {
+            let t = 5.5 + i as f64 * 0.1;
+            levels.note_mic(t, 0.03);
+        }
+        let (dominates, _, _) = levels.mic_dominated_during(5.5, 6.5);
+        assert!(dominates, "repeat-back with no concurrent playback must be kept");
     }
 
     #[test]

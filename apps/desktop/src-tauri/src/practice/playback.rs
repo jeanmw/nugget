@@ -75,15 +75,29 @@ impl PlaybackRing {
         }
     }
 
-    /// Drop everything (barge-in / preempt). Queued-but-unstarted
-    /// segments disappear before their sentences were ever audible —
-    /// which is exactly why injection waits for playback start.
+    /// Drop everything (barge-in). Queued-but-unstarted segments
+    /// disappear before their sentences were ever audible — which is
+    /// exactly why injection waits for playback start.
     pub fn clear(&self) {
         self.inner
             .lock()
             .expect("playback ring poisoned")
             .segments
             .clear();
+    }
+
+    /// Drop queued segments but let the currently AUDIBLE sentence
+    /// finish (preempt). Test 2's dominant complaint was replies dying
+    /// mid-word when the user's continued speech committed a new turn —
+    /// a person finishes their sentence before responding to the new
+    /// thing. The finishing sentence was already injected at its
+    /// playback start, so the transcript stays truthful.
+    pub fn clear_queued(&self) {
+        let mut inner = self.inner.lock().expect("playback ring poisoned");
+        match inner.segments.front() {
+            Some(front) if front.started => inner.segments.truncate(1),
+            _ => inner.segments.clear(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -127,10 +141,13 @@ impl PlaybackRing {
 /// Spawn the playback thread. It owns the cpal stream (streams aren't
 /// reliably Send, so build/drop stays on one thread) and rebuilds it
 /// whenever the default output device changes. Returns when `stop` goes
-/// true. Segment starts are reported on `started_tx`.
+/// true. Segment starts are reported on `started_tx`; playback energy is
+/// stamped on the shared session clock so echo decisions can be aligned
+/// to when the words were actually audible.
 pub fn spawn_output_thread(
     ring: Arc<PlaybackRing>,
     levels: Arc<Levels>,
+    clock: Arc<super::SessionClock>,
     started_tx: mpsc::UnboundedSender<SegmentStarted>,
     stop: Arc<AtomicBool>,
 ) {
@@ -149,6 +166,7 @@ pub fn spawn_output_thread(
                             &device,
                             Arc::clone(&ring),
                             Arc::clone(&levels),
+                            Arc::clone(&clock),
                             started_tx.clone(),
                         ) {
                             Ok(s) => {
@@ -177,6 +195,7 @@ fn build_output_stream(
     device: &cpal::Device,
     ring: Arc<PlaybackRing>,
     levels: Arc<Levels>,
+    clock: Arc<super::SessionClock>,
     started_tx: mpsc::UnboundedSender<SegmentStarted>,
 ) -> Result<cpal::Stream> {
     let config = device
@@ -202,7 +221,7 @@ fn build_output_stream(
                 return;
             }
             let sq: f32 = src.iter().map(|s| s * s).sum::<f32>() / src.len() as f32;
-            levels.note_playback(sq.sqrt());
+            levels.note_playback(clock.now_secs(), sq.sqrt());
             let up = resample_linear(&src, TTS_SAMPLE_RATE, rate);
             for (i, frame) in out.chunks_mut(channels).enumerate() {
                 let s = up.get(i).copied().unwrap_or(0.0);
@@ -264,6 +283,29 @@ mod tests {
         started.clear();
         let _ = ring.drain(200, &mut started);
         assert!(started.is_empty());
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn clear_queued_lets_the_audible_sentence_finish() {
+        let ring = PlaybackRing::default();
+        ring.push(1, &[0.1; 100]);
+        ring.push(2, &[0.2; 100]);
+        ring.push(3, &[0.3; 100]);
+        let mut started = Vec::new();
+        let _ = ring.drain(10, &mut started); // segment 1 is audible
+        ring.clear_queued();
+        // The remaining 90 samples of segment 1 still play; 2 and 3 are
+        // gone without ever reporting a start.
+        started.clear();
+        let out = ring.drain(200, &mut started);
+        assert_eq!(out.len(), 90);
+        assert!(started.is_empty());
+        assert!(ring.is_empty());
+
+        // With nothing audible, clear_queued behaves like clear.
+        ring.push(4, &[0.4; 10]);
+        ring.clear_queued();
         assert!(ring.is_empty());
     }
 
