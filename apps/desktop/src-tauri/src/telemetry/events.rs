@@ -343,14 +343,26 @@ pub enum PersonaKind {
     UserAuthored,
 }
 
+/// Practice A/B arm. Also used for the counterbalanced per-install
+/// default the setup screen pre-selects.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmKind {
+    Coached,
+    Uncoached,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PracticeSessionStartedAttrs {
     /// Which coaching mode the practice ran against.
     pub mode_kind: SessionModeKind,
     pub persona_kind: PersonaKind,
     /// Whether the live coach layer was spawned (the coached arm).
-    /// Always true in Pass 1; the uncoached arm arrives in Pass 2.
     pub coached: bool,
+    /// The counterbalanced per-install arm the setup screen pre-selected.
+    /// Compared against `coached` to measure self-selection (the user is
+    /// free to override the default).
+    pub default_arm: ArmKind,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -616,11 +628,13 @@ mod tests {
             mode_kind: SessionModeKind::Fundraising,
             persona_kind: PersonaKind::Archetype,
             coached: true,
+            default_arm: ArmKind::Uncoached,
         }));
         assert_eq!(v["type"], "practice_session_started");
         assert_eq!(v["attrs"]["mode_kind"], "fundraising");
         assert_eq!(v["attrs"]["persona_kind"], "archetype");
         assert_eq!(v["attrs"]["coached"], true);
+        assert_eq!(v["attrs"]["default_arm"], "uncoached");
 
         let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
             duration_sec: 600,

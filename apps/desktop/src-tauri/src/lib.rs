@@ -427,6 +427,7 @@ pub fn run() {
             commands::stop_live_session,
             commands::start_practice_session,
             commands::stop_practice_session,
+            commands::get_practice_default_arm,
             commands::list_practice_archetypes,
             commands::list_practice_personas,
             commands::compile_practice_persona,

@@ -57,6 +57,10 @@ const eventSchema = z.discriminatedUnion('type', [
       mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']),
       persona_kind: z.enum(['archetype', 'user_authored']),
       coached: z.boolean(),
+      // Added in Pass 2 — optional for Pass-1 clients. The counterbalanced
+      // per-install default arm; compared against `coached` for the
+      // self-selection analysis.
+      default_arm: z.enum(['coached', 'uncoached']).optional(),
     }),
   }),
   baseEvent.extend({

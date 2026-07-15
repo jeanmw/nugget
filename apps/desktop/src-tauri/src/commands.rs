@@ -903,6 +903,28 @@ impl CoachTarget {
     }
 }
 
+/// The single gate for spawning the live coach selector (Pass-3
+/// auto-select). Both live spawn sites route through this so the
+/// eligibility rules can't drift: General-mode sessions only, stereo
+/// capture only (mono diarization order can seat-invert the transcript),
+/// and NEVER for practice — a practice session's coach is an explicit
+/// setup-screen choice, and a mid-session swap would corrupt the
+/// coached/uncoached A/B arms.
+pub(crate) fn live_selector_eligible(
+    auto_select_setting: bool,
+    mode: &crate::coach::SessionMode,
+    counterpart_captured: bool,
+    is_practice: bool,
+) -> bool {
+    auto_select_setting
+        && matches!(
+            mode,
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
+        )
+        && counterpart_captured
+        && !is_practice
+}
+
 /// Everything a coach-layer generation consumes that OUTLIVES a swap.
 /// All shared handles (buffer, gate, channels) are the session's own —
 /// a new generation re-uses them so the transcript, cadence clock, and
@@ -2160,9 +2182,16 @@ fn load_general_state(
 /// report prose; there is no counterpart *name* by design.
 fn practice_participants(practice_json: Option<&str>) -> Option<audit::Participants> {
     let v: serde_json::Value = serde_json::from_str(practice_json?).ok()?;
-    let role = v["role"]
+    // Pass-2 rows wrap the persona in PracticeSessionMeta {persona,
+    // coached, default_arm}; Pass-1 rows stored the bare persona.
+    let persona = if v["persona"].is_object() {
+        &v["persona"]
+    } else {
+        &v
+    };
+    let role = persona["role"]
         .as_str()
-        .or_else(|| v["label"].as_str())?
+        .or_else(|| persona["label"].as_str())?
         .to_string();
     Some(audit::Participants {
         user_name: None,
@@ -3361,11 +3390,12 @@ pub async fn start_file_session(
         surface_gate: Arc::clone(&surface_gate),
         counterpart_captured: true,
     };
-    let auto_select = settings.coach.auto_select_coach
-        && matches!(
-            parsed_mode,
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
-        );
+    let auto_select = live_selector_eligible(
+        settings.coach.auto_select_coach,
+        &parsed_mode,
+        coach_ctx.counterpart_captured,
+        false,
+    );
     let coach_handle = spawn_coach_layer(&coach_ctx, coach_target, cancel_rx_coach_layer).await;
     if auto_select {
         tokio::spawn(run_coach_selector(
@@ -3593,13 +3623,48 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
 // the practice engine injects into the merged utterance channel (see
 // crate::practice). Gated on `settings.practice.enabled` (default off).
 
-/// Wire mode every Pass-1 practice session runs — one archetype persona
-/// (skeptical seed VC), pitch-practice shaped. Pass 2 opens practice to
-/// any mode + persona.
-const PRACTICE_PASS1_MODE: &str = "fundraising";
+/// Shape of `sessions.practice_json` from Pass 2 on: the persona
+/// snapshot plus the session's A/B arm assignment. Pass-1 rows stored
+/// the bare persona — readers fall back (see `practice_participants`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PracticeSessionMeta {
+    pub persona: crate::practice::persona::PracticePersona,
+    pub coached: bool,
+    /// Which arm the setup screen pre-selected ("coached" | "uncoached").
+    pub default_arm: String,
+}
+
+/// Counterbalanced default arm: a stable per-install coin flip (FNV-1a
+/// over the install id, low bit). Half the installs see "coached"
+/// pre-selected, half "uncoached"; the user freely overrides, and
+/// telemetry records both the default and the choice so self-selection
+/// stays measurable (the quasi-randomization from the Pass-2 plan).
+pub(crate) fn practice_default_arm(install_id: &str) -> &'static str {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in install_id.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    if h & 1 == 0 {
+        "coached"
+    } else {
+        "uncoached"
+    }
+}
+
+/// The setup screen reads this to pre-select the coached/uncoached card.
+#[tauri::command]
+pub fn get_practice_default_arm(app: tauri::AppHandle) -> String {
+    practice_default_arm(&install_id(&app)).to_string()
+}
 
 #[tauri::command]
-pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn start_practice_session(
+    app: tauri::AppHandle,
+    mode: Option<String>,
+    persona_id: Option<String>,
+    coached: Option<bool>,
+) -> Result<String, String> {
     let settings = load_settings_sync(&app);
     if !settings.practice.enabled {
         return Err("Practice mode is not enabled (settings.practice.enabled)".to_string());
@@ -3607,8 +3672,31 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
-    let persona = crate::practice::persona::skeptical_seed_vc();
-    let parsed_mode = crate::coach::SessionMode::from_wire(PRACTICE_PASS1_MODE);
+    // Defaults preserve the Pass-1 call shape (no args → seed VC pitch
+    // practice, coached).
+    let coached = coached.unwrap_or(true);
+    let persona = match &persona_id {
+        Some(id) => load_practice_persona_sync(&app, id)
+            .ok_or_else(|| format!("practice persona '{id}' not found"))?,
+        None => crate::practice::persona::skeptical_seed_vc(),
+    };
+    let wire_mode = mode.unwrap_or_else(|| "fundraising".to_string());
+    let parsed_mode = crate::coach::SessionMode::from_wire(&wire_mode);
+    // Resolve the coach target up front so an unknown custom-mode id
+    // fails the start instead of a coached session silently running the
+    // wrong rulebook. The CustomMode also feeds the conversation frame.
+    let coach_target = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(b) => CoachTarget::Builtin(*b),
+        crate::coach::SessionMode::Custom(id) => {
+            let cm = load_custom_mode_sync(&app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            CoachTarget::Custom(cm)
+        }
+    };
+    let custom_for_frame = match &coach_target {
+        CoachTarget::Custom(cm) => Some(cm.clone()),
+        CoachTarget::Builtin(_) => None,
+    };
 
     // The counterpart brain rides the `practice` surface (server-
     // swappable model); the coach layer uses the same live/guidance
@@ -3691,7 +3779,7 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         provider: practice_provider,
         model: practice_model,
         persona: persona.clone(),
-        frame: crate::practice::persona::conversation_frame(&parsed_mode, None),
+        frame: crate::practice::persona::conversation_frame(&parsed_mode, custom_for_frame.as_ref()),
         telemetry: telemetry_client(&app),
         source,
         audio_rx: started_audio.rx,
@@ -3707,6 +3795,7 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
     .await
     .map_err(|e| format!("practice engine start failed: {e}"))?;
 
+    let default_arm = practice_default_arm(&install_id_str);
     if let Some(t) = telemetry_client(&app) {
         let (mode_kind, custom_mode_id) = mode_telemetry(&parsed_mode);
         t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
@@ -3720,25 +3809,41 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         t.emit(telemetry::Event::PracticeSessionStarted(
             tel::PracticeSessionStartedAttrs {
                 mode_kind,
-                persona_kind: tel::PersonaKind::Archetype,
-                coached: true,
+                persona_kind: if persona.is_archetype() {
+                    tel::PersonaKind::Archetype
+                } else {
+                    tel::PersonaKind::UserAuthored
+                },
+                coached,
+                default_arm: if default_arm == "coached" {
+                    tel::ArmKind::Coached
+                } else {
+                    tel::ArmKind::Uncoached
+                },
             },
         ));
     }
 
-    // Persist the session row with the persona snapshot. The engine is
-    // already running, so failures from here cancel it before erroring.
+    // Persist the session row with the persona snapshot + arm assignment.
+    // The engine is already running, so failures from here cancel it
+    // before erroring.
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
-    let practice_json = serde_json::to_string(&persona).unwrap_or_default();
+    let practice_json = serde_json::to_string(&PracticeSessionMeta {
+        persona: persona.clone(),
+        coached,
+        default_arm: default_arm.to_string(),
+    })
+    .unwrap_or_default();
     {
         let db = Arc::clone(&db);
         let sid = session_id.clone();
         let started = now.to_rfc3339();
         let title = format!("Practice: {}", persona.label);
         let json = practice_json.clone();
+        let mode_for_row = wire_mode.clone();
         let row = tokio::task::spawn_blocking(move || {
-            db.create_practice_session(&sid, &started, &title, PRACTICE_PASS1_MODE, &json)
+            db.create_practice_session(&sid, &started, &title, &mode_for_row, &json)
         })
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))
@@ -3771,40 +3876,116 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         spawn_cap_watchdog(app.clone(), session_id.clone(), cancel_rx_cap, max_hours);
     }
 
-    // Shared coach state — identical to every other session type.
+    // The transcript buffer exists in both arms (the utterance forwarder
+    // pushes into it unconditionally); only the coach layer consumes it.
     let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
-    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
-    let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
-    let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
-        crate::coach::gate::GateConfig::for_mode(PRACTICE_PASS1_MODE),
-    )));
 
-    // Coached practice spawns the SAME coach layer as a live call (same
-    // loops, same schema — proven day one). The counterpart's turns are
-    // injected as Prospect finals, so counterpart_captured is true. No
-    // selector is ever spawned: the coach is chosen by construction.
-    let coach_ctx = CoachLayerCtx {
-        app: app.clone(),
-        install_id: install_id_str,
-        coach_model,
-        guidance_model,
-        founder_context,
-        context_for_prompts: None,
-        buffer: Arc::clone(&buffer),
-        nudge_tx: nudge_tx.clone(),
-        stats_tx: stats_tx.clone(),
-        session_id: session_id.clone(),
-        db: Arc::clone(&db),
-        coach_notifications_enabled,
-        surface_gate: Arc::clone(&surface_gate),
-        counterpart_captured: true,
-    };
-    let _coach_handle = spawn_coach_layer(
-        &coach_ctx,
-        CoachTarget::Builtin(crate::coach::BuiltinMode::Fundraising),
-        cancel_rx_coach_layer,
-    )
-    .await;
+    // Coached vs uncoached is STRUCTURAL: the uncoached arm never calls
+    // spawn_coach_layer — no coach loop, no guidance, no state loop, no
+    // observer, no nudge channel. Nudge absence by code-path absence
+    // (the General-mode principle), so the arms differ by exactly one
+    // spawn. Deterministic metrics come from the practice engine + DB in
+    // both arms, never from the coach tick.
+    if coached {
+        let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+        let (stats_tx, stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+        // The coach tick's speaker stats are NOT forwarded to the UI for
+        // practice: the utterance forwarder computes identical stats for
+        // both arms (arm parity), so the coach's copy is dropped here.
+        drop(stats_rx);
+        let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
+            crate::coach::gate::GateConfig::for_mode(&wire_mode),
+        )));
+
+        // Coached practice spawns the SAME coach layer as a live call
+        // (same loops, same schema — proven day one). The counterpart's
+        // turns are injected as Prospect finals, so counterpart_captured
+        // is true. The live selector is structurally excluded — see
+        // `live_selector_eligible` (practice never qualifies) — and no
+        // selector spawn exists on this path.
+        let coach_ctx = CoachLayerCtx {
+            app: app.clone(),
+            install_id: install_id_str,
+            coach_model,
+            guidance_model,
+            founder_context,
+            context_for_prompts: None,
+            buffer: Arc::clone(&buffer),
+            nudge_tx: nudge_tx.clone(),
+            stats_tx: stats_tx.clone(),
+            session_id: session_id.clone(),
+            db: Arc::clone(&db),
+            coach_notifications_enabled,
+            surface_gate: Arc::clone(&surface_gate),
+            counterpart_captured: true,
+        };
+        let _coach_handle = spawn_coach_layer(&coach_ctx, coach_target, cancel_rx_coach_layer).await;
+
+        // Nudge forwarding → frontend events + SQLite (same shape as
+        // live). Coached arm only — the channel doesn't exist uncoached.
+        let app_for_nudges = app.clone();
+        let db_for_nudges = Arc::clone(&db);
+        let sid_for_nudges = session_id.clone();
+        let coach_notify_practice = coach_notifications_enabled;
+        let surface_gate_nudges = Arc::clone(&surface_gate);
+        tokio::spawn(async move {
+            while let Some(nudge) = nudge_rx.recv().await {
+                let tier = if nudge.severity == "critical" {
+                    crate::coach::gate::SurfaceTier::CriticalNudge
+                } else {
+                    crate::coach::gate::SurfaceTier::Normal
+                };
+                let admitted = {
+                    let mut gate = surface_gate_nudges
+                        .lock()
+                        .expect("surface gate mutex poisoned");
+                    gate.admit_at(tier, std::time::Instant::now())
+                };
+                if !admitted {
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        severity = %nudge.severity,
+                        ?tier,
+                        text = %nudge.text,
+                        "surface-gated: nudge dropped (cadence)"
+                    );
+                    continue;
+                }
+                let event = NudgeEvent {
+                    emoji: nudge.emoji.clone(),
+                    label: nudge.label.clone(),
+                    text: nudge.text.clone(),
+                    severity: nudge.severity.clone(),
+                    rule: nudge.rule.clone(),
+                    evidence_quote: nudge.evidence_quote.clone(),
+                    t_anchor: nudge.t_anchor,
+                };
+                let _ = app_for_nudges.emit("coach:nudge", &event);
+
+                if coach_notify_practice {
+                    fire_nudge_notification(&app_for_nudges, &nudge);
+                }
+
+                let db = Arc::clone(&db_for_nudges);
+                let sid = sid_for_nudges.clone();
+                let t_anchor = nudge.t_anchor;
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db.insert_nudge(
+                        &sid,
+                        &nudge.emoji,
+                        &nudge.label,
+                        &nudge.text,
+                        &nudge.severity,
+                        &nudge.rule,
+                        &nudge.evidence_quote,
+                        t_anchor,
+                    ) {
+                        tracing::error!("failed to persist nudge: {e}");
+                    }
+                });
+            }
+        });
+    }
 
     // Utterance forwarder — mirrors the live forwarder: UI event, DB
     // persist, coach buffer, and the cancel-aware complete / stream-lost
@@ -3819,6 +4000,12 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
     let sid_for_utterances = session_id.clone();
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
+        // Live talk-time stats are computed HERE, in practice-owned code
+        // that runs identically for both arms — never from the coach tick
+        // (which the uncoached arm structurally lacks). Arm parity for
+        // the A/B is the invariant.
+        let mut founder_sec = 0.0_f64;
+        let mut counterpart_sec = 0.0_f64;
         while let Some(u) = inject_rx.recv().await {
             let speaker_str = match u.speaker {
                 SpeakerId::Founder => "founder",
@@ -3835,6 +4022,23 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
             if u.is_final {
+                let dur = (u.t_end - u.t_start).max(0.0);
+                match u.speaker {
+                    SpeakerId::Founder => founder_sec += dur,
+                    SpeakerId::Prospect => counterpart_sec += dur,
+                    SpeakerId::Unknown => {}
+                }
+                let total = founder_sec + counterpart_sec;
+                if total > 0.0 {
+                    let _ = app_for_utterances.emit(
+                        "transcript:speaker_stats",
+                        &SpeakerStatsEvent {
+                            founder_ratio: founder_sec / total,
+                            total_seconds: total,
+                        },
+                    );
+                }
+
                 let db = Arc::clone(&db_for_utterances);
                 let sid = sid_for_utterances.clone();
                 let speaker = speaker_str.to_string();
@@ -3870,82 +4074,6 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
                 "practice session:stream_lost — engine stream closed without a stop request"
             );
             let _ = app_for_utterances.emit("session:stream_lost", &sid_for_utterances);
-        }
-    });
-
-    // Nudge forwarding → frontend events + SQLite (same shape as live).
-    let app_for_nudges = app.clone();
-    let db_for_nudges = Arc::clone(&db);
-    let sid_for_nudges = session_id.clone();
-    let coach_notify_practice = coach_notifications_enabled;
-    let surface_gate_nudges = Arc::clone(&surface_gate);
-    tokio::spawn(async move {
-        while let Some(nudge) = nudge_rx.recv().await {
-            let tier = if nudge.severity == "critical" {
-                crate::coach::gate::SurfaceTier::CriticalNudge
-            } else {
-                crate::coach::gate::SurfaceTier::Normal
-            };
-            let admitted = {
-                let mut gate = surface_gate_nudges
-                    .lock()
-                    .expect("surface gate mutex poisoned");
-                gate.admit_at(tier, std::time::Instant::now())
-            };
-            if !admitted {
-                tracing::info!(
-                    rule = %nudge.rule,
-                    severity = %nudge.severity,
-                    ?tier,
-                    text = %nudge.text,
-                    "surface-gated: nudge dropped (cadence)"
-                );
-                continue;
-            }
-            let event = NudgeEvent {
-                emoji: nudge.emoji.clone(),
-                label: nudge.label.clone(),
-                text: nudge.text.clone(),
-                severity: nudge.severity.clone(),
-                rule: nudge.rule.clone(),
-                evidence_quote: nudge.evidence_quote.clone(),
-                t_anchor: nudge.t_anchor,
-            };
-            let _ = app_for_nudges.emit("coach:nudge", &event);
-
-            if coach_notify_practice {
-                fire_nudge_notification(&app_for_nudges, &nudge);
-            }
-
-            let db = Arc::clone(&db_for_nudges);
-            let sid = sid_for_nudges.clone();
-            let t_anchor = nudge.t_anchor;
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = db.insert_nudge(
-                    &sid,
-                    &nudge.emoji,
-                    &nudge.label,
-                    &nudge.text,
-                    &nudge.severity,
-                    &nudge.rule,
-                    &nudge.evidence_quote,
-                    t_anchor,
-                ) {
-                    tracing::error!("failed to persist nudge: {e}");
-                }
-            });
-        }
-    });
-
-    // Stats forwarding → frontend events.
-    let app_for_stats = app.clone();
-    tokio::spawn(async move {
-        while let Some(stats) = stats_rx.recv().await {
-            let event = SpeakerStatsEvent {
-                founder_ratio: stats.founder_ratio,
-                total_seconds: stats.total_seconds,
-            };
-            let _ = app_for_stats.emit("transcript:speaker_stats", &event);
         }
     });
 
@@ -4541,12 +4669,12 @@ async fn run_live_recording(
     // (first speaker = founder), so a seat-inverted transcript could
     // classify — and swap — with high confidence on the wrong premise.
     // Deterministic channel attribution is a precondition for auto-select.
-    let auto_select = settings.coach.auto_select_coach
-        && matches!(
-            parsed_mode,
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
-        )
-        && coach_ctx.counterpart_captured;
+    let auto_select = live_selector_eligible(
+        settings.coach.auto_select_coach,
+        &parsed_mode,
+        coach_ctx.counterpart_captured,
+        false,
+    );
     if settings.coach.auto_select_coach && !coach_ctx.counterpart_captured {
         tracing::info!(
             session_id = %session_id,
@@ -9673,6 +9801,89 @@ pub async fn set_coaching_overlay_visible(
         let _ = pill.hide();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod practice_session_tests {
+    use super::*;
+    use crate::coach::{BuiltinMode, SessionMode};
+
+    /// Pass-2 acceptance: the live selector provably never spawns for a
+    /// practice session — even a General-mode, stereo, auto-select-ON one
+    /// (the exact configuration that qualifies on a live call).
+    #[test]
+    fn selector_never_eligible_for_practice() {
+        let general = SessionMode::Builtin(BuiltinMode::General);
+        assert!(
+            live_selector_eligible(true, &general, true, false),
+            "sanity: the live-call configuration must stay eligible"
+        );
+        assert!(!live_selector_eligible(true, &general, true, true));
+    }
+
+    #[test]
+    fn selector_requires_general_mode_setting_and_stereo() {
+        let general = SessionMode::Builtin(BuiltinMode::General);
+        assert!(!live_selector_eligible(false, &general, true, false));
+        assert!(!live_selector_eligible(true, &general, false, false));
+        assert!(!live_selector_eligible(
+            true,
+            &SessionMode::Builtin(BuiltinMode::Discovery),
+            true,
+            false
+        ));
+        assert!(!live_selector_eligible(
+            true,
+            &SessionMode::Custom("cm_x".into()),
+            true,
+            false
+        ));
+    }
+
+    /// The counterbalanced default arm is a pure function of install id:
+    /// stable across calls, and both arms actually occur.
+    #[test]
+    fn default_arm_is_stable_and_counterbalanced() {
+        let ids: Vec<String> = (0..64).map(|i| format!("install-{i}")).collect();
+        let mut coached = 0;
+        let mut uncoached = 0;
+        for id in &ids {
+            let arm = practice_default_arm(id);
+            assert_eq!(arm, practice_default_arm(id), "must be deterministic");
+            match arm {
+                "coached" => coached += 1,
+                "uncoached" => uncoached += 1,
+                other => panic!("unexpected arm {other}"),
+            }
+        }
+        assert!(coached > 0 && uncoached > 0, "both arms must occur (got {coached}/{uncoached})");
+    }
+
+    /// Report participants must resolve from BOTH practice_json shapes:
+    /// the Pass-2 meta wrapper and the bare Pass-1 persona (old dogfood
+    /// rows keep working).
+    #[test]
+    fn practice_participants_reads_meta_and_legacy_shapes() {
+        let persona = crate::practice::persona::skeptical_seed_vc();
+        let meta = serde_json::to_string(&PracticeSessionMeta {
+            persona: persona.clone(),
+            coached: false,
+            default_arm: "uncoached".into(),
+        })
+        .unwrap();
+        let p = practice_participants(Some(&meta)).expect("meta shape");
+        assert_eq!(
+            p.counterpart_role.as_deref(),
+            Some("Partner at a seed-stage venture fund")
+        );
+
+        let legacy = serde_json::to_string(&persona).unwrap();
+        let p = practice_participants(Some(&legacy)).expect("legacy shape");
+        assert_eq!(
+            p.counterpart_role.as_deref(),
+            Some("Partner at a seed-stage venture fund")
+        );
+    }
 }
 
 #[cfg(test)]
