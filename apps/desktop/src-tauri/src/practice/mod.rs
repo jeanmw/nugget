@@ -178,6 +178,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
         Arc::clone(&ring),
         &args.tts_token,
         event_log.clone(),
+        args.cancel_rx.clone(),
     )
     .await
     .context("connect Aura-2 TTS")?;

@@ -25,7 +25,7 @@ use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
 use secrecy::SecretString;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -107,6 +107,7 @@ impl SpeakConn {
         voice: &str,
         ring: Arc<PlaybackRing>,
         log: Option<PracticeEventLog>,
+        mut cancel_rx: watch::Receiver<bool>,
     ) -> Result<Self> {
         let url = build_speak_url(voice);
         // Shared builder = the dg-retention: none header rides along,
@@ -124,10 +125,23 @@ impl SpeakConn {
         });
 
         // Frame reader: WS → playback ring, attributed to the front
-        // pending segment; "Flushed" advances the FIFO.
+        // pending segment; "Flushed" advances the FIFO. Selects on
+        // session-cancel so it stops promptly at session end — dropping
+        // only the writer half (the manager) leaves a HEALTHY socket
+        // open, so the reader would otherwise wait on it until Deepgram's
+        // ~20-min idle timeout, leaking a WS + task + log handle per
+        // session (dogfood log: tts_socket_closed 20 min after stop).
         let reader_state = Arc::clone(&state);
         tokio::spawn(async move {
-            while let Some(Ok(msg)) = source.next().await {
+            loop {
+                let msg = tokio::select! {
+                    _ = cancel_rx.changed() => {
+                        if *cancel_rx.borrow() { break; }
+                        continue;
+                    }
+                    m = source.next() => m,
+                };
+                let Some(Ok(msg)) = msg else { break };
                 match msg {
                     Message::Binary(bytes) => {
                         {
@@ -197,7 +211,7 @@ impl SpeakConn {
                     _ => {}
                 }
             }
-            tracing::info!("aura tts reader finished (socket closed)");
+            tracing::info!("aura tts reader finished");
             if let Some(l) = &log {
                 l.write("tts_socket_closed", "");
             }
@@ -259,16 +273,34 @@ impl AuraTts {
         ring: Arc<PlaybackRing>,
         initial_token: &SecretString,
         log: Option<PracticeEventLog>,
+        mut cancel_rx: watch::Receiver<bool>,
     ) -> Result<Self> {
-        let conn = SpeakConn::open(initial_token, &voice, Arc::clone(&ring), log.clone())
-            .await
-            .context("initial speak connection")?;
+        let conn = SpeakConn::open(
+            initial_token,
+            &voice,
+            Arc::clone(&ring),
+            log.clone(),
+            cancel_rx.clone(),
+        )
+        .await
+        .context("initial speak connection")?;
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TtsCmd>();
+        let reconnect_cancel = cancel_rx.clone();
 
         tokio::spawn(async move {
             let mut conn = Some(conn);
-            while let Some(cmd) = cmd_rx.recv().await {
+            loop {
+                let cmd = tokio::select! {
+                    _ = cancel_rx.changed() => {
+                        if *cancel_rx.borrow() { break; }
+                        continue;
+                    }
+                    c = cmd_rx.recv() => match c {
+                        Some(c) => c,
+                        None => break,
+                    },
+                };
                 match cmd {
                     TtsCmd::Speak { id, text } => {
                         let sent = match conn.as_mut() {
@@ -294,6 +326,7 @@ impl AuraTts {
                                     &voice,
                                     Arc::clone(&ring),
                                     log.clone(),
+                                    reconnect_cancel.clone(),
                                 )
                                 .await
                                 {
@@ -334,6 +367,11 @@ impl AuraTts {
                         }
                     }
                 }
+            }
+            // Close the writer half with a proper WS Close so Deepgram
+            // tears the socket down immediately instead of on idle timeout.
+            if let Some(mut c) = conn.take() {
+                let _ = c.sink.close().await;
             }
             tracing::debug!("aura tts manager finished");
         });
