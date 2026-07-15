@@ -4516,6 +4516,44 @@ pub async fn save_practice_persona(
     Ok(saved)
 }
 
+/// Persist edits to an existing user-authored persona (prose, label,
+/// voice, or its call-type assignment). Archetypes are compiled-in and
+/// cannot be updated — the frontend only offers this on `pp_` personas.
+#[tauri::command]
+pub async fn update_practice_persona(
+    app: tauri::AppHandle,
+    id: String,
+    payload: crate::practice::persona::PracticePersona,
+) -> Result<crate::practice::persona::PracticePersona, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "label": payload.label,
+    });
+
+    let path = format!("/v1/personas/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::PUT, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("update request failed: {e}"))?;
+
+    let saved: crate::practice::persona::PracticePersona =
+        backend_json(resp, "update practice persona").await?;
+    persona_upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
 #[tauri::command]
 pub async fn delete_practice_persona(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let data_dir = app

@@ -432,6 +432,7 @@ pub fn run() {
             commands::list_practice_personas,
             commands::compile_practice_persona,
             commands::save_practice_persona,
+            commands::update_practice_persona,
             commands::delete_practice_persona,
             commands::toggle_mic_mute,
             commands::get_mic_mute_state,

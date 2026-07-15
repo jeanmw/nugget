@@ -404,6 +404,16 @@ export async function savePracticePersona(
   return invoke<PracticePersona>("save_practice_persona", { compiled, description, mode });
 }
 
+/** Persist edits to an existing user-authored persona (prose, label,
+ *  voice, or its call-type assignment). Only valid for `pp_` personas —
+ *  archetypes are compiled-in and read-only. */
+export async function updatePracticePersona(
+  id: string,
+  payload: PracticePersona,
+): Promise<PracticePersona> {
+  return invoke<PracticePersona>("update_practice_persona", { id, payload });
+}
+
 export async function deletePracticePersona(id: string): Promise<void> {
   await invoke("delete_practice_persona", { id });
 }

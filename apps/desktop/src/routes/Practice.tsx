@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Headphones, Plus } from "lucide-react";
+import { Headphones, Pencil, Plus, Trash2 } from "lucide-react";
 import Button from "@/components/Button";
 import {
   compilePracticePersona,
+  deletePracticePersona,
   getPracticeDefaultArm,
   listCustomModes,
   listPracticeArchetypes,
   listPracticePersonas,
   savePracticePersona,
   startPracticeSession,
+  updatePracticePersona,
 } from "@/lib/ipc";
 import type {
   CompiledPersona,
@@ -40,11 +42,33 @@ const BUILTIN_CHIPS: ModeChip[] = [
   { mode: GENERAL_MODE, emoji: "🎧", title: "General" },
 ];
 
+// Aura-2 voices — must stay in sync with ALLOWED_VOICES in
+// apps/desktop/src-tauri/src/practice/persona.rs (unknown voices fall
+// back server-side, so drift is non-fatal).
+const VOICES: { id: string; label: string }[] = [
+  { id: "aura-2-thalia-en", label: "Thalia — clear (US female)" },
+  { id: "aura-2-asteria-en", label: "Asteria — warm (US female)" },
+  { id: "aura-2-luna-en", label: "Luna — friendly (US female)" },
+  { id: "aura-2-athena-en", label: "Athena — calm (UK female)" },
+  { id: "aura-2-orion-en", label: "Orion — approachable (US male)" },
+  { id: "aura-2-arcas-en", label: "Arcas — natural (US male)" },
+  { id: "aura-2-zeus-en", label: "Zeus — authoritative (US male)" },
+  { id: "aura-2-draco-en", label: "Draco — warm (UK male)" },
+];
+
+interface EditorState {
+  editingId: string | null;
+  description: string;
+  draft: CompiledPersona | null;
+  callType: string;
+}
+
 /**
  * Practice Mode setup (Pass 2): pick the coach mode (any builtin or
- * custom), the counterpart persona (archetype cards, saved personas, or
- * describe-your-own → compiler), and the coached/uncoached arm — two
- * explicit cards whose pre-selection is counterbalanced per install.
+ * custom), the counterpart persona (call-type-owned archetype cards,
+ * your saved personas, or describe-your-own → compiler), and the
+ * coached/uncoached arm — two explicit cards whose pre-selection is
+ * counterbalanced per install.
  */
 export default function Practice(): JSX.Element {
   const navigate = useNavigate();
@@ -60,14 +84,11 @@ export default function Practice(): JSX.Element {
   );
   const [coached, setCoached] = useState<boolean>(true);
 
-  // Create-your-own persona flow (mirrors the ModeEditor compile flow:
-  // describe → compile → preview → save & use).
-  const [creating, setCreating] = useState(false);
-  const [description, setDescription] = useState("");
+  // Persona editor (create or edit). Closed when null.
+  const [editor, setEditor] = useState<EditorState | null>(null);
   const [compiling, setCompiling] = useState(false);
-  const [compiled, setCompiled] = useState<CompiledPersona | null>(null);
   const [saving, setSaving] = useState(false);
-  const [compileError, setCompileError] = useState<string | null>(null);
+  const [editorError, setEditorError] = useState<string | null>(null);
 
   useEffect(() => {
     listPracticeArchetypes().then(setArchetypes).catch(() => setArchetypes([]));
@@ -82,8 +103,9 @@ export default function Practice(): JSX.Element {
 
   // General and custom coach modes have no native archetype set, so they
   // act as wildcards (any persona is offerable); the three curated
-  // builtins filter strictly to their own call type. A persona with no
-  // modes is legacy/untagged and shows everywhere.
+  // builtins filter STRICTLY to personas that own that call type. An
+  // untagged persona (no modes) is treated as uncategorized — it shows
+  // only under the wildcard modes, never polluting a curated mode.
   const isWildcardMode =
     mode.kind === "custom" || sessionModeEquals(mode, GENERAL_MODE);
   const allPersonas = useMemo(
@@ -91,14 +113,14 @@ export default function Practice(): JSX.Element {
     [archetypes, personas],
   );
   const matchesMode = (p: PracticePersona): boolean =>
-    isWildcardMode || p.modes.length === 0 || p.modes.includes(modeWire);
+    isWildcardMode || p.modes.includes(modeWire);
 
   const visiblePersonas = useMemo(
     () => allPersonas.filter(matchesMode),
     [allPersonas, modeWire, isWildcardMode],
   );
-  // Personas tagged to OTHER call types — offered for duplication so one
-  // can be reused deliberately under this call type.
+  // Personas tagged to OTHER call types (or uncategorized) — offered for
+  // reuse so one can be pulled deliberately into this call type.
   const reusablePersonas = useMemo(
     () => allPersonas.filter((p) => !matchesMode(p)),
     [allPersonas, modeWire, isWildcardMode],
@@ -116,11 +138,102 @@ export default function Practice(): JSX.Element {
     }
   }, [visiblePersonas, personaId]);
 
-  function selectMode(next: SessionMode): void {
-    setMode(next);
+  const callTypeOptions = useMemo(
+    () => [
+      { value: "discovery", label: "Discovery" },
+      { value: "sales", label: "Sales" },
+      { value: "fundraising", label: "Fundraising" },
+      { value: "general", label: "General" },
+      ...customModes.map((cm) => ({ value: `custom:${cm.id}`, label: cm.label })),
+    ],
+    [customModes],
+  );
+
+  function openCreate(): void {
+    setEditorError(null);
+    setEditor({
+      editingId: null,
+      description: "",
+      draft: null,
+      callType: isWildcardMode ? "discovery" : modeWire,
+    });
   }
 
-  async function handleDuplicate(p: PracticePersona): Promise<void> {
+  function openEdit(p: PracticePersona): void {
+    setEditorError(null);
+    setEditor({
+      editingId: p.id,
+      description: p.source?.free_form_description ?? "",
+      draft: { label: p.label, role: p.role, voice: p.voice, prompt: p.prompt },
+      callType: p.modes[0] ?? (isWildcardMode ? "discovery" : modeWire),
+    });
+  }
+
+  async function handleCompile(): Promise<void> {
+    if (!editor) return;
+    const trimmed = editor.description.trim();
+    if (!trimmed || compiling) return;
+    setCompiling(true);
+    setEditorError(null);
+    try {
+      const draft = await compilePracticePersona(trimmed);
+      setEditor((e) => (e ? { ...e, draft } : e));
+    } catch (e) {
+      setEditorError(String(e));
+    } finally {
+      setCompiling(false);
+    }
+  }
+
+  async function handleSaveEditor(): Promise<void> {
+    if (!editor || !editor.draft || saving) return;
+    setSaving(true);
+    setEditorError(null);
+    try {
+      if (editor.editingId) {
+        const original = personas.find((p) => p.id === editor.editingId);
+        if (!original) throw new Error("persona not found");
+        const updated: PracticePersona = {
+          ...original,
+          label: editor.draft.label,
+          role: editor.draft.role,
+          voice: editor.draft.voice,
+          prompt: editor.draft.prompt,
+          modes: editor.callType ? [editor.callType] : original.modes,
+        };
+        const saved = await updatePracticePersona(editor.editingId, updated);
+        setPersonas((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+        setPersonaId(saved.id);
+      } else {
+        const saved = await savePracticePersona(
+          editor.draft,
+          editor.description.trim(),
+          editor.callType,
+        );
+        setPersonas((prev) => [...prev, saved]);
+        setPersonaId(saved.id);
+      }
+      setEditor(null);
+    } catch (e) {
+      setEditorError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(p: PracticePersona): Promise<void> {
+    if (!window.confirm(`Delete "${p.label}"? This can't be undone.`)) return;
+    try {
+      await deletePracticePersona(p.id);
+      setPersonas((prev) => prev.filter((x) => x.id !== p.id));
+      if (personaId === p.id) setPersonaId("");
+      if (editor?.editingId === p.id) setEditor(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleReuse(p: PracticePersona): Promise<void> {
     try {
       const saved = await savePracticePersona(
         { label: p.label, role: p.role, voice: p.voice, prompt: p.prompt },
@@ -131,39 +244,6 @@ export default function Practice(): JSX.Element {
       setPersonaId(saved.id);
     } catch (e) {
       setError(String(e));
-    }
-  }
-
-  async function handleCompile(): Promise<void> {
-    const trimmed = description.trim();
-    if (!trimmed || compiling) return;
-    setCompiling(true);
-    setCompileError(null);
-    setCompiled(null);
-    try {
-      setCompiled(await compilePracticePersona(trimmed));
-    } catch (e) {
-      setCompileError(String(e));
-    } finally {
-      setCompiling(false);
-    }
-  }
-
-  async function handleSavePersona(): Promise<void> {
-    if (!compiled || saving) return;
-    setSaving(true);
-    setCompileError(null);
-    try {
-      const saved = await savePracticePersona(compiled, description.trim(), modeWire);
-      setPersonas((prev) => [...prev, saved]);
-      setPersonaId(saved.id);
-      setCreating(false);
-      setDescription("");
-      setCompiled(null);
-    } catch (e) {
-      setCompileError(String(e));
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -182,6 +262,8 @@ export default function Practice(): JSX.Element {
       console.error("Failed to start practice session:", e);
     }
   }
+
+  const draft = editor?.draft ?? null;
 
   return (
     <div className="flex flex-col items-center bg-surface-0 px-8 pt-12 pb-12">
@@ -211,7 +293,7 @@ export default function Practice(): JSX.Element {
               <button
                 key={sessionModeToWire(chip.mode)}
                 type="button"
-                onClick={() => selectMode(chip.mode)}
+                onClick={() => setMode(chip.mode)}
                 className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
                   selected
                     ? "border-accent/60 bg-accent/10 text-text-primary"
@@ -230,7 +312,7 @@ export default function Practice(): JSX.Element {
               <button
                 key={cm.id}
                 type="button"
-                onClick={() => selectMode(cmMode)}
+                onClick={() => setMode(cmMode)}
                 style={selected ? { borderColor: cm.accent_color } : undefined}
                 className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
                   selected
@@ -254,37 +336,53 @@ export default function Practice(): JSX.Element {
             const selected = personaId === p.id;
             const authored = !p.id.startsWith("builtin:");
             return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPersonaId(p.id)}
-                className={`rounded-lg border px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
-                  selected
-                    ? "border-accent/60 bg-accent/10"
-                    : "border-border-subtle bg-surface-1 hover:bg-surface-2"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-text-primary">
+              <div key={p.id} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setPersonaId(p.id)}
+                  className={`w-full rounded-lg border px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
+                    authored ? "pr-16" : ""
+                  } ${
+                    selected
+                      ? "border-accent/60 bg-accent/10"
+                      : "border-border-subtle bg-surface-1 hover:bg-surface-2"
+                  }`}
+                >
+                  <div className="text-sm font-medium text-text-primary">
                     {p.label}
-                  </span>
-                  {authored && (
-                    <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[10px] text-text-faint">
-                      Yours
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-xs leading-relaxed text-text-muted">
-                  {p.role}
-                </p>
-              </button>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-text-muted">
+                    {p.role}
+                  </p>
+                </button>
+                {authored && (
+                  <div className="absolute right-2 top-2 flex gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Edit ${p.label}`}
+                      onClick={() => openEdit(p)}
+                      className="rounded p-1 text-text-faint transition-colors hover:bg-surface-2 hover:text-text-primary"
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${p.label}`}
+                      onClick={() => handleDelete(p)}
+                      className="rounded p-1 text-text-faint transition-colors hover:bg-signal-warn/10 hover:text-signal-warn"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
             );
           })}
 
-          {!creating && (
+          {!editor && (
             <button
               type="button"
-              onClick={() => setCreating(true)}
+              onClick={openCreate}
               className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-border-subtle px-4 py-3 text-xs text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
             >
               <Plus size={14} />
@@ -293,7 +391,7 @@ export default function Practice(): JSX.Element {
           )}
         </div>
 
-        {visiblePersonas.length === 0 && !creating && (
+        {visiblePersonas.length === 0 && !editor && (
           <p className="mt-2 text-xs leading-relaxed text-text-muted">
             No personas for this call type yet — create one, or reuse one from
             another call type below.
@@ -321,10 +419,10 @@ export default function Practice(): JSX.Element {
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDuplicate(p)}
+                    onClick={() => handleReuse(p)}
                     className="shrink-0 rounded-md border border-border-subtle px-2.5 py-1 text-[11px] text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
                   >
-                    Add here
+                    Add
                   </button>
                 </div>
               ))}
@@ -332,61 +430,135 @@ export default function Practice(): JSX.Element {
           </details>
         )}
 
-        {creating && (
+        {editor && (
           <div className="mt-3 rounded-lg border border-border-subtle bg-surface-1 p-4">
-            <label className="text-xs font-medium text-text-primary">
+            <div className="mb-2 text-xs font-medium text-text-primary">
+              {editor.editingId ? "Edit persona" : "Create a persona"}
+            </div>
+            <label className="text-xs text-text-muted">
               Describe the person you want to rehearse with
             </label>
             <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              value={editor.description}
+              onChange={(e) =>
+                setEditor((s) => (s ? { ...s, description: e.target.value } : s))
+              }
               rows={3}
               placeholder="e.g. A skeptical CFO at a mid-market manufacturer who has killed a dozen software purchases this year and never reveals budget on a first call…"
-              className="mt-2 w-full resize-none rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:outline-none focus:ring-2 focus:ring-accent/50"
+              className="mt-1 w-full resize-none rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:outline-none focus:ring-2 focus:ring-accent/50"
             />
             <div className="mt-2 flex items-center gap-2">
               <Button
                 size="sm"
-                variant="primary"
-                disabled={compiling || !description.trim()}
+                variant={draft ? "ghost" : "primary"}
+                disabled={compiling || !editor.description.trim()}
                 onClick={handleCompile}
               >
-                {compiling ? "Compiling…" : compiled ? "Re-compile" : "Compile"}
+                {compiling ? "Compiling…" : draft ? "Re-compile" : "Compile"}
               </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setCreating(false);
-                  setCompiled(null);
-                  setCompileError(null);
-                }}
-              >
+              <Button size="sm" variant="ghost" onClick={() => setEditor(null)}>
                 Cancel
               </Button>
             </div>
-            {compileError && (
-              <p className="mt-2 text-xs text-signal-warn">{compileError}</p>
+            {editorError && (
+              <p className="mt-2 text-xs text-signal-warn">{editorError}</p>
             )}
-            {compiled && (
-              <div className="mt-3 rounded-md border border-border-subtle bg-surface-0 p-3">
-                <div className="text-sm font-medium text-text-primary">
-                  {compiled.label}
+
+            {draft && (
+              <div className="mt-3 space-y-2 rounded-md border border-border-subtle bg-surface-0 p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-[11px] text-text-faint">
+                    Name
+                    <input
+                      value={draft.label}
+                      onChange={(e) =>
+                        setEditor((s) =>
+                          s && s.draft
+                            ? { ...s, draft: { ...s.draft, label: e.target.value } }
+                            : s,
+                        )
+                      }
+                      className="rounded-md border border-border-subtle bg-surface-1 px-2 py-1 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px] text-text-faint">
+                    Role
+                    <input
+                      value={draft.role}
+                      onChange={(e) =>
+                        setEditor((s) =>
+                          s && s.draft
+                            ? { ...s, draft: { ...s.draft, role: e.target.value } }
+                            : s,
+                        )
+                      }
+                      className="rounded-md border border-border-subtle bg-surface-1 px-2 py-1 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px] text-text-faint">
+                    Voice
+                    <select
+                      value={draft.voice}
+                      onChange={(e) =>
+                        setEditor((s) =>
+                          s && s.draft
+                            ? { ...s, draft: { ...s.draft, voice: e.target.value } }
+                            : s,
+                        )
+                      }
+                      className="rounded-md border border-border-subtle bg-surface-1 px-2 py-1 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    >
+                      {VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px] text-text-faint">
+                    Call type
+                    <select
+                      value={editor.callType}
+                      onChange={(e) =>
+                        setEditor((s) => (s ? { ...s, callType: e.target.value } : s))
+                      }
+                      className="rounded-md border border-border-subtle bg-surface-1 px-2 py-1 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"
+                    >
+                      {callTypeOptions.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
-                <p className="mt-0.5 text-xs text-text-muted">{compiled.role}</p>
-                <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-text-muted">
-                  {compiled.prompt}
-                </pre>
-                <div className="mt-2">
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={saving}
-                    onClick={handleSavePersona}
-                  >
-                    {saving ? "Saving…" : "Save & select"}
-                  </Button>
-                </div>
+                <label className="flex flex-col gap-1 text-[11px] text-text-faint">
+                  Persona (spoken to the AI — edit freely)
+                  <textarea
+                    value={draft.prompt}
+                    onChange={(e) =>
+                      setEditor((s) =>
+                        s && s.draft
+                          ? { ...s, draft: { ...s.draft, prompt: e.target.value } }
+                          : s,
+                      )
+                    }
+                    rows={8}
+                    className="resize-y rounded-md border border-border-subtle bg-surface-1 px-2 py-1.5 font-sans text-[11px] leading-relaxed text-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50"
+                  />
+                </label>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={saving || !draft.label.trim() || !draft.prompt.trim()}
+                  onClick={handleSaveEditor}
+                >
+                  {saving
+                    ? "Saving…"
+                    : editor.editingId
+                      ? "Save changes"
+                      : "Save & select"}
+                </Button>
               </div>
             )}
           </div>
