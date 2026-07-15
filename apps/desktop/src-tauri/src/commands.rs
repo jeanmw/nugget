@@ -3984,7 +3984,7 @@ async fn run_live_recording(
     //         stereo-only, so mono capture always resolved to Deepgram).
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
-        let mut audio_sink = audio_sink;
+        let audio_sink = audio_sink;
         match audio_layout {
             AudioLayout::StereoMicSystem => {
                 const FRAME_SAMPLES: usize = 1_600; // 100ms @ 16 kHz
