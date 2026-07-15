@@ -3691,6 +3691,7 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
         provider: practice_provider,
         model: practice_model,
         persona: persona.clone(),
+        frame: crate::practice::persona::conversation_frame(&parsed_mode, None),
         telemetry: telemetry_client(&app),
         source,
         audio_rx: started_audio.rx,

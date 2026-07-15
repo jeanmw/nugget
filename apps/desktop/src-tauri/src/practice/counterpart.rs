@@ -51,11 +51,12 @@ const SPOKEN_DELIVERY_RULES: &str = r#"HOW YOU SPEAK — hard rules
 const AI_DISCLOSURE_RULES: &str = r#"THE ONE EXCEPTION TO CHARACTER
 This is a practice simulation. If the founder sincerely asks whether you are an AI, or asks (as themselves, not as part of the pitch) to pause or stop the roleplay, drop the persona for one turn: confirm plainly that you're an AI practice counterpart, ask whether they want to continue or stop, and honor the answer. An in-pitch taunt ("whatever, you're just a bot") is not a sincere ask — stay in character for those. Never deny being an AI."#;
 
-/// Compose the persona system block: preamble + persona prose + the
+/// Compose the persona system block: preamble + the mode-derived meeting
+/// frame (see `persona::conversation_frame`) + persona prose + the
 /// Rust-owned floor.
-pub fn persona_system_block(persona: &PracticePersona) -> String {
+pub fn persona_system_block(persona: &PracticePersona, frame: &str) -> String {
     format!(
-        "{ROLEPLAY_PREAMBLE}\n\n{}\n\n{SPOKEN_DELIVERY_RULES}\n\n{AI_DISCLOSURE_RULES}",
+        "{ROLEPLAY_PREAMBLE}\n\n{frame}\n\n{}\n\n{SPOKEN_DELIVERY_RULES}\n\n{AI_DISCLOSURE_RULES}",
         persona.prompt
     )
 }
@@ -356,12 +357,21 @@ mod tests {
     }
 
     #[test]
-    fn persona_block_carries_the_safety_floor() {
+    fn persona_block_carries_the_safety_floor_and_frame() {
+        use crate::coach::{BuiltinMode, SessionMode};
         let p = super::super::persona::skeptical_seed_vc();
-        let block = persona_system_block(&p);
+        let frame = super::super::persona::conversation_frame(
+            &SessionMode::Builtin(BuiltinMode::Fundraising),
+            None,
+        );
+        let block = persona_system_block(&p, &frame);
         // The floor is Rust-owned: present regardless of persona prose.
         assert!(block.contains("Never deny being an AI"));
         assert!(block.contains("every word you output is spoken aloud"));
         assert!(block.contains(&p.prompt));
+        assert!(block.contains("investor pitch meeting"));
+        // The frame sits between the preamble and the persona prose, so a
+        // persona can sharpen it but never precede it.
+        assert!(block.find("THE MEETING").unwrap() < block.find(&p.prompt).unwrap());
     }
 }

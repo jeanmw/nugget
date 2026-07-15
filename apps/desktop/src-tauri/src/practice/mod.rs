@@ -125,6 +125,9 @@ pub struct StartArgs {
     pub provider: String,
     pub model: String,
     pub persona: PracticePersona,
+    /// Mode-derived meeting frame (`persona::conversation_frame`) — the
+    /// seat block that makes any persona coherent under any mode.
+    pub frame: String,
     pub telemetry: Option<Arc<TelemetryClient>>,
     /// The mic-only source (already started) + its chunk stream.
     pub source: PlatformAudioSource,
@@ -203,6 +206,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
         provider: args.provider,
         model: args.model,
         persona: args.persona,
+        frame: args.frame,
         telemetry: args.telemetry,
         dg_events: args.dg.event_rx,
         segment_rx,
@@ -281,6 +285,7 @@ struct EngineCtx {
     provider: String,
     model: String,
     persona: PracticePersona,
+    frame: String,
     telemetry: Option<Arc<TelemetryClient>>,
     dg_events: mpsc::UnboundedReceiver<DgTurnEvent>,
     segment_rx: mpsc::UnboundedReceiver<SegmentStarted>,
@@ -303,7 +308,7 @@ async fn recv_counterpart(p: &mut Option<Pipeline>) -> Option<CounterpartEvent> 
 }
 
 async fn run_engine(mut ctx: EngineCtx) {
-    let persona_block = Arc::new(counterpart::persona_system_block(&ctx.persona));
+    let persona_block = Arc::new(counterpart::persona_system_block(&ctx.persona, &ctx.frame));
     let client = reqwest::Client::new();
     let sentence_ids = Arc::new(AtomicU64::new(1));
 
