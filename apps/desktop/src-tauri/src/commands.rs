@@ -3985,6 +3985,17 @@ async fn run_live_recording(
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
         let audio_sink = audio_sink;
+        // Speechmatics channel_and_speaker labels the mic channel as the
+        // founder, so echo on the mic (laptop speakers) would become founder
+        // text. On this path we run acoustic echo cancellation on the mic
+        // ALWAYS (using the system loopback as the exact reference) — the
+        // most bulletproof echo removal, and the only one that preserves the
+        // founder's words when they talk OVER the remote (amplitude gates
+        // and text/temporal dedup both fail that case). Headphones have no
+        // echo path so AEC finds nothing to cancel and passes the mic
+        // through; Windows mics are already OS-AEC'd (eCommunications).
+        #[cfg(target_os = "macos")]
+        let sm_session = matches!(audio_sink, AudioSink::Speechmatics(_));
         match audio_layout {
             AudioLayout::StereoMicSystem => {
                 const FRAME_SAMPLES: usize = 1_600; // 100ms @ 16 kHz
@@ -4051,9 +4062,6 @@ async fn run_live_recording(
                 // window that would clip the founder's first words.
                 const GATE_EMA_ALPHA: f32 = 0.3;
                 let mut sys_rms_ema: f32 = 0.0;
-                // Onset-sensitive mic-echo suppression state for the
-                // Speechmatics channel path (frames of hangover remaining).
-                let mut sm_mic_hangover: u32 = 0;
 
                 // Diagnostic state
                 let mut last_gate_open: bool = false;
@@ -4247,7 +4255,10 @@ async fn run_live_recording(
                             #[cfg(target_os = "macos")]
                             let mic_out = if paused_now || muted_now {
                                 vec![0.0f32; mic.len()]
-                            } else if cleanup_active {
+                            } else if cleanup_active || sm_session {
+                                // SM: always-on AEC (see sm_session above).
+                                // Deepgram: only once sustained bleed is
+                                // detected (unchanged behavior).
                                 aec.process(&mic, &sys_for_cleanup)
                             } else {
                                 mic
@@ -4335,43 +4346,17 @@ async fn run_live_recording(
                             let send_ok = match &audio_sink {
                                 AudioSink::Deepgram(tx) => tx.send(pcm_i16).await.is_ok(),
                                 AudioSink::Speechmatics(tx) => {
-                                    // channel_and_speaker forces the mic
-                                    // channel to the founder, so ANY audio on
-                                    // it is transcribed as YOU. On laptop
-                                    // speakers the mic hears the remote party's
-                                    // echo — which would double remote speech as
-                                    // founder text. Suppress the mic while the
-                                    // remote is speaking, EXCEPT when the
-                                    // founder is genuinely the dominant voice
-                                    // (`founder_speaking`), so real founder
-                                    // speech — including over the remote — still
-                                    // passes. Two refinements over the plain
-                                    // `gate_open` (EMA-smoothed) so the onset/
-                                    // offset echo words don't leak: react to the
-                                    // INSTANTANEOUS loopback level too (catches
-                                    // the first word of a remote turn), and hold
-                                    // a short hangover (catches the trailing
-                                    // word as the EMA decays). Headphones never
-                                    // trip it (mic is silent while the remote
-                                    // talks); the paused-video test keeps the
-                                    // loopback silent so the founder passes.
-                                    // Downstream EchoGuard is the backstop.
-                                    let remote_active_now = sys_rms
-                                        > crate::audio::echo_gate::LOOPBACK_ACTIVE_RMS;
-                                    if remote_active_now || gate_open {
-                                        sm_mic_hangover = 4; // ~400ms @ 100ms frames
-                                    }
-                                    let suppress_mic = (remote_active_now
-                                        || gate_open
-                                        || sm_mic_hangover > 0)
-                                        && !founder_speaking;
-                                    sm_mic_hangover = sm_mic_hangover.saturating_sub(1);
-                                    let mic_src = if suppress_mic {
-                                        vec![0.0f32; mic_out.len()]
-                                    } else {
-                                        mic_out.clone()
-                                    };
-                                    let mic_i16 = deepgram::f32_to_i16(&mic_src);
+                                    // The mic is the founder channel. Echo
+                                    // removal is done at the AUDIO level by
+                                    // always-on AEC (macOS, see sm_session) /
+                                    // OS AEC (Windows comms mic), which is the
+                                    // only method that also preserves founder
+                                    // speech during overlap. Any residual echo
+                                    // is caught by the downstream text-level
+                                    // EchoGuard — same layering as the shipped
+                                    // Deepgram macOS path, no amplitude gate
+                                    // (which would clip founder-over-remote).
+                                    let mic_i16 = deepgram::f32_to_i16(&mic_out);
                                     let sys_i16 = deepgram::f32_to_i16(&sys_out);
                                     tx.send(speechmatics::ChannelFrame {
                                         chan: Chan::Mic,
