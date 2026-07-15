@@ -430,6 +430,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                     // Deepgram's authoritative end-of-speech; fires even
                     // when speech_final is skipped (run 5). Arms commit.
                     DgTurnEvent::UtteranceEnd => {
+                        log_ev(&ctx.log, "utterance_end", "");
                         if !accum.is_empty() {
                             gate.arm();
                         }

@@ -149,15 +149,30 @@ pub enum DgTurnEvent {
 }
 
 /// Parse one Deepgram text message into a practice turn event.
+///
+/// The type tag is probed UNTYPED first: UtteranceEnd and SpeechStarted
+/// carry `"channel": [0, 1]` — an array — which fails `DgResponse`'s
+/// typed `channel` field (the Results object shape). Deserializing the
+/// full struct up front silently discarded every UtteranceEnd, so turns
+/// whose finals never got `speech_final` never armed the commit gate —
+/// dead air (Pass-1 test 6; spike run 5's bug reintroduced through a
+/// serde shape).
 fn turn_event_from_message(text: &str) -> Option<DgTurnEvent> {
-    let resp: DgResponse = serde_json::from_str(text).ok()?;
-    match resp.response_type.as_deref() {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    match v["type"].as_str() {
         Some("SpeechStarted") => Some(DgTurnEvent::SpeechStarted),
         Some("UtteranceEnd") => Some(DgTurnEvent::UtteranceEnd),
         Some("Results") => {
+            let resp: DgResponse = serde_json::from_str(text).ok()?;
+            let is_final = resp.is_final.unwrap_or(false);
+            let speech_final = resp.speech_final.unwrap_or(false);
             let alt = resp.channel?.alternatives.into_iter().next()?;
             if alt.transcript.is_empty() {
-                return None;
+                // Empty keep-alives never reach the engine (run 5's
+                // dead-air bug) — but an EMPTY final with speech_final
+                // is Deepgram's endpointing end-of-speech marker, worth
+                // the same arm signal as UtteranceEnd.
+                return (is_final && speech_final).then_some(DgTurnEvent::UtteranceEnd);
             }
             let (t_start, t_end) = match alt.words.as_deref() {
                 Some(words) if !words.is_empty() => (
@@ -168,8 +183,8 @@ fn turn_event_from_message(text: &str) -> Option<DgTurnEvent> {
             };
             Some(DgTurnEvent::Transcript {
                 text: alt.transcript,
-                is_final: resp.is_final.unwrap_or(false),
-                speech_final: resp.speech_final.unwrap_or(false),
+                is_final,
+                speech_final,
                 t_start,
                 t_end,
             })
@@ -671,17 +686,42 @@ mod tests {
 
     // ── Practice turn-event parsing ──────────────────────────────────────
 
+    /// REAL wire shapes: UtteranceEnd/SpeechStarted carry `channel` as an
+    /// ARRAY, unlike Results' object — a typed-first parse dropped every
+    /// UtteranceEnd and the commit gate never armed on finals without
+    /// speech_final (test 6's opening dead air).
     #[test]
     fn turn_event_parses_vad_and_utterance_end() {
         assert!(matches!(
-            turn_event_from_message(r#"{"type":"SpeechStarted"}"#),
+            turn_event_from_message(
+                r#"{"type":"SpeechStarted","channel":[0,1],"timestamp":4.19}"#
+            ),
             Some(DgTurnEvent::SpeechStarted)
         ));
         assert!(matches!(
-            turn_event_from_message(r#"{"type":"UtteranceEnd"}"#),
+            turn_event_from_message(
+                r#"{"type":"UtteranceEnd","channel":[0,1],"last_word_end":13.19}"#
+            ),
             Some(DgTurnEvent::UtteranceEnd)
         ));
         assert!(turn_event_from_message(r#"{"type":"Metadata"}"#).is_none());
+    }
+
+    /// Deepgram's endpointing marker — an EMPTY final with
+    /// speech_final=true — is an end-of-speech signal, not a keep-alive.
+    #[test]
+    fn empty_speech_final_arms_like_utterance_end() {
+        let json = serde_json::json!({
+            "type": "Results",
+            "is_final": true,
+            "speech_final": true,
+            "channel": { "alternatives": [{ "transcript": "", "words": [] }]}
+        })
+        .to_string();
+        assert!(matches!(
+            turn_event_from_message(&json),
+            Some(DgTurnEvent::UtteranceEnd)
+        ));
     }
 
     #[test]
