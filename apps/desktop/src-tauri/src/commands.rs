@@ -4107,6 +4107,90 @@ pub async fn stop_practice_session(
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
 
+        // Deterministic behavioral vector (practice::prosody) — computed
+        // for BOTH arms from the persisted transcript + nudges + engine
+        // counters, persisted on the row. Failure is soft: a session
+        // without metrics still ends cleanly.
+        let engine_counts = session
+            .practice_counters
+            .as_ref()
+            .map(|c| {
+                use std::sync::atomic::Ordering;
+                let (p50, p95) = c.latency_percentiles();
+                crate::practice::prosody::EngineCounts {
+                    counterpart_turns: c.counterpart_turns.load(Ordering::Relaxed),
+                    passes: c.passes.load(Ordering::Relaxed),
+                    barge_ins: c.barge_ins.load(Ordering::Relaxed),
+                    echo_drops: c.echo_drops.load(Ordering::Relaxed),
+                    response_latency_p50_ms: p50,
+                    response_latency_p95_ms: p95,
+                }
+            })
+            .unwrap_or_default();
+        let metrics: Option<crate::practice::prosody::PracticeMetrics> = {
+            use crate::practice::prosody::{MetricNudge, MetricUtterance};
+            let db = app.state::<Arc<Store>>();
+            let db = Arc::clone(&db);
+            let sid = session_id.clone();
+            let app_for_custom = app.clone();
+            let dur = duration_sec.max(0) as u32;
+            tokio::task::spawn_blocking(move || {
+                let detail = match db.get_session_with_data(&sid) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::error!("practice metrics: session read failed: {e}");
+                        return None;
+                    }
+                };
+                let utterances: Vec<MetricUtterance> = detail
+                    .utterances
+                    .iter()
+                    .filter(|u| u.is_final)
+                    .map(|u| MetricUtterance {
+                        is_founder: u.speaker == "founder",
+                        text: u.text.clone(),
+                        t_start: u.t_start,
+                        t_end: u.t_end,
+                    })
+                    .collect();
+                let nudges: Vec<MetricNudge> = detail
+                    .nudges
+                    .iter()
+                    .map(|n| MetricNudge {
+                        rule: n.rule.clone(),
+                        t_anchor: n.t_anchor,
+                    })
+                    .collect();
+                let wire_mode = detail.session.mode.clone();
+                let custom = match crate::coach::SessionMode::from_wire(&wire_mode) {
+                    crate::coach::SessionMode::Custom(id) => {
+                        load_custom_mode_sync(&app_for_custom, &id)
+                    }
+                    _ => None,
+                };
+                let m = crate::practice::prosody::compute_metrics(
+                    &utterances,
+                    &nudges,
+                    &wire_mode,
+                    custom.as_ref(),
+                    dur,
+                    engine_counts,
+                );
+                match serde_json::to_string(&m) {
+                    Ok(json) => {
+                        if let Err(e) = db.set_practice_metrics(&sid, &json) {
+                            tracing::error!("practice metrics: persist failed: {e}");
+                        }
+                    }
+                    Err(e) => tracing::error!("practice metrics: serialize failed: {e}"),
+                }
+                Some(m)
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+
         if let Some(t) = telemetry_client(&app) {
             let sid_for_counts = session_id.clone();
             let counts = tokio::task::spawn_blocking(move || {
@@ -4131,6 +4215,14 @@ pub async fn stop_practice_session(
             if let Some(c) = &session.practice_counters {
                 use std::sync::atomic::Ordering;
                 let (p50, p95) = c.latency_percentiles();
+                let m = metrics.as_ref();
+                let compliance = |family: &str| {
+                    m.and_then(|m| m.nudge_compliance.get(family))
+                        .map(|c| (c.fired, c.evaluable, c.complied))
+                };
+                let openq = compliance("open_question");
+                let mono = compliance("monologue");
+                let avoid = compliance("lexical_avoid");
                 t.emit(telemetry::Event::PracticeSessionEnded(
                     tel::PracticeSessionEndedAttrs {
                         duration_sec: duration_sec.max(0) as u32,
@@ -4141,6 +4233,31 @@ pub async fn stop_practice_session(
                         tts_chars: c.tts_chars.load(Ordering::Relaxed),
                         response_latency_p50_ms: p50,
                         response_latency_p95_ms: p95,
+                        talk_ratio_founder_pct: m
+                            .and_then(|m| m.talk_ratio_founder)
+                            .map(|r| (r * 100.0).round() as u8),
+                        question_count: m.map(|m| m.question_count),
+                        open_question_ratio_pct: m
+                            .and_then(|m| m.open_question_ratio)
+                            .map(|r| (r * 100.0).round() as u8),
+                        time_to_first_question_sec: m
+                            .and_then(|m| m.time_to_first_question_sec)
+                            .map(|t| t.round() as u32),
+                        monologue_max_sec: m.map(|m| m.monologue_max_sec.round() as u32),
+                        filler_per_100_words_x10: m
+                            .and_then(|m| m.filler_per_100_words)
+                            .map(|f| (f * 10.0).round() as u32),
+                        founder_response_p50_ms: m.and_then(|m| m.founder_response_p50_ms),
+                        nudges_fired: m.map(|m| m.nudges_fired),
+                        nudge_openq_fired: openq.map(|c| c.0),
+                        nudge_openq_evaluable: openq.map(|c| c.1),
+                        nudge_openq_complied: openq.map(|c| c.2),
+                        nudge_monologue_fired: mono.map(|c| c.0),
+                        nudge_monologue_evaluable: mono.map(|c| c.1),
+                        nudge_monologue_complied: mono.map(|c| c.2),
+                        nudge_avoid_fired: avoid.map(|c| c.0),
+                        nudge_avoid_evaluable: avoid.map(|c| c.1),
+                        nudge_avoid_complied: avoid.map(|c| c.2),
                     },
                 ));
             }

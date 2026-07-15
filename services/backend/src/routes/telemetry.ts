@@ -76,6 +76,29 @@ const eventSchema = z.discriminatedUnion('type', [
       tts_chars: z.number().int().nonnegative().max(10_000_000),
       response_latency_p50_ms: z.number().int().nonnegative().max(600_000).optional(),
       response_latency_p95_ms: z.number().int().nonnegative().max(600_000).optional(),
+      // Added in Pass 2 — the deterministic behavioral vector (both A/B
+      // arms; practice/prosody.rs). All optional for Pass-1 clients and
+      // for sessions whose metrics pass failed. Counts/percentages only.
+      talk_ratio_founder_pct: z.number().int().min(0).max(100).optional(),
+      question_count: z.number().int().nonnegative().max(10_000).optional(),
+      open_question_ratio_pct: z.number().int().min(0).max(100).optional(),
+      time_to_first_question_sec: z.number().int().nonnegative().max(86_400).optional(),
+      monologue_max_sec: z.number().int().nonnegative().max(86_400).optional(),
+      // Filler tokens per 100 founder words, ×10 (24 = 2.4).
+      filler_per_100_words_x10: z.number().int().nonnegative().max(10_000).optional(),
+      founder_response_p50_ms: z.number().int().nonnegative().max(600_000).optional(),
+      nudges_fired: z.number().int().nonnegative().max(10_000).optional(),
+      // Per-family nudge-compliance aggregates; absent when the family
+      // fired nothing (uncoached sessions carry none by construction).
+      nudge_openq_fired: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_openq_evaluable: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_openq_complied: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_monologue_fired: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_monologue_evaluable: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_monologue_complied: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_avoid_fired: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_avoid_evaluable: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_avoid_complied: z.number().int().nonnegative().max(10_000).optional(),
     }),
   }),
   baseEvent.extend({

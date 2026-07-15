@@ -25,6 +25,7 @@
 pub mod counterpart;
 pub mod persona;
 pub mod playback;
+pub mod prosody;
 pub mod tts;
 pub mod turn;
 

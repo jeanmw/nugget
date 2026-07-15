@@ -439,6 +439,10 @@ impl Store {
             "INTEGER NOT NULL DEFAULT 0",
         )?;
         add_column_if_missing(&conn, "sessions", "practice_json", "TEXT")?;
+        // Deterministic behavioral vector (practice::prosody), computed
+        // at practice-session stop for BOTH A/B arms — the primary
+        // outcome record.
+        add_column_if_missing(&conn, "sessions", "practice_metrics_json", "TEXT")?;
         Ok(())
     }
 
@@ -483,6 +487,15 @@ impl Store {
             "INSERT INTO sessions (id, started_at, title, mode, is_practice, practice_json)
              VALUES (?1, ?2, ?3, ?4, 1, ?5)",
             rusqlite::params![id, started_at, title, mode, practice_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_practice_metrics(&self, id: &str, metrics_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET practice_metrics_json = ?2 WHERE id = ?1",
+            rusqlite::params![id, metrics_json],
         )?;
         Ok(())
     }

@@ -383,6 +383,49 @@ pub struct PracticeSessionEndedAttrs {
     pub response_latency_p50_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_latency_p95_ms: Option<u32>,
+    // ── Deterministic behavioral vector (Pass 2; practice::prosody) ──
+    // All optional (added after the event's inception; also absent when
+    // the metrics pass failed). Counts/percentages only — no content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk_ratio_founder_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_question_ratio_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_to_first_question_sec: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monologue_max_sec: Option<u32>,
+    /// Filler tokens per 100 founder words, ×10 for one decimal of
+    /// precision as an integer (24 = 2.4/100 words).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filler_per_100_words_x10: Option<u32>,
+    /// Median founder reaction gap after a counterpart turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub founder_response_p50_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudges_fired: Option<u32>,
+    // Per-family nudge-compliance aggregates (fired / evaluable /
+    // complied). Absent when the family fired no nudges — uncoached
+    // sessions carry none by construction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_openq_fired: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_openq_evaluable: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_openq_complied: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_monologue_fired: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_monologue_evaluable: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_monologue_complied: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_avoid_fired: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_avoid_evaluable: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_avoid_complied: Option<u32>,
 }
 
 /// A user-authored practice persona was compiled from a description.
@@ -645,14 +688,31 @@ mod tests {
             tts_chars: 2_400,
             response_latency_p50_ms: Some(950),
             response_latency_p95_ms: Some(1_400),
+            talk_ratio_founder_pct: Some(62),
+            question_count: Some(9),
+            open_question_ratio_pct: Some(67),
+            time_to_first_question_sec: Some(41),
+            monologue_max_sec: Some(85),
+            filler_per_100_words_x10: Some(24),
+            founder_response_p50_ms: Some(800),
+            nudges_fired: Some(4),
+            nudge_openq_fired: Some(3),
+            nudge_openq_evaluable: Some(3),
+            nudge_openq_complied: Some(2),
+            nudge_monologue_fired: None,
+            nudge_monologue_evaluable: None,
+            nudge_monologue_complied: None,
+            nudge_avoid_fired: None,
+            nudge_avoid_evaluable: None,
+            nudge_avoid_complied: None,
         }));
         assert_eq!(v["type"], "practice_session_ended");
         assert_eq!(v["attrs"]["counterpart_turns"], 14);
         assert_eq!(v["attrs"]["passes"], 5);
         assert_eq!(v["attrs"]["response_latency_p50_ms"], 950);
 
-        // A session where the counterpart never spoke omits latency —
-        // matches the Zod mirror's optional fields.
+        // A session where the counterpart never spoke and metrics never
+        // computed omits every optional — matches the Zod mirror.
         let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
             duration_sec: 30,
             counterpart_turns: 0,
@@ -662,8 +722,26 @@ mod tests {
             tts_chars: 0,
             response_latency_p50_ms: None,
             response_latency_p95_ms: None,
+            talk_ratio_founder_pct: None,
+            question_count: None,
+            open_question_ratio_pct: None,
+            time_to_first_question_sec: None,
+            monologue_max_sec: None,
+            filler_per_100_words_x10: None,
+            founder_response_p50_ms: None,
+            nudges_fired: None,
+            nudge_openq_fired: None,
+            nudge_openq_evaluable: None,
+            nudge_openq_complied: None,
+            nudge_monologue_fired: None,
+            nudge_monologue_evaluable: None,
+            nudge_monologue_complied: None,
+            nudge_avoid_fired: None,
+            nudge_avoid_evaluable: None,
+            nudge_avoid_complied: None,
         }));
         assert!(v["attrs"].get("response_latency_p50_ms").is_none());
+        assert!(v["attrs"].get("nudge_openq_fired").is_none());
     }
 
     #[test]
