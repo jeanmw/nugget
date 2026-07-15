@@ -134,6 +134,21 @@ class MicCapture {
         // hardware/OS — the Rust parent then falls back to the raw cpal mic.
         try input.setVoiceProcessingEnabled(true)
 
+        // Voice processing ducks OTHER system audio by default — the "your
+        // music goes quiet on a call" behavior. But here the remote party's
+        // audio IS that other audio (it plays out the speakers), so default
+        // ducking makes the live call quieter for the user. Minimize it: the
+        // AEC has shown headroom on laptop speakers (clean founder channel), so
+        // we don't need the extra echo margin that aggressive ducking buys.
+        // macOS 14+ only; older OSes keep default ducking.
+        if #available(macOS 14.0, *) {
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+        }
+
         let format = input.outputFormat(forBus: 0)
         // Handshake: the parent reads this off stderr to know the PCM rate
         // (it resamples to 16 kHz), exactly like the system-audio path.
