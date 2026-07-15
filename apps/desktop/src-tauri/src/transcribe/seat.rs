@@ -110,6 +110,14 @@ const PIN_THRESHOLD: f64 = 3.0;
 /// A challenger label must beat the pinned label's score by this much to
 /// steal the pin. Label flips mid-call are worse than a slow first pin.
 const REPIN_MARGIN: f64 = 10.0;
+/// The loopback must have proven alive (this many remote-active frames seen
+/// across all labels, ~2s of remote audio) before founder evidence means
+/// anything. A dead system-audio tap makes every speech span look
+/// mic-while-loopback-quiet, and scoring that garbage pinned YOU onto an
+/// arbitrary label (2026-07-15 dogfood, dead-tap session). Until the
+/// loopback proves alive we neither score nor pin — utterances stay
+/// Prospect, the safe default.
+const MIN_REMOTE_FRAMES_GLOBAL: u32 = 20;
 
 /// Decides which diarizer label is the founder.
 pub struct SeatPinner {
@@ -119,6 +127,8 @@ pub struct SeatPinner {
     first_label: Option<String>,
     /// Stream time when the pin landed (telemetry: seat_pin_seconds).
     pinned_at: Option<f64>,
+    /// Remote-active frames observed across all labels — loopback liveness.
+    remote_frames_total: u32,
 }
 
 impl SeatPinner {
@@ -129,6 +139,7 @@ impl SeatPinner {
             pinned: None,
             first_label: None,
             pinned_at: None,
+            remote_frames_total: 0,
         }
     }
 
@@ -170,6 +181,21 @@ impl SeatPinner {
         };
         if act.founder_frames == 0 && act.remote_frames == 0 {
             // Silence on both channels — nothing to learn from this span.
+            return;
+        }
+        self.remote_frames_total += act.remote_frames;
+        if self.remote_frames_total < MIN_REMOTE_FRAMES_GLOBAL {
+            // Loopback hasn't proven alive yet — founder evidence is
+            // meaningless (a dead tap makes everyone look mic-dominant).
+            // Also drop anything accumulated so far, so eventual scores are
+            // built purely on live-loopback evidence.
+            self.scores.clear();
+            tracing::debug!(
+                event = "seat.evidence",
+                label,
+                remote_frames_total = self.remote_frames_total,
+                "seat evidence deferred — loopback not yet proven alive"
+            );
             return;
         }
         // Dominance in [-1, 1]: +1 = the span is entirely mic-while-loopback-
@@ -306,17 +332,22 @@ mod tests {
 
     #[test]
     fn three_remote_speakers_all_map_to_prospect() {
-        let mut pattern = span(0.0, 4.0, 0.5, 0.02); // founder
+        let mut pattern = span(0.0, 4.0, 0.5, 0.02); // founder speaks first
         pattern.extend(span(4.0, 8.0, 0.0, 0.5)); // remote A
         pattern.extend(span(8.0, 12.0, 0.0, 0.4)); // remote B
         pattern.extend(span(12.0, 16.0, 0.0, 0.6)); // remote C
         let ring = ring_with(&pattern);
 
         let mut pinner = SeatPinner::new(PinMode::MicEvidence);
-        assert_eq!(pinner.assign("S1", 0.0, 4.0, &ring), SpeakerId::Founder);
+        // Founder-first is deferred: the loopback hasn't proven alive yet,
+        // so this span can't pin (a dead tap would look identical).
+        assert_eq!(pinner.assign("S1", 0.0, 4.0, &ring), SpeakerId::Prospect);
+        assert!(!pinner.is_pinned());
         assert_eq!(pinner.assign("S2", 4.0, 8.0, &ring), SpeakerId::Prospect);
         assert_eq!(pinner.assign("S3", 8.0, 12.0, &ring), SpeakerId::Prospect);
         assert_eq!(pinner.assign("S4", 12.0, 16.0, &ring), SpeakerId::Prospect);
+        // Loopback is now proven alive; the founder's next turn pins.
+        assert_eq!(pinner.assign("S1", 0.0, 4.0, &ring), SpeakerId::Founder);
         assert_eq!(pinner.labels_seen(), 4);
     }
 
@@ -378,15 +409,17 @@ mod tests {
 
     #[test]
     fn repin_requires_sustained_margin() {
-        // Founder pins first; a single ambiguous remote span must NOT steal
-        // the pin.
-        let mut pattern = span(0.0, 5.0, 0.5, 0.0); // founder
-        pattern.extend(span(5.0, 6.0, 0.4, 0.3)); // ambiguous echo-ish span
+        // Founder pins after the loopback proves alive; a single ambiguous
+        // echo-ish span must NOT steal the pin.
+        let mut pattern = span(0.0, 5.0, 0.0, 0.5); // remote first (loopback alive)
+        pattern.extend(span(5.0, 10.0, 0.5, 0.0)); // founder
+        pattern.extend(span(10.0, 11.0, 0.4, 0.3)); // ambiguous echo-ish span
         let ring = ring_with(&pattern);
 
         let mut pinner = SeatPinner::new(PinMode::MicEvidence);
-        assert_eq!(pinner.assign("S1", 0.0, 5.0, &ring), SpeakerId::Founder);
-        assert_eq!(pinner.assign("S2", 5.0, 6.0, &ring), SpeakerId::Prospect);
-        assert_eq!(pinner.assign("S1", 0.0, 5.0, &ring), SpeakerId::Founder);
+        assert_eq!(pinner.assign("S9", 0.0, 5.0, &ring), SpeakerId::Prospect);
+        assert_eq!(pinner.assign("S1", 5.0, 10.0, &ring), SpeakerId::Founder);
+        assert_eq!(pinner.assign("S2", 10.0, 11.0, &ring), SpeakerId::Prospect);
+        assert_eq!(pinner.assign("S1", 5.0, 10.0, &ring), SpeakerId::Founder);
     }
 }

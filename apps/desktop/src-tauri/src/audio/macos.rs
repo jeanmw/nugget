@@ -129,6 +129,7 @@ impl MacOSAudioSource {
             let mut reader = std::io::BufReader::with_capacity(16 * 1024, stdout);
             let mut buf = [0u8; 4 * 1024]; // 1024 f32 samples
             let mut signaled_first = false;
+            let mut dropped_frames: u64 = 0;
             loop {
                 let n = match reader.read(&mut buf) {
                     Ok(0) => break, // EOF
@@ -163,15 +164,32 @@ impl MacOSAudioSource {
                     let _ = first_audio_tx.send(());
                 }
 
-                if chunk_tx
-                    .try_send(AudioChunk {
-                        pcm,
-                        sample_rate: target_rate,
-                        channel: AudioChannel::SystemOutput,
-                    })
-                    .is_err()
-                {
-                    break; // receiver dropped
+                // Full != dead: this channel backs up transiently while the
+                // session is still connecting its transcription stream (the
+                // forwarder that drains it spawns after connect). Treating
+                // Full as receiver-dropped permanently killed the system-
+                // audio stream ~2s into a session whenever connect outlasted
+                // the channel's headroom — the mic path already dropped-and-
+                // continued, which is why such sessions looked healthy while
+                // the other side silently vanished (2026-07-15 dogfood;
+                // likely the long-standing silent-tap culprit). Drop the
+                // frame on Full; exit only when the receiver is gone.
+                match chunk_tx.try_send(AudioChunk {
+                    pcm,
+                    sample_rate: target_rate,
+                    channel: AudioChannel::SystemOutput,
+                }) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                        dropped_frames += 1;
+                        if dropped_frames == 1 || dropped_frames % 100 == 0 {
+                            tracing::warn!(
+                                dropped_frames,
+                                "system-audio channel full; dropping frame (receiver still alive)"
+                            );
+                        }
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
                 }
             }
             tracing::info!("audio helper stdout reader exited");
