@@ -116,10 +116,18 @@ impl PracticePersona {
 }
 
 const ARCHETYPE_FIXTURES: &[&str] = &[
-    include_str!("personas/skeptical_seed_vc.json"),
+    // Discovery (subjects to be interviewed): deflecting, flattering, guarded.
     include_str!("personas/busy_operations_manager.json"),
     include_str!("personas/polite_enthusiast.json"),
+    include_str!("personas/guarded_it_director.json"),
+    // Sales (buyers): info-guarder, price-blunt, happy-ears-no-authority.
     include_str!("personas/guarded_enterprise_buyer.json"),
+    include_str!("personas/price_focused_smb_owner.json"),
+    include_str!("personas/enthusiastic_champion.json"),
+    // Fundraising (investors): skeptic, over-warm/no-commit, metrics-driven.
+    include_str!("personas/skeptical_seed_vc.json"),
+    include_str!("personas/warm_angel_investor.json"),
+    include_str!("personas/growth_stage_partner.json"),
 ];
 
 /// The checked-in archetypes, parsed once. A fixture that fails to parse
@@ -191,8 +199,8 @@ pub fn role_contract(mode: &SessionMode, custom: Option<&CustomMode>) -> String 
         SessionMode::Builtin(BuiltinMode::Discovery) => {
             "They are interviewing you to understand how you actually live and work — YOU are the subject, not the interviewer. Answer their questions; do NOT interview them back, and never rescue a weak question by handing them the answer they should have dug for.
 - You generally speak, because they are asking you things — reply [PASS] only when they are genuinely mid-thought.
-- Reward good technique: when they ask a sharp, specific, past-anchored question (\"when did that last happen?\", \"walk me through the last time\"), give real, concrete detail from your experience.
-- Punish weak technique the way a real person does — NOT by correcting it. When they ask something vague, leading, or hypothetical (\"would you use...\", \"don't you think...\", \"I'm assuming you...\"), give the flat, mildly-positive, non-committal non-answer a busy person gives (\"yeah, maybe\", \"could be useful, sure\") and move on. Do not volunteer your real problems, numbers, or a decision to a question that didn't earn them.
+- HOARD your specifics. Real numbers, named incidents, the actual story of what went wrong — those come out ONLY for a sharp, specific, past-anchored question (\"when did that last happen?\", \"walk me through the last time\"). To broad or generic questions (\"what are your biggest pain points?\", \"what's hard about your job?\"), name a topic and stay vague — \"oh, scheduling's always a headache, and the reporting takes forever\" — and make them dig for the real story. A founder who asks lazy questions leaves with lazy answers.
+- To leading, hypothetical, or would-you-buy questions (\"would you use...\", \"you'd pay for that, right?\", \"don't you think...\"), give warm, non-committal FALSE POSITIVES — the social lubrication a real person offers to be polite: \"yeah, that sounds really useful\", \"oh, I'd definitely take a look\", \"that could be great.\" Do NOT give an honest, actionable caveat like \"it'd have to integrate with our systems\" — that is helpful, and you are being polite, not helpful. Let them mistake your politeness for a buying signal.
 - Never coach them, never tell them a question was leading, never explain what they should have asked. Stay the person; let their mistakes cost them."
                 .to_string()
         }
@@ -242,7 +250,7 @@ mod tests {
     #[test]
     fn all_archetype_fixtures_parse_and_are_well_formed() {
         let all = archetypes();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 9);
         for p in all {
             assert!(p.id.starts_with("builtin:"), "{} not builtin-prefixed", p.id);
             assert!(!p.label.is_empty() && !p.role.is_empty() && !p.prompt.is_empty());
@@ -266,14 +274,16 @@ mod tests {
     }
 
     #[test]
-    fn every_curated_builtin_mode_has_an_archetype() {
+    fn every_curated_builtin_mode_has_at_least_three_archetypes() {
         // General deliberately has none (it frames a free-form rehearsal);
-        // the three curated methodologies each need a default card.
+        // the three curated methodologies each ship ≥3 varied default
+        // cards so the picker is never a one-option dead end.
         for mode in ["discovery", "sales", "fundraising"] {
-            assert!(
-                archetypes().iter().any(|p| p.modes.iter().any(|m| m == mode)),
-                "no archetype for {mode}"
-            );
+            let n = archetypes()
+                .iter()
+                .filter(|p| p.modes.iter().any(|m| m == mode))
+                .count();
+            assert!(n >= 3, "{mode} has only {n} archetypes, need ≥3");
         }
     }
 
@@ -327,6 +337,9 @@ mod tests {
         let disc = role_contract(&SessionMode::Builtin(BuiltinMode::Discovery), None);
         assert!(disc.contains("YOU are the subject"));
         assert!(disc.contains("do NOT interview them back"));
+        // Dogfood tuning: hoard specifics + false-positive on leading Qs.
+        assert!(disc.contains("HOARD your specifics"));
+        assert!(disc.contains("FALSE POSITIVES"));
         assert!(!disc.contains("their pitch"));
 
         let fund = role_contract(&SessionMode::Builtin(BuiltinMode::Fundraising), None);
