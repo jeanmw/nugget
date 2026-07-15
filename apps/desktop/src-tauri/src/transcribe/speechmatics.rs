@@ -264,26 +264,91 @@ impl SpeechmaticsStream {
     }
 }
 
-/// Bridge raw diarizer labels to the app's `Utterance` stream: each raw span
-/// is assigned Founder/Prospect via the shared seat context. Phase 2 will
-/// additionally carry the raw label through as `remote_label`.
+/// Merge window: a same-speaker fragment arriving within this many stream-
+/// seconds of the pending utterance's end extends it instead of starting a
+/// new one. Speechmatics emits AddTranscript messages every ~max_delay, so
+/// without aggregation a monologue becomes word-confetti (163 one-word
+/// utterances on a 2-min dogfood session).
+const MERGE_GAP_S: f64 = 1.2;
+/// Cap a merged utterance's span so a long monologue still reaches the UI
+/// and coach in readable chunks rather than one giant paragraph at the end.
+const MERGE_MAX_SPAN_S: f64 = 6.0;
+/// Wall-clock flush: if no new fragment arrives for this long, emit the
+/// pending utterance rather than sitting on it through a silence.
+const FLUSH_IDLE_MS: u64 = 1_300;
+
+fn should_merge(pending: &RawUtterance, next: &RawUtterance) -> bool {
+    pending.label == next.label
+        && next.t_start - pending.t_end <= MERGE_GAP_S
+        && next.t_end - pending.t_start <= MERGE_MAX_SPAN_S
+}
+
+/// Bridge raw diarizer labels to the app's `Utterance` stream: consecutive
+/// same-speaker fragments are merged into readable utterances, and each
+/// merged utterance is seat-assigned at FLUSH time — so the pin state
+/// reflects the full span (no mid-sentence Prospect→Founder splits). Phase 2
+/// will additionally carry the raw label through as `remote_label`.
 pub fn spawn_seat_mapper(
     mut raw_rx: mpsc::UnboundedReceiver<RawUtterance>,
     ctx: Arc<SeatContext>,
 ) -> mpsc::UnboundedReceiver<Utterance> {
     let (tx, rx) = mpsc::unbounded_channel::<Utterance>();
     tokio::spawn(async move {
-        while let Some(raw) = raw_rx.recv().await {
+        let mut pending: Option<RawUtterance> = None;
+        let flush = |pending: &mut Option<RawUtterance>,
+                     tx: &mpsc::UnboundedSender<Utterance>,
+                     ctx: &SeatContext|
+         -> bool {
+            let Some(raw) = pending.take() else {
+                return true;
+            };
             let speaker = ctx.assign(&raw);
-            let utt = Utterance {
+            tx.send(Utterance {
                 speaker,
                 text: raw.text,
                 t_start: raw.t_start,
                 t_end: raw.t_end,
                 is_final: true,
+            })
+            .is_ok()
+        };
+        loop {
+            let next = if pending.is_some() {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(FLUSH_IDLE_MS),
+                    raw_rx.recv(),
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(_idle) => {
+                        if !flush(&mut pending, &tx, &ctx) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                raw_rx.recv().await
             };
-            if tx.send(utt).is_err() {
-                break;
+            match next {
+                Some(raw) => match pending.as_mut() {
+                    Some(p) if should_merge(p, &raw) => {
+                        p.text.push(' ');
+                        p.text.push_str(&raw.text);
+                        p.t_end = p.t_end.max(raw.t_end);
+                    }
+                    _ => {
+                        if !flush(&mut pending, &tx, &ctx) {
+                            break;
+                        }
+                        pending = Some(raw);
+                    }
+                },
+                None => {
+                    let _ = flush(&mut pending, &tx, &ctx);
+                    break;
+                }
             }
         }
         tracing::debug!("speechmatics seat mapper finished");
@@ -378,6 +443,53 @@ mod tests {
         let out = raw_utterances_from_results(&results);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "so");
+    }
+
+    #[test]
+    fn merges_same_speaker_fragments_within_gap() {
+        let a = RawUtterance {
+            label: "S1".into(),
+            text: "hello".into(),
+            t_start: 0.0,
+            t_end: 1.0,
+        };
+        let close = RawUtterance {
+            label: "S1".into(),
+            text: "there".into(),
+            t_start: 1.5,
+            t_end: 2.0,
+        };
+        let far = RawUtterance {
+            label: "S1".into(),
+            text: "later".into(),
+            t_start: 4.0,
+            t_end: 4.5,
+        };
+        let other = RawUtterance {
+            label: "S2".into(),
+            text: "hi".into(),
+            t_start: 1.2,
+            t_end: 1.6,
+        };
+        assert!(should_merge(&a, &close));
+        assert!(!should_merge(&a, &far), "gap beyond MERGE_GAP_S splits");
+        assert!(!should_merge(&a, &other), "speaker change splits");
+        let long = RawUtterance {
+            label: "S1".into(),
+            text: "x".into(),
+            t_start: 5.9,
+            t_end: 6.5,
+        };
+        let pending_long = RawUtterance {
+            label: "S1".into(),
+            text: "y".into(),
+            t_start: 0.0,
+            t_end: 5.8,
+        };
+        assert!(
+            !should_merge(&pending_long, &long),
+            "span beyond MERGE_MAX_SPAN_S splits"
+        );
     }
 
     #[test]

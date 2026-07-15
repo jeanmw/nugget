@@ -104,9 +104,11 @@ pub enum PinMode {
 }
 
 /// Cumulative mic-dominance a label must reach before pinning (in
-/// dominance-weighted seconds — roughly "3s of clearly mic-dominant
-/// speech").
-const PIN_THRESHOLD: f64 = 3.0;
+/// dominance-weighted seconds — roughly "2s of clearly mic-while-loopback-
+/// quiet speech"). 3.0 left the user's first short interjection unpinned on
+/// the 2026-07-15 dogfood run (score 2.24); with the loopback-liveness gate
+/// filtering garbage evidence, 2.0 is safe and pins on the first sentence.
+const PIN_THRESHOLD: f64 = 2.0;
 /// A challenger label must beat the pinned label's score by this much to
 /// steal the pin. Label flips mid-call are worse than a slow first pin.
 const REPIN_MARGIN: f64 = 10.0;
