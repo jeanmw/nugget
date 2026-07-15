@@ -239,10 +239,44 @@ couldn't do).
   preprocessing, only the wire framing differs. Speechmatics is stereo-only
   (mono capture / file replay → Deepgram). `seat.rs` deleted;
   seat_pinned/seat_pin_seconds telemetry removed (never shipped).
-- **Residual, identical to today's shipped path:** macOS laptop-speaker echo
-  relies on EchoGuard text-dedup; Windows mic is hardware-AEC'd. We did not
-  make echo worse — we kept the exact founder-attribution mechanism and added
-  remote separation.
+- **Residual, now closed by §5d:** macOS laptop-speaker echo used to rely on
+  EchoGuard text-dedup alone (Windows mic was already hardware-AEC'd). §5d adds
+  the macOS OS-level AEC mic so both platforms clean echo at the source.
+
+### 5d. macOS OS-level AEC mic (2026-07-15, closes the speakers-echo gap)
+
+`channel_and_speaker` makes the mic channel the founder by construction, but on
+laptop speakers the raw cpal mic physically records the remote party's voice
+coming out of the speakers — so the "founder" channel carried the remote's echo
+and transcribed it as YOU. Text-level (EchoGuard) and amplitude-level
+(echo_gate) mitigations are patches over a mic that was never cleaned at source.
+Windows never had this: its mic comes off the `eCommunications` endpoint, which
+the driver runs OS-level AEC on. macOS captured the mic with cpal (raw, no
+processing).
+
+Fix: capture the macOS mic through the **Swift helper `--mic` mode** —
+`AVAudioEngine` + `setVoiceProcessingEnabled(true)` (Apple Voice-Processing I/O:
+AEC referencing the system output, plus noise suppression + AGC). Same class of
+OS-level echo cancellation Windows gets for free; same technique Granola / Zoom
+/ Meet use to stay clean on speakers (verified in a Granola-vs-Nugget
+side-by-side on the user's Mac with no headphones — Granola separated Me/Them
+with zero duplication, raw-cpal Nugget leaked the remote into the founder).
+
+- **Helper:** `MicCapture` in `helpers/audio-capture/Sources/main.swift`,
+  dispatched by `--mic`; writes f32 mono to stdout and `SAMPLE_RATE:` to stderr,
+  identical framing to the system-audio path.
+- **Rust:** `audio/macos.rs` `start_mic_into` now prefers
+  `start_voice_processed_mic_into` (spawns the helper, resamples to 16 kHz,
+  Microphone chunks) and falls back to `start_cpal_mic_into` (renamed) if the
+  helper is missing or voice processing throws — so no session loses founder
+  audio. `stop()` tears down `mic_child`.
+- **Why not in-app AEC:** the `sonora-aec3` crate was tried and reverted — it
+  panicked (`slice index starts at 13 but ends at 12`) on live frame sizes.
+  OS-level voice processing is more robust and zero-maintenance.
+
+This satisfies the hard requirement — accurate on speakers or headphones, Mac
+or Windows, no configuration prioritised — because echo is removed before
+diarization/attribution ever sees it.
 
 ### 6. Label revision semantics (verify in Phase 1)
 
@@ -257,8 +291,9 @@ speculatively.
 ### 7. Telemetry (no content, per CLAUDE.md)
 
 - `session_ended` gains: `transcription_provider` (enum),
-  `seat_pinned` (bool), `seat_pin_seconds` (number),
-  `remote_speaker_count` (number).
+  `remote_speaker_count` (number). (The earlier `seat_pinned` /
+  `seat_pin_seconds` fields were removed with the mono+pinning pivot — never
+  shipped.)
 - Fallback counter when Speechmatics connect fails and the session degrades
   to Deepgram (`sm_fallback=true`).
 

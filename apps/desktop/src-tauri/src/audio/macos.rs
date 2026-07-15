@@ -10,6 +10,9 @@ use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, StartedAudio};
 pub struct MacOSAudioSource {
     child: Option<Child>,
     mic_stop_tx: Option<std_mpsc::Sender<()>>,
+    /// The voice-processed mic helper subprocess (macOS AEC). None when the
+    /// raw cpal mic fallback is in use.
+    mic_child: Option<Child>,
 }
 
 impl Default for MacOSAudioSource {
@@ -17,6 +20,7 @@ impl Default for MacOSAudioSource {
         Self {
             child: None,
             mic_stop_tx: None,
+            mic_child: None,
         }
     }
 }
@@ -230,8 +234,134 @@ impl MacOSAudioSource {
         }
     }
 
-    /// Spawn cpal microphone capture into `chunk_tx` tagged as Microphone.
+    /// Spawn microphone capture into `chunk_tx` tagged as Microphone.
+    ///
+    /// Prefers the Swift helper's **voice-processed mic** (Apple OS-level AEC:
+    /// cancels speaker playback / echo out of the mic — the same thing Windows
+    /// gets from the eCommunications endpoint, and what makes the founder
+    /// channel clean on laptop speakers). Falls back to the raw cpal mic if the
+    /// helper is missing or voice processing fails to start, so a session never
+    /// loses the founder's audio.
     fn start_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
+        match self.start_voice_processed_mic_into(chunk_tx.clone()) {
+            Ok(()) => {
+                tracing::info!("mic: voice-processed capture active (OS echo cancellation)");
+                Ok(())
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "mic: voice-processed capture unavailable ({e}); falling back to raw cpal mic"
+                );
+                self.start_cpal_mic_into(chunk_tx)
+            }
+        }
+    }
+
+    /// Spawn the Swift helper in `--mic` mode and pipe its echo-cancelled PCM
+    /// into `chunk_tx` as Microphone chunks, resampled to 16 kHz.
+    fn start_voice_processed_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
+        let binary = Self::find_helper_binary().context("nugget-audio-capture binary not found")?;
+
+        let mut child = Command::new(&binary)
+            .arg("--mic")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("failed to spawn voice-processed mic helper")?;
+
+        let stdout = child.stdout.take().context("no stdout from mic helper")?;
+        let stderr = child.stderr.take().context("no stderr from mic helper")?;
+
+        let (ready_tx, ready_rx) = std_mpsc::channel::<Result<u32>>();
+
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(stderr);
+            let mut sent_ready = false;
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if !sent_ready {
+                    if let Some(rate_str) = line.strip_prefix("SAMPLE_RATE:") {
+                        if let Ok(rate) = rate_str.trim().parse::<u32>() {
+                            let _ = ready_tx.send(Ok(rate));
+                            sent_ready = true;
+                            continue;
+                        }
+                    }
+                    if line.starts_with("ERROR:") {
+                        let _ = ready_tx.send(Err(anyhow::anyhow!("{}", line)));
+                        sent_ready = true;
+                        continue;
+                    }
+                }
+                tracing::info!("[mic-helper] {}", line);
+            }
+            if !sent_ready {
+                let _ = ready_tx.send(Err(anyhow::anyhow!(
+                    "mic helper exited without reporting status"
+                )));
+            }
+        });
+
+        let sample_rate = ready_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| anyhow::anyhow!("timeout waiting for mic helper to start"))??;
+
+        tracing::info!("voice-processed mic started, sample_rate={sample_rate}");
+        let ratio = sample_rate as f64 / 16_000.0;
+        let needs_resample = (ratio - 1.0).abs() > 0.001;
+
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::with_capacity(16 * 1024, stdout);
+            let mut buf = [0u8; 4 * 1024];
+            loop {
+                let n = match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) => {
+                        tracing::debug!("mic helper stdout read error: {e}");
+                        break;
+                    }
+                };
+                let sample_count = n / 4;
+                if sample_count == 0 {
+                    continue;
+                }
+                let samples: Vec<f32> = buf[..sample_count * 4]
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .collect();
+                let pcm = if needs_resample {
+                    resample(&samples, ratio)
+                } else {
+                    samples
+                };
+                if pcm.is_empty() {
+                    continue;
+                }
+                // Full != dead: the channel backs up while the session is still
+                // connecting its transcription stream; drop the frame rather
+                // than tearing the mic down. Exit only when the receiver's gone.
+                match chunk_tx.try_send(AudioChunk {
+                    pcm,
+                    sample_rate: 16_000,
+                    channel: AudioChannel::Microphone,
+                }) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+                }
+            }
+            tracing::info!("voice-processed mic reader exited");
+        });
+
+        self.mic_child = Some(child);
+        Ok(())
+    }
+
+    /// Spawn cpal microphone capture into `chunk_tx` tagged as Microphone.
+    fn start_cpal_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
         let (stop_tx, stop_rx) = std_mpsc::channel::<()>();
         let (err_tx, err_rx) = std_mpsc::channel::<String>();
 
@@ -382,8 +512,9 @@ impl AudioSource for MacOSAudioSource {
             }
         };
 
-        // Microphone via cpal. Runs alongside system audio so that Deepgram receives
-        // L=mic (founder) / R=system (prospect) with clean per-channel attribution.
+        // Microphone (voice-processed helper preferred, raw cpal fallback).
+        // Runs alongside system audio so the transcriber receives mic (founder)
+        // + system (prospect) with clean per-channel attribution.
         let mic_ok = match self.start_mic_into(chunk_tx.clone()) {
             Ok(()) => true,
             Err(e) => {
@@ -444,7 +575,20 @@ impl AudioSource for MacOSAudioSource {
             tracing::info!("audio helper process stopped");
         }
 
-        // Stop cpal mic if active
+        // Stop the voice-processed mic helper if active
+        if let Some(mut child) = self.mic_child.take() {
+            drop(child.stdin.take());
+            match child.try_wait() {
+                Ok(Some(_)) => {}
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            tracing::info!("voice-processed mic helper stopped");
+        }
+
+        // Stop cpal mic if active (fallback path)
         if let Some(tx) = self.mic_stop_tx.take() {
             let _ = tx.send(());
         }

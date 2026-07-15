@@ -115,6 +115,50 @@ class AudioCapture: NSObject, SCStreamOutput {
     }
 }
 
+/// Voice-processed microphone capture via AVAudioEngine.
+///
+/// `setVoiceProcessingEnabled(true)` turns on Apple's Voice-Processing I/O:
+/// acoustic echo cancellation (references the system audio OUTPUT, so it
+/// cancels speaker playback — the remote party / any media — out of the mic),
+/// plus noise suppression and automatic gain control. This is the same
+/// OS-level AEC we already get on Windows via the `eCommunications` endpoint,
+/// and the same technique Zoom / Meet / Granola use to keep the mic clean on
+/// laptop speakers. Output is raw f32 mono to stdout, identical framing to the
+/// system-audio path so the Rust parent reads it the same way.
+class MicCapture {
+    private let engine = AVAudioEngine()
+
+    func start() throws {
+        let input = engine.inputNode
+        // Must be enabled before the engine starts. Throws on unsupported
+        // hardware/OS — the Rust parent then falls back to the raw cpal mic.
+        try input.setVoiceProcessingEnabled(true)
+
+        let format = input.outputFormat(forBus: 0)
+        // Handshake: the parent reads this off stderr to know the PCM rate
+        // (it resamples to 16 kHz), exactly like the system-audio path.
+        log("SAMPLE_RATE:\(Int(format.sampleRate))")
+
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            guard let channelData = buffer.floatChannelData else { return }
+            let frames = Int(buffer.frameLength)
+            guard frames > 0 else { return }
+            // Channel 0 (voice processing yields a mono near-end signal).
+            let data = Data(bytes: channelData[0], count: frames * MemoryLayout<Float>.size)
+            FileHandle.standardOutput.write(data)
+        }
+
+        engine.prepare()
+        try engine.start()
+        log("STATUS:capturing")
+    }
+
+    func stop() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+}
+
 // --- Entry point ---
 
 // Intentionally NOT setting NSApp.setActivationPolicy here.
@@ -147,7 +191,9 @@ if CommandLine.arguments.contains("--check-mic-permission") {
     exit(0)
 }
 
-let capture = AudioCapture()
+// Mic mode: capture the voice-processed (echo-cancelled) microphone instead
+// of the system audio. Same stdout/stderr protocol as the default mode.
+let micMode = CommandLine.arguments.contains("--mic")
 
 // Handle SIGTERM / SIGPIPE gracefully
 signal(SIGTERM) { _ in
@@ -158,13 +204,25 @@ signal(SIGPIPE) { _ in
     exit(0)
 }
 
-// Start capture
-Task {
+let capture = AudioCapture()
+let micCapture = MicCapture()
+
+if micMode {
     do {
-        try await capture.start()
+        try micCapture.start()
     } catch {
         log("ERROR: \(error.localizedDescription)")
         exit(1)
+    }
+} else {
+    // Start system-audio capture
+    Task {
+        do {
+            try await capture.start()
+        } catch {
+            log("ERROR: \(error.localizedDescription)")
+            exit(1)
+        }
     }
 }
 
