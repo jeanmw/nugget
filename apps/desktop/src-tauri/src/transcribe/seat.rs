@@ -152,7 +152,23 @@ impl SeatPinner {
         // counts more than a grunt.
         let dominance = f64::from((mic - sys) / (mic + sys));
         let weight = (t_end - t_start).max(0.1);
-        *self.scores.entry(label.to_string()).or_default() += dominance * weight;
+        let score = {
+            let entry = self.scores.entry(label.to_string()).or_default();
+            *entry += dominance * weight;
+            *entry
+        };
+        tracing::debug!(
+            event = "seat.evidence",
+            label,
+            t_start,
+            t_end,
+            mic,
+            sys,
+            dominance,
+            score,
+            pinned = self.pinned.as_deref().unwrap_or("-"),
+            "seat evidence"
+        );
 
         let best = self
             .scores

@@ -212,6 +212,7 @@ struct AudioDebugCapture {
     wav: std::fs::File,
     jsonl: std::fs::File,
     wav_data_len: u32,
+    channels: u16,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -289,6 +290,7 @@ impl AudioDebugCapture {
             wav,
             jsonl,
             wav_data_len: 0,
+            channels: 2,
         })
     }
 
@@ -313,10 +315,46 @@ impl AudioDebugCapture {
 
     fn finish(mut self) {
         if self.wav.seek(SeekFrom::Start(0)).is_ok() {
-            let _ = write_wav_header(&mut self.wav, 2, self.wav_data_len);
+            let _ = write_wav_header(&mut self.wav, self.channels, self.wav_data_len);
         }
         let _ = self.wav.flush();
         let _ = self.jsonl.flush();
+    }
+
+    /// Mono variant for the Speechmatics mix path — dumps exactly what the
+    /// diarizer hears, plus per-frame mic/sys RMS for seat-evidence
+    /// debugging. Same env switch as the stereo capture.
+    fn from_env_mono() -> Option<Self> {
+        let dir = std::env::var("NUGGET_AUDIO_DEBUG_DIR").ok()?;
+        let dir = PathBuf::from(dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, path = %dir.display(), "failed to create audio debug dir");
+            return None;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let prefix = format!("live-audio-{now_ms}");
+        let wav_path = dir.join(format!("{prefix}-speechmatics-mono.wav"));
+        let jsonl_path = dir.join(format!("{prefix}-seat-evidence.jsonl"));
+        let mut wav = std::fs::File::create(&wav_path).ok()?;
+        write_wav_header(&mut wav, 1, 0).ok()?;
+        let jsonl = std::fs::File::create(&jsonl_path).ok()?;
+        tracing::info!(
+            wav = %wav_path.display(),
+            jsonl = %jsonl_path.display(),
+            "mono audio debug capture enabled"
+        );
+        Some(Self {
+            wav,
+            jsonl,
+            wav_data_len: 0,
+            channels: 1,
+        })
+    }
+
+    fn write_json_line<T: Serialize>(&mut self, v: &T) {
+        if serde_json::to_writer(&mut self.jsonl, v).is_ok() {
+            let _ = self.jsonl.write_all(b"\n");
+        }
     }
 }
 
@@ -3675,6 +3713,7 @@ async fn run_mono_mix_forwarder(
     // Frames actually sent = the transcript's clock. Evidence must share it
     // or spans won't line up with utterance timestamps.
     let mut frames_sent: u64 = 0;
+    let mut debug_capture = AudioDebugCapture::from_env_mono();
 
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -3723,6 +3762,14 @@ async fn run_mono_mix_forwarder(
                     .map(|(m, s)| (m + s) * 0.5)
                     .collect();
                 let pcm_i16 = deepgram::f32_to_i16(&mono);
+                if let Some(debug) = debug_capture.as_mut() {
+                    debug.write_audio(&pcm_i16);
+                    debug.write_json_line(&serde_json::json!({
+                        "t_sec": frames_sent as f64 * 0.1,
+                        "mic_rms": mic_rms,
+                        "sys_rms": sys_rms,
+                    }));
+                }
                 frames_sent += 1;
                 if audio_tx.send(pcm_i16).await.is_err() {
                     break;
@@ -3734,6 +3781,9 @@ async fn run_mono_mix_forwarder(
                 }
             }
         }
+    }
+    if let Some(debug) = debug_capture {
+        debug.finish();
     }
     drop(audio_tx);
 }
