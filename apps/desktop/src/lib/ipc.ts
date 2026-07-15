@@ -338,11 +338,32 @@ export async function stopLiveSession(sessionId: string): Promise<void> {
   await invoke("stop_live_session", { sessionId });
 }
 
-/** Start a practice (spoken AI roleplay) session. Pass 1: one archetype
- *  persona + fundraising mode, chosen by the backend. Requires
- *  settings.practice.enabled. Returns the session id. */
-export async function startPracticeSession(): Promise<string> {
-  return invoke<string>("start_practice_session");
+export interface StartPracticeSessionOptions {
+  mode?: SessionMode;
+  personaId?: string;
+  coached?: boolean;
+}
+
+/** Start a practice (spoken AI roleplay) session against any builtin or
+ *  custom coach mode + any persona (archetype or user-authored), coached
+ *  or uncoached. Omitted options fall back to the Pass-1 defaults (seed
+ *  VC, fundraising, coached). Requires settings.practice.enabled.
+ *  Returns the session id. */
+export async function startPracticeSession(
+  options: StartPracticeSessionOptions = {},
+): Promise<string> {
+  return invoke<string>("start_practice_session", {
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
+    personaId: options.personaId ?? null,
+    coached: options.coached ?? null,
+  });
+}
+
+/** The counterbalanced per-install default for the coached/uncoached
+ *  cards (stable hash of install_id — see practice_default_arm). */
+export async function getPracticeDefaultArm(): Promise<"coached" | "uncoached"> {
+  const arm = await invoke<string>("get_practice_default_arm");
+  return arm === "uncoached" ? "uncoached" : "coached";
 }
 
 export async function stopPracticeSession(sessionId: string): Promise<void> {

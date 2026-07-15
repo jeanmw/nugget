@@ -374,6 +374,13 @@ export default function LiveSession(): JSX.Element {
   const [isPractice, setIsPractice] = useState(
     searchParams.get("practice") === "1",
   );
+  // Uncoached practice arm: the coach layer was never spawned, so the
+  // coaching feed stays structurally empty — show why instead of the
+  // "coaching will appear here" empty state. URL-only (set by /practice);
+  // a mid-session reload falls back to the normal empty state, which is
+  // cosmetic-only.
+  const isUncoachedPractice =
+    isPractice && searchParams.get("coached") === "0";
   const isReview = false as const;
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
@@ -1533,7 +1540,19 @@ export default function LiveSession(): JSX.Element {
       >
         <div className="mx-auto max-w-2xl space-y-3">
           {coachingFeed.length === 0 && !showDemoNudge && (
-            <EmptyCoachingState hasTranscript={lines.length > 0} />
+            isUncoachedPractice ? (
+              <div className="rounded-lg border border-border-subtle bg-surface-1 px-5 py-4 text-center">
+                <p className="text-sm font-medium text-text-primary">
+                  Uncoached practice
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-text-muted">
+                  Live coaching is off for this session — just you and them.
+                  Your report and delivery metrics still land afterward.
+                </p>
+              </div>
+            ) : (
+              <EmptyCoachingState hasTranscript={lines.length > 0} />
+            )
           )}
           {showDemoNudge && (
             <motion.div
