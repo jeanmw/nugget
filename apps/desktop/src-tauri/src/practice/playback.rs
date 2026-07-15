@@ -50,6 +50,12 @@ struct Segment {
 #[derive(Default)]
 struct RingInner {
     segments: VecDeque<Segment>,
+    /// Cancelled segment ids. Their frames may still be in flight from
+    /// TTS after a clear; without the tombstone, a late `push` would
+    /// re-create the segment at the back and a cancelled sentence would
+    /// resurrect mid-conversation. Ids are session-unique, and a session
+    /// sees at most a few dozen cancellations — no pruning needed.
+    dead: std::collections::HashSet<u64>,
 }
 
 /// Sentence-segmented playback buffer. TTS appends; the output callback
@@ -62,9 +68,14 @@ pub struct PlaybackRing {
 impl PlaybackRing {
     /// Append synthesized samples to segment `id`, creating it at the
     /// back of the queue on first append. Segments arrive in sentence
-    /// order because the TTS WebSocket is ordered.
+    /// order because the TTS WebSocket is ordered. Frames for cancelled
+    /// ids are discarded — after a preempt, the dead sentences' audio
+    /// keeps streaming in from TTS and must go nowhere.
     pub fn push(&self, id: u64, samples: &[f32]) {
         let mut inner = self.inner.lock().expect("playback ring poisoned");
+        if inner.dead.contains(&id) {
+            return;
+        }
         match inner.segments.back_mut() {
             Some(seg) if seg.id == id => seg.samples.extend(samples.iter().copied()),
             _ => inner.segments.push_back(Segment {
@@ -79,11 +90,10 @@ impl PlaybackRing {
     /// disappear before their sentences were ever audible — which is
     /// exactly why injection waits for playback start.
     pub fn clear(&self) {
-        self.inner
-            .lock()
-            .expect("playback ring poisoned")
-            .segments
-            .clear();
+        let mut inner = self.inner.lock().expect("playback ring poisoned");
+        let ids: Vec<u64> = inner.segments.iter().map(|s| s.id).collect();
+        inner.dead.extend(ids);
+        inner.segments.clear();
     }
 
     /// Drop queued segments but let the currently AUDIBLE sentence
@@ -91,12 +101,21 @@ impl PlaybackRing {
     /// mid-word when the user's continued speech committed a new turn —
     /// a person finishes their sentence before responding to the new
     /// thing. The finishing sentence was already injected at its
-    /// playback start, so the transcript stays truthful.
+    /// playback start, so the transcript stays truthful — and because
+    /// its id stays LIVE, its still-arriving tail frames keep appending
+    /// and it plays out in full (test 7: clearing TTS upstream instead
+    /// cut long sentences mid-word; the caller must NOT clear TTS on
+    /// this path).
     pub fn clear_queued(&self) {
         let mut inner = self.inner.lock().expect("playback ring poisoned");
-        match inner.segments.front() {
-            Some(front) if front.started => inner.segments.truncate(1),
-            _ => inner.segments.clear(),
+        let keep_front = inner.segments.front().is_some_and(|f| f.started);
+        let skip = usize::from(keep_front);
+        let ids: Vec<u64> = inner.segments.iter().skip(skip).map(|s| s.id).collect();
+        inner.dead.extend(ids);
+        if keep_front {
+            inner.segments.truncate(1);
+        } else {
+            inner.segments.clear();
         }
     }
 
@@ -217,7 +236,6 @@ fn build_output_stream(
             }
             if src.is_empty() {
                 out.fill(0.0);
-                levels.note_playback_idle();
                 return;
             }
             let sq: f32 = src.iter().map(|s| s * s).sum::<f32>() / src.len() as f32;
@@ -295,11 +313,15 @@ mod tests {
         let mut started = Vec::new();
         let _ = ring.drain(10, &mut started); // segment 1 is audible
         ring.clear_queued();
-        // The remaining 90 samples of segment 1 still play; 2 and 3 are
-        // gone without ever reporting a start.
+        // Segment 1's still-arriving tail keeps appending (its id is
+        // live) — test 7: the audible sentence must play out IN FULL,
+        // including frames delivered after the preempt.
+        ring.push(1, &[0.1; 50]);
+        // Late frames for the cancelled segments go nowhere.
+        ring.push(2, &[0.2; 50]);
         started.clear();
-        let out = ring.drain(200, &mut started);
-        assert_eq!(out.len(), 90);
+        let out = ring.drain(400, &mut started);
+        assert_eq!(out.len(), 140, "90 buffered + 50 late tail frames");
         assert!(started.is_empty());
         assert!(ring.is_empty());
 
@@ -318,7 +340,11 @@ mod tests {
         let _ = ring.drain(5, &mut started); // segment 1 became audible
         ring.clear();
         assert!(ring.is_empty());
-        // Segment 2 never started — nothing may report it after a clear.
+        // Segment 2 never started — nothing may report it after a clear,
+        // and late frames for BOTH ids are tombstoned (a barged sentence
+        // must not resurrect when its in-flight audio lands).
+        ring.push(1, &[0.1; 20]);
+        ring.push(2, &[0.2; 20]);
         started.clear();
         let out = ring.drain(100, &mut started);
         assert!(out.is_empty() && started.is_empty());

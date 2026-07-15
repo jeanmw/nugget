@@ -384,17 +384,19 @@ async fn run_engine(mut ctx: EngineCtx) {
                 // or in-flight is stale. Preempt instead of queueing
                 // behind it (run 3) — but let the currently AUDIBLE
                 // sentence finish: cutting it mid-word was test 2's
-                // dominant complaint ("you cut yourself off"), and the
-                // sentence is already in the transcript.
+                // dominant complaint ("you cut yourself off"). NO TTS
+                // clear here (test 7): the audible sentence's tail is
+                // still streaming in from Deepgram, and an upstream
+                // Clear cuts it mid-word too. The ring's tombstones
+                // discard the cancelled sentences' frames instead.
                 if let Some(p) = pipeline.take() {
                     p.abort();
                 }
                 if audio_playing || !pending.is_empty() {
-                    ctx.tts.clear();
                     ctx.ring.clear_queued();
                     pending.clear();
                     tracing::debug!("practice: preempted queued playback");
-                    log_ev(&ctx.log, "preempt", "queued playback cleared");
+                    log_ev(&ctx.log, "preempt", "queued playback tombstoned; audible sentence plays out");
                 }
                 // A cut-off reply's audible prefix goes into history
                 // BEFORE the new user turn, so the alternation stays
@@ -480,24 +482,22 @@ async fn run_engine(mut ctx: EngineCtx) {
                             is_final,
                         });
 
-                        // Barge-in: ≥2-word non-echo speech while audio
-                        // is in the ring, AND recent mic energy at least
-                        // half the playback level (ASR-garbled echo
-                        // evades the text filter but not the energy
-                        // gate — run 2), AND the speech STARTED after
-                        // the reply became audible. Speech the user was
-                        // already producing when the counterpart began
-                        // talking is overlap, not an interruption — it
-                        // plays out like real conversational overlap
-                        // (test 2: every counterpart interjection died
-                        // mid-word to the user's ongoing monologue).
+                        // Barge-in: ≥2-word speech while audio is in the
+                        // ring, STARTED after the reply became audible
+                        // (pre-onset speech is conversational overlap —
+                        // test 2), and CLEARLY not echo-shaped (test 7:
+                        // the counterpart's own 2-token echo barged
+                        // itself; and on hot speaker rigs echo is as
+                        // loud at the mic as the user's voice, so no
+                        // energy threshold separates them — text +
+                        // timing carry the decision).
                         let audio_playing = !ctx.ring.is_empty();
                         if audio_playing
                             && text.split_whitespace().count() >= 2
                             && t_start >= playback_onset
                         {
-                            let (dominates, mic, pb) = ctx.levels.mic_dominates_playback();
-                            if dominates {
+                            let overlap = played.overlap_with_played(&text);
+                            if overlap < turn::BARGE_ECHO_OVERLAP {
                                 if let Some(p) = pipeline.take() {
                                     p.abort();
                                 }
@@ -517,20 +517,15 @@ async fn run_engine(mut ctx: EngineCtx) {
                                     spoken_this_reply.clear();
                                 }
                                 ctx.counters.barge_ins.fetch_add(1, Ordering::Relaxed);
-                                tracing::info!(
-                                    mic_peak = mic,
-                                    playback = pb,
-                                    "practice: barge-in — playback stopped"
-                                );
-                                log_ev(&ctx.log, "barge_in", &format!("mic {mic:.4} pb {pb:.4} · {text}"));
+                                tracing::info!(overlap, "practice: barge-in — playback stopped");
+                                log_ev(&ctx.log, "barge_in", &format!("overlap {overlap:.2} · {text}"));
                             } else {
                                 tracing::debug!(
-                                    mic_peak = mic,
-                                    playback = pb,
+                                    overlap,
                                     text = %text,
-                                    "practice: barge suppressed (mic below dominance)"
+                                    "practice: barge suppressed (echo-shaped)"
                                 );
-                                log_ev(&ctx.log, "barge_suppressed", &format!("mic {mic:.4} pb {pb:.4} · {text}"));
+                                log_ev(&ctx.log, "barge_suppressed", &format!("overlap {overlap:.2} · {text}"));
                             }
                         }
                     }

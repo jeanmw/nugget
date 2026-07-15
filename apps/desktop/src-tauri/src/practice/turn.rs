@@ -8,7 +8,7 @@
 //! — spike run 5 proved that live re-testing burns tester patience fast.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
 /// Quiet window before committing a turn that reads FINISHED. Must
@@ -147,12 +147,16 @@ pub struct PlayedText {
 }
 
 const ECHO_OVERLAP: f32 = 0.7;
-/// Min tokens before echo matching: spike run 2 showed 2-token snippets
-/// false-drop real speech ("You are" matched a played sentence). Short
-/// echo fragments that slip through can't BARGE (the RMS dominance gate
-/// stops that), and if one leaks into a committed turn the counterpart's
-/// [PASS] policy absorbs it — observed working in spike run 6.
-const ECHO_MIN_TOKENS: usize = 3;
+/// A barge must be CLEARLY non-echo: looser than the drop threshold,
+/// because killing playback is drastic and garbled echo hovers below
+/// 0.7 overlap. Hardware-independent, unlike the energy gate (test 7:
+/// echo at the mic is as loud as the user's voice on hot speaker rigs).
+pub const BARGE_ECHO_OVERLAP: f32 = 0.4;
+/// Min tokens before echo matching. Was 3 (spike run 2: bare text-match
+/// false-dropped 2-token real speech); now 2, safe because the drop is
+/// co-gated on the time-aligned energy check — and test 7 showed the
+/// counterpart's own 2-token echo ("Good. Thanks.") barging itself.
+const ECHO_MIN_TOKENS: usize = 2;
 
 impl Default for PlayedText {
     fn default() -> Self {
@@ -188,56 +192,53 @@ impl PlayedText {
         }
     }
 
+    /// Highest fraction of the transcript's tokens found in any one
+    /// recently played sentence. 0.0 for sub-2-token snippets (too
+    /// little signal to call either way).
+    pub fn overlap_with_played(&self, transcript: &str) -> f32 {
+        let toks = norm_tokens(transcript);
+        if toks.len() < ECHO_MIN_TOKENS {
+            return 0.0;
+        }
+        self.recent
+            .iter()
+            .filter(|(when, _)| when.elapsed() <= self.window)
+            .map(|(_, played)| {
+                let overlap = toks.iter().filter(|t| played.contains(*t)).count();
+                overlap as f32 / toks.len() as f32
+            })
+            .fold(0.0, f32::max)
+    }
+
     /// True when a mic transcript is (mostly) our own recently played
     /// TTS: ≥70% of its tokens appear in one recently played sentence.
     /// Same tradeoff as the live path's EchoGuard — a user genuinely
-    /// parroting the counterpart verbatim gets dropped too; acceptable.
+    /// parroting the counterpart verbatim gets dropped too; acceptable
+    /// (and the engine additionally requires a quiet mic before
+    /// dropping).
     pub fn is_echo(&self, transcript: &str) -> bool {
-        let toks = norm_tokens(transcript);
-        if toks.len() < ECHO_MIN_TOKENS {
-            return false;
-        }
-        self.recent.iter().any(|(when, played)| {
-            when.elapsed() <= self.window && {
-                let overlap = toks.iter().filter(|t| played.contains(*t)).count();
-                overlap as f32 / toks.len() as f32 >= ECHO_OVERLAP
-            }
-        })
+        self.overlap_with_played(transcript) >= ECHO_OVERLAP
     }
 }
 
-/// Mic/playback energy shared between the mic pump, the playback output
-/// callback, and the engine. Run 2's finding: ASR-garbled echo evades
-/// the text filter but is unmistakable in energy — echoed "speech"
-/// leaves the mic nearly silent (0.0002–0.0024 RMS) while playback runs
-/// 0.0076–0.076; legitimate speech shows mic ≥ playback.
-///
-/// Two views, for two different questions:
-/// - decayed peaks (instantaneous) → barge admission WHILE audio plays;
-/// - time-stamped history → echo decisions, which must compare energies
-///   AT THE TIME THE WORDS WERE SPOKEN. Test 2: short sentences finish
-///   playing before their echo transcript arrives (~1–2s ASR lag), so an
-///   instantaneous check saw decayed playback and kept the echo ("Yeah.
-///   I'm an AI." landed as a founder turn and the counterpart answered
-///   its own voice).
+/// Time-stamped mic/playback energy from the mic pump and the playback
+/// output callback. Energy decisions must be aligned to WHEN the words
+/// were spoken (test 2: short sentences finish playing before their echo
+/// transcript arrives ~1–2s later, so instantaneous checks compare
+/// against decayed playback and get it wrong). Note the playback side is
+/// SIGNAL level (what we synthesized), not acoustic — zero really means
+/// nothing was playing, regardless of speaker volume. Energy is only
+/// consulted for echo drops; barge admission is text+timing based (test
+/// 7: on hot speaker rigs, echo at the mic is as loud as the user's
+/// voice, so no energy threshold separates them).
 #[derive(Default)]
 pub struct Levels {
-    mic_peak: AtomicU32,
-    playback_rms: AtomicU32,
-    playback_peak: AtomicU32,
     /// (session-clock seconds, rms) samples, pruned to ~20s.
     mic_history: std::sync::Mutex<VecDeque<(f64, f32)>>,
     playback_history: std::sync::Mutex<VecDeque<(f64, f32)>>,
 }
 
 const LEVEL_HISTORY_SECS: f64 = 20.0;
-
-/// Decayed-peak update: decays a little every audio callback/chunk
-/// (~10–100ms cadence) and snaps up to the current level.
-fn decay_peak(peak: &AtomicU32, current: f32) {
-    let old = f32::from_bits(peak.load(Ordering::Relaxed));
-    peak.store((old * 0.97).max(current).to_bits(), Ordering::Relaxed);
-}
 
 fn push_history(history: &std::sync::Mutex<VecDeque<(f64, f32)>>, t: f64, rms: f32) {
     let mut h = history.lock().expect("level history poisoned");
@@ -263,31 +264,11 @@ fn peak_in_window(
 
 impl Levels {
     pub fn note_mic(&self, t: f64, rms: f32) {
-        decay_peak(&self.mic_peak, rms);
         push_history(&self.mic_history, t, rms);
     }
 
     pub fn note_playback(&self, t: f64, rms: f32) {
-        self.playback_rms.store(rms.to_bits(), Ordering::Relaxed);
-        decay_peak(&self.playback_peak, rms);
         push_history(&self.playback_history, t, rms);
-    }
-
-    pub fn note_playback_idle(&self) {
-        self.playback_rms.store(0f32.to_bits(), Ordering::Relaxed);
-    }
-
-    /// Barge admission: recent mic energy must be at least half of what
-    /// the speakers are putting out (instantaneous, floored by 30% of the
-    /// recent playback peak so inter-word dips don't open the gate to
-    /// echo). Returns `(dominates, mic_peak, effective_playback)` so
-    /// suppressions can be logged with their evidence.
-    pub fn mic_dominates_playback(&self) -> (bool, f32, f32) {
-        let mic = f32::from_bits(self.mic_peak.load(Ordering::Relaxed));
-        let pb_inst = f32::from_bits(self.playback_rms.load(Ordering::Relaxed));
-        let pb_peak = f32::from_bits(self.playback_peak.load(Ordering::Relaxed));
-        let pb_eff = pb_inst.max(0.3 * pb_peak).max(1e-4);
-        (mic >= 0.5 * pb_eff, mic, pb_eff)
     }
 
     /// Echo decision: was the mic actually louder than playback DURING
@@ -492,32 +473,25 @@ mod tests {
 
     // ── RMS dominance (run-2/3 field data shape) ──
 
+    /// Test 7's self-barge: the counterpart's own 2-token echo ("Good.
+    /// Thanks.") evaded the 3-token echo floor and killed the queued
+    /// sentence. Barge admission requires overlap CLEARLY below the
+    /// barge threshold; short exact echo is far above it.
     #[test]
-    fn dominance_gate_separates_echo_from_real_speech() {
-        let levels = Levels::default();
-        // Playback loud, mic nearly silent → echo shape (run 2's data:
-        // mic 0.0002–0.0024 vs playback 0.0076–0.076). Suppress.
-        levels.note_playback(1.0, 0.05);
-        levels.note_mic(1.0, 0.001);
-        let (dominates, _, _) = levels.mic_dominates_playback();
-        assert!(!dominates, "near-silent mic must not barge");
-        // Real speech over playback: mic at least comparable. Admit.
-        levels.note_mic(1.1, 0.06);
-        let (dominates, _, _) = levels.mic_dominates_playback();
-        assert!(dominates, "loud mic over playback must barge");
-    }
-
-    #[test]
-    fn dominance_gate_floors_on_recent_playback_peak() {
-        let levels = Levels::default();
-        // A loud playback peak, then an inter-word dip to near-zero
-        // instantaneous RMS: the 30%-of-peak floor keeps quiet echo out.
-        levels.note_playback(1.0, 0.08);
-        levels.note_playback(1.1, 0.001);
-        levels.note_mic(1.1, 0.002);
-        let (dominates, _, pb_eff) = levels.mic_dominates_playback();
-        assert!(pb_eff > 0.01, "effective playback must be floored by the peak");
-        assert!(!dominates);
+    fn barge_overlap_blocks_short_echo_but_not_real_interruptions() {
+        let mut played = PlayedText::default();
+        played.remember("Good, thanks. You're pitching today?");
+        // The exact test-7 echo shape: 2 tokens, 100% overlap.
+        assert!(played.overlap_with_played("Good. Thanks.") >= BARGE_ECHO_OVERLAP);
+        // And it now text-matches as echo too (min tokens 3 → 2).
+        assert!(played.is_echo("Good. Thanks."));
+        // A genuine interruption shares almost nothing with played text.
+        assert!(
+            played.overlap_with_played("Hold on, let me stop you") < BARGE_ECHO_OVERLAP,
+            "real interruptions must stay bargeable"
+        );
+        // Single tokens carry too little signal to call either way.
+        assert_eq!(played.overlap_with_played("Good."), 0.0);
     }
 
     /// Test 2's speakers leak: "Yeah, I'm an AI practice counterpart."
