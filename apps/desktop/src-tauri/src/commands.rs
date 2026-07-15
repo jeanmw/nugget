@@ -3798,35 +3798,20 @@ pub async fn start_practice_session(app: tauri::AppHandle) -> Result<String, Str
     )
     .await;
 
-    // Utterance forwarder — mirrors the live forwarder: EchoGuard as the
-    // transcript-level echo layer (primed by the injected Prospect final
-    // at playback start, BEFORE any mic echo of it can finalize), UI
-    // event, DB persist, coach buffer, and the cancel-aware complete /
-    // stream-lost split. No lexical matcher: Pass-1 practice is
+    // Utterance forwarder — mirrors the live forwarder: UI event, DB
+    // persist, coach buffer, and the cancel-aware complete / stream-lost
+    // split. Deliberately NO EchoGuard here: the engine is the single
+    // echo authority (played-text match + mic-dominance), and a second
+    // text-only layer re-eats real speech the engine correctly kept —
+    // test 1's "repeat the question back" answers vanished to exactly
+    // that class of filter. No lexical matcher: Pass-1 practice is
     // builtin-mode only.
     let app_for_utterances = app.clone();
     let buffer_for_utterances = Arc::clone(&buffer);
     let sid_for_utterances = session_id.clone();
     let db_for_utterances = Arc::clone(&db);
     tokio::spawn(async move {
-        let mut echo_guard = EchoGuard::new();
         while let Some(u) = inject_rx.recv().await {
-            if u.is_final {
-                match u.speaker {
-                    SpeakerId::Prospect => {
-                        echo_guard.remember_prospect(u.t_end, &u.text);
-                    }
-                    SpeakerId::Founder => {
-                        if echo_guard.is_prospect_echo(u.t_end, &u.text) {
-                            tracing::debug!(text = %u.text, "practice echo dedup: dropping founder utterance matching injected counterpart text");
-                            continue;
-                        }
-                        echo_guard.remember_founder(u.t_end, &u.text);
-                    }
-                    _ => {}
-                }
-            }
-
             let speaker_str = match u.speaker {
                 SpeakerId::Founder => "founder",
                 SpeakerId::Prospect => "prospect",

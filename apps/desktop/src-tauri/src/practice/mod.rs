@@ -357,15 +357,22 @@ async fn run_engine(mut ctx: EngineCtx) {
                         }
                     }
                     DgTurnEvent::Transcript { text, is_final, speech_final, t_start, t_end } => {
-                        // Echo-ladder layer 2: we know exactly what text
-                        // is playing — drop mic transcripts of it before
-                        // they contaminate the turn or barge the
-                        // counterpart. (Layer 3 = the forwarder's
-                        // EchoGuard, primed by injection-at-playback-start.)
+                        // Echo drop needs BOTH field signals: the text
+                        // matches recently played TTS AND the mic has
+                        // been near-silent (real echo leaves it at
+                        // ~1/10th of playback level — run 2 data). Text
+                        // alone ate the user's real answers in test 1:
+                        // repeating the counterpart's own words back
+                        // ("who's bought what") is a 100% token match,
+                        // but a live voice dominates the mic.
                         if played.is_echo(&text) {
-                            ctx.counters.echo_drops.fetch_add(1, Ordering::Relaxed);
-                            tracing::debug!(text = %text, is_final, "practice: echo drop");
-                            continue;
+                            let (dominates, mic, pb) = ctx.levels.mic_dominates_playback();
+                            if !dominates {
+                                ctx.counters.echo_drops.fetch_add(1, Ordering::Relaxed);
+                                tracing::debug!(text = %text, is_final, mic_peak = mic, playback = pb, "practice: echo drop");
+                                continue;
+                            }
+                            tracing::debug!(text = %text, mic_peak = mic, playback = pb, "practice: echo-shaped text kept — mic dominant (repeat-back)");
                         }
                         gate.on_speech();
                         if is_final {

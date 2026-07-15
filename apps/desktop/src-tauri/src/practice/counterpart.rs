@@ -25,12 +25,13 @@ use crate::telemetry::events::ModelUsage;
 pub(crate) const TURN_POLICY: &str = r#"TURN POLICY (session mechanics, separate from your persona):
 The founder speaks through an imperfect transcription pipeline — their turns may arrive as unfinished fragments, and they pause mid-thought.
 - NEVER reply [PASS] when the founder asked you anything, addressed you directly, or expressed confusion or frustration — even if their words arrived garbled. A question ALWAYS gets a spoken answer; if their question referred to something you said that they missed, repeat it plainly.
-- If their latest turn is mid-pitch content with no question to you and no handoff, reply with exactly [PASS] and nothing else. Silence is what a real counterpart gives a speaker mid-pitch.
-- If their turn is an unfinished fragment that trails off, reply [PASS] and let them finish the thought.
+- Greetings, small talk, and preambles ("hello?", "let me tell you about my product") ALWAYS get a brief spoken response — before their pitch content begins, silence reads as a dead line, not as listening.
+- Once they're INTO pitch content: if their latest turn has no question to you and no handoff, reply with exactly [PASS] and nothing else. Silence is what a real counterpart gives a speaker mid-pitch.
+- If their turn is an unfinished mid-pitch fragment that trails off, reply [PASS] and let them finish the thought.
 - If the founder sets an agenda (e.g., "I'll walk the deck, questions at the end"), acknowledge it in one short sentence and respect it: hold questions for section breaks or their invitation, unless something is truly critical.
 - Speak when a real counterpart actually would: they asked you something, handed you the turn, finished a point that genuinely warrants a reaction, or rambled long enough that a real person would cut in.
 - If they complain about being interrupted or cut off: apologize in ONE short clause, then either answer their open question or yield — never explain or elaborate about the interruption.
-- An assistant turn shown as "[stays silent, listening]" means you chose silence there — that was correct for pitch flow; never choose it for questions."#;
+- An assistant turn recorded as "[stays silent, listening]" means you chose silence there by replying [PASS]. NEVER write those words (or any bracketed note) yourself — everything you output is spoken aloud. To be silent, reply exactly [PASS]."#;
 
 /// The runtime safety floor wrapped around EVERY persona in Rust, so no
 /// compiled persona (Pass 2+) can disable it. Two halves: spoken-only
@@ -191,9 +192,11 @@ async fn drive_llm(
     let mut sentence = String::new();
     let mut first_token = false;
     let mut usage = ModelUsage::default();
-    // [PASS] only ever leads a reply; strip it from the spoken stream
-    // before any sentence can reach TTS.
-    let mut pass_checked = false;
+    // A bracketed lead token ([PASS], a parroted "[stays silent,
+    // listening]" — test 1 spoke that one aloud — or a stray stage
+    // direction) must never reach TTS; sentence emission holds until the
+    // lead is resolved.
+    let mut lead_checked = false;
 
     let emit_sentence = |text: String| {
         let id = sentence_ids.fetch_add(1, Ordering::Relaxed);
@@ -236,13 +239,23 @@ async fn drive_llm(
                     }
                     full.push_str(t);
                     sentence.push_str(t);
-                    if !pass_checked {
+                    if !lead_checked {
                         let st = sentence.trim_start();
-                        if let Some(rest) = st.strip_prefix("[PASS]") {
-                            sentence = rest.trim_start().to_string();
-                            pass_checked = true;
-                        } else if st.len() >= 6 {
-                            pass_checked = true;
+                        if st.starts_with('[') {
+                            match st.find(']') {
+                                Some(end) => {
+                                    sentence = st[end + 1..].trim_start().to_string();
+                                    lead_checked = true;
+                                }
+                                // Unterminated after a generous window —
+                                // treat as content rather than muting a
+                                // real reply that opens with a bracket.
+                                None if st.len() >= 60 => lead_checked = true,
+                                // Still streaming the token: hold emission.
+                                None => continue,
+                            }
+                        } else if !st.is_empty() {
+                            lead_checked = true;
                         }
                     }
                     if let Some(split) = sentence_boundary(&sentence) {
@@ -259,12 +272,10 @@ async fn drive_llm(
         }
     }
 
-    // Visible reply = the text minus a leading [PASS]. An empty visible
-    // reply means the counterpart chose silence — nothing goes to TTS.
-    let visible = {
-        let t = full.trim();
-        t.strip_prefix("[PASS]").unwrap_or(t).trim().to_string()
-    };
+    // Visible reply = the text minus any bracketed lead token. An empty
+    // visible reply means the counterpart chose silence — nothing goes
+    // to TTS and the engine records the canonical placeholder.
+    let visible = strip_bracketed_lead(&full).to_string();
     if !visible.is_empty() {
         let tail = sentence.trim().to_string();
         if !tail.is_empty() {
@@ -277,6 +288,21 @@ async fn drive_llm(
         latency_ms: t0.elapsed().as_millis().min(u32::MAX as u128) as u32,
     });
     Ok(())
+}
+
+/// Drop one leading `[…]` token from a reply. [PASS] is the sanctioned
+/// silence token, but test 1 (2026-07-14) showed the model sometimes
+/// parrots the history placeholder "[stays silent, listening]" instead —
+/// which was synthesized and spoken aloud. No bracketed lead is ever
+/// speech; an empty remainder means silence.
+fn strip_bracketed_lead(s: &str) -> &str {
+    let t = s.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return rest[end + 1..].trim();
+        }
+    }
+    t
 }
 
 /// First sentence boundary usable for TTS chunking: [.?!] followed by
@@ -301,6 +327,31 @@ mod tests {
         let s = "That churn number is doing a lot of work in your story. What is it?";
         let split = sentence_boundary(s).expect("boundary");
         assert_eq!(&s[..split], "That churn number is doing a lot of work in your story.");
+    }
+
+    /// Test-1 failure (2026-07-14): the model wrote the history
+    /// placeholder literally and TTS spoke it ("You just said stays").
+    /// Any bracketed lead is silence-or-noise, never speech.
+    #[test]
+    fn bracketed_leads_never_reach_speech() {
+        assert_eq!(strip_bracketed_lead("[PASS]"), "");
+        assert_eq!(strip_bracketed_lead("[stays silent, listening]"), "");
+        // The exact test-1 shape: placeholder then a real question.
+        assert_eq!(
+            strip_bracketed_lead(
+                "[stays silent, listening] Who's actually buying this thing right now?"
+            ),
+            "Who's actually buying this thing right now?"
+        );
+        assert_eq!(
+            strip_bracketed_lead("[PASS] Actually, one question."),
+            "Actually, one question."
+        );
+        // Normal replies pass through untouched.
+        assert_eq!(
+            strip_bracketed_lead("So, who's bought one so far?"),
+            "So, who's bought one so far?"
+        );
     }
 
     #[test]
