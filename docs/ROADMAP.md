@@ -292,3 +292,12 @@ Pass 4 assessed live re-routing and **skipped** it (see `docs/DECISIONS.md` — 
 - **Report tone + structure overhaul (next pass, design parked in the Pass 4 plan + DECISIONS).** Research-backed constructive-feedback framing (wins-first, task-focused misses, wise-feedback assurance; avoid the debunked Losada ratio) + tighter value-first layout with prioritized ≤3 action sets. Protected skepticism/evidence/counter-interpretation sentences stay verbatim — skepticism ≠ harshness.
 - **Should a strong custom-mode match beat a curated verdict?** Today the matcher only runs on `other` verdicts, so a curated misread never consults the user's own modes. **Decided 2026-07-08: keep curated-first for now**; revisit alongside any re-routing work.
 - **GEN-02/03 felt latency (~45-75s post-question).** Semi-inherent: "unanswered" is only observable after the answer window passes, and the dwell gates were tuned UP from earlier premature-fire rounds. Revisit only with real-call data.
+
+## Software AEC — remove the VPIO shared-state dependency (parked 2026-07-16, with trigger)
+
+The macOS voice-processed mic (VPIO) conflicts with conferencing apps at the shared-device level (see `docs/DECISIONS.md` 2026-07-16); disabling its AGC fixed the acute far-end-can't-hear-founder bug but a slight residual outbound quieting remains whenever a session runs on speakers. The durable fix is the Granola/Recall.ai pattern: raw cpal mic + our own echo canceller with the SCK system-audio stream as the far-end reference (both streams already meet in the forwarder) — zero shared OS state, structurally cannot affect Zoom/Meet.
+
+- **Candidate:** WebRTC AEC3 via `webrtc-audio-processing` (drift-tolerant delay estimation — needed, SCK and mic run on different clocks); speexdsp as the simpler fallback. Quality bar is attribution-grade (don't transcribe the remote as the founder), well below call-grade.
+- **De-risk offline first** (spike pattern, like `apps/desktop/spike/`): record raw mic + SCK streams from one real speaker call to disk, run AEC3 over the files, measure echo residue vs the VPIO transcript. Only then touch the live path.
+- **Dead ends already ruled out:** CATap/process taps (output-only), ScreenCaptureKit `captureMicrophone` (no built-in AEC), any "cooperative" VPIO mode (doesn't exist).
+- **Trigger to un-park:** any dogfooder's counterpart reports difficulty hearing them with the AGC-off build, or the residual quieting shows up as a complaint on a real call.
