@@ -127,34 +127,19 @@ class AudioCapture: NSObject, SCStreamOutput {
 /// system-audio path so the Rust parent reads it the same way.
 class MicCapture {
     private let engine = AVAudioEngine()
-    private var converter: AVAudioConverter?
     private var configObserver: NSObjectProtocol?
-
-    // We resample to a FIXED 16 kHz mono inside the helper rather than emitting
-    // the device's native rate. The Rust parent latches the SAMPLE_RATE once;
-    // if we streamed the native rate, a mid-session audio-route change (plugging
-    // /unplugging headphones, default-device switch) that lands on a device with
-    // a different mic rate (AirPods ~24k vs built-in 48k) would be resampled
-    // with the wrong ratio downstream — which reads as "the founder's voice
-    // stopped". A fixed output rate makes the byte stream invariant to the route.
-    private let targetRate: Double = 16000
-    private lazy var targetFormat: AVAudioFormat = AVAudioFormat(
-        commonFormat: .pcmFormatFloat32,
-        sampleRate: targetRate,
-        channels: 1,
-        interleaved: false
-    )!
+    private var reportedRate = false
 
     func start() throws {
-        // Handshake: the parent reads this off stderr. Fixed, emitted once.
-        log("SAMPLE_RATE:\(Int(targetRate))")
         try configure()
 
         // AVAudioEngine tears itself down on a hardware-config change (audio
         // route / sample-rate change). Without handling this, unplugging or
         // plugging headphones mid-call silently kills the mic tap and the
-        // founder disappears from the transcript. Rebuild the tap + converter
-        // for the new device and restart the engine so the mic keeps flowing.
+        // founder disappears from the transcript. Rebuild the tap and restart
+        // the engine on the new device so the mic keeps flowing. Voice
+        // processing keeps the input format (and thus the rate reported below)
+        // stable across the switch, so the parent's latched rate stays valid.
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
@@ -191,13 +176,22 @@ class MicCapture {
     }
 
     private func installTapAndStart(on input: AVAudioInputNode) {
-        let inFormat = input.outputFormat(forBus: 0)
-        // AVAudioConverter handles anti-aliased sample-rate conversion and any
-        // channel mixdown to our fixed 16 kHz mono target.
-        converter = AVAudioConverter(from: inFormat, to: targetFormat)
+        let format = input.outputFormat(forBus: 0)
+        // Handshake: the parent reads this off stderr once to know the PCM rate
+        // (it resamples to 16 kHz). Voice processing keeps the format stable
+        // across reconfigures, so we report only on the first install.
+        if !reportedRate {
+            log("SAMPLE_RATE:\(Int(format.sampleRate))")
+            reportedRate = true
+        }
 
-        input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buffer, _ in
-            self?.emit(buffer)
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            guard let channelData = buffer.floatChannelData else { return }
+            let frames = Int(buffer.frameLength)
+            guard frames > 0 else { return }
+            // Channel 0 (voice processing yields a mono near-end signal).
+            let data = Data(bytes: channelData[0], count: frames * MemoryLayout<Float>.size)
+            FileHandle.standardOutput.write(data)
         }
 
         engine.prepare()
@@ -207,32 +201,6 @@ class MicCapture {
         } catch {
             log("ERROR: mic engine start failed: \(error.localizedDescription)")
         }
-    }
-
-    private func emit(_ buffer: AVAudioPCMBuffer) {
-        guard let converter = converter else { return }
-        let srcRate = buffer.format.sampleRate
-        guard srcRate > 0 else { return }
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * targetRate / srcRate) + 16
-        guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
-
-        var consumed = false
-        var convErr: NSError?
-        let status = converter.convert(to: out, error: &convErr) { _, inStatus in
-            if consumed {
-                inStatus.pointee = .noDataNow
-                return nil
-            }
-            consumed = true
-            inStatus.pointee = .haveData
-            return buffer
-        }
-        guard status != .error else { return }
-
-        let frames = Int(out.frameLength)
-        guard frames > 0, let ch = out.floatChannelData else { return }
-        let data = Data(bytes: ch[0], count: frames * MemoryLayout<Float>.size)
-        FileHandle.standardOutput.write(data)
     }
 
     private func reconfigure() {
