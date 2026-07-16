@@ -6469,14 +6469,18 @@ fn render_transcript_md(
         session.utterances.len()
     ));
     out.push_str("## Transcript\n\n");
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(session.utterances.iter().map(|u| u.remote_label));
     for u in &session.utterances {
         if !u.is_final {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         out.push_str(&format!(
             "**[{}] {}:** {}\n\n",
@@ -6851,14 +6855,18 @@ fn render_transcript_txt(
         session.session.duration_sec,
         session.utterances.len()
     ));
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(session.utterances.iter().map(|u| u.remote_label));
     for u in &session.utterances {
         if !u.is_final {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         out.push_str(&format!(
             "[{}] {}: {}\n",
@@ -8594,11 +8602,15 @@ fn render_transcript_for_email(
 ) -> String {
     const CAP: usize = 60_000;
     let mut out = String::new();
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(utterances.iter().map(|u| u.remote_label));
     for u in utterances.iter().filter(|u| u.is_final) {
         let label = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         let line = format!("{label}: {}\n", u.text);
         if out.len() + line.len() > CAP {
