@@ -291,15 +291,26 @@ This satisfies the hard requirement — accurate on speakers or headphones, Mac
 or Windows, no configuration prioritised — because echo is removed before
 diarization/attribution ever sees it.
 
-### 6. Label revision semantics (verify in Phase 1)
+### 6. Finals for the record, partials for the live line (2026-07-16)
 
-Speechmatics documents small retrospective label corrections at sentence
-boundaries. We consume finals only; the working assumption is finals are
-label-stable. **Phase 1 must verify this on a live session** — if finals can
-be revised post-emission, we either accept the provisional label (spike
-evidence: labels were already correct at final time) or add a
-`transcript:utterance_updated` event. Do not build the update event
-speculatively.
+The **stored + coached** transcript is finals only (`AddTranscript`) — those go
+through the merge mapper, the DB, EchoGuard, and the coach (all gated on
+`is_final`). Speechmatics documents small retrospective label corrections at
+sentence boundaries; the working assumption (spike evidence) is finals are
+label-stable at emit time, so we take the final's label without an
+`transcript:utterance_updated` event.
+
+**Partials (`enable_partials: true`) drive the live interim line only.** Dogfood
+showed the finals-only display lagged ~2s (max_delay + merge batching), so we
+turned on partials: `AddPartialTranscript` results emit as `is_final=false`
+utterances that **bypass the merge mapper** (no buffering, emitted the instant
+they arrive) and reuse the existing interim UI (greyed/italic `currentInterim`
+in `LiveSession.tsx`, already built for Deepgram interims). They never touch the
+DB, EchoGuard, coach, or the `remote_speaker_count` — the merged final that
+follows replaces them. Attribution stays safe because the YOU/THEM split rides
+the physical `channel` field (mic="you", any other="them"), which is as stable
+in a partial as in a final; the per-speaker diarizer sub-label (unstable in
+partials) isn't consumed until Phase 2. No frontend change was needed.
 
 ### 7. Telemetry (no content, per CLAUDE.md)
 

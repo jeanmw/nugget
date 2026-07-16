@@ -64,7 +64,8 @@ pub struct ChannelFrame {
     pub pcm: Vec<i16>,
 }
 
-/// A diarized final span before role mapping.
+/// A diarized span before role mapping. `is_final=false` marks a provisional
+/// partial that drives the live interim line and is never merged or persisted.
 #[derive(Debug, Clone)]
 struct RawUtterance {
     /// Which channel produced it (mic = founder, system = remote).
@@ -75,6 +76,9 @@ struct RawUtterance {
     text: String,
     t_start: f64,
     t_end: f64,
+    /// False for an `AddPartialTranscript` (display-only interim); true for a
+    /// committed `AddTranscript` final.
+    is_final: bool,
 }
 
 pub struct SpeechmaticsStream {
@@ -130,7 +134,13 @@ impl SpeechmaticsStream {
                 "operating_point": "enhanced",
                 "diarization": "channel_and_speaker",
                 "channel_diarization_labels": [CHANNEL_YOU, CHANNEL_THEM],
-                "enable_partials": false,
+                // Partials drive the live interim line (greyed/italic in the UI)
+                // so the transcript reads near-realtime instead of waiting on
+                // max_delay finals. Partials are display-only: they never reach
+                // the DB, echo-guard, or coach (all gated on is_final), and the
+                // YOU/THEM split rides the physical `channel` field (as stable
+                // in partials as in finals), not the per-speaker diarizer label.
+                "enable_partials": true,
                 "max_delay": MAX_DELAY_SECS,
             },
         });
@@ -222,25 +232,31 @@ impl SpeechmaticsStream {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
-                match v["message"].as_str() {
-                    Some("AddTranscript") => {
-                        let chan = match v["channel"].as_str() {
-                            Some(CHANNEL_YOU) => Chan::Mic,
-                            // Any non-"you" channel (incl. absent) is the
-                            // remote side — never mis-seat the founder.
-                            _ => Chan::System,
-                        };
-                        let mut receiver_gone = false;
-                        for raw in raw_utterances_from_results(chan, &v["results"]) {
-                            if raw_tx.send(raw).is_err() {
-                                receiver_gone = true;
-                                break;
-                            }
-                        }
-                        if receiver_gone {
+                let (is_final, is_transcript) = match v["message"].as_str() {
+                    Some("AddTranscript") => (true, true),
+                    Some("AddPartialTranscript") => (false, true),
+                    _ => (false, false),
+                };
+                if is_transcript {
+                    let chan = match v["channel"].as_str() {
+                        Some(CHANNEL_YOU) => Chan::Mic,
+                        // Any non-"you" channel (incl. absent) is the
+                        // remote side — never mis-seat the founder.
+                        _ => Chan::System,
+                    };
+                    let mut receiver_gone = false;
+                    for raw in raw_utterances_from_results(chan, &v["results"], is_final) {
+                        if raw_tx.send(raw).is_err() {
+                            receiver_gone = true;
                             break;
                         }
                     }
+                    if receiver_gone {
+                        break;
+                    }
+                    continue;
+                }
+                match v["message"].as_str() {
                     Some("EndOfTranscript") => break,
                     Some("Error") => {
                         tracing::error!("speechmatics error message: {text}");
@@ -347,12 +363,13 @@ fn spawn_channel_mapper(
         let idle = std::time::Duration::from_millis(FLUSH_IDLE_MS);
 
         let emit = |raw: RawUtterance, tx: &mpsc::UnboundedSender<Utterance>| -> bool {
+            let is_final = raw.is_final;
             tx.send(Utterance {
                 speaker: role_of(&raw),
                 text: raw.text,
                 t_start: raw.t_start,
                 t_end: raw.t_end,
-                is_final: true,
+                is_final,
             })
             .is_ok()
         };
@@ -402,6 +419,16 @@ fn spawn_channel_mapper(
                     break;
                 }
                 Some(Some(raw)) => {
+                    // Partials are display-only: emit straight through as an
+                    // interim (is_final=false) without touching the merge slots
+                    // or the remote-speaker counter. They drive the live UI line
+                    // and are replaced by the merged final that follows.
+                    if !raw.is_final {
+                        if !emit(raw, &tx) {
+                            return;
+                        }
+                        continue;
+                    }
                     if raw.chan == Chan::System {
                         remote_speakers.insert(raw.speaker.clone());
                         counter.observe(remote_speakers.len().min(u8::MAX as usize) as u8);
@@ -440,7 +467,7 @@ fn spawn_channel_mapper(
 /// Group one AddTranscript's word/punctuation results into contiguous
 /// same-speaker runs within a channel. Punctuation attaches to the current
 /// run without a leading space and never opens one.
-fn raw_utterances_from_results(chan: Chan, results: &Value) -> Vec<RawUtterance> {
+fn raw_utterances_from_results(chan: Chan, results: &Value, is_final: bool) -> Vec<RawUtterance> {
     let mut out: Vec<RawUtterance> = Vec::new();
     for r in results.as_array().into_iter().flatten() {
         let alt = &r["alternatives"][0];
@@ -472,6 +499,7 @@ fn raw_utterances_from_results(chan: Chan, results: &Value) -> Vec<RawUtterance>
                 text: content.to_string(),
                 t_start,
                 t_end,
+                is_final,
             });
         }
     }
@@ -507,6 +535,7 @@ mod tests {
             text: "x".into(),
             t_start: t0,
             t_end: t1,
+            is_final: true,
         }
     }
 
@@ -557,20 +586,77 @@ mod tests {
             punct(".", "S1", 0.6),
             word("hi", "S2", 1.0, 1.2),
         ]);
-        let out = raw_utterances_from_results(Chan::System, &results);
+        let out = raw_utterances_from_results(Chan::System, &results, true);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].speaker, "S1");
         assert_eq!(out[0].text, "hey there.");
         assert_eq!(out[1].speaker, "S2");
         assert!(out.iter().all(|u| u.chan == Chan::System));
+        assert!(out.iter().all(|u| u.is_final));
     }
 
     #[test]
     fn leading_punctuation_never_opens_a_run() {
         let results = json!([punct(",", "S1", 0.0), word("so", "S1", 0.1, 0.3)]);
-        let out = raw_utterances_from_results(Chan::Mic, &results);
+        let out = raw_utterances_from_results(Chan::Mic, &results, true);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "so");
+    }
+
+    #[test]
+    fn partials_are_marked_not_final() {
+        let results = json!([word("hello", CHANNEL_YOU, 0.0, 0.4)]);
+        let out = raw_utterances_from_results(Chan::Mic, &results, false);
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].is_final);
+    }
+
+    #[tokio::test]
+    async fn partials_pass_through_immediately_without_merging() {
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
+        let mut out_rx = spawn_channel_mapper(raw_rx, RemoteSpeakerCount::default());
+
+        // A partial must surface on its own, unbuffered, as a non-final
+        // interim — not sit in the merge slot waiting for an idle flush.
+        raw_tx
+            .send(RawUtterance {
+                chan: Chan::System,
+                speaker: "S1".into(),
+                text: "partial words".into(),
+                t_start: 0.0,
+                t_end: 0.5,
+                is_final: false,
+            })
+            .unwrap();
+
+        let got = out_rx.recv().await.expect("interim emitted");
+        assert_eq!(got.speaker, SpeakerId::Prospect);
+        assert_eq!(got.text, "partial words");
+        assert!(!got.is_final);
+    }
+
+    #[tokio::test]
+    async fn finals_still_merge_within_span() {
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
+        let mut out_rx = spawn_channel_mapper(raw_rx, RemoteSpeakerCount::default());
+
+        for (t0, t1, txt) in [(0.0, 1.0, "one"), (1.2, 2.0, "two")] {
+            raw_tx
+                .send(RawUtterance {
+                    chan: Chan::System,
+                    speaker: "S1".into(),
+                    text: txt.into(),
+                    t_start: t0,
+                    t_end: t1,
+                    is_final: true,
+                })
+                .unwrap();
+        }
+        drop(raw_tx); // close the stream so the pending slot flushes and exits
+
+        let got = out_rx.recv().await.expect("merged final emitted");
+        assert!(got.is_final);
+        assert_eq!(got.text, "one two");
     }
 
     #[test]
