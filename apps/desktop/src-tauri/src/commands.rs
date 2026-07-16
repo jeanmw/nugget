@@ -6391,6 +6391,15 @@ fn resume_eligible(
     now: chrono::DateTime<chrono::Utc>,
     from_orphan: bool,
 ) -> bool {
+    // Practice sessions can never resume after a stop (orphaned or not):
+    // this path re-enters `run_live_recording`, which has no counterpart
+    // engine — the roleplay would come back voiceless, with the system-audio
+    // leg and diarization active in violation of the practice invariants.
+    // Restarting from the Practice screen is the supported loop; in-call
+    // pause/resume (the session-map `paused` flag) is unaffected.
+    if meta.is_practice {
+        return false;
+    }
     if from_orphan {
         // An orphan is a session that never cleanly ended — it's still sitting
         // in `recording` because the finalizer never ran. Only those qualify
@@ -6562,6 +6571,9 @@ pub struct OrphanSession {
     pub session_id: String,
     pub title: String,
     pub started_at: String,
+    /// Practice orphans get close-out only — `resume_eligible` refuses
+    /// them, so the UI must not offer a Resume that can only error.
+    pub is_practice: bool,
 }
 
 /// Rows the DB thinks are still recording, minus any id the in-memory
@@ -6588,6 +6600,7 @@ pub async fn list_orphan_sessions(app: tauri::AppHandle) -> Result<Vec<OrphanSes
             session_id: row.id,
             title: row.title,
             started_at: row.started_at,
+            is_practice: row.is_practice,
         })
         .collect())
 }
@@ -10821,6 +10834,15 @@ mod resume_tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             mode: "discovery".into(),
             duration_sec: 10,
+            is_practice: false,
+        }
+    }
+
+    fn practice_meta(status: &str, ended: Option<String>) -> store::SessionEndMeta {
+        store::SessionEndMeta {
+            is_practice: true,
+            mode: "fundraising".into(),
+            ..meta(status, ended)
         }
     }
 
@@ -10843,6 +10865,23 @@ mod resume_tests {
         assert!(!resume_eligible(&meta("planned", None), now, false));
         // complete but no ended_at timestamp -> not resumable
         assert!(!resume_eligible(&meta("complete", None), now, false));
+    }
+
+    /// Practice sessions are NEVER resumable, even when they'd otherwise
+    /// qualify: resume re-enters `run_live_recording`, which cannot respawn
+    /// the counterpart engine (turn gate, TTS, playback) — the roleplay
+    /// would come back voiceless, on a diarize-on, non-mic-only pipeline.
+    /// (In-call pause/resume is unaffected — that's the session-map
+    /// `paused` flag, not this path.)
+    #[test]
+    fn resume_eligible_refuses_practice_sessions() {
+        let now = chrono::Utc::now();
+        let recent = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
+
+        // recent + complete would qualify for a live call -> still refused
+        assert!(!resume_eligible(&practice_meta("complete", recent), now, false));
+        // orphaned practice row (app killed mid-roleplay) -> close-out only
+        assert!(!resume_eligible(&practice_meta("recording", None), now, true));
     }
 
     #[test]

@@ -49,6 +49,9 @@ export interface OrphanSession {
   session_id: string;
   title: string;
   started_at: string;
+  /** Practice orphans can only be closed out — resume is structurally
+   *  impossible (no counterpart engine on the resume path). */
+  is_practice: boolean;
 }
 
 export async function listOrphanSessions(): Promise<OrphanSession[]> {

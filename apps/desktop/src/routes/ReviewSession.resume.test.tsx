@@ -39,6 +39,21 @@ describe("canResumeFromReport", () => {
     const now = Date.parse(endedAt) + FIFTEEN_MIN_MS + 1;
     expect(canResumeFromReport("complete", endedAt, now)).toBe(false);
   });
+
+  it("returns false for a practice session even inside the window", () => {
+    // Resume re-enters the live-call path, which cannot respawn the AI
+    // counterpart — a practice roleplay must restart from the Practice
+    // screen instead.
+    const now = Date.parse("2026-07-07T12:10:00Z");
+    const endedAt = "2026-07-07T12:05:00Z";
+    expect(canResumeFromReport("complete", endedAt, now, true)).toBe(false);
+  });
+
+  it("treats an absent isPractice flag as a real call (resumable)", () => {
+    const now = Date.parse("2026-07-07T12:10:00Z");
+    const endedAt = "2026-07-07T12:05:00Z";
+    expect(canResumeFromReport("complete", endedAt, now, undefined)).toBe(true);
+  });
 });
 
 describe("isAuditStale", () => {
