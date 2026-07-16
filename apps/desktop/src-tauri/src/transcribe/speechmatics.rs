@@ -505,8 +505,9 @@ fn assign_final_label(
     // the system channel this session. No transcript content, diarizer label
     // only. If a genuinely 2-person call only ever logs "remote #1", the
     // committed pass is under-separating and speaker_sensitivity needs a bump.
-    tracing::debug!(
-        target: "transcribe.speechmatics",
+    // NB: no custom `target:` — the log filter enables the module path
+    // (`nugget_lib::transcribe::speechmatics`); a custom target is filtered out.
+    tracing::info!(
         diarizer_label = speaker,
         remote_index = v,
         "speechmatics: new distinct remote speaker (finals)"
