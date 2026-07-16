@@ -379,7 +379,13 @@ fn spawn_channel_mapper(
                     counter.observe(remote_labels.len().min(u8::MAX as usize) as u8);
                     Some(v)
                 }
-                Chan::System => Some(remote_labels.get(&raw.speaker).copied().unwrap_or(next_label)),
+                // Partial: number it ONLY if a final has already confirmed this
+                // speaker. Partial diarization is provisional and noisier than
+                // the committed pass, so trusting a partial's speaker label
+                // (or worse, minting the next index for an unseen one) produced
+                // a phantom "Them 2" on the live line that the authoritative
+                // final then corrected back to "Them 1". Unknown → no number.
+                Chan::System => remote_labels.get(&raw.speaker).copied(),
                 Chan::Mic => None,
             };
             tx.send(Utterance {
@@ -494,6 +500,17 @@ fn assign_final_label(
     let v = *next;
     labels.insert(speaker.to_string(), v);
     *next = next.saturating_add(1);
+    // One line per distinct remote the FINAL (committed) diarization produces —
+    // the ground truth for how many people Speechmatics actually separated on
+    // the system channel this session. No transcript content, diarizer label
+    // only. If a genuinely 2-person call only ever logs "remote #1", the
+    // committed pass is under-separating and speaker_sensitivity needs a bump.
+    tracing::debug!(
+        target: "transcribe.speechmatics",
+        diarizer_label = speaker,
+        remote_index = v,
+        "speechmatics: new distinct remote speaker (finals)"
+    );
     v
 }
 
@@ -666,8 +683,39 @@ mod tests {
         assert_eq!(got.speaker, SpeakerId::Prospect);
         assert_eq!(got.text, "partial words");
         assert!(!got.is_final);
-        // A partial for a not-yet-final speaker shows the next index (1).
-        assert_eq!(got.remote_label, Some(1));
+        // A partial for a speaker no final has confirmed yet is UNNUMBERED —
+        // provisional partial diarization must not mint a phantom "Them 2".
+        assert_eq!(got.remote_label, None);
+    }
+
+    #[tokio::test]
+    async fn partial_numbered_only_after_a_final_confirms_the_speaker() {
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
+        let mut out_rx = spawn_channel_mapper(raw_rx, RemoteSpeakerCount::default());
+
+        let mk = |spk: &str, t0: f64, is_final: bool| RawUtterance {
+            chan: Chan::System,
+            speaker: spk.into(),
+            text: "x".into(),
+            t_start: t0,
+            t_end: t0 + 1.0,
+            is_final,
+        };
+        // Labels are assigned when a final FLUSHES from the merge slot, so the
+        // S2 final flushes S1's slot (assigning S1→1); a following S1 partial
+        // then carries the confirmed label. Emission order: S1 final, S1 partial,
+        // then S2 final on close.
+        raw_tx.send(mk("S1", 0.0, true)).unwrap();
+        raw_tx.send(mk("S2", 2.0, true)).unwrap();
+        raw_tx.send(mk("S1", 3.0, false)).unwrap();
+        drop(raw_tx);
+
+        let e1 = out_rx.recv().await.unwrap();
+        assert!(e1.is_final && e1.remote_label == Some(1));
+        let e2 = out_rx.recv().await.unwrap();
+        assert!(!e2.is_final && e2.remote_label == Some(1)); // confirmed S1
+        let e3 = out_rx.recv().await.unwrap();
+        assert!(e3.is_final && e3.remote_label == Some(2));
     }
 
     #[tokio::test]

@@ -346,9 +346,18 @@ partials) isn't consumed until Phase 2. No frontend change was needed.
   only when ≥2 remotes, via `transcribe::{has_multiple_remotes,counterpart_label}`
   in coach/guidance/ask/audit/flex) → UI "Them N" chips (`lib/transcript.ts`
   `{hasMultipleRemotes,numberedCounterpart}` across Live + Review + nudge cards).
-  Partials look the label up read-only so an interim can't inflate the count.
-  Rust + frontend suites green; typecheck + lint clean. **Multi-remote dogfood
-  pending** (a real ≥2-remote call to confirm the chips + prompt attribution).
+  Partials are numbered ONLY after a final has confirmed that diarizer label —
+  provisional partial diarization is noisier than the committed pass, and an
+  earlier `unwrap_or(next_label)` fallback minted a phantom "Them 2" on the live
+  line that the final then corrected to "Them 1" (fixed 2026-07-16; unconfirmed
+  partial speakers render as a plain unnumbered "Them"). A debug log
+  (`transcribe.speechmatics`) emits one line per distinct FINAL remote so we can
+  see how many people the committed diarization actually separated. **Open
+  question surfaced in dogfood:** on a 2-host podcast the finals sometimes
+  under-separate (mostly one label); if a real ≥2-remote call confirms that, the
+  lever is `speaker_diarization_config.speaker_sensitivity` (spike-confirmed
+  valid key) — tune with the debug-log counts, watching that a 1-on-1 doesn't
+  over-segment.
 - **Phase 3 — flip the default.** After ≥N clean dogfood calls (both
   platforms, headphones AND speakers): `provider: "speechmatics"` default;
   Deepgram stereo stays as automatic fallback on SM connect failure.
