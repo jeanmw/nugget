@@ -384,11 +384,20 @@ export async function listPracticePersonas(): Promise<PracticePersona[]> {
 }
 
 /** Compile a free-form counterpart description into a CompiledPersona
- *  draft for preview. Does not persist. */
+ *  draft for preview. `mode` is the wire call type the persona is for —
+ *  the compiler shapes the counterpart's desires/behaviors to that call's
+ *  methodology. `modeBrief` carries a custom coach mode's counterpart
+ *  description for `custom:<id>` types. Does not persist. */
 export async function compilePracticePersona(
   description: string,
+  mode?: string,
+  modeBrief?: string,
 ): Promise<CompiledPersona> {
-  return invoke<CompiledPersona>("compile_practice_persona", { description });
+  return invoke<CompiledPersona>("compile_practice_persona", {
+    description,
+    mode: mode ?? null,
+    modeBrief: modeBrief ?? null,
+  });
 }
 
 /** Persist a CompiledPersona as a new PracticePersona under a call type

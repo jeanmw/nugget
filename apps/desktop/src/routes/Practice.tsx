@@ -169,6 +169,18 @@ export default function Practice(): JSX.Element {
     });
   }
 
+  // For a custom call type, hand the compiler a brief describing that
+  // counterpart so it shapes behavior the way the built-in methodologies
+  // do — derived from the custom coach mode's own definition.
+  function customModeBrief(callType: string): string | undefined {
+    if (!callType.startsWith("custom:")) return undefined;
+    const cm = customModes.find((m) => `custom:${m.id}` === callType);
+    if (!cm) return undefined;
+    const user = cm.user_label ?? "FOUNDER";
+    const counterpart = cm.counterpart_label ?? "COUNTERPART";
+    return `This is a "${cm.label}" conversation: ${cm.one_liner}. The user plays the ${user} and you are the ${counterpart}. Play the ${counterpart}'s side naturally — make the user earn substance, don't coach them.`;
+  }
+
   async function handleCompile(): Promise<void> {
     if (!editor) return;
     const trimmed = editor.description.trim();
@@ -176,7 +188,11 @@ export default function Practice(): JSX.Element {
     setCompiling(true);
     setEditorError(null);
     try {
-      const draft = await compilePracticePersona(trimmed);
+      const draft = await compilePracticePersona(
+        trimmed,
+        editor.callType,
+        customModeBrief(editor.callType),
+      );
       setEditor((e) => (e ? { ...e, draft } : e));
     } catch (e) {
       setEditorError(String(e));

@@ -327,6 +327,69 @@ describe('/v1/personas/compile', () => {
     expect(sent.messages[0]?.content).toContain('Acme Capital');
   });
 
+  it('leads the compiler message with the target call type + custom brief', async () => {
+    const plan: FetchPlan = {
+      responses: [
+        () =>
+          anthropicJson({
+            content: [{ text: JSON.stringify(compiledPersonaFixture()) }],
+            stop_reason: 'end_turn',
+          }),
+      ],
+      calls: [],
+    };
+    const { db, app } = makeApp({ fetchImpl: makeFetchImpl(plan) });
+    const install = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/personas/compile', {
+      method: 'POST',
+      headers: install.headers,
+      body: JSON.stringify({
+        description: 'A cautious accounting manager.',
+        mode: 'discovery',
+        mode_brief: null,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const sent = JSON.parse(String(plan.calls[0]?.init?.body)) as {
+      messages: Array<{ content: string }>;
+    };
+    expect(sent.messages[0]?.content).toContain('Target call type: discovery');
+  });
+
+  it('maps a custom: mode to the custom call type and forwards the brief', async () => {
+    const plan: FetchPlan = {
+      responses: [
+        () =>
+          anthropicJson({
+            content: [{ text: JSON.stringify(compiledPersonaFixture()) }],
+            stop_reason: 'end_turn',
+          }),
+      ],
+      calls: [],
+    };
+    const { db, app } = makeApp({ fetchImpl: makeFetchImpl(plan) });
+    const install = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/personas/compile', {
+      method: 'POST',
+      headers: install.headers,
+      body: JSON.stringify({
+        description: 'A board member.',
+        mode: 'custom:cm_abc',
+        mode_brief: 'This is a Board Prep conversation. You are the BOARD MEMBER.',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const sent = JSON.parse(String(plan.calls[0]?.init?.body)) as {
+      messages: Array<{ content: string }>;
+    };
+    expect(sent.messages[0]?.content).toContain('Target call type: custom');
+    expect(sent.messages[0]?.content).toContain('Counterpart brief: This is a Board Prep');
+  });
+
   it('accepts a null research_profile (Rust Option<T> None)', async () => {
     const plan: FetchPlan = {
       responses: [

@@ -4397,10 +4397,16 @@ pub async fn list_practice_personas(
         .map_err(|e| format!("load practice personas cache: {e}"))
 }
 
+/// Compile a persona for a specific call type. `mode` is the wire mode
+/// (drives the compiler's per-methodology counterpart brief); `mode_brief`
+/// carries a custom coach mode's counterpart description when `mode` is a
+/// `custom:<id>` type.
 #[tauri::command]
 pub async fn compile_practice_persona(
     app: tauri::AppHandle,
     description: String,
+    mode: Option<String>,
+    mode_brief: Option<String>,
 ) -> Result<crate::practice::persona::CompiledPersona, String> {
     let trimmed = description.trim();
     if trimmed.is_empty() {
@@ -4419,6 +4425,8 @@ pub async fn compile_practice_persona(
     // requests, but part of the wire contract from day one.
     let body = serde_json::json!({
         "description": trimmed,
+        "mode": mode,
+        "mode_brief": mode_brief,
         "research_profile": serde_json::Value::Null,
     });
 

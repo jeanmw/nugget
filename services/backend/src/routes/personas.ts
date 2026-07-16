@@ -48,6 +48,15 @@ const bodySchema = z.object({
 
 const compileSchema = z.object({
   description: z.string().min(1).max(8000),
+  // The call type the persona is being compiled for — the compiler
+  // shapes the counterpart's desires and behaviors to that call's
+  // methodology (a discovery subject ≠ a sales buyer). Optional so
+  // older clients still compile (generic persona).
+  mode: z.string().min(1).max(64).optional(),
+  // For user-defined call types (custom coach modes), a short brief
+  // describing how that counterpart behaves — the compiler treats it
+  // like a built-in type's brief.
+  mode_brief: z.string().max(4000).nullish(),
   // v1.1 seam: verified facts about a real person/company for the
   // compiler to weave in. v1 clients never populate it; `.nullish()`
   // because the desktop's Rust Option<T> serializes None as JSON null.
@@ -252,8 +261,15 @@ export function createPersonasRoutes(
       return c.json({ error: 'provider_key_missing' }, 503);
     }
 
-    const { description, research_profile } = parsed.data;
-    let userMessage = description.trim();
+    const { description, mode, mode_brief, research_profile } = parsed.data;
+    // Lead with the target call type so the compiler picks the right
+    // counterpart behavior brief (see PERSONA_COMPILER_SYSTEM_PROMPT).
+    const callType = mode && mode.startsWith('custom:') ? 'custom' : (mode ?? 'general');
+    let userMessage = `Target call type: ${callType}\n`;
+    if (mode_brief && mode_brief.trim().length > 0) {
+      userMessage += `Counterpart brief: ${mode_brief.trim()}\n`;
+    }
+    userMessage += `\n${description.trim()}`;
     if (research_profile && Object.keys(research_profile).length > 0) {
       userMessage += `\n\nresearch_profile:\n${JSON.stringify(research_profile, null, 2)}`;
     }
