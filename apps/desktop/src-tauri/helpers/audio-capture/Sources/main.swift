@@ -172,6 +172,20 @@ class MicCapture {
                 )
         }
 
+        // Disable VPIO's automatic gain control, keeping AEC + noise
+        // suppression. The macOS input-gain slider is GLOBAL shared state:
+        // our AGC and a conferencing app's own auto-level (Zoom's
+        // "automatically adjust microphone volume") fight over it, and the
+        // loser's outbound mic goes quiet for the far end — dogfood
+        // 2026-07-16: the remote party could barely hear the founder on
+        // laptop speakers whenever a session was live. We never needed AGC
+        // (Deepgram is robust to level); the attribution win comes from the
+        // AEC, which this does not touch. macOS 14+; older OSes keep AGC —
+        // acceptable, the dogfood fleet is Sonoma+.
+        if #available(macOS 14.0, *) {
+            input.isVoiceProcessingAGCEnabled = false
+        }
+
         installTapAndStart(on: input)
     }
 
