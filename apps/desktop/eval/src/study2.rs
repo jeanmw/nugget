@@ -80,6 +80,7 @@ pub fn to_utterances(rows: &[UtteranceRow]) -> Vec<Utterance> {
             t_start: r.t_start,
             t_end: r.t_end,
             is_final: r.is_final,
+            remote_label: r.remote_label,
         })
         .collect()
 }

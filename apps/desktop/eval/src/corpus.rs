@@ -110,7 +110,7 @@ pub fn sessions_by_prefixes(conn: &Connection, prefixes: &[String]) -> Result<Ve
 
 pub fn load_utterances(conn: &Connection, session_id: &str) -> Result<Vec<UtteranceRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, speaker, text, t_start, t_end, is_final \
+        "SELECT id, speaker, text, t_start, t_end, is_final, remote_label \
          FROM utterances WHERE session_id = ?1 AND is_final = 1 ORDER BY t_start",
     )?;
     let rows = stmt.query_map(rusqlite::params![session_id], |row| {
@@ -121,6 +121,7 @@ pub fn load_utterances(conn: &Connection, session_id: &str) -> Result<Vec<Uttera
             t_start: row.get(3)?,
             t_end: row.get(4)?,
             is_final: row.get::<_, i64>(5)? != 0,
+            remote_label: row.get(6)?,
         })
     })?;
     let mut out = Vec::new();

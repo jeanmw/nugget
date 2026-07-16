@@ -8,6 +8,7 @@ import {
   getAudit,
   getSession,
   resumeLiveSession,
+  regenerateAudit,
   saveCustomMode,
   updateSessionTitle,
 } from "@/lib/ipc";
@@ -188,12 +189,37 @@ export default function ReviewSession(): JSX.Element {
         setHasAudit(false);
         // Session is complete but the current audit hasn't materialized
         // yet (never generated, or the latest on disk is a stale pre-resume
-        // one) — it's being generated upstream. Every session with a
-        // transcript gets a report post-Pass-2, General included. Show the
-        // loading spinner; session:audit_ready / _skipped / _failed will
-        // flip this back off when the pipeline finishes.
+        // one — see isAuditStale above). Practice sessions skip background
+        // generation (generate-on-view), so the Summary tab must TRIGGER
+        // generation itself — otherwise sitting on Summary spins forever
+        // and only opening the Coaching tab (which does generate-on-view)
+        // ever kicks it off. Mirror CoachingReport: if there's a
+        // transcript, start generation now; the backend dedupes a
+        // concurrent generation via its in-flight guard, and
+        // session:audit_ready / _skipped / _failed settles the state.
         if (data.status === "complete") {
           setSummaryLoading(true);
+          const hasTranscript = data.utterances.some((u) => u.isFinal);
+          if (hasTranscript) {
+            regenerateAudit(id)
+              .then((generated) => {
+                if (cancelled) return;
+                setAudit(generated);
+                setHasAudit(true);
+                setSummaryLoading(false);
+              })
+              .catch((err) => {
+                if (cancelled) return;
+                // Another surface is already generating — the shared
+                // session:audit_ready listener will deliver the result.
+                if (String(err).includes("generation_in_flight")) return;
+                setSummaryLoading(false);
+                setAuditError(String(err));
+              });
+          } else {
+            setSummaryLoading(false);
+            setSummarySkipped(true);
+          }
         }
       }
     });

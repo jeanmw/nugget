@@ -60,6 +60,26 @@ impl WindowsAudioSource {
         Ok(())
     }
 
+    /// Mic-only capture for practice sessions: the counterpart is our own
+    /// synthesized audio, injected as text — its playback must never be
+    /// captured (structural absence), so the loopback leg is not started.
+    /// Same AEC-first mic path as `start()`, forced `Mono` layout.
+    pub async fn start_mic_only(&mut self) -> Result<StartedAudio> {
+        let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
+        if let Err(e) = self.start_aec_mic_into(chunk_tx.clone()) {
+            tracing::warn!("AEC mic failed ({e}), falling back to cpal default input");
+            self.start_cpal_mic_into(chunk_tx.clone())?;
+        }
+        drop(chunk_tx);
+        tracing::info!("audio layout: mono (mic only — practice)");
+        Ok(StartedAudio {
+            rx: chunk_rx,
+            layout: AudioLayout::Mono,
+            input_device_name: None,
+            output_device_name: None,
+        })
+    }
+
     fn start_loopback_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
         // Try 1: WASAPI loopback on the eCommunications render endpoint —
         // tracks wherever Windows routes call audio, including Bluetooth

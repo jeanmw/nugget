@@ -232,6 +232,39 @@ export interface SharedModePreviewUrl {
   summary: string;
 }
 
+// ── Practice personas ────────────────────────────────────────────────
+// Mirrors the Rust PracticePersona serde shape (snake_case fields).
+// Archetypes are compiled-in fixtures (`builtin:` ids); user-authored
+// personas come from the compiler and live on the backend + local cache.
+
+export interface PersonaSource {
+  free_form_description: string;
+  compiled_at: number;
+  compiler_model: string;
+}
+
+export interface PracticePersona {
+  id: string;
+  label: string;
+  role: string;
+  voice: string;
+  prompt: string;
+  /** Wire modes (call types) this persona belongs to — the picker filters
+   *  by the selected call type. Empty = legacy/untagged (shown
+   *  everywhere). Duplicating into another call type re-saves with a
+   *  different mode. */
+  modes: string[];
+  source?: PersonaSource | null;
+}
+
+/** What the persona compiler emits — no id/source until saved. */
+export interface CompiledPersona {
+  label: string;
+  role: string;
+  voice: string;
+  prompt: string;
+}
+
 export interface SessionSummary {
   id: SessionId;
   title: string;
@@ -256,6 +289,8 @@ export interface SessionSummary {
   /** Label of the live-GENERATED coach that ran this session (the stored
    *  mode stays "general" for generated swaps). Null everywhere else. */
   autoCoachLabel?: string | null;
+  /** Spoken AI-roleplay session (Practice Mode). */
+  isPractice?: boolean;
 }
 
 export interface UtteranceRow {
@@ -332,6 +367,9 @@ export interface SessionDetail extends SessionSummary {
    *  Powers the review page's "Save this coach" affordance; nulled after
    *  a successful save. */
   autoCoachJson?: string | null;
+  /** Practice sessions only: the persona snapshot
+   *  `{id, label, role, voice}` taken at session start. */
+  practiceJson?: string | null;
 }
 
 /** Live agenda question as managed by AgendaPanel. */

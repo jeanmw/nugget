@@ -42,7 +42,78 @@ const eventSchema = z.discriminatedUnion('type', [
       // (never the user-authored mode name or description).
       mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']).optional(),
       custom_mode_id: z.string().min(1).max(64).optional(),
+      // Added later — optional so clients predating Practice Mode still
+      // validate. true = spoken AI-roleplay session; lets the retention
+      // universe exclude practice without new plumbing.
+      is_practice: z.boolean().optional(),
     }),
+  }),
+  baseEvent.extend({
+    // Practice Mode: session start, paired with session_started
+    // {is_practice: true}. Enums/bools only — the persona is identified
+    // by kind, never by its label or prompt.
+    type: z.literal('practice_session_started'),
+    attrs: z.object({
+      mode_kind: z.enum(['discovery', 'sales', 'fundraising', 'general', 'custom']),
+      persona_kind: z.enum(['archetype', 'user_authored']),
+      coached: z.boolean(),
+      // Added in Pass 2 — optional for Pass-1 clients. The counterbalanced
+      // per-install default arm; compared against `coached` for the
+      // self-selection analysis.
+      default_arm: z.enum(['coached', 'uncoached']).optional(),
+    }),
+  }),
+  baseEvent.extend({
+    // Practice Mode: session end — the practice engine's behavioral
+    // counters + commit→first-audio latency percentiles. Numbers only.
+    type: z.literal('practice_session_ended'),
+    attrs: z.object({
+      duration_sec: z.number().int().nonnegative().max(86_400),
+      counterpart_turns: z.number().int().nonnegative().max(10_000),
+      passes: z.number().int().nonnegative().max(10_000),
+      barge_ins: z.number().int().nonnegative().max(10_000),
+      echo_drops: z.number().int().nonnegative().max(100_000),
+      tts_chars: z.number().int().nonnegative().max(10_000_000),
+      response_latency_p50_ms: z.number().int().nonnegative().max(600_000).optional(),
+      response_latency_p95_ms: z.number().int().nonnegative().max(600_000).optional(),
+      // Added in Pass 2 — the deterministic behavioral vector (both A/B
+      // arms; practice/prosody.rs). All optional for Pass-1 clients and
+      // for sessions whose metrics pass failed. Counts/percentages only.
+      talk_ratio_founder_pct: z.number().int().min(0).max(100).optional(),
+      question_count: z.number().int().nonnegative().max(10_000).optional(),
+      open_question_ratio_pct: z.number().int().min(0).max(100).optional(),
+      time_to_first_question_sec: z.number().int().nonnegative().max(86_400).optional(),
+      monologue_max_sec: z.number().int().nonnegative().max(86_400).optional(),
+      // Filler tokens per 100 founder words, ×10 (24 = 2.4).
+      filler_per_100_words_x10: z.number().int().nonnegative().max(10_000).optional(),
+      founder_response_p50_ms: z.number().int().nonnegative().max(600_000).optional(),
+      nudges_fired: z.number().int().nonnegative().max(10_000).optional(),
+      // Per-family nudge-compliance aggregates; absent when the family
+      // fired nothing (uncoached sessions carry none by construction).
+      nudge_openq_fired: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_openq_evaluable: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_openq_complied: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_monologue_fired: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_monologue_evaluable: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_monologue_complied: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_avoid_fired: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_avoid_evaluable: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_avoid_complied: z.number().int().nonnegative().max(10_000).optional(),
+    }),
+  }),
+  baseEvent.extend({
+    // Practice persona lifecycle: a user-authored counterpart was
+    // compiled from a description. Success/latency only — never the
+    // description, label, or compiled prose.
+    type: z.literal('practice_persona_compiled'),
+    attrs: z.object({
+      success: z.boolean(),
+      latency_ms: z.number().int().nonnegative().max(600_000),
+    }),
+  }),
+  baseEvent.extend({
+    type: z.literal('practice_persona_saved'),
+    attrs: z.object({}),
   }),
   baseEvent.extend({
     type: z.literal('session_ended'),
@@ -79,6 +150,8 @@ const eventSchema = z.discriminatedUnion('type', [
       remote_speaker_count: z.number().int().nonnegative().max(64).optional(),
       seat_pinned: z.boolean().optional(),
       seat_pin_seconds: z.number().int().nonnegative().max(86_400).optional(),
+      // Mirrors session_started.is_practice — optional for old clients.
+      is_practice: z.boolean().optional(),
     }),
   }),
   baseEvent.extend({
@@ -116,7 +189,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('provider_error'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify', 'practice']),
       code: shortCode,
     }),
   }),
@@ -127,7 +200,7 @@ const eventSchema = z.discriminatedUnion('type', [
   baseEvent.extend({
     type: z.literal('model_call_completed'),
     attrs: z.object({
-      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify']),
+      surface: z.enum(['transcribe', 'live_coach', 'guidance', 'audit', 'ask', 'classify', 'practice']),
       model: shortCode,
       prompt_tokens: z.number().int().nonnegative().max(2_000_000),
       completion_tokens: z.number().int().nonnegative().max(2_000_000),

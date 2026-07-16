@@ -3,11 +3,13 @@ import type {
   AttachmentRow,
   Audit,
   CompiledMode,
+  CompiledPersona,
   CustomMode,
   CustomModeShareInfo,
   IngestedUrl,
   NudgeRow,
   PlannedSessionSummary,
+  PracticePersona,
   Session,
   SessionAskRow,
   SessionDetail,
@@ -388,6 +390,105 @@ export async function stopLiveSession(
   endReason: EndReason = "user_stop",
 ): Promise<void> {
   await invoke("stop_live_session", { sessionId, endReason });
+}
+
+export interface StartPracticeSessionOptions {
+  mode?: SessionMode;
+  personaId?: string;
+  coached?: boolean;
+}
+
+/** Start a practice (spoken AI roleplay) session against any builtin or
+ *  custom coach mode + any persona (archetype or user-authored), coached
+ *  or uncoached. Omitted options fall back to the Pass-1 defaults (seed
+ *  VC, fundraising, coached). Requires settings.practice.enabled.
+ *  Returns the session id. */
+export async function startPracticeSession(
+  options: StartPracticeSessionOptions = {},
+): Promise<string> {
+  return invoke<string>("start_practice_session", {
+    mode: options.mode ? sessionModeToWire(options.mode) : null,
+    personaId: options.personaId ?? null,
+    coached: options.coached ?? null,
+  });
+}
+
+/** The counterbalanced per-install default for the coached/uncoached
+ *  cards (stable hash of install_id — see practice_default_arm). */
+export async function getPracticeDefaultArm(): Promise<"coached" | "uncoached"> {
+  const arm = await invoke<string>("get_practice_default_arm");
+  return arm === "uncoached" ? "uncoached" : "coached";
+}
+
+export async function stopPracticeSession(sessionId: string): Promise<void> {
+  await invoke("stop_practice_session", { sessionId });
+}
+
+// ── Practice personas ─────────────────────────────────────────────────
+
+/** The built-in archetype cards. Compiled-in fixtures — instant, offline. */
+export async function listPracticeArchetypes(): Promise<PracticePersona[]> {
+  return invoke<PracticePersona[]>("list_practice_archetypes");
+}
+
+/** User-authored personas. Backend is source of truth; falls back to the
+ *  local write-through cache offline (same semantics as listCustomModes). */
+export async function listPracticePersonas(): Promise<PracticePersona[]> {
+  return invoke<PracticePersona[]>("list_practice_personas");
+}
+
+/** Compile a free-form counterpart description into a CompiledPersona
+ *  draft for preview. `mode` is the wire call type the persona is for —
+ *  the compiler shapes the counterpart's desires/behaviors to that call's
+ *  methodology. `modeBrief` carries a custom coach mode's counterpart
+ *  description for `custom:<id>` types. Does not persist. */
+export async function compilePracticePersona(
+  description: string,
+  mode?: string,
+  modeBrief?: string,
+): Promise<CompiledPersona> {
+  return invoke<CompiledPersona>("compile_practice_persona", {
+    description,
+    mode: mode ?? null,
+    modeBrief: modeBrief ?? null,
+  });
+}
+
+/** Persist a CompiledPersona as a new PracticePersona under a call type
+ *  (`mode` = wire mode the persona appears under in the picker). Mints
+ *  the id and records the description as compile provenance. Duplicating
+ *  a persona into another call type re-saves its prose with a different
+ *  mode. */
+export async function savePracticePersona(
+  compiled: CompiledPersona,
+  description: string,
+  mode: string,
+): Promise<PracticePersona> {
+  return invoke<PracticePersona>("save_practice_persona", { compiled, description, mode });
+}
+
+/** Persist edits to an existing user-authored persona (prose, label,
+ *  voice, or its call-type assignment). Only valid for `pp_` personas —
+ *  archetypes are compiled-in and read-only. */
+export async function updatePracticePersona(
+  id: string,
+  payload: PracticePersona,
+): Promise<PracticePersona> {
+  return invoke<PracticePersona>("update_practice_persona", { id, payload });
+}
+
+export async function deletePracticePersona(id: string): Promise<void> {
+  await invoke("delete_practice_persona", { id });
+}
+
+/** Soft-deleted personas still within the restore window (30 days). */
+export async function listDeletedPracticePersonas(): Promise<PracticePersona[]> {
+  return invoke<PracticePersona[]>("list_deleted_practice_personas");
+}
+
+/** Undo a soft-delete; the persona returns to the live list. */
+export async function restorePracticePersona(id: string): Promise<PracticePersona> {
+  return invoke<PracticePersona>("restore_practice_persona", { id });
 }
 
 // ── Compact coaching overlay ──────────────────────────────────────────

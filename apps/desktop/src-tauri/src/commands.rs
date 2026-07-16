@@ -909,6 +909,28 @@ impl CoachTarget {
     }
 }
 
+/// The single gate for spawning the live coach selector (Pass-3
+/// auto-select). Both live spawn sites route through this so the
+/// eligibility rules can't drift: General-mode sessions only, stereo
+/// capture only (mono diarization order can seat-invert the transcript),
+/// and NEVER for practice — a practice session's coach is an explicit
+/// setup-screen choice, and a mid-session swap would corrupt the
+/// coached/uncoached A/B arms.
+pub(crate) fn live_selector_eligible(
+    auto_select_setting: bool,
+    mode: &crate::coach::SessionMode,
+    counterpart_captured: bool,
+    is_practice: bool,
+) -> bool {
+    auto_select_setting
+        && matches!(
+            mode,
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
+        )
+        && counterpart_captured
+        && !is_practice
+}
+
 /// Everything a coach-layer generation consumes that OUTLIVES a swap.
 /// All shared handles (buffer, gate, channels) are the session's own —
 /// a new generation re-uses them so the transcript, cadence clock, and
@@ -2174,6 +2196,30 @@ fn load_general_state(
 ///   typed flex / structural flex / honest not-a-call flex
 /// - classification failure → fallback to live-session-mode routing so a
 ///   report is NEVER lost (general-wire falls back to a structural flex)
+/// Participants for a practice report come from the persona snapshot on
+/// the session row — no classifier ever ascertains them. The persona's
+/// role (or label) reads naturally as "the investor" / "the buyer" in
+/// report prose; there is no counterpart *name* by design.
+fn practice_participants(practice_json: Option<&str>) -> Option<audit::Participants> {
+    let v: serde_json::Value = serde_json::from_str(practice_json?).ok()?;
+    // Pass-2 rows wrap the persona in PracticeSessionMeta {persona,
+    // coached, default_arm}; Pass-1 rows stored the bare persona.
+    let persona = if v["persona"].is_object() {
+        &v["persona"]
+    } else {
+        &v
+    };
+    let role = persona["role"]
+        .as_str()
+        .or_else(|| persona["label"].as_str())?
+        .to_string();
+    Some(audit::Participants {
+        user_name: None,
+        counterpart_name: None,
+        counterpart_role: Some(role),
+    })
+}
+
 async fn generate_audit_routed(
     app_handle: &tauri::AppHandle,
     db: &Arc<Store>,
@@ -2199,6 +2245,123 @@ async fn generate_audit_routed(
         participants: None,
     };
     let wire_mode = session_data.session.mode.as_str();
+
+    // Practice sessions assert their call type by construction — the
+    // classifier reads roleplay as `not_a_call`, so classification NEVER
+    // runs on a practice transcript. Route by the session's own mode
+    // (honoring an explicit "Generate {X} instead" override), with
+    // participants synthesized from the persona snapshot.
+    if session_data.session.is_practice {
+        use audit::classify::CuratedKind;
+        ctx.participants = practice_participants(session_data.practice_json.as_deref());
+        let meta = AuditGenMeta {
+            mode_overridden: if mode_override.is_some() {
+                Some(true)
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        let parsed = crate::coach::SessionMode::from_wire(wire_mode);
+        // Custom-mode practice keeps its user-authored rubric.
+        if mode_override.is_none() {
+            if let crate::coach::SessionMode::Custom(id) = &parsed {
+                if let Some(cm) = load_custom_mode_sync(app_handle, id) {
+                    tracing::info!(
+                        session_id,
+                        "audit.routing: practice custom — asserted mode, zero classify calls"
+                    );
+                    let (a, usage) = audit::custom::generate_custom_audit(
+                        &audit_provider,
+                        install_id_str,
+                        client,
+                        &audit_model,
+                        session_id,
+                        &session_data.utterances,
+                        &session_data.nudges,
+                        &ctx,
+                        &cm,
+                    )
+                    .await?;
+                    return Ok((serde_json::to_string(&a)?, usage, meta));
+                }
+                tracing::warn!(
+                    session_id,
+                    mode_id = %id,
+                    "custom mode missing for practice audit; falling back to structural flex"
+                );
+            }
+        }
+        let curated = mode_override.or(match &parsed {
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => {
+                Some(CuratedKind::Discovery)
+            }
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => {
+                Some(CuratedKind::Sales)
+            }
+            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => {
+                Some(CuratedKind::Fundraising)
+            }
+            _ => None,
+        });
+        if let Some(kind) = curated {
+            tracing::info!(
+                session_id,
+                kind = kind.wire(),
+                "audit.routing: practice — asserted mode, zero classify calls"
+            );
+            let (json, usage) = run_curated_generator(
+                kind,
+                &audit_provider,
+                install_id_str,
+                client,
+                &audit_model,
+                session_id,
+                session_data,
+                &ctx,
+            )
+            .await?;
+            return Ok((json, usage, meta));
+        }
+        // General-mode practice (or a missing custom mode): structural
+        // flex with a synthetic classification — the same shape as the
+        // classification-unavailable fallback, minus any model call.
+        tracing::info!(
+            session_id,
+            "audit.routing: practice — structural flex, zero classify calls"
+        );
+        let synthetic = cls::normalize(cls::Classification {
+            call_type: cls::CallTypeSlug::Unclear,
+            call_type_label: String::new(),
+            confidence: cls::Confidence::Low,
+            real_call: true,
+            reasoning: "practice roleplay — frame asserted by construction".to_string(),
+            selling_party: None,
+            overridden: false,
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: None,
+        });
+        let general_state = load_general_state(db, session_id, wire_mode);
+        let (a, usage) = audit::flex::generate_flex_audit(
+            &audit_provider,
+            install_id_str,
+            client,
+            &audit_model,
+            session_id,
+            &session_data.utterances,
+            &ctx,
+            &synthetic,
+            FlexFrame::Structural,
+            general_state.as_ref(),
+        )
+        .await?;
+        let meta = AuditGenMeta {
+            frame: Some(tel::ReportFrame::Structural),
+            ..meta
+        };
+        return Ok((serde_json::to_string(&a)?, usage, meta));
+    }
 
     // User override: "Generate {X} report instead". Skips classification;
     // carries the prior verdict forward marked `overridden` so the report
@@ -2685,7 +2848,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
 /// that doesn't match a known prefix becomes `unknown` so we never
 /// leak raw provider error text (which can contain account ids,
 /// stack traces, or other sensitive bits).
-fn classify_error(msg: &str) -> String {
+pub(crate) fn classify_error(msg: &str) -> String {
     let lc = msg.to_ascii_lowercase();
     if lc.contains("rate limit") || lc.contains("429") {
         "rate_limited"
@@ -2727,6 +2890,9 @@ struct ActiveSession {
     /// session degraded to Deepgram (token/connect failure).
     transcription_provider: tel::TranscriptionProvider,
     sm_fallback: bool,
+    /// Practice sessions only: the engine's behavioral counters, read at
+    /// stop for `practice_session_ended`. None for every other session.
+    practice_counters: Option<Arc<crate::practice::turn::Counters>>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
@@ -3164,6 +3330,7 @@ pub async fn start_file_session(
             platform_audio_fallback: false,
             mode_kind,
             custom_mode_id,
+            is_practice: false,
         }));
     }
 
@@ -3267,6 +3434,7 @@ pub async fn start_file_session(
                 remote_count: session_remote_count,
                 transcription_provider: session_provider,
                 sm_fallback: session_sm_fallback,
+                practice_counters: None,
             },
         );
     }
@@ -3312,11 +3480,12 @@ pub async fn start_file_session(
         surface_gate: Arc::clone(&surface_gate),
         counterpart_captured: true,
     };
-    let auto_select = settings.coach.auto_select_coach
-        && matches!(
-            parsed_mode,
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
-        );
+    let auto_select = live_selector_eligible(
+        settings.coach.auto_select_coach,
+        &parsed_mode,
+        coach_ctx.counterpart_captured,
+        false,
+    );
     let coach_handle =
         spawn_coach_layer(&coach_ctx, coach_target, cancel_rx_coach_layer, 0, None).await;
     if auto_select {
@@ -3533,6 +3702,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 transcription_provider: Some(session.transcription_provider),
                 sm_fallback: session.sm_fallback.then_some(true),
                 remote_speaker_count: session.remote_count.as_ref().map(|c| c.get()),
+                is_practice: false,
             }));
         }
 
@@ -3542,6 +3712,1064 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
     } else {
         Err(format!("session {session_id} not found"))
     }
+}
+
+// ── Practice session pipeline ────────────────────────────────────────
+//
+// A practice session is a session TYPE, not a mode: it runs the same
+// coach layer, forwarders, DB schema, and report pipeline as a live
+// call, against a mic-only capture and an AI counterpart whose turns
+// the practice engine injects into the merged utterance channel (see
+// crate::practice). Gated on `settings.practice.enabled` (default off).
+
+/// Shape of `sessions.practice_json` from Pass 2 on: the persona
+/// snapshot plus the session's A/B arm assignment. Pass-1 rows stored
+/// the bare persona — readers fall back (see `practice_participants`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PracticeSessionMeta {
+    pub persona: crate::practice::persona::PracticePersona,
+    pub coached: bool,
+    /// Which arm the setup screen pre-selected ("coached" | "uncoached").
+    pub default_arm: String,
+}
+
+/// Counterbalanced default arm: a stable per-install coin flip (FNV-1a
+/// over the install id, low bit). Half the installs see "coached"
+/// pre-selected, half "uncoached"; the user freely overrides, and
+/// telemetry records both the default and the choice so self-selection
+/// stays measurable (the quasi-randomization from the Pass-2 plan).
+pub(crate) fn practice_default_arm(install_id: &str) -> &'static str {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in install_id.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    if h & 1 == 0 {
+        "coached"
+    } else {
+        "uncoached"
+    }
+}
+
+/// The setup screen reads this to pre-select the coached/uncoached card.
+#[tauri::command]
+pub fn get_practice_default_arm(app: tauri::AppHandle) -> String {
+    practice_default_arm(&install_id(&app)).to_string()
+}
+
+#[tauri::command]
+pub async fn start_practice_session(
+    app: tauri::AppHandle,
+    mode: Option<String>,
+    persona_id: Option<String>,
+    coached: Option<bool>,
+) -> Result<String, String> {
+    let settings = load_settings_sync(&app);
+    if !settings.practice.enabled {
+        return Err("Practice mode is not enabled (settings.practice.enabled)".to_string());
+    }
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    // Defaults preserve the Pass-1 call shape (no args → seed VC pitch
+    // practice, coached).
+    let coached = coached.unwrap_or(true);
+    let persona = match &persona_id {
+        Some(id) => load_practice_persona_sync(&app, id)
+            .ok_or_else(|| format!("practice persona '{id}' not found"))?,
+        None => crate::practice::persona::skeptical_seed_vc(),
+    };
+    let wire_mode = mode.unwrap_or_else(|| "fundraising".to_string());
+    let parsed_mode = crate::coach::SessionMode::from_wire(&wire_mode);
+    // Resolve the coach target up front so an unknown custom-mode id
+    // fails the start instead of a coached session silently running the
+    // wrong rulebook. The CustomMode also feeds the conversation frame.
+    let coach_target = match &parsed_mode {
+        crate::coach::SessionMode::Builtin(b) => CoachTarget::Builtin(*b),
+        crate::coach::SessionMode::Custom(id) => {
+            let cm = load_custom_mode_sync(&app, id)
+                .ok_or_else(|| format!("custom mode '{id}' not found"))?;
+            CoachTarget::Custom(cm)
+        }
+    };
+    let custom_for_frame = match &coach_target {
+        CoachTarget::Custom(cm) => Some(cm.clone()),
+        CoachTarget::Builtin(_) => None,
+    };
+
+    // The counterpart brain rides the `practice` surface (server-
+    // swappable model); the coach layer uses the same live/guidance
+    // surfaces as every other session.
+    let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
+    let snapshot = surface_models(&app).await;
+    let backend::SurfaceAssignment {
+        provider: practice_provider,
+        model: practice_model,
+    } = backend::assignment_for(&snapshot, "practice");
+    // Pass 1 parses Anthropic-shaped SSE only; guard a stray admin
+    // assignment instead of failing every counterpart turn mid-session.
+    let practice_provider = if practice_provider == "anthropic" {
+        practice_provider
+    } else {
+        tracing::warn!(
+            provider = %practice_provider,
+            "practice surface assigned a non-anthropic provider; Pass 1 requires anthropic — overriding"
+        );
+        "anthropic".to_string()
+    };
+    let coach_model = backend::assignment_for(&snapshot, "live").model;
+    let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
+    let coach_notifications_enabled = settings.coach.coach_notifications;
+    let founder_context = settings.founder.what_youre_working_on.clone();
+
+    // ALL fallible setup happens before any durable state exists —
+    // telemetry, the DB row, the session-map entry, and the coach layer
+    // only appear once every socket is up, so a failed start leaves no
+    // phantom "recording" row and never wedges has_active_session (the
+    // updater relaunch gate).
+
+    // Mic-only capture: the counterpart's audio is never captured —
+    // the system leg is structurally absent.
+    let mut source = PlatformAudioSource::new();
+    let started_audio = source
+        .start_mic_only()
+        .await
+        .map_err(|e| format!("mic capture failed: {e}"))?;
+
+    // One short-lived grant token authenticates both the listen and the
+    // speak WebSockets (Pass-0 S2 verdict).
+    let dg_token = SecretString::from(
+        backend::fetch_deepgram_token(&install_id_str)
+            .await
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
+    );
+    let dg = deepgram::PracticeDgStream::connect(&dg_token, "nova-3", deepgram::DgOptions::default())
+        .await
+        .map_err(|e| format!("deepgram connect failed: {e}"))?;
+
+    // Session-level cancellation. The mute/pause flags are shared with
+    // the mic pump so the off-record controls actually silence input.
+    let (cancel_tx, cancel_rx_coach_layer) = watch::channel(false);
+    let cancel_rx_engine = cancel_tx.subscribe();
+    let cancel_rx_cap = cancel_tx.subscribe();
+    let cancel_rx_forwarder = cancel_tx.subscribe();
+    let counters = Arc::new(crate::practice::turn::Counters::default());
+    let mic_muted = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+
+    // The merged utterance channel: the practice engine is its single
+    // writer, so mic turns and injected counterpart turns arrive at the
+    // forwarder in one total order.
+    let (inject_tx, mut inject_rx) =
+        tokio::sync::mpsc::unbounded_channel::<crate::transcribe::Utterance>();
+
+    // Connects the TTS socket (last fallible step) and spawns the engine
+    // + mic pump + playback thread. The per-session event log is the
+    // diagnostic artifact for spoken-test triage.
+    let event_log_path = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("logs").join(format!("practice-{session_id}.log")));
+    crate::practice::start(crate::practice::StartArgs {
+        install_id: install_id_str.clone(),
+        provider: practice_provider,
+        model: practice_model,
+        persona: persona.clone(),
+        frame: crate::practice::persona::conversation_frame(&parsed_mode, custom_for_frame.as_ref()),
+        // Mode behavior (who drives, when to speak, reward-good/punish-weak)
+        // is a Rust-owned contract over EVERY persona — not persona prose.
+        turn_policy: format!(
+            "{}\n\n{}",
+            crate::practice::counterpart::TURN_POLICY_CORE,
+            crate::practice::persona::role_contract(&parsed_mode, custom_for_frame.as_ref()),
+        ),
+        telemetry: telemetry_client(&app),
+        source,
+        audio_rx: started_audio.rx,
+        dg,
+        tts_token: dg_token,
+        mic_muted: Arc::clone(&mic_muted),
+        paused: Arc::clone(&paused),
+        inject_tx,
+        counters: Arc::clone(&counters),
+        cancel_rx: cancel_rx_engine,
+        event_log_path,
+    })
+    .await
+    .map_err(|e| format!("practice engine start failed: {e}"))?;
+
+    let default_arm = practice_default_arm(&install_id_str);
+    if let Some(t) = telemetry_client(&app) {
+        let (mode_kind, custom_mode_id) = mode_telemetry(&parsed_mode);
+        t.emit(telemetry::Event::SessionStarted(tel::SessionStartedAttrs {
+            source: tel::SessionSource::Live,
+            audio_layout: tel::AudioLayout::Mono,
+            platform_audio_fallback: false,
+            mode_kind,
+            custom_mode_id,
+            is_practice: true,
+        }));
+        t.emit(telemetry::Event::PracticeSessionStarted(
+            tel::PracticeSessionStartedAttrs {
+                mode_kind,
+                persona_kind: if persona.is_archetype() {
+                    tel::PersonaKind::Archetype
+                } else {
+                    tel::PersonaKind::UserAuthored
+                },
+                coached,
+                default_arm: if default_arm == "coached" {
+                    tel::ArmKind::Coached
+                } else {
+                    tel::ArmKind::Uncoached
+                },
+            },
+        ));
+    }
+
+    // Persist the session row with the persona snapshot + arm assignment.
+    // The engine is already running, so failures from here cancel it
+    // before erroring.
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    let practice_json = serde_json::to_string(&PracticeSessionMeta {
+        persona: persona.clone(),
+        coached,
+        default_arm: default_arm.to_string(),
+    })
+    .unwrap_or_default();
+    {
+        let db = Arc::clone(&db);
+        let sid = session_id.clone();
+        let started = now.to_rfc3339();
+        let title = format!("Practice: {}", persona.label);
+        let json = practice_json.clone();
+        let mode_for_row = wire_mode.clone();
+        let row = tokio::task::spawn_blocking(move || {
+            db.create_practice_session(&sid, &started, &title, &mode_for_row, &json)
+        })
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))
+        .and_then(|r| r.map_err(|e| format!("db error: {e}")));
+        if let Err(e) = row {
+            let _ = cancel_tx.send(true);
+            return Err(e);
+        }
+    }
+
+    // Registering in the shared session map gives practice the updater
+    // relaunch gate (has_active_session) and the 4h cap watchdog for
+    // free.
+    let session_map = get_session_map(&app);
+    {
+        let mut map = session_map.lock().await;
+        map.insert(
+            session_id.clone(),
+            ActiveSession {
+                cancel_tx,
+                started_at: now,
+                mic_muted,
+                paused,
+                audio_health: Arc::new(crate::audio::channel_health::AudioChannelHealth::default()),
+                // Practice is mic-only Deepgram by construction (the turn
+                // engine consumes Deepgram raw events; channel_and_speaker
+                // is stereo-only) — the provider setting never applies.
+                remote_count: None,
+                transcription_provider: tel::TranscriptionProvider::Deepgram,
+                sm_fallback: false,
+                practice_counters: Some(Arc::clone(&counters)),
+            },
+        );
+    }
+    if let Some(max_hours) = settings.meeting_detection.max_session_hours {
+        spawn_cap_watchdog(app.clone(), session_id.clone(), cancel_rx_cap, max_hours);
+    }
+
+    // The transcript buffer exists in both arms (the utterance forwarder
+    // pushes into it unconditionally); only the coach layer consumes it.
+    let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
+
+    // Coached vs uncoached is STRUCTURAL: the uncoached arm never calls
+    // spawn_coach_layer — no coach loop, no guidance, no state loop, no
+    // observer, no nudge channel. Nudge absence by code-path absence
+    // (the General-mode principle), so the arms differ by exactly one
+    // spawn. Deterministic metrics come from the practice engine + DB in
+    // both arms, never from the coach tick.
+    if coached {
+        let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+        let (stats_tx, stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
+        // The coach tick's speaker stats are NOT forwarded to the UI for
+        // practice: the utterance forwarder computes identical stats for
+        // both arms (arm parity), so the coach's copy is dropped here.
+        drop(stats_rx);
+        let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
+            crate::coach::gate::GateConfig::for_mode(&wire_mode),
+        )));
+
+        // Coached practice spawns the SAME coach layer as a live call
+        // (same loops, same schema — proven day one). The counterpart's
+        // turns are injected as Prospect finals, so counterpart_captured
+        // is true. The live selector is structurally excluded — see
+        // `live_selector_eligible` (practice never qualifies) — and no
+        // selector spawn exists on this path.
+        let coach_ctx = CoachLayerCtx {
+            app: app.clone(),
+            install_id: install_id_str,
+            coach_model,
+            guidance_model,
+            founder_context,
+            context_for_prompts: None,
+            buffer: Arc::clone(&buffer),
+            nudge_tx: nudge_tx.clone(),
+            stats_tx: stats_tx.clone(),
+            session_id: session_id.clone(),
+            db: Arc::clone(&db),
+            coach_notifications_enabled,
+            surface_gate: Arc::clone(&surface_gate),
+            counterpart_captured: true,
+        };
+        let _coach_handle =
+            spawn_coach_layer(&coach_ctx, coach_target, cancel_rx_coach_layer, 0, None).await;
+
+        // Nudge forwarding → frontend events + SQLite (same shape as
+        // live). Coached arm only — the channel doesn't exist uncoached.
+        let app_for_nudges = app.clone();
+        let db_for_nudges = Arc::clone(&db);
+        let sid_for_nudges = session_id.clone();
+        let coach_notify_practice = coach_notifications_enabled;
+        let surface_gate_nudges = Arc::clone(&surface_gate);
+        tokio::spawn(async move {
+            while let Some(nudge) = nudge_rx.recv().await {
+                let tier = if nudge.severity == "critical" {
+                    crate::coach::gate::SurfaceTier::CriticalNudge
+                } else {
+                    crate::coach::gate::SurfaceTier::Normal
+                };
+                let admitted = {
+                    let mut gate = surface_gate_nudges
+                        .lock()
+                        .expect("surface gate mutex poisoned");
+                    gate.admit_at(tier, std::time::Instant::now())
+                };
+                if !admitted {
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        severity = %nudge.severity,
+                        ?tier,
+                        text = %nudge.text,
+                        "surface-gated: nudge dropped (cadence)"
+                    );
+                    continue;
+                }
+                let event = NudgeEvent {
+                    emoji: nudge.emoji.clone(),
+                    label: nudge.label.clone(),
+                    text: nudge.text.clone(),
+                    severity: nudge.severity.clone(),
+                    rule: nudge.rule.clone(),
+                    evidence_quote: nudge.evidence_quote.clone(),
+                    t_anchor: nudge.t_anchor,
+                };
+                let _ = app_for_nudges.emit("coach:nudge", &event);
+
+                if coach_notify_practice {
+                    fire_nudge_notification(&app_for_nudges, &nudge);
+                }
+
+                let db = Arc::clone(&db_for_nudges);
+                let sid = sid_for_nudges.clone();
+                let t_anchor = nudge.t_anchor;
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = db.insert_nudge(
+                        &sid,
+                        &nudge.emoji,
+                        &nudge.label,
+                        &nudge.text,
+                        &nudge.severity,
+                        &nudge.rule,
+                        &nudge.evidence_quote,
+                        t_anchor,
+                    ) {
+                        tracing::error!("failed to persist nudge: {e}");
+                    }
+                });
+            }
+        });
+    }
+
+    // Utterance forwarder — mirrors the live forwarder: UI event, DB
+    // persist, coach buffer, and the cancel-aware complete / stream-lost
+    // split. Deliberately NO EchoGuard here: the engine is the single
+    // echo authority (played-text match + mic-dominance), and a second
+    // text-only layer re-eats real speech the engine correctly kept —
+    // test 1's "repeat the question back" answers vanished to exactly
+    // that class of filter. No lexical matcher: Pass-1 practice is
+    // builtin-mode only.
+    let app_for_utterances = app.clone();
+    let buffer_for_utterances = Arc::clone(&buffer);
+    let sid_for_utterances = session_id.clone();
+    let db_for_utterances = Arc::clone(&db);
+    tokio::spawn(async move {
+        // Live talk-time stats are computed HERE, in practice-owned code
+        // that runs identically for both arms — never from the coach tick
+        // (which the uncoached arm structurally lacks). Arm parity for
+        // the A/B is the invariant.
+        let mut founder_sec = 0.0_f64;
+        let mut counterpart_sec = 0.0_f64;
+        while let Some(u) = inject_rx.recv().await {
+            let speaker_str = match u.speaker {
+                SpeakerId::Founder => "founder",
+                SpeakerId::Prospect => "prospect",
+                SpeakerId::Unknown => "unknown",
+            };
+            let event = UtteranceEvent {
+                speaker: speaker_str.to_string(),
+                text: u.text.clone(),
+                t_start: u.t_start,
+                t_end: u.t_end,
+                is_final: u.is_final,
+                remote_label: u.remote_label,
+            };
+            let _ = app_for_utterances.emit("transcript:utterance", &event);
+
+            if u.is_final {
+                let dur = (u.t_end - u.t_start).max(0.0);
+                match u.speaker {
+                    SpeakerId::Founder => founder_sec += dur,
+                    SpeakerId::Prospect => counterpart_sec += dur,
+                    SpeakerId::Unknown => {}
+                }
+                let total = founder_sec + counterpart_sec;
+                if total > 0.0 {
+                    let _ = app_for_utterances.emit(
+                        "transcript:speaker_stats",
+                        &SpeakerStatsEvent {
+                            founder_ratio: founder_sec / total,
+                            total_seconds: total,
+                        },
+                    );
+                }
+
+                let db = Arc::clone(&db_for_utterances);
+                let sid = sid_for_utterances.clone();
+                let speaker = speaker_str.to_string();
+                let text = u.text.clone();
+                let t_start = u.t_start;
+                let t_end = u.t_end;
+                let remote_label = u.remote_label;
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    if let Err(e) =
+                        db.insert_utterance(&sid, &speaker, &text, t_start, t_end, remote_label)
+                    {
+                        tracing::error!("failed to persist utterance: {e}");
+                    }
+                })
+                .await
+                {
+                    tracing::error!("utterance persistence task failed: {e}");
+                }
+
+                let mut buf = buffer_for_utterances.lock().await;
+                buf.push(u);
+            }
+        }
+        // The engine dropped its sender. Cancel flipped → clean finish;
+        // otherwise the pipeline died under the user mid-session.
+        let user_ended = *cancel_rx_forwarder.borrow();
+        if user_ended {
+            tracing::info!(
+                session_id = %sid_for_utterances,
+                "practice session:complete — utterance stream closed after cancel"
+            );
+            let _ = app_for_utterances.emit("session:complete", &sid_for_utterances);
+        } else {
+            tracing::warn!(
+                session_id = %sid_for_utterances,
+                "practice session:stream_lost — engine stream closed without a stop request"
+            );
+            let _ = app_for_utterances.emit("session:stream_lost", &sid_for_utterances);
+        }
+    });
+
+    Ok(session_id)
+}
+
+#[tauri::command]
+pub async fn stop_practice_session(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    let session_map = get_session_map(&app);
+    let mut map = session_map.lock().await;
+    if let Some(session) = map.remove(&session_id) {
+        let _ = session.cancel_tx.send(true);
+        let duration_sec = chrono::Utc::now()
+            .signed_duration_since(session.started_at)
+            .num_seconds();
+        tracing::info!(session_id, duration_sec, "practice session stopped");
+
+        let db = app.state::<Arc<Store>>();
+        let db = Arc::clone(&db);
+        let db_for_counts = Arc::clone(&db);
+        let sid = session_id.clone();
+        let ended = chrono::Utc::now().to_rfc3339();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = db.finish_session(&sid, &ended, duration_sec, "user_stop") {
+                tracing::error!("failed to finish session in db: {e}");
+            }
+        })
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
+
+        // Deterministic behavioral vector (practice::prosody) — computed
+        // for BOTH arms from the persisted transcript + nudges + engine
+        // counters, persisted on the row. Failure is soft: a session
+        // without metrics still ends cleanly.
+        let engine_counts = session
+            .practice_counters
+            .as_ref()
+            .map(|c| {
+                use std::sync::atomic::Ordering;
+                let (p50, p95) = c.latency_percentiles();
+                crate::practice::prosody::EngineCounts {
+                    counterpart_turns: c.counterpart_turns.load(Ordering::Relaxed),
+                    passes: c.passes.load(Ordering::Relaxed),
+                    barge_ins: c.barge_ins.load(Ordering::Relaxed),
+                    echo_drops: c.echo_drops.load(Ordering::Relaxed),
+                    response_latency_p50_ms: p50,
+                    response_latency_p95_ms: p95,
+                }
+            })
+            .unwrap_or_default();
+        let metrics: Option<crate::practice::prosody::PracticeMetrics> = {
+            use crate::practice::prosody::{MetricNudge, MetricUtterance};
+            let db = app.state::<Arc<Store>>();
+            let db = Arc::clone(&db);
+            let sid = session_id.clone();
+            let app_for_custom = app.clone();
+            let dur = duration_sec.max(0) as u32;
+            tokio::task::spawn_blocking(move || {
+                let detail = match db.get_session_with_data(&sid) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::error!("practice metrics: session read failed: {e}");
+                        return None;
+                    }
+                };
+                let utterances: Vec<MetricUtterance> = detail
+                    .utterances
+                    .iter()
+                    .filter(|u| u.is_final)
+                    .map(|u| MetricUtterance {
+                        is_founder: u.speaker == "founder",
+                        text: u.text.clone(),
+                        t_start: u.t_start,
+                        t_end: u.t_end,
+                    })
+                    .collect();
+                let nudges: Vec<MetricNudge> = detail
+                    .nudges
+                    .iter()
+                    .map(|n| MetricNudge {
+                        rule: n.rule.clone(),
+                        t_anchor: n.t_anchor,
+                    })
+                    .collect();
+                let wire_mode = detail.session.mode.clone();
+                let custom = match crate::coach::SessionMode::from_wire(&wire_mode) {
+                    crate::coach::SessionMode::Custom(id) => {
+                        load_custom_mode_sync(&app_for_custom, &id)
+                    }
+                    _ => None,
+                };
+                let m = crate::practice::prosody::compute_metrics(
+                    &utterances,
+                    &nudges,
+                    &wire_mode,
+                    custom.as_ref(),
+                    dur,
+                    engine_counts,
+                );
+                match serde_json::to_string(&m) {
+                    Ok(json) => {
+                        if let Err(e) = db.set_practice_metrics(&sid, &json) {
+                            tracing::error!("practice metrics: persist failed: {e}");
+                        }
+                    }
+                    Err(e) => tracing::error!("practice metrics: serialize failed: {e}"),
+                }
+                Some(m)
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+
+        if let Some(t) = telemetry_client(&app) {
+            let sid_for_counts = session_id.clone();
+            let counts = tokio::task::spawn_blocking(move || {
+                db_for_counts.session_telemetry_counts(&sid_for_counts)
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or((0, 0));
+            // Paired with SessionStarted{is_practice:true} so
+            // started/ended joins stay whole; the practice-specific
+            // counters ride the dedicated event below.
+            t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
+                duration_sec: duration_sec.max(0) as u32,
+                nudge_count: counts.0,
+                dismissed_count: counts.1,
+                completed: true,
+                sys_channel_silent: None,
+                sys_active_pct: None,
+                end_reason: tel::EndReason::UserStop,
+                is_practice: true,
+                transcription_provider: Some(tel::TranscriptionProvider::Deepgram),
+                sm_fallback: None,
+                remote_speaker_count: None,
+            }));
+            if let Some(c) = &session.practice_counters {
+                use std::sync::atomic::Ordering;
+                let (p50, p95) = c.latency_percentiles();
+                let m = metrics.as_ref();
+                let compliance = |family: &str| {
+                    m.and_then(|m| m.nudge_compliance.get(family))
+                        .map(|c| (c.fired, c.evaluable, c.complied))
+                };
+                let openq = compliance("open_question");
+                let mono = compliance("monologue");
+                let avoid = compliance("lexical_avoid");
+                t.emit(telemetry::Event::PracticeSessionEnded(
+                    tel::PracticeSessionEndedAttrs {
+                        duration_sec: duration_sec.max(0) as u32,
+                        counterpart_turns: c.counterpart_turns.load(Ordering::Relaxed),
+                        passes: c.passes.load(Ordering::Relaxed),
+                        barge_ins: c.barge_ins.load(Ordering::Relaxed),
+                        echo_drops: c.echo_drops.load(Ordering::Relaxed),
+                        tts_chars: c.tts_chars.load(Ordering::Relaxed),
+                        response_latency_p50_ms: p50,
+                        response_latency_p95_ms: p95,
+                        talk_ratio_founder_pct: m
+                            .and_then(|m| m.talk_ratio_founder)
+                            .map(|r| (r * 100.0).round() as u8),
+                        question_count: m.map(|m| m.question_count),
+                        open_question_ratio_pct: m
+                            .and_then(|m| m.open_question_ratio)
+                            .map(|r| (r * 100.0).round() as u8),
+                        time_to_first_question_sec: m
+                            .and_then(|m| m.time_to_first_question_sec)
+                            .map(|t| t.round() as u32),
+                        monologue_max_sec: m.map(|m| m.monologue_max_sec.round() as u32),
+                        filler_per_100_words_x10: m
+                            .and_then(|m| m.filler_per_100_words)
+                            .map(|f| (f * 10.0).round() as u32),
+                        founder_response_p50_ms: m.and_then(|m| m.founder_response_p50_ms),
+                        nudges_fired: m.map(|m| m.nudges_fired),
+                        nudge_openq_fired: openq.map(|c| c.0),
+                        nudge_openq_evaluable: openq.map(|c| c.1),
+                        nudge_openq_complied: openq.map(|c| c.2),
+                        nudge_monologue_fired: mono.map(|c| c.0),
+                        nudge_monologue_evaluable: mono.map(|c| c.1),
+                        nudge_monologue_complied: mono.map(|c| c.2),
+                        nudge_avoid_fired: avoid.map(|c| c.0),
+                        nudge_avoid_evaluable: avoid.map(|c| c.1),
+                        nudge_avoid_complied: avoid.map(|c| c.2),
+                    },
+                ));
+            }
+        }
+
+        // Generate-on-view (deliberate, NOT an oversight): practice skips
+        // spawn_audit_generation — CoachingReport already generates a
+        // missing audit on first open, and at practice volume unreviewed
+        // reps must not pay for reports nobody reads.
+        Ok(())
+    } else {
+        Err(format!("session {session_id} not found"))
+    }
+}
+
+// ── Practice personas ────────────────────────────────────────────────
+//
+// Same shape as the custom-modes chain: backend (/v1/personas/*) is the
+// source of truth, practice_personas.json is a write-through cache so
+// session start resolves a persona offline. Archetypes are compiled-in
+// fixtures and never touch the backend or the cache.
+
+/// Resolve a persona id at session start: `builtin:` ids come from the
+/// compiled-in archetype fixtures, anything else from the local cache.
+fn load_practice_persona_sync(
+    app: &tauri::AppHandle,
+    id: &str,
+) -> Option<crate::practice::persona::PracticePersona> {
+    if id.starts_with("builtin:") {
+        return crate::practice::persona::find_archetype(id);
+    }
+    let data_dir = app.path().app_data_dir().ok()?;
+    store::practice_personas::load_by_id(&data_dir, id)
+        .map_err(|e| tracing::warn!(error = %e, id, "practice persona cache read failed"))
+        .ok()
+        .flatten()
+}
+
+async fn persona_upsert_cache(
+    data_dir: std::path::PathBuf,
+    persona: crate::practice::persona::PracticePersona,
+) {
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut existing = store::practice_personas::load_all(&data_dir)?;
+        if let Some(slot) = existing.iter_mut().find(|p| p.id == persona.id) {
+            *slot = persona.clone();
+        } else {
+            existing.push(persona);
+        }
+        store::practice_personas::save_all(&data_dir, &existing)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "practice_personas cache upsert failed"),
+        Err(e) => tracing::warn!(error = %e, "practice_personas cache upsert task panicked"),
+    }
+}
+
+/// The built-in archetype cards for the setup screen. Compiled-in
+/// fixtures — no network, no cache.
+#[tauri::command]
+pub fn list_practice_archetypes() -> Vec<crate::practice::persona::PracticePersona> {
+    crate::practice::persona::archetypes().to_vec()
+}
+
+/// User-authored personas: backend list with cache write-through,
+/// cache fallback offline (mirrors `list_custom_modes`).
+#[tauri::command]
+pub async fn list_practice_personas(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::practice::persona::PracticePersona>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let response = match backend::authed_request(
+        &client,
+        reqwest::Method::GET,
+        "/v1/personas",
+        &install_id_str,
+    ) {
+        Ok(req) => match req.send().await {
+            Ok(resp) => Some(resp),
+            Err(e) => {
+                tracing::warn!(error = %e, "list_practice_personas network error; serving cache");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "list_practice_personas build failed; serving cache");
+            None
+        }
+    };
+
+    if let Some(resp) = response {
+        #[derive(serde::Deserialize)]
+        struct R {
+            personas: Vec<crate::practice::persona::PracticePersona>,
+        }
+        match backend_json::<R>(resp, "list practice personas").await {
+            Ok(parsed) => {
+                let personas = parsed.personas;
+                let data_dir_for_cache = data_dir.clone();
+                let for_cache = personas.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    store::practice_personas::save_all(&data_dir_for_cache, &for_cache)
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!(error = %e, "practice_personas cache write failed"),
+                    Err(e) => tracing::warn!(error = %e, "practice_personas cache write task panicked"),
+                }
+                return Ok(personas);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "list_practice_personas backend call failed; serving cache");
+            }
+        }
+    }
+
+    store::practice_personas::load_all(&data_dir)
+        .map_err(|e| format!("load practice personas cache: {e}"))
+}
+
+/// Compile a persona for a specific call type. `mode` is the wire mode
+/// (drives the compiler's per-methodology counterpart brief); `mode_brief`
+/// carries a custom coach mode's counterpart description when `mode` is a
+/// `custom:<id>` type.
+#[tauri::command]
+pub async fn compile_practice_persona(
+    app: tauri::AppHandle,
+    description: String,
+    mode: Option<String>,
+    mode_brief: Option<String>,
+) -> Result<crate::practice::persona::CompiledPersona, String> {
+    let trimmed = description.trim();
+    if trimmed.is_empty() {
+        return Err("description is empty".into());
+    }
+    if trimmed.len() > 8_000 {
+        return Err("description exceeds 8000 character limit".into());
+    }
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    // `research_profile` is the v1.1 seam — always absent from v1
+    // requests, but part of the wire contract from day one.
+    let body = serde_json::json!({
+        "description": trimmed,
+        "mode": mode,
+        "mode_brief": mode_brief,
+        "research_profile": serde_json::Value::Null,
+    });
+
+    let started = std::time::Instant::now();
+    let result: Result<crate::practice::persona::CompiledPersona, String> = async {
+        let resp = backend::authed_request(
+            &client,
+            reqwest::Method::POST,
+            "/v1/personas/compile",
+            &install_id_str,
+        )
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("compile request failed: {e}"))?;
+        #[derive(serde::Deserialize)]
+        struct R {
+            compiled: crate::practice::persona::CompiledPersona,
+        }
+        let parsed: R = backend_json(resp, "compile practice persona").await?;
+        Ok(parsed.compiled)
+    }
+    .await;
+
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PracticePersonaCompiled(
+            tel::PracticePersonaCompiledAttrs {
+                success: result.is_ok(),
+                latency_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+            },
+        ));
+    }
+    result
+}
+
+/// Persist a compiled persona under a call type. `mode` is the wire mode
+/// the persona appears in the picker for; duplicating into another call
+/// type re-saves the same prose with a different `mode`.
+#[tauri::command]
+pub async fn save_practice_persona(
+    app: tauri::AppHandle,
+    compiled: crate::practice::persona::CompiledPersona,
+    description: String,
+    mode: String,
+) -> Result<crate::practice::persona::PracticePersona, String> {
+    use crate::practice::persona::{PersonaSource, PracticePersona};
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+
+    let id = format!("pp_{}", uuid::Uuid::new_v4().simple());
+    let mut payload = PracticePersona::from_compiled(
+        id,
+        compiled,
+        PersonaSource {
+            free_form_description: description,
+            compiled_at: chrono::Utc::now().timestamp_millis(),
+            // Must match the model pinned in the backend's persona
+            // compile route (services/backend/src/routes/personas.ts).
+            compiler_model: "claude-opus-4-8".to_string(),
+        },
+    );
+    if !mode.trim().is_empty() {
+        payload.modes = vec![mode];
+    }
+    let label = payload.label.clone();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "label": label,
+    });
+
+    let resp =
+        backend::authed_request(&client, reqwest::Method::POST, "/v1/personas", &install_id_str)
+            .map_err(|e| format!("build request: {e}"))?
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("save request failed: {e}"))?;
+
+    let saved: PracticePersona = backend_json(resp, "save practice persona").await?;
+    persona_upsert_cache(data_dir, saved.clone()).await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PracticePersonaSaved {});
+    }
+    Ok(saved)
+}
+
+/// Persist edits to an existing user-authored persona (prose, label,
+/// voice, or its call-type assignment). Archetypes are compiled-in and
+/// cannot be updated — the frontend only offers this on `pp_` personas.
+#[tauri::command]
+pub async fn update_practice_persona(
+    app: tauri::AppHandle,
+    id: String,
+    payload: crate::practice::persona::PracticePersona,
+) -> Result<crate::practice::persona::PracticePersona, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let body = serde_json::json!({
+        "payload": payload,
+        "label": payload.label,
+    });
+
+    let path = format!("/v1/personas/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::PUT, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("update request failed: {e}"))?;
+
+    let saved: crate::practice::persona::PracticePersona =
+        backend_json(resp, "update practice persona").await?;
+    persona_upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+/// Soft-deleted personas still within the restore window (backend
+/// 30-day window). Powers the "recently deleted" restore list.
+#[tauri::command]
+pub async fn list_deleted_practice_personas(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::practice::persona::PracticePersona>, String> {
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+    let resp = backend::authed_request(
+        &client,
+        reqwest::Method::GET,
+        "/v1/personas/deleted",
+        &install_id_str,
+    )
+    .map_err(|e| format!("build request: {e}"))?
+    .send()
+    .await
+    .map_err(|e| format!("list deleted request failed: {e}"))?;
+    #[derive(serde::Deserialize)]
+    struct R {
+        personas: Vec<crate::practice::persona::PracticePersona>,
+    }
+    let parsed: R = backend_json(resp, "list deleted practice personas").await?;
+    Ok(parsed.personas)
+}
+
+/// Undo a soft-delete within the restore window; re-adds the row to the
+/// local cache.
+#[tauri::command]
+pub async fn restore_practice_persona(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::practice::persona::PracticePersona, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+    let path = format!("/v1/personas/{id}/restore");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("restore request failed: {e}"))?;
+    let saved: crate::practice::persona::PracticePersona =
+        backend_json(resp, "restore practice persona").await?;
+    persona_upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_practice_persona(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+
+    let path = format!("/v1/personas/{id}");
+    let resp = backend::authed_request(&client, reqwest::Method::DELETE, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("delete request failed: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        backend::clear_auth_on_unauthorized(status);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("delete practice persona: {status} {body}"));
+    }
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let existing = store::practice_personas::load_all(&data_dir)?;
+        let next: Vec<_> = existing.into_iter().filter(|p| p.id != id).collect();
+        store::practice_personas::save_all(&data_dir, &next)
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "practice_personas cache remove failed"),
+        Err(e) => tracing::warn!(error = %e, "practice_personas cache remove task panicked"),
+    }
+    Ok(())
 }
 
 // ── Live session pipeline ────────────────────────────────────────────
@@ -3796,6 +5024,7 @@ async fn run_live_recording(
             platform_audio_fallback: fallback,
             mode_kind,
             custom_mode_id,
+            is_practice: false,
         }));
     }
 
@@ -3854,6 +5083,7 @@ async fn run_live_recording(
                 remote_count: session_remote_count,
                 transcription_provider: session_provider,
                 sm_fallback: session_sm_fallback,
+                practice_counters: None,
             },
         );
     }
@@ -3941,12 +5171,12 @@ async fn run_live_recording(
     // (first speaker = founder), so a seat-inverted transcript could
     // classify — and swap — with high confidence on the wrong premise.
     // Deterministic channel attribution is a precondition for auto-select.
-    let auto_select = settings.coach.auto_select_coach
-        && matches!(
-            parsed_mode,
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::General)
-        )
-        && coach_ctx.counterpart_captured;
+    let auto_select = live_selector_eligible(
+        settings.coach.auto_select_coach,
+        &parsed_mode,
+        coach_ctx.counterpart_captured,
+        false,
+    );
     if settings.coach.auto_select_coach && !coach_ctx.counterpart_captured {
         tracing::info!(
             session_id = %session_id,
@@ -4778,6 +6008,7 @@ pub async fn stop_live_session(
                 transcription_provider: Some(session.transcription_provider),
                 sm_fallback: session.sm_fallback.then_some(true),
                 remote_speaker_count: session.remote_count.as_ref().map(|c| c.get()),
+                is_practice: false,
             }));
         }
 
@@ -5922,10 +7153,21 @@ pub async fn switch_session_mode(
     let canonical_for_tel = canonical.clone();
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
-    tokio::task::spawn_blocking(move || db.set_session_mode(&session_id, &canonical))
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| format!("db error: {e}"))?;
+    // Practice sessions route their report by their asserted mode with
+    // no classification safety net — a mode rewrite here would silently
+    // regrade the roleplay against the wrong rubric. The persona/coach
+    // pairing is fixed at start by construction.
+    tokio::task::spawn_blocking(move || {
+        if db.is_practice_session(&session_id).unwrap_or(false) {
+            return Err(anyhow::anyhow!(
+                "practice sessions keep the mode they were started with"
+            ));
+        }
+        db.set_session_mode(&session_id, &canonical)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
     if let Some(t) = telemetry_client(&app) {
         let (mode_kind, custom_mode_id) =
             mode_telemetry(&crate::coach::SessionMode::from_wire(&canonical_for_tel));
@@ -9637,6 +10879,89 @@ mod resume_tests {
 }
 
 #[cfg(test)]
+mod practice_session_tests {
+    use super::*;
+    use crate::coach::{BuiltinMode, SessionMode};
+
+    /// Pass-2 acceptance: the live selector provably never spawns for a
+    /// practice session — even a General-mode, stereo, auto-select-ON one
+    /// (the exact configuration that qualifies on a live call).
+    #[test]
+    fn selector_never_eligible_for_practice() {
+        let general = SessionMode::Builtin(BuiltinMode::General);
+        assert!(
+            live_selector_eligible(true, &general, true, false),
+            "sanity: the live-call configuration must stay eligible"
+        );
+        assert!(!live_selector_eligible(true, &general, true, true));
+    }
+
+    #[test]
+    fn selector_requires_general_mode_setting_and_stereo() {
+        let general = SessionMode::Builtin(BuiltinMode::General);
+        assert!(!live_selector_eligible(false, &general, true, false));
+        assert!(!live_selector_eligible(true, &general, false, false));
+        assert!(!live_selector_eligible(
+            true,
+            &SessionMode::Builtin(BuiltinMode::Discovery),
+            true,
+            false
+        ));
+        assert!(!live_selector_eligible(
+            true,
+            &SessionMode::Custom("cm_x".into()),
+            true,
+            false
+        ));
+    }
+
+    /// The counterbalanced default arm is a pure function of install id:
+    /// stable across calls, and both arms actually occur.
+    #[test]
+    fn default_arm_is_stable_and_counterbalanced() {
+        let ids: Vec<String> = (0..64).map(|i| format!("install-{i}")).collect();
+        let mut coached = 0;
+        let mut uncoached = 0;
+        for id in &ids {
+            let arm = practice_default_arm(id);
+            assert_eq!(arm, practice_default_arm(id), "must be deterministic");
+            match arm {
+                "coached" => coached += 1,
+                "uncoached" => uncoached += 1,
+                other => panic!("unexpected arm {other}"),
+            }
+        }
+        assert!(coached > 0 && uncoached > 0, "both arms must occur (got {coached}/{uncoached})");
+    }
+
+    /// Report participants must resolve from BOTH practice_json shapes:
+    /// the Pass-2 meta wrapper and the bare Pass-1 persona (old dogfood
+    /// rows keep working).
+    #[test]
+    fn practice_participants_reads_meta_and_legacy_shapes() {
+        let persona = crate::practice::persona::skeptical_seed_vc();
+        let meta = serde_json::to_string(&PracticeSessionMeta {
+            persona: persona.clone(),
+            coached: false,
+            default_arm: "uncoached".into(),
+        })
+        .unwrap();
+        let p = practice_participants(Some(&meta)).expect("meta shape");
+        assert_eq!(
+            p.counterpart_role.as_deref(),
+            Some("Partner at a seed-stage venture fund")
+        );
+
+        let legacy = serde_json::to_string(&persona).unwrap();
+        let p = practice_participants(Some(&legacy)).expect("legacy shape");
+        assert_eq!(
+            p.counterpart_role.as_deref(),
+            Some("Partner at a seed-stage venture fund")
+        );
+    }
+}
+
+#[cfg(test)]
 mod coach_layer_tests {
     use super::*;
     use std::time::Duration;
@@ -9922,6 +11247,7 @@ mod active_session_tests {
                 remote_count: None,
                 transcription_provider: tel::TranscriptionProvider::Deepgram,
                 sm_fallback: false,
+                practice_counters: None,
             },
         );
         let info = active_session_info(&map, |_| Some("sales".into())).unwrap();
@@ -9978,6 +11304,7 @@ mod export_tests {
                 top_flag: None,
                 composite_score: None,
                 auto_coach_label: None,
+                is_practice: false,
             },
             utterances: vec![store::UtteranceRow {
                 id: 1,
@@ -9998,6 +11325,7 @@ mod export_tests {
             call_context: None,
             attachments: vec![],
             auto_coach_json: None,
+            practice_json: None,
         }
     }
 
