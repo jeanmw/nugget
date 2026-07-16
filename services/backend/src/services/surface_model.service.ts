@@ -1,6 +1,6 @@
 import type { DB } from '../db/index.js';
 
-export const ALLOWED_SURFACES = ['live', 'guidance', 'audit', 'ask', 'classify'] as const;
+export const ALLOWED_SURFACES = ['live', 'guidance', 'audit', 'ask', 'classify', 'practice'] as const;
 export type Surface = (typeof ALLOWED_SURFACES)[number];
 
 export function isSurface(s: string): s is Surface {

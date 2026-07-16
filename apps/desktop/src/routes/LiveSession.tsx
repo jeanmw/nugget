@@ -10,6 +10,7 @@ import {
   startFileSession,
   stopFileSession,
   stopLiveSession,
+  stopPracticeSession,
   switchSessionMode,
   toggleMicMute,
   updateSessionTitle,
@@ -389,6 +390,22 @@ export default function LiveSession(): JSX.Element {
     : null;
   const liveSid = searchParams.get("sid");
   const isLive = Boolean(liveSid);
+  // Practice sessions ride the live-session surface (same events, same
+  // transcript) but stop through their own command and never float the
+  // pill overlay (full window only in v1). The URL param covers the
+  // normal navigation from /practice; getSession hydration below covers
+  // a reload or any other path into the session URL (the row's
+  // isPractice flag is the durable carrier).
+  const [isPractice, setIsPractice] = useState(
+    searchParams.get("practice") === "1",
+  );
+  // Uncoached practice arm: the coach layer was never spawned, so the
+  // coaching feed stays structurally empty — show why instead of the
+  // "coaching will appear here" empty state. URL-only (set by /practice);
+  // a mid-session reload falls back to the normal empty state, which is
+  // cosmetic-only.
+  const isUncoachedPractice =
+    isPractice && searchParams.get("coached") === "0";
   const isReview = false as const;
   const { refresh: refreshActiveSession } = useActiveSession();
 
@@ -788,6 +805,7 @@ export default function LiveSession(): JSX.Element {
         if (cancelled) return;
         if (data.title) setTitle(data.title);
         if (data.mode) setSessionMode(sessionModeFromWire(data.mode));
+        if (data.isPractice) setIsPractice(true);
         if (data.callPlan.length > 0) {
           setAgendaQuestions(
             data.callPlan.map((text, i) => ({
@@ -941,6 +959,12 @@ export default function LiveSession(): JSX.Element {
     }).then((u) => { if (cancelled) u(); else unlisteners.push(u); });
 
     listen<MeetingEndedPayload>("meeting:ended", (event) => {
+      // Practice sessions have no meeting window — an unrelated meeting
+      // closing must never arm auto-stop on a roleplay (a quiet thinking
+      // moment would sail past the recent-speech guard). Full detector
+      // suppression for practice is Pass 5; this gate is the session-side
+      // half. The 4h cap below still applies.
+      if (isPractice) return;
       if (!autoStopEnabledRef.current) return;
       if (userCancelledAutoStopRef.current) return;
       // The detector only emits meeting:ended for apps it previously
@@ -985,7 +1009,7 @@ export default function LiveSession(): JSX.Element {
       cancelled = true;
       unlisteners.forEach((u) => u());
     };
-  }, [isReview]);
+  }, [isReview, isPractice]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -1244,7 +1268,9 @@ export default function LiveSession(): JSX.Element {
       if (!sessionId) return;
       clearInterval(timerRef.current);
       try {
-        if (isLive) {
+        if (isPractice) {
+          await stopPracticeSession(sessionId);
+        } else if (isLive) {
           await stopLiveSession(sessionId, reason);
         } else {
           await stopFileSession(sessionId);
@@ -1261,7 +1287,7 @@ export default function LiveSession(): JSX.Element {
       void refreshActiveSession();
       navigate(`/session/${sessionId}`);
     },
-    [sessionId, isLive, navigate, refreshActiveSession],
+    [sessionId, isLive, isPractice, navigate, refreshActiveSession],
   );
 
   // Keep the latest handleStop reachable from the overlay listener below
@@ -1327,12 +1353,14 @@ export default function LiveSession(): JSX.Element {
 
   // Compact mode: float the overlay + tuck the main window away when the
   // call starts. LiveSession only mounts for an active session, so
-  // compactMode alone gates this.
+  // compactMode alone gates this. Practice keeps the full window — the
+  // pill exists to be unobtrusive beside a real meeting, and practice
+  // has no meeting window to make room for.
   useEffect(() => {
-    if (isReview || !compactMode) return;
+    if (isReview || !compactMode || isPractice) return;
     void openCoachingOverlay(Date.now());
     setOverlayVisible(true);
-  }, [isReview, compactMode]);
+  }, [isReview, compactMode, isPractice]);
 
   const handleToggleOverlay = useCallback(() => {
     setOverlayVisible((prev) => {
@@ -1591,7 +1619,10 @@ export default function LiveSession(): JSX.Element {
       )}
 
       <AnimatePresence>
-        {showModeBanner && isLive && (
+        {/* Practice keeps the mode it started with — the persona/coach
+            pairing is fixed by construction and the report routes by the
+            asserted mode (the backend rejects the switch too). */}
+        {showModeBanner && isLive && !isPractice && (
           <ModeConfirmBanner
             mode={sessionMode}
             onSwitchRequest={() => setBannerPickerOpen(true)}
@@ -1619,7 +1650,19 @@ export default function LiveSession(): JSX.Element {
       >
         <div className="mx-auto max-w-2xl space-y-3">
           {coachingFeed.length === 0 && !showDemoNudge && (
-            <EmptyCoachingState hasTranscript={lines.length > 0} />
+            isUncoachedPractice ? (
+              <div className="rounded-lg border border-border-subtle bg-surface-1 px-5 py-4 text-center">
+                <p className="text-sm font-medium text-text-primary">
+                  Uncoached practice
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-text-muted">
+                  Live coaching is off for this session — just you and them.
+                  Your report and delivery metrics still land afterward.
+                </p>
+              </div>
+            ) : (
+              <EmptyCoachingState hasTranscript={lines.length > 0} />
+            )
           )}
           {showDemoNudge && (
             <motion.div

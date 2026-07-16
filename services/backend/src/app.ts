@@ -16,6 +16,7 @@ import { createMinVersionService } from './services/min_version.service.js';
 import { createActivationService } from './services/activation.service.js';
 import { createBackendErrorService } from './services/backend_error.service.js';
 import { createCustomModeService } from './services/custom_mode.service.js';
+import { createPracticePersonaService } from './services/practice_persona.service.js';
 import { requireInstallAuth, type InstallAuthVariables } from './lib/install_auth.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
@@ -27,6 +28,7 @@ import { createProxyRoutes } from './routes/proxy.js';
 import { createActivateRoutes } from './routes/activate.js';
 import { createBetaRequestRoutes } from './routes/beta_request.js';
 import { createModesRoutes, createModesPreviewRoute } from './routes/modes.js';
+import { createPersonasRoutes } from './routes/personas.js';
 import { createGoogleTokenService } from './services/google_token.service.js';
 import {
   createGoogleCallbackRoute,
@@ -73,6 +75,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const activationService = createActivationService(db);
   const backendErrorService = createBackendErrorService(db);
   const customModeService = createCustomModeService(db);
+  const practicePersonaService = createPracticePersonaService(db);
 
   // Google Calendar integration is optional; config validation guarantees
   // client id + secret + token key are all-or-none, so this is on iff the
@@ -211,6 +214,15 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       log,
       ...(modesOverrides?.fetchImpl ? { fetchImpl: modesOverrides.fetchImpl } : {}),
       ...(modesOverrides?.dnsLookup ? { dnsLookup: modesOverrides.dnsLookup } : {}),
+    }),
+  );
+  installAuthed.route(
+    '/v1/personas',
+    createPersonasRoutes({
+      personas: practicePersonaService,
+      providerKeys: providerKeyService,
+      log,
+      ...(modesOverrides?.fetchImpl ? { fetchImpl: modesOverrides.fetchImpl } : {}),
     }),
   );
   if (googleTokenService && googleConfig) {

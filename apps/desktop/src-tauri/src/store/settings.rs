@@ -254,6 +254,32 @@ pub struct IntegrationsConfig {
     pub google_calendar: GoogleCalendarConfig,
 }
 
+/// Practice Mode (spoken AI roleplay). Default ON as of the Pass-2
+/// dogfood release (2026-07-15): the Home "Practice" entry and
+/// `start_practice_session` are available to everyone on the build.
+/// (It was OFF through the walking-skeleton phase.) An explicit
+/// `practice.enabled: false` in settings.json still wins.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PracticeConfig {
+    pub enabled: bool,
+    /// Built-in archetype ids the user has "deleted" from the setup
+    /// picker. Archetypes are compiled-in fixtures, so hiding is the
+    /// per-install way to remove one; it's reversible from the
+    /// "recently deleted" restore affordance (unhide).
+    #[serde(default)]
+    pub hidden_archetypes: Vec<String>,
+}
+
+impl Default for PracticeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hidden_archetypes: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -265,6 +291,7 @@ pub struct Settings {
     pub integrations: IntegrationsConfig,
     pub founder: FounderConfig,
     pub legal: LegalConfig,
+    pub practice: PracticeConfig,
 }
 
 pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {

@@ -1,0 +1,28 @@
+# Dev-only Practice Mode Pass-0 spike harness (S1 latency, S2 TTS grant
+# scope, S4 endpointing, S5 persona bake-off). Its own workspace crate (NOT
+# a [[bin]] inside the `nugget` app package) so `tauri build` never sees it —
+# Tauri's universal-macOS bundler enumerates every [[bin]] in the app package
+# regardless of `required-features`, so a co-located bin breaks the release
+# bundle (the `nugget-eval` precedent).
+# Run with: cargo run -p nugget-spike -- <cmd>
+[package]
+name = "nugget-spike"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nugget-spike"
+path = "src/main.rs"
+
+[dependencies]
+nugget = { path = "../src-tauri" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures = "0.3"
+cpal = "0.15"

@@ -311,6 +311,23 @@ impl MacOSAudioSource {
         Ok(())
     }
 
+    /// Mic-only capture for practice sessions: the counterpart is our own
+    /// synthesized audio, injected as text — its playback must never be
+    /// captured (structural absence), so the ScreenCaptureKit helper is
+    /// not spawned. Also means practice needs no Screen Recording
+    /// permission. Forced `Mono` layout.
+    pub async fn start_mic_only(&mut self) -> Result<StartedAudio> {
+        let (chunk_tx, chunk_rx) = mpsc::channel::<AudioChunk>(256);
+        self.start_mic_into(chunk_tx)?;
+        tracing::info!("audio layout: mono (mic only — practice)");
+        Ok(StartedAudio {
+            rx: chunk_rx,
+            layout: AudioLayout::Mono,
+            input_device_name: None,
+            output_device_name: None,
+        })
+    }
+
     pub(crate) fn current_default_device_names() -> (Option<String>, Option<String>) {
         use cpal::traits::{DeviceTrait, HostTrait};
 

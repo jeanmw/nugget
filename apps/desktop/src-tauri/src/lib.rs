@@ -4,9 +4,11 @@ pub mod backend;
 pub mod calendar;
 pub mod coach;
 pub mod commands;
+pub mod logging;
 pub mod meeting_detector;
 #[cfg(target_os = "macos")]
 pub mod pill_panel;
+pub mod practice;
 pub mod share;
 pub mod store;
 pub mod telemetry;
@@ -49,32 +51,22 @@ pub fn run() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,nugget_lib=debug".into());
 
-    let file_appender = tracing_appender::rolling::RollingFileAppender::builder()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("nugget")
-        .filename_suffix("log")
-        .max_log_files(7)
-        .build(&log_dir)
-        .ok();
+    // Local-date daily files (see `logging`): tracing-appender's UTC-date
+    // naming put every evening session in "tomorrow's" file.
+    let file_writer = logging::LocalDailyFiles::new(log_dir);
 
     // Keep the WorkerGuard alive for the lifetime of run() so the file
     // writer thread is not torn down while the app is running.
-    let _file_guard = if let Some(appender) = file_appender {
-        let (non_blocking, guard) = tracing_appender::non_blocking(appender);
-        tracing_subscriber::registry()
-            .with(tracing_subscriber::fmt::layer())
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_writer(non_blocking)
-                    .with_ansi(false),
-            )
-            .with(env_filter)
-            .init();
-        Some(guard)
-    } else {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
-        None
-    };
+    let (non_blocking, _file_guard) = tracing_appender::non_blocking(file_writer);
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(non_blocking)
+                .with_ansi(false),
+        )
+        .with(env_filter)
+        .init();
 
     // Register the AppUserModelID with Windows BEFORE Tauri starts the
     // webview. tauri-winrt-notification (used by tauri-plugin-notification)
@@ -437,6 +429,17 @@ pub fn run() {
             commands::resume_live_session,
             commands::list_orphan_sessions,
             commands::close_orphan_session,
+            commands::start_practice_session,
+            commands::stop_practice_session,
+            commands::get_practice_default_arm,
+            commands::list_practice_archetypes,
+            commands::list_practice_personas,
+            commands::compile_practice_persona,
+            commands::save_practice_persona,
+            commands::update_practice_persona,
+            commands::delete_practice_persona,
+            commands::list_deleted_practice_personas,
+            commands::restore_practice_persona,
             commands::toggle_mic_mute,
             commands::get_mic_mute_state,
             commands::set_session_paused,

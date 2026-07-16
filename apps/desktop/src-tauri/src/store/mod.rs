@@ -12,6 +12,7 @@ pub mod auth_token;
 pub mod crypto;
 pub mod custom_modes;
 pub mod migrate_legacy;
+pub mod practice_personas;
 pub mod settings;
 
 /// Where debug builds keep dev-only copies of the keychain-managed
@@ -181,6 +182,10 @@ pub struct SessionSummary {
     /// every other session.
     #[serde(rename = "autoCoachLabel", default)]
     pub auto_coach_label: Option<String>,
+    /// Spoken AI-roleplay session (Practice Mode). Segments analytics
+    /// and routes the report without a classification pass.
+    #[serde(rename = "isPractice", default)]
+    pub is_practice: bool,
 }
 
 /// Minimal session metadata read when deciding whether a recently-ended (or
@@ -305,6 +310,10 @@ pub struct SessionDetail {
     /// column above stays for display).
     #[serde(rename = "autoCoachJson", default)]
     pub auto_coach_json: Option<String>,
+    /// Practice sessions only: the persona snapshot
+    /// `{id, label, role, voice}` taken at session start.
+    #[serde(rename = "practiceJson", default)]
+    pub practice_json: Option<String>,
 }
 
 /// Summary of a session that has been planned but not yet recorded.
@@ -445,6 +454,22 @@ impl Store {
         // (nulled after a save).
         add_column_if_missing(&conn, "sessions", "auto_coach_label", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "auto_coach_json", "TEXT")?;
+        // Practice sessions (spoken AI roleplay). is_practice segments
+        // every downstream consumer (analytics, report routing);
+        // practice_json snapshots the persona {id, label, role, voice}
+        // for the review header + report participants. Inert columns
+        // when the practice flag is off.
+        add_column_if_missing(
+            &conn,
+            "sessions",
+            "is_practice",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        add_column_if_missing(&conn, "sessions", "practice_json", "TEXT")?;
+        // Deterministic behavioral vector (practice::prosody), computed
+        // at practice-session stop for BOTH A/B arms — the primary
+        // outcome record.
+        add_column_if_missing(&conn, "sessions", "practice_metrics_json", "TEXT")?;
         Ok(())
     }
 
@@ -468,6 +493,36 @@ impl Store {
                 (id, started_at, title, call_plan_json, planned_duration_sec, mode)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![id, started_at, title, plan_json, planned_duration_sec, mode],
+        )?;
+        Ok(())
+    }
+
+    /// Create a practice (spoken AI roleplay) session row. Practice
+    /// sessions never carry a call plan or planned duration; they DO
+    /// snapshot the persona so the review header and the report's
+    /// participants survive persona edits.
+    pub fn create_practice_session(
+        &self,
+        id: &str,
+        started_at: &str,
+        title: &str,
+        mode: &str,
+        practice_json: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO sessions (id, started_at, title, mode, is_practice, practice_json)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            rusqlite::params![id, started_at, title, mode, practice_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_practice_metrics(&self, id: &str, metrics_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET practice_metrics_json = ?2 WHERE id = ?1",
+            rusqlite::params![id, metrics_json],
         )?;
         Ok(())
     }
@@ -572,6 +627,16 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok((nudge_count.max(0) as u32, dismissed_count.max(0) as u32))
+    }
+
+    pub fn is_practice_session(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let v: i64 = conn.query_row(
+            "SELECT is_practice FROM sessions WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        Ok(v != 0)
     }
 
     pub fn get_session_mode(&self, id: &str) -> Result<String> {
@@ -753,7 +818,7 @@ impl Store {
                     WHERE a.session_id = s.id
                     ORDER BY a.created_at DESC
                     LIMIT 1) AS audit_json,
-                s.auto_coach_label
+                s.auto_coach_label, s.is_practice
              FROM sessions s WHERE s.status != 'planned' ORDER BY s.started_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -772,6 +837,7 @@ impl Store {
                 top_flag: row.get(9)?,
                 composite_score,
                 auto_coach_label: row.get(11)?,
+                is_practice: row.get::<_, i64>(12)? != 0,
             })
         })?;
         let mut sessions = Vec::new();
@@ -798,7 +864,7 @@ impl Store {
                     WHERE a.session_id = s.id
                     ORDER BY a.created_at DESC
                     LIMIT 1) AS audit_json,
-                s.auto_coach_label, s.auto_coach_json
+                s.auto_coach_label, s.auto_coach_json, s.is_practice, s.practice_json
              FROM sessions s WHERE s.id = ?1",
             rusqlite::params![id],
             |row| {
@@ -807,6 +873,7 @@ impl Store {
                     .as_deref()
                     .and_then(composite_from_audit_json);
                 let auto_coach_json: Option<String> = row.get(12)?;
+                let practice_json: Option<String> = row.get(14)?;
                 Ok((
                     SessionSummary {
                         id: row.get(0)?,
@@ -821,12 +888,14 @@ impl Store {
                         top_flag: row.get(9)?,
                         composite_score,
                         auto_coach_label: row.get(11)?,
+                        is_practice: row.get::<_, i64>(13)? != 0,
                     },
                     auto_coach_json,
+                    practice_json,
                 ))
             },
         )?;
-        let (session, auto_coach_json) = session;
+        let (session, auto_coach_json, practice_json) = session;
 
         let mut u_stmt = conn.prepare(
             "SELECT id, speaker, text, t_start, t_end, is_final
@@ -963,6 +1032,7 @@ impl Store {
             call_context,
             attachments: all_attachments,
             auto_coach_json,
+            practice_json,
         })
     }
 

@@ -39,6 +39,9 @@ pub enum ProviderSurface {
     Ask,
     /// The post-call classification pass that routes report generation.
     Classify,
+    /// The practice-session counterpart brain (one call per committed
+    /// user turn).
+    Practice,
 }
 
 // ── Report-routing mirrors ────────────────────────────────────────────
@@ -133,6 +136,11 @@ pub struct SessionStartedAttrs {
     /// the no-content invariant holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_mode_id: Option<String>,
+    /// Spoken AI-roleplay session (Practice Mode). Additive so the
+    /// retention/updater plumbing keyed on this event keeps working
+    /// while the universe becomes segmentable. The full practice funnel
+    /// rides the dedicated practice_session_* events.
+    pub is_practice: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +164,9 @@ pub struct SessionEndedAttrs {
     /// Why the session ended — manual stop, auto-stop (meeting detector or
     /// cap watchdog), or (later) orphan cleanup on relaunch.
     pub end_reason: EndReason,
+    /// Mirrors `SessionStartedAttrs::is_practice` so started/ended stay a
+    /// joinable pair and completion-rate metrics can exclude practice.
+    pub is_practice: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,6 +355,108 @@ pub struct CalendarReminderShownAttrs {
     pub lead_seconds: u32,
 }
 
+/// Where a practice persona came from. Pass 1 ships archetypes only;
+/// `user_authored` arrives with the Pass-2 persona compiler.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaKind {
+    Archetype,
+    UserAuthored,
+}
+
+/// Practice A/B arm. Also used for the counterbalanced per-install
+/// default the setup screen pre-selects.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmKind {
+    Coached,
+    Uncoached,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticeSessionStartedAttrs {
+    /// Which coaching mode the practice ran against.
+    pub mode_kind: SessionModeKind,
+    pub persona_kind: PersonaKind,
+    /// Whether the live coach layer was spawned (the coached arm).
+    pub coached: bool,
+    /// The counterbalanced per-install arm the setup screen pre-selected.
+    /// Compared against `coached` to measure self-selection (the user is
+    /// free to override the default).
+    pub default_arm: ArmKind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticeSessionEndedAttrs {
+    pub duration_sec: u32,
+    /// Counterpart replies actually spoken (excludes [PASS] silences).
+    pub counterpart_turns: u32,
+    /// Turns the counterpart answered with deliberate silence.
+    pub passes: u32,
+    pub barge_ins: u32,
+    /// Mic transcripts dropped as echo of our own TTS.
+    pub echo_drops: u32,
+    /// Synthesized characters — the TTS COGS proxy.
+    pub tts_chars: u32,
+    /// Commit→first-audio percentiles (the latency gate numbers).
+    /// Absent when no counterpart reply produced audio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_latency_p50_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_latency_p95_ms: Option<u32>,
+    // ── Deterministic behavioral vector (Pass 2; practice::prosody) ──
+    // All optional (added after the event's inception; also absent when
+    // the metrics pass failed). Counts/percentages only — no content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk_ratio_founder_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_question_ratio_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_to_first_question_sec: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monologue_max_sec: Option<u32>,
+    /// Filler tokens per 100 founder words, ×10 for one decimal of
+    /// precision as an integer (24 = 2.4/100 words).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filler_per_100_words_x10: Option<u32>,
+    /// Median founder reaction gap after a counterpart turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub founder_response_p50_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudges_fired: Option<u32>,
+    // Per-family nudge-compliance aggregates (fired / evaluable /
+    // complied). Absent when the family fired no nudges — uncoached
+    // sessions carry none by construction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_openq_fired: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_openq_evaluable: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_openq_complied: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_monologue_fired: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_monologue_evaluable: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_monologue_complied: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_avoid_fired: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_avoid_evaluable: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_avoid_complied: Option<u32>,
+}
+
+/// A user-authored practice persona was compiled from a description.
+/// Success/latency only — never the description or the compiled prose.
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticePersonaCompiledAttrs {
+    pub success: bool,
+    pub latency_ms: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AskAskedAttrs {
     /// Which UI surface the ask came from.
@@ -467,6 +580,18 @@ pub enum Event {
     /// orphan recovery at launch. Lets the dashboard see resume usage and
     /// how much prior transcript typically carries over.
     SessionResumed(SessionResumedAttrs),
+    /// A practice (spoken AI roleplay) session started. Counts/enums
+    /// only; the persona is identified by kind, never by its label or
+    /// prompt. Pairs with `SessionStarted{is_practice: true}`.
+    PracticeSessionStarted(PracticeSessionStartedAttrs),
+    /// A practice session ended — the practice engine's behavioral
+    /// counters + latency percentiles. Numbers only.
+    PracticeSessionEnded(PracticeSessionEndedAttrs),
+    /// A practice persona was compiled from a user description (the
+    /// preview step). Fires on both success and failure.
+    PracticePersonaCompiled(PracticePersonaCompiledAttrs),
+    /// A user-authored practice persona was persisted.
+    PracticePersonaSaved {},
 }
 
 #[cfg(test)]
@@ -475,6 +600,20 @@ mod tests {
 
     fn json_of<T: Serialize>(v: &T) -> serde_json::Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn practice_persona_events_serialise() {
+        let v = json_of(&Event::PracticePersonaCompiled(PracticePersonaCompiledAttrs {
+            success: true,
+            latency_ms: 4321,
+        }));
+        assert_eq!(v["type"], "practice_persona_compiled");
+        assert_eq!(v["attrs"]["success"], true);
+        assert_eq!(v["attrs"]["latency_ms"], 4321);
+
+        let v = json_of(&Event::PracticePersonaSaved {});
+        assert_eq!(v["type"], "practice_persona_saved");
     }
 
     #[test]
@@ -548,6 +687,7 @@ mod tests {
             platform_audio_fallback: false,
             mode_kind: SessionModeKind::Discovery,
             custom_mode_id: None,
+            is_practice: false,
         });
         let v = json_of(&ev);
         assert_eq!(v["type"], "session_started");
@@ -555,6 +695,7 @@ mod tests {
         assert_eq!(v["attrs"]["audio_layout"], "stereo_mic_system");
         assert_eq!(v["attrs"]["platform_audio_fallback"], false);
         assert_eq!(v["attrs"]["mode_kind"], "discovery");
+        assert_eq!(v["attrs"]["is_practice"], false);
         // Built-in modes omit the custom id entirely.
         assert!(v["attrs"].get("custom_mode_id").is_none());
     }
@@ -567,10 +708,90 @@ mod tests {
             platform_audio_fallback: true,
             mode_kind: SessionModeKind::Custom,
             custom_mode_id: Some("cm_abc123".into()),
+            is_practice: false,
         });
         let v = json_of(&ev);
         assert_eq!(v["attrs"]["mode_kind"], "custom");
         assert_eq!(v["attrs"]["custom_mode_id"], "cm_abc123");
+    }
+
+    #[test]
+    fn practice_events_serialise_with_typed_attrs() {
+        let v = json_of(&Event::PracticeSessionStarted(PracticeSessionStartedAttrs {
+            mode_kind: SessionModeKind::Fundraising,
+            persona_kind: PersonaKind::Archetype,
+            coached: true,
+            default_arm: ArmKind::Uncoached,
+        }));
+        assert_eq!(v["type"], "practice_session_started");
+        assert_eq!(v["attrs"]["mode_kind"], "fundraising");
+        assert_eq!(v["attrs"]["persona_kind"], "archetype");
+        assert_eq!(v["attrs"]["coached"], true);
+        assert_eq!(v["attrs"]["default_arm"], "uncoached");
+
+        let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
+            duration_sec: 600,
+            counterpart_turns: 14,
+            passes: 5,
+            barge_ins: 2,
+            echo_drops: 7,
+            tts_chars: 2_400,
+            response_latency_p50_ms: Some(950),
+            response_latency_p95_ms: Some(1_400),
+            talk_ratio_founder_pct: Some(62),
+            question_count: Some(9),
+            open_question_ratio_pct: Some(67),
+            time_to_first_question_sec: Some(41),
+            monologue_max_sec: Some(85),
+            filler_per_100_words_x10: Some(24),
+            founder_response_p50_ms: Some(800),
+            nudges_fired: Some(4),
+            nudge_openq_fired: Some(3),
+            nudge_openq_evaluable: Some(3),
+            nudge_openq_complied: Some(2),
+            nudge_monologue_fired: None,
+            nudge_monologue_evaluable: None,
+            nudge_monologue_complied: None,
+            nudge_avoid_fired: None,
+            nudge_avoid_evaluable: None,
+            nudge_avoid_complied: None,
+        }));
+        assert_eq!(v["type"], "practice_session_ended");
+        assert_eq!(v["attrs"]["counterpart_turns"], 14);
+        assert_eq!(v["attrs"]["passes"], 5);
+        assert_eq!(v["attrs"]["response_latency_p50_ms"], 950);
+
+        // A session where the counterpart never spoke and metrics never
+        // computed omits every optional — matches the Zod mirror.
+        let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
+            duration_sec: 30,
+            counterpart_turns: 0,
+            passes: 0,
+            barge_ins: 0,
+            echo_drops: 0,
+            tts_chars: 0,
+            response_latency_p50_ms: None,
+            response_latency_p95_ms: None,
+            talk_ratio_founder_pct: None,
+            question_count: None,
+            open_question_ratio_pct: None,
+            time_to_first_question_sec: None,
+            monologue_max_sec: None,
+            filler_per_100_words_x10: None,
+            founder_response_p50_ms: None,
+            nudges_fired: None,
+            nudge_openq_fired: None,
+            nudge_openq_evaluable: None,
+            nudge_openq_complied: None,
+            nudge_monologue_fired: None,
+            nudge_monologue_evaluable: None,
+            nudge_monologue_complied: None,
+            nudge_avoid_fired: None,
+            nudge_avoid_evaluable: None,
+            nudge_avoid_complied: None,
+        }));
+        assert!(v["attrs"].get("response_latency_p50_ms").is_none());
+        assert!(v["attrs"].get("nudge_openq_fired").is_none());
     }
 
     #[test]
@@ -670,11 +891,13 @@ mod tests {
             sys_channel_silent: None,
             sys_active_pct: None,
             end_reason: EndReason::UserStop,
+            is_practice: false,
         }));
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
         assert!(v["attrs"].get("sys_active_pct").is_none());
         assert_eq!(v["attrs"]["end_reason"], "user_stop");
+        assert_eq!(v["attrs"]["is_practice"], false);
     }
 
     #[test]
@@ -687,6 +910,7 @@ mod tests {
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
             end_reason: EndReason::AutoStop,
+            is_practice: false,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
         assert_eq!(v["attrs"]["sys_active_pct"], 0);
@@ -709,6 +933,7 @@ mod tests {
                 sys_channel_silent: None,
                 sys_active_pct: None,
                 end_reason: reason,
+                is_practice: false,
             }));
             assert_eq!(v["attrs"]["end_reason"], expected);
         }

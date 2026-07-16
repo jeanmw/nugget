@@ -6,6 +6,7 @@ import {
   deletePlannedSession,
   duplicatePlan,
   getSession,
+  getSettings,
   listPlannedSessions,
   listSessions,
   startLiveSession,
@@ -51,6 +52,16 @@ export default function Home(): JSX.Element {
   const [starting, setStarting] = useState(false);
   const [startingPlanId, setStartingPlanId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [practiceEnabled, setPracticeEnabled] = useState(false);
+
+  useEffect(() => {
+    getSettings()
+      .then((raw) => {
+        const s = raw as { practice?: { enabled?: boolean } };
+        setPracticeEnabled(Boolean(s.practice?.enabled));
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (searchParams.get("pick") === "1") {
@@ -188,6 +199,16 @@ export default function Home(): JSX.Element {
           >
             Plan upcoming call
           </Button>
+          {practiceEnabled && (
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => navigate("/practice")}
+            >
+              Practice
+            </Button>
+          )}
         </div>
       </motion.div>
 

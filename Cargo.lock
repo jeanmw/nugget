@@ -3118,6 +3118,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nugget-spike"
+version = "0.2.0-beta.8"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "futures",
+ "nugget",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
