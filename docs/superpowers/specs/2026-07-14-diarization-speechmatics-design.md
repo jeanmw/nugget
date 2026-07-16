@@ -266,10 +266,21 @@ with zero duplication, raw-cpal Nugget leaked the remote into the founder).
   dispatched by `--mic`; writes f32 mono to stdout and `SAMPLE_RATE:` to stderr,
   identical framing to the system-audio path.
 - **Rust:** `audio/macos.rs` `start_mic_into` now prefers
-  `start_voice_processed_mic_into` (spawns the helper, resamples to 16 kHz,
-  Microphone chunks) and falls back to `start_cpal_mic_into` (renamed) if the
-  helper is missing or voice processing throws — so no session loses founder
-  audio. `stop()` tears down `mic_child`.
+  `start_voice_processed_mic_into` (spawns the helper, reads its fixed 16 kHz
+  f32 into Microphone chunks) and falls back to `start_cpal_mic_into` (renamed)
+  if the helper is missing or voice processing throws — so no session loses
+  founder audio. `stop()` tears down `mic_child`.
+- **Mid-session audio-route changes.** `AVAudioEngine` tears itself down on a
+  hardware-config change, so plugging/unplugging headphones mid-call killed the
+  mic tap and the founder vanished from the transcript. `MicCapture` observes
+  `AVAudioEngineConfigurationChange` and rebuilds the tap + restarts the engine
+  on the new device. It also resamples to a **fixed 16 kHz in the helper** (via
+  `AVAudioConverter`), so a route change to a device with a different mic rate
+  (AirPods ~24k vs built-in 48k) can't mis-resample downstream — the Rust parent
+  latches the rate once, so the byte stream must stay invariant to the route.
+  Windows already recovered from this (re-acquires the default `eCommunications`
+  endpoint on `DEVICE_INVALIDATED` / a 3s silent-loopback stall); macOS was the
+  gap.
 - **Why not in-app AEC:** the `sonora-aec3` crate was tried and reverted — it
   panicked (`slice index starts at 13 but ends at 12`) on live frame sizes.
   OS-level voice processing is more robust and zero-maintenance.
