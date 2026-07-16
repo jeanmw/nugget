@@ -22,6 +22,13 @@ pub struct Utterance {
     pub t_start: f64,
     pub t_end: f64,
     pub is_final: bool,
+    /// 1-based distinct remote speaker index for the system channel when the
+    /// provider diarizes multiple remotes (Speechmatics `channel_and_speaker`).
+    /// `None` for the founder, for single-remote calls, and for providers
+    /// without per-remote diarization (Deepgram stereo). Additive + serde
+    /// default so pre-Phase-2 stored rows deserialize as `None`.
+    #[serde(default)]
+    pub remote_label: Option<u8>,
 }
 
 #[async_trait]

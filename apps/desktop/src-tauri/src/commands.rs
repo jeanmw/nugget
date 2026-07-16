@@ -706,6 +706,7 @@ struct UtteranceEvent {
     t_start: f64,
     t_end: f64,
     is_final: bool,
+    remote_label: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3364,6 +3365,7 @@ pub async fn start_file_session(
                 t_start: u.t_start,
                 t_end: u.t_end,
                 is_final: u.is_final,
+                remote_label: u.remote_label,
             };
 
             let _ = app_for_utterances.emit("transcript:utterance", &event);
@@ -3382,8 +3384,9 @@ pub async fn start_file_session(
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
+                let remote_label = u.remote_label;
                 if let Err(e) = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end, remote_label) {
                         tracing::error!("failed to persist utterance: {e}");
                     }
                 })
@@ -4465,6 +4468,7 @@ async fn run_live_recording(
                 t_start: u.t_start,
                 t_end: u.t_end,
                 is_final: u.is_final,
+                remote_label: u.remote_label,
             };
 
             let _ = app_for_utterances.emit("transcript:utterance", &event);
@@ -4483,8 +4487,9 @@ async fn run_live_recording(
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
+                let remote_label = u.remote_label;
                 if let Err(e) = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end, remote_label) {
                         tracing::error!("failed to persist utterance: {e}");
                     }
                 })
@@ -5195,6 +5200,7 @@ fn utterance_from_row(row: &store::UtteranceRow) -> crate::transcribe::Utterance
         t_start: row.t_start,
         t_end: row.t_end,
         is_final: true,
+        remote_label: row.remote_label,
     }
 }
 
@@ -7566,6 +7572,7 @@ pub async fn replay_session_nudges(
             t_start: r.t_start,
             t_end: r.t_end,
             is_final: r.is_final,
+            remote_label: r.remote_label,
         })
         .collect();
 
@@ -9601,6 +9608,7 @@ mod resume_tests {
             t_start,
             t_end,
             is_final: true,
+            remote_label: None,
         }
     }
 
@@ -9966,6 +9974,7 @@ mod export_tests {
                 t_start: 1.0,
                 t_end: 3.0,
                 is_final: true,
+                remote_label: None,
             }],
             nudges: vec![],
             guidance: vec![],

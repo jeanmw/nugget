@@ -848,6 +848,7 @@ mod tests {
             t_start,
             t_end,
             is_final: true,
+            remote_label: None,
         }
     }
 
@@ -916,6 +917,7 @@ mod tests {
             t_start: 20.0,
             t_end: 24.0,
             is_final: false,
+            remote_label: None,
         });
 
         let r = buf.question_recency();

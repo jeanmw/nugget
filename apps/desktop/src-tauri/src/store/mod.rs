@@ -217,6 +217,10 @@ pub struct UtteranceRow {
     pub t_end: f64,
     #[serde(rename = "isFinal")]
     pub is_final: bool,
+    /// 1-based distinct remote speaker index (Phase 2). `None` for the founder,
+    /// single-remote calls, and pre-Phase-2 rows.
+    #[serde(rename = "remoteLabel")]
+    pub remote_label: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -445,6 +449,10 @@ impl Store {
         // (nulled after a save).
         add_column_if_missing(&conn, "sessions", "auto_coach_label", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "auto_coach_json", "TEXT")?;
+        // 1-based distinct remote speaker index (Speechmatics channel_and_speaker,
+        // Phase 2). Nullable — founder rows, single-remote calls, and every row
+        // written before this column are NULL and render as a plain Prospect.
+        add_column_if_missing(&conn, "utterances", "remote_label", "INTEGER")?;
         Ok(())
     }
 
@@ -699,11 +707,12 @@ impl Store {
         text: &str,
         t_start: f64,
         t_end: f64,
+        remote_label: Option<u8>,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
-            "INSERT INTO utterances (session_id, speaker, text, t_start, t_end) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![session_id, speaker, text, t_start, t_end],
+            "INSERT INTO utterances (session_id, speaker, text, t_start, t_end, remote_label) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![session_id, speaker, text, t_start, t_end, remote_label],
         )?;
         Ok(())
     }
@@ -829,7 +838,7 @@ impl Store {
         let (session, auto_coach_json) = session;
 
         let mut u_stmt = conn.prepare(
-            "SELECT id, speaker, text, t_start, t_end, is_final
+            "SELECT id, speaker, text, t_start, t_end, is_final, remote_label
              FROM utterances WHERE session_id = ?1 ORDER BY t_start ASC",
         )?;
         let utterances: Vec<UtteranceRow> = u_stmt
@@ -841,6 +850,7 @@ impl Store {
                     t_start: row.get(3)?,
                     t_end: row.get(4)?,
                     is_final: row.get::<_, i32>(5)? != 0,
+                    remote_label: row.get::<_, Option<u8>>(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1031,7 +1041,7 @@ impl Store {
     pub fn list_utterances(&self, session_id: &str) -> Result<Vec<UtteranceRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, speaker, text, t_start, t_end, is_final
+            "SELECT id, speaker, text, t_start, t_end, is_final, remote_label
              FROM utterances WHERE session_id = ?1 ORDER BY t_start ASC",
         )?;
         let rows: Vec<UtteranceRow> = stmt
@@ -1043,6 +1053,7 @@ impl Store {
                     t_start: row.get(3)?,
                     t_end: row.get(4)?,
                     is_final: row.get::<_, i32>(5)? != 0,
+                    remote_label: row.get::<_, Option<u8>>(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

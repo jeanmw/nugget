@@ -124,6 +124,7 @@ mod tests {
             t_start: t,
             t_end: t + 2.0,
             is_final: true,
+            remote_label: None,
         }
     }
 

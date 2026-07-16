@@ -359,17 +359,36 @@ fn spawn_channel_mapper(
     tokio::spawn(async move {
         // Index 0 = mic (founder), 1 = system (remote).
         let mut slots: [Option<(RawUtterance, tokio::time::Instant)>; 2] = [None, None];
-        let mut remote_speakers: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Stable 1-based labels for distinct remote diarizer speakers, assigned
+        // in first-seen order on FINALS (authoritative). `next_label` is the
+        // index the next new speaker will get. Partials look up read-only so a
+        // transient interim never inflates the count.
+        let mut remote_labels: std::collections::HashMap<String, u8> =
+            std::collections::HashMap::new();
+        let mut next_label: u8 = 1;
         let idle = std::time::Duration::from_millis(FLUSH_IDLE_MS);
 
-        let emit = |raw: RawUtterance, tx: &mpsc::UnboundedSender<Utterance>| -> bool {
-            let is_final = raw.is_final;
+        // Emits one utterance, stamping the remote label. System finals assign a
+        // stable label (and update the distinct-speaker counter); system partials
+        // look it up (falling back to the next index for a not-yet-final new
+        // speaker); the founder mic channel is always unlabeled.
+        let mut emit_raw = |raw: RawUtterance, tx: &mpsc::UnboundedSender<Utterance>| -> bool {
+            let remote_label = match raw.chan {
+                Chan::System if raw.is_final => {
+                    let v = assign_final_label(&raw.speaker, &mut remote_labels, &mut next_label);
+                    counter.observe(remote_labels.len().min(u8::MAX as usize) as u8);
+                    Some(v)
+                }
+                Chan::System => Some(remote_labels.get(&raw.speaker).copied().unwrap_or(next_label)),
+                Chan::Mic => None,
+            };
             tx.send(Utterance {
                 speaker: role_of(&raw),
                 text: raw.text,
                 t_start: raw.t_start,
                 t_end: raw.t_end,
-                is_final,
+                is_final: raw.is_final,
+                remote_label,
             })
             .is_ok()
         };
@@ -403,7 +422,7 @@ fn spawn_channel_mapper(
                     for slot in slots.iter_mut() {
                         if slot.as_ref().is_some_and(|(_, last)| now.duration_since(*last) >= idle) {
                             let (raw, _) = slot.take().expect("checked");
-                            if !emit(raw, &tx) {
+                            if !emit_raw(raw, &tx) {
                                 return;
                             }
                         }
@@ -413,7 +432,7 @@ fn spawn_channel_mapper(
                 Some(None) => {
                     for slot in slots.iter_mut() {
                         if let Some((raw, _)) = slot.take() {
-                            let _ = emit(raw, &tx);
+                            let _ = emit_raw(raw, &tx);
                         }
                     }
                     break;
@@ -421,17 +440,14 @@ fn spawn_channel_mapper(
                 Some(Some(raw)) => {
                     // Partials are display-only: emit straight through as an
                     // interim (is_final=false) without touching the merge slots
-                    // or the remote-speaker counter. They drive the live UI line
-                    // and are replaced by the merged final that follows.
+                    // or the remote-speaker counter (emit_raw looks the label up
+                    // read-only). They drive the live UI line and are replaced by
+                    // the merged final that follows.
                     if !raw.is_final {
-                        if !emit(raw, &tx) {
+                        if !emit_raw(raw, &tx) {
                             return;
                         }
                         continue;
-                    }
-                    if raw.chan == Chan::System {
-                        remote_speakers.insert(raw.speaker.clone());
-                        counter.observe(remote_speakers.len().min(u8::MAX as usize) as u8);
                     }
                     let idx = match raw.chan {
                         Chan::Mic => 0,
@@ -449,7 +465,7 @@ fn spawn_channel_mapper(
                             // Speaker change within the system slot, or a
                             // fresh turn: flush the old, start the new.
                             if let Some((old, _)) = slots[idx].take() {
-                                if !emit(old, &tx) {
+                                if !emit_raw(old, &tx) {
                                     return;
                                 }
                             }
@@ -462,6 +478,23 @@ fn spawn_channel_mapper(
         tracing::debug!("speechmatics channel mapper finished");
     });
     rx
+}
+
+/// Assign (or look up) the stable 1-based label for a distinct remote diarizer
+/// speaker, in first-seen order. Called only on finals so a transient partial
+/// can't claim a label a final never confirms.
+fn assign_final_label(
+    speaker: &str,
+    labels: &mut std::collections::HashMap<String, u8>,
+    next: &mut u8,
+) -> u8 {
+    if let Some(&v) = labels.get(speaker) {
+        return v;
+    }
+    let v = *next;
+    labels.insert(speaker.to_string(), v);
+    *next = next.saturating_add(1);
+    v
 }
 
 /// Group one AddTranscript's word/punctuation results into contiguous
@@ -633,6 +666,49 @@ mod tests {
         assert_eq!(got.speaker, SpeakerId::Prospect);
         assert_eq!(got.text, "partial words");
         assert!(!got.is_final);
+        // A partial for a not-yet-final speaker shows the next index (1).
+        assert_eq!(got.remote_label, Some(1));
+    }
+
+    #[tokio::test]
+    async fn distinct_remotes_get_stable_1based_labels() {
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
+        let mut out_rx = spawn_channel_mapper(raw_rx, RemoteSpeakerCount::default());
+
+        // Two distinct system speakers + a founder turn. First-seen remote → 1,
+        // second → 2, the founder is unlabeled, and S1 seen again keeps label 1.
+        for (chan, spk, t0, t1, txt) in [
+            (Chan::System, "S1", 0.0, 1.0, "alpha"),
+            (Chan::System, "S2", 2.0, 3.0, "beta"),
+            (Chan::Mic, "S9", 4.0, 5.0, "mine"),
+            (Chan::System, "S1", 6.0, 7.0, "alpha again"),
+        ] {
+            raw_tx
+                .send(RawUtterance {
+                    chan,
+                    speaker: spk.into(),
+                    text: txt.into(),
+                    t_start: t0,
+                    t_end: t1,
+                    is_final: true,
+                })
+                .unwrap();
+        }
+        drop(raw_tx);
+
+        let mut labels = Vec::new();
+        while let Some(u) = out_rx.recv().await {
+            labels.push((u.speaker, u.remote_label));
+        }
+        assert_eq!(
+            labels,
+            vec![
+                (SpeakerId::Prospect, Some(1)),
+                (SpeakerId::Prospect, Some(2)),
+                (SpeakerId::Founder, None),
+                (SpeakerId::Prospect, Some(1)),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -657,6 +733,7 @@ mod tests {
         let got = out_rx.recv().await.expect("merged final emitted");
         assert!(got.is_final);
         assert_eq!(got.text, "one two");
+        assert_eq!(got.remote_label, Some(1));
     }
 
     #[test]
