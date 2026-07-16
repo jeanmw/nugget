@@ -366,6 +366,13 @@ fn spawn_channel_mapper(
         let mut remote_labels: std::collections::HashMap<String, u8> =
             std::collections::HashMap::new();
         let mut next_label: u8 = 1;
+        // Diagnostic only (founder-side "You N" feasibility probe): distinct
+        // diarizer labels seen on the MIC channel. If a call with two people at
+        // the same laptop mic only ever logs one label, the AEC/voice-processing
+        // is flattening the voices (or the labeled channel isn't sub-diarized)
+        // and mic-side splitting isn't viable without a different mic path.
+        // Does NOT change attribution — the founder stays unlabeled.
+        let mut mic_labels: std::collections::HashSet<String> = std::collections::HashSet::new();
         let idle = std::time::Duration::from_millis(FLUSH_IDLE_MS);
 
         // Emits one utterance, stamping the remote label. System finals assign a
@@ -386,7 +393,19 @@ fn spawn_channel_mapper(
                 // a phantom "Them 2" on the live line that the authoritative
                 // final then corrected back to "Them 1". Unknown → no number.
                 Chan::System => remote_labels.get(&raw.speaker).copied(),
-                Chan::Mic => None,
+                Chan::Mic => {
+                    // Probe only — log distinct mic-channel diarizer labels so we
+                    // can tell whether founder-side "You N" splitting is viable.
+                    // The founder stays unlabeled (None) regardless.
+                    if raw.is_final && mic_labels.insert(raw.speaker.clone()) {
+                        tracing::info!(
+                            diarizer_label = %raw.speaker,
+                            distinct_mic_speakers = mic_labels.len(),
+                            "speechmatics: distinct MIC-channel speaker (founder-side probe; display unaffected)"
+                        );
+                    }
+                    None
+                }
             };
             tx.send(Utterance {
                 speaker: role_of(&raw),
