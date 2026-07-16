@@ -254,10 +254,12 @@ pub struct IntegrationsConfig {
     pub google_calendar: GoogleCalendarConfig,
 }
 
-/// Practice Mode (spoken AI roleplay). Default OFF while it's in the
-/// walking-skeleton phase — flip `practice.enabled` in settings.json to
-/// surface the Home entry and allow `start_practice_session`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Practice Mode (spoken AI roleplay). Default ON as of the Pass-2
+/// dogfood release (2026-07-15): the Home "Practice" entry and
+/// `start_practice_session` are available to everyone on the build.
+/// (It was OFF through the walking-skeleton phase.) An explicit
+/// `practice.enabled: false` in settings.json still wins.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PracticeConfig {
     pub enabled: bool,
@@ -267,6 +269,15 @@ pub struct PracticeConfig {
     /// "recently deleted" restore affordance (unhide).
     #[serde(default)]
     pub hidden_archetypes: Vec<String>,
+}
+
+impl Default for PracticeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hidden_archetypes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
