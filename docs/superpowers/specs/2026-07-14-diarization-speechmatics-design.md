@@ -350,14 +350,18 @@ partials) isn't consumed until Phase 2. No frontend change was needed.
   provisional partial diarization is noisier than the committed pass, and an
   earlier `unwrap_or(next_label)` fallback minted a phantom "Them 2" on the live
   line that the final then corrected to "Them 1" (fixed 2026-07-16; unconfirmed
-  partial speakers render as a plain unnumbered "Them"). A debug log
-  (`transcribe.speechmatics`) emits one line per distinct FINAL remote so we can
-  see how many people the committed diarization actually separated. **Open
-  question surfaced in dogfood:** on a 2-host podcast the finals sometimes
-  under-separate (mostly one label); if a real ≥2-remote call confirms that, the
-  lever is `speaker_diarization_config.speaker_sensitivity` (spike-confirmed
-  valid key) — tune with the debug-log counts, watching that a 1-on-1 doesn't
-  over-segment.
+  partial speakers render as a plain unnumbered "Them"). An INFO log
+  (`new distinct remote speaker (finals)`, one line per distinct FINAL remote)
+  gives ground truth for how many people the committed diarization separated.
+  **Confirmed working end-to-end in dogfood 2026-07-16** on a 3-person call
+  (founder + 2 hosts): the finals separated the remotes (`diarizer_label="S1"
+  remote_index=1`, then `"S2" remote_index=2`), `remote_label` threaded to the
+  UI, and the transcript rendered "Them 1 / Them 2". Note the numbering only
+  appears once the SECOND remote's first final commits (2.5 min into that call,
+  when S2 first spoke a committed turn) — deliberate, so a 1-on-1 stays a plain
+  "Them". Default `speaker_sensitivity` sufficed; no tune needed. (The log's
+  earlier custom `target:` was filtered out by the module-path log filter and
+  showed nothing until 2026-07-16 — dropped it.)
 - **Phase 3 — flip the default.** After ≥N clean dogfood calls (both
   platforms, headphones AND speakers): `provider: "speechmatics"` default;
   Deepgram stereo stays as automatic fallback on SM connect failure.
