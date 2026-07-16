@@ -12,6 +12,20 @@ use std::path::PathBuf;
 
 const SETTINGS_FILENAME: &str = "settings.json";
 
+/// Bumped when a persisted default needs a one-time rewrite on load.
+/// `save()` materializes every field to disk, so changing a `Default`
+/// impl alone never reaches existing installs — their settings.json
+/// already carries the old value.
+///
+/// History:
+/// - 0 → 1: `transcription.provider` default flipped `deepgram` →
+///   `speechmatics` (Phase 3 of the diarization migration). The setting
+///   has no UI, so a stored "deepgram" at version 0 is a materialized
+///   default from an older build, never a user choice — rewrite it.
+///   A hand-edit back to "deepgram" AFTER migration (version already 1)
+///   is respected: it's the debugging escape hatch.
+pub const SETTINGS_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptionConfig {
     pub provider: String,
@@ -22,7 +36,11 @@ pub struct TranscriptionConfig {
 impl Default for TranscriptionConfig {
     fn default() -> Self {
         Self {
-            provider: "deepgram".into(),
+            // Phase 3 (2026-07-16): Speechmatics channel_and_speaker is the
+            // default for stereo sessions. connect_transcription still
+            // routes mono capture / file replay to Deepgram, and falls
+            // back to Deepgram on token/connect failure (sm_fallback).
+            provider: "speechmatics".into(),
             model: "nova-3".into(),
             zero_retention: true,
         }
@@ -283,6 +301,9 @@ impl Default for PracticeConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Migration marker — see [`SETTINGS_VERSION`]. Files written before
+    /// the field existed deserialize to 0 (pre-Phase-3).
+    pub settings_version: u32,
     pub transcription: TranscriptionConfig,
     pub coach: CoachConfig,
     pub ui: UiConfig,
@@ -292,6 +313,22 @@ pub struct Settings {
     pub founder: FounderConfig,
     pub legal: LegalConfig,
     pub practice: PracticeConfig,
+}
+
+/// One-time rewrites of stored materialized defaults. Runs on every load;
+/// a no-op once `settings_version` is current. Returns true when anything
+/// changed and the file should be re-persisted.
+fn migrate(settings: &mut Settings) -> bool {
+    if settings.settings_version >= SETTINGS_VERSION {
+        return false;
+    }
+    if settings.settings_version < 1 && settings.transcription.provider == "deepgram" {
+        // Never a user choice (no UI) — flip the stale materialized default.
+        settings.transcription.provider = "speechmatics".into();
+        tracing::info!("settings migration: transcription.provider deepgram -> speechmatics (Phase 3)");
+    }
+    settings.settings_version = SETTINGS_VERSION;
+    true
 }
 
 pub fn settings_path(app_data_dir: &PathBuf) -> PathBuf {
@@ -327,10 +364,16 @@ pub fn load_or_default(app_data_dir: PathBuf) -> Result<Settings> {
         }
     };
 
+    let mut needs_save = migrate(&mut settings);
+
     if settings.privacy.install_id.is_none() {
         settings.privacy.install_id = Some(uuid::Uuid::new_v4().to_string());
+        needs_save = true;
+    }
+
+    if needs_save {
         if let Err(e) = save(&app_data_dir, &settings) {
-            tracing::warn!("failed to persist generated install_id ({e})");
+            tracing::warn!("failed to persist settings migration/install_id ({e})");
         }
     }
 
@@ -396,5 +439,64 @@ mod tests {
             r#"{"tick_seconds":12,"nudge_style":"direct","auto_select_coach":false}"#;
         let parsed: CoachConfig = serde_json::from_str(explicit_off).unwrap();
         assert!(!parsed.auto_select_coach);
+    }
+
+    /// Phase 3 of the diarization migration (2026-07-16): Speechmatics is
+    /// the default provider for fresh installs.
+    #[test]
+    fn fresh_default_provider_is_speechmatics() {
+        assert_eq!(TranscriptionConfig::default().provider, "speechmatics");
+    }
+
+    fn load_from_json(dir: &std::path::Path, json: &str) -> Settings {
+        std::fs::write(dir.join(SETTINGS_FILENAME), json).unwrap();
+        load_or_default(dir.to_path_buf()).unwrap()
+    }
+
+    /// A version-0 file carrying "deepgram" is a materialized default from
+    /// a pre-Phase-3 build (the setting has no UI) — it migrates to
+    /// speechmatics once and persists the rewrite.
+    #[test]
+    fn v0_materialized_deepgram_migrates_to_speechmatics() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = load_from_json(
+            dir.path(),
+            r#"{"transcription":{"provider":"deepgram","model":"nova-3","zero_retention":true}}"#,
+        );
+        assert_eq!(s.transcription.provider, "speechmatics");
+        assert_eq!(s.settings_version, SETTINGS_VERSION);
+
+        // The rewrite is persisted: reloading keeps the migrated value.
+        let reloaded = load_or_default(dir.path().to_path_buf()).unwrap();
+        assert_eq!(reloaded.transcription.provider, "speechmatics");
+        assert_eq!(reloaded.settings_version, SETTINGS_VERSION);
+    }
+
+    /// A hand-edit back to "deepgram" AFTER migration (version already
+    /// current) is an explicit choice — the debugging escape hatch — and
+    /// must survive reloads.
+    #[test]
+    fn post_migration_explicit_deepgram_is_respected() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = load_from_json(
+            dir.path(),
+            &format!(
+                r#"{{"settings_version":{SETTINGS_VERSION},"transcription":{{"provider":"deepgram","model":"nova-3","zero_retention":true}}}}"#
+            ),
+        );
+        assert_eq!(s.transcription.provider, "deepgram");
+    }
+
+    /// A v0 file already on speechmatics (dogfood hand-edits) keeps its
+    /// provider; only the version marker moves.
+    #[test]
+    fn v0_speechmatics_keeps_provider_and_bumps_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = load_from_json(
+            dir.path(),
+            r#"{"transcription":{"provider":"speechmatics","model":"nova-3","zero_retention":true}}"#,
+        );
+        assert_eq!(s.transcription.provider, "speechmatics");
+        assert_eq!(s.settings_version, SETTINGS_VERSION);
     }
 }
