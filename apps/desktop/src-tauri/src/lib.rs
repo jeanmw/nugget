@@ -434,6 +434,8 @@ pub fn run() {
             commands::save_practice_persona,
             commands::update_practice_persona,
             commands::delete_practice_persona,
+            commands::list_deleted_practice_personas,
+            commands::restore_practice_persona,
             commands::toggle_mic_mute,
             commands::get_mic_mute_state,
             commands::set_session_paused,

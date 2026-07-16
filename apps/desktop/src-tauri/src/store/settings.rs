@@ -261,6 +261,12 @@ pub struct IntegrationsConfig {
 #[serde(default)]
 pub struct PracticeConfig {
     pub enabled: bool,
+    /// Built-in archetype ids the user has "deleted" from the setup
+    /// picker. Archetypes are compiled-in fixtures, so hiding is the
+    /// per-install way to remove one; it's reversible from the
+    /// "recently deleted" restore affordance (unhide).
+    #[serde(default)]
+    pub hidden_archetypes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

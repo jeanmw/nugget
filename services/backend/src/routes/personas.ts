@@ -171,6 +171,13 @@ export function createPersonasRoutes(
     return c.json({ personas: rows.map(personaBody) });
   });
 
+  // Registered BEFORE /:id so "deleted" isn't captured as an id.
+  app.get('/deleted', (c) => {
+    const installId = c.get('installId');
+    const rows = personas.listDeleted(installId);
+    return c.json({ personas: rows.map(personaBody) });
+  });
+
   app.get('/:id', (c) => {
     const installId = c.get('installId');
     const row = personas.get(installId, c.req.param('id'));
@@ -238,6 +245,13 @@ export function createPersonasRoutes(
     const removed = personas.remove(installId, c.req.param('id'));
     if (!removed) return c.json({ error: 'not_found' }, 404);
     return c.body(null, 204);
+  });
+
+  app.post('/:id/restore', (c) => {
+    const installId = c.get('installId');
+    const row = personas.restore(installId, c.req.param('id'));
+    if (!row) return c.json({ error: 'not_found' }, 404);
+    return c.json(personaBody(row));
   });
 
   // ── Compile ────────────────────────────────────────────────────

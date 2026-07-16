@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Headphones, Pencil, Plus, Trash2 } from "lucide-react";
+import { Headphones, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import Button from "@/components/Button";
 import {
   compilePracticePersona,
   deletePracticePersona,
   getPracticeDefaultArm,
+  getSettings,
   listCustomModes,
+  listDeletedPracticePersonas,
   listPracticeArchetypes,
   listPracticePersonas,
+  restorePracticePersona,
   savePracticePersona,
   startPracticeSession,
   updatePracticePersona,
+  updateSettings,
 } from "@/lib/ipc";
 import type {
   CompiledPersona,
@@ -56,8 +60,15 @@ const VOICES: { id: string; label: string }[] = [
   { id: "aura-2-draco-en", label: "Draco — warm (UK male)" },
 ];
 
+function isArchetype(id: string): boolean {
+  return id.startsWith("builtin:");
+}
+
 interface EditorState {
   editingId: string | null;
+  // When set, saving creates a NEW persona and hides this archetype —
+  // "editing" a built-in forks it into an editable copy.
+  forkFrom: string | null;
   description: string;
   draft: CompiledPersona | null;
   callType: string;
@@ -66,9 +77,10 @@ interface EditorState {
 /**
  * Practice Mode setup (Pass 2): pick the coach mode (any builtin or
  * custom), the counterpart persona (call-type-owned archetype cards,
- * your saved personas, or describe-your-own → compiler), and the
- * coached/uncoached arm — two explicit cards whose pre-selection is
- * counterbalanced per install.
+ * your saved personas, or describe-your-own → mode-aware compiler), and
+ * the coached/uncoached arm — two explicit cards whose pre-selection is
+ * counterbalanced per install. Personas can be edited, deleted, and
+ * restored; built-in archetypes fork-on-edit and hide-on-delete.
  */
 export default function Practice(): JSX.Element {
   const navigate = useNavigate();
@@ -79,12 +91,14 @@ export default function Practice(): JSX.Element {
   const [customModes, setCustomModes] = useState<CustomMode[]>([]);
   const [archetypes, setArchetypes] = useState<PracticePersona[]>([]);
   const [personas, setPersonas] = useState<PracticePersona[]>([]);
+  const [hiddenArchetypes, setHiddenArchetypes] = useState<string[]>([]);
+  const [deleted, setDeleted] = useState<PracticePersona[]>([]);
   const [personaId, setPersonaId] = useState<string>(
     "builtin:skeptical-seed-vc",
   );
   const [coached, setCoached] = useState<boolean>(true);
 
-  // Persona editor (create or edit). Closed when null.
+  // Persona editor (create / edit / fork). Closed when null.
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -94,6 +108,14 @@ export default function Practice(): JSX.Element {
     listPracticeArchetypes().then(setArchetypes).catch(() => setArchetypes([]));
     listPracticePersonas().then(setPersonas).catch(() => setPersonas([]));
     listCustomModes().then(setCustomModes).catch(() => setCustomModes([]));
+    listDeletedPracticePersonas().then(setDeleted).catch(() => setDeleted([]));
+    getSettings()
+      .then((s) => {
+        const hp = (s as { practice?: { hidden_archetypes?: string[] } }).practice
+          ?.hidden_archetypes;
+        setHiddenArchetypes(Array.isArray(hp) ? hp : []);
+      })
+      .catch(() => setHiddenArchetypes([]));
     getPracticeDefaultArm()
       .then((arm) => setCoached(arm === "coached"))
       .catch(() => setCoached(true));
@@ -104,13 +126,15 @@ export default function Practice(): JSX.Element {
   // General and custom coach modes have no native archetype set, so they
   // act as wildcards (any persona is offerable); the three curated
   // builtins filter STRICTLY to personas that own that call type. An
-  // untagged persona (no modes) is treated as uncategorized — it shows
-  // only under the wildcard modes, never polluting a curated mode.
+  // untagged persona (no modes) shows only under the wildcards.
   const isWildcardMode =
     mode.kind === "custom" || sessionModeEquals(mode, GENERAL_MODE);
   const allPersonas = useMemo(
-    () => [...archetypes, ...personas],
-    [archetypes, personas],
+    () => [
+      ...archetypes.filter((a) => !hiddenArchetypes.includes(a.id)),
+      ...personas,
+    ],
+    [archetypes, personas, hiddenArchetypes],
   );
   const matchesMode = (p: PracticePersona): boolean =>
     isWildcardMode || p.modes.includes(modeWire);
@@ -124,6 +148,11 @@ export default function Practice(): JSX.Element {
   const reusablePersonas = useMemo(
     () => allPersonas.filter((p) => !matchesMode(p)),
     [allPersonas, modeWire, isWildcardMode],
+  );
+
+  const hiddenArchetypeObjects = useMemo(
+    () => archetypes.filter((a) => hiddenArchetypes.includes(a.id)),
+    [archetypes, hiddenArchetypes],
   );
 
   // Keep the selection valid as the call type changes: if the selected
@@ -153,6 +182,7 @@ export default function Practice(): JSX.Element {
     setEditorError(null);
     setEditor({
       editingId: null,
+      forkFrom: null,
       description: "",
       draft: null,
       callType: isWildcardMode ? "discovery" : modeWire,
@@ -161,8 +191,12 @@ export default function Practice(): JSX.Element {
 
   function openEdit(p: PracticePersona): void {
     setEditorError(null);
+    // Archetypes are compiled-in and read-only, so editing one forks it
+    // into an editable copy and hides the original.
+    const forking = isArchetype(p.id);
     setEditor({
-      editingId: p.id,
+      editingId: forking ? null : p.id,
+      forkFrom: forking ? p.id : null,
       description: p.source?.free_form_description ?? "",
       draft: { label: p.label, role: p.role, voice: p.voice, prompt: p.prompt },
       callType: p.modes[0] ?? (isWildcardMode ? "discovery" : modeWire),
@@ -228,6 +262,9 @@ export default function Practice(): JSX.Element {
         );
         setPersonas((prev) => [...prev, saved]);
         setPersonaId(saved.id);
+        // Editing a built-in forks it: hide the original so there aren't
+        // two near-identical cards.
+        if (editor.forkFrom) await hideArchetype(editor.forkFrom);
       }
       setEditor(null);
     } catch (e) {
@@ -237,13 +274,51 @@ export default function Practice(): JSX.Element {
     }
   }
 
+  async function hideArchetype(id: string): Promise<void> {
+    const next = Array.from(new Set([...hiddenArchetypes, id]));
+    setHiddenArchetypes(next);
+    if (personaId === id) setPersonaId("");
+    try {
+      await updateSettings({ practice: { hidden_archetypes: next } });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function unhideArchetype(id: string): Promise<void> {
+    const next = hiddenArchetypes.filter((x) => x !== id);
+    setHiddenArchetypes(next);
+    try {
+      await updateSettings({ practice: { hidden_archetypes: next } });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  // Delete is one-click and reversible from "Recently deleted" — no
+  // confirm, so a mis-click is a painless undo rather than a dead end.
   async function handleDelete(p: PracticePersona): Promise<void> {
-    if (!window.confirm(`Delete "${p.label}"? This can't be undone.`)) return;
+    if (isArchetype(p.id)) {
+      await hideArchetype(p.id);
+      return;
+    }
     try {
       await deletePracticePersona(p.id);
       setPersonas((prev) => prev.filter((x) => x.id !== p.id));
+      setDeleted((prev) => [p, ...prev.filter((x) => x.id !== p.id)]);
       if (personaId === p.id) setPersonaId("");
       if (editor?.editingId === p.id) setEditor(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function restoreAuthored(p: PracticePersona): Promise<void> {
+    try {
+      const saved = await restorePracticePersona(p.id);
+      setPersonas((prev) => [...prev.filter((x) => x.id !== saved.id), saved]);
+      setDeleted((prev) => prev.filter((x) => x.id !== p.id));
+      setPersonaId(saved.id);
     } catch (e) {
       setError(String(e));
     }
@@ -280,6 +355,7 @@ export default function Practice(): JSX.Element {
   }
 
   const draft = editor?.draft ?? null;
+  const restorable = deleted.length + hiddenArchetypeObjects.length;
 
   return (
     <div className="flex flex-col items-center bg-surface-0 px-8 pt-12 pb-12">
@@ -350,15 +426,12 @@ export default function Practice(): JSX.Element {
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {visiblePersonas.map((p) => {
             const selected = personaId === p.id;
-            const authored = !p.id.startsWith("builtin:");
             return (
               <div key={p.id} className="relative">
                 <button
                   type="button"
                   onClick={() => setPersonaId(p.id)}
-                  className={`w-full rounded-lg border px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
-                    authored ? "pr-16" : ""
-                  } ${
+                  className={`w-full rounded-lg border px-4 py-3 pr-16 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
                     selected
                       ? "border-accent/60 bg-accent/10"
                       : "border-border-subtle bg-surface-1 hover:bg-surface-2"
@@ -371,26 +444,26 @@ export default function Practice(): JSX.Element {
                     {p.role}
                   </p>
                 </button>
-                {authored && (
-                  <div className="absolute right-2 top-2 flex gap-1">
-                    <button
-                      type="button"
-                      aria-label={`Edit ${p.label}`}
-                      onClick={() => openEdit(p)}
-                      className="rounded p-1 text-text-faint transition-colors hover:bg-surface-2 hover:text-text-primary"
-                    >
-                      <Pencil size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${p.label}`}
-                      onClick={() => handleDelete(p)}
-                      className="rounded p-1 text-text-faint transition-colors hover:bg-signal-warn/10 hover:text-signal-warn"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                )}
+                <div className="absolute right-2 top-2 flex gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Edit ${p.label}`}
+                    title={isArchetype(p.id) ? "Edit (makes your own copy)" : "Edit"}
+                    onClick={() => openEdit(p)}
+                    className="rounded p-1 text-text-faint transition-colors hover:bg-surface-2 hover:text-text-primary"
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${p.label}`}
+                    title="Delete (restorable)"
+                    onClick={() => handleDelete(p)}
+                    className="rounded p-1 text-text-faint transition-colors hover:bg-signal-warn/10 hover:text-signal-warn"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -446,10 +519,71 @@ export default function Practice(): JSX.Element {
           </details>
         )}
 
+        {restorable > 0 && (
+          <details className="mt-2 rounded-lg border border-border-subtle bg-surface-1 px-4 py-3">
+            <summary className="cursor-pointer text-xs text-text-muted">
+              Recently deleted ({restorable})
+            </summary>
+            <div className="mt-2 flex flex-col gap-1.5">
+              {deleted.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 hover:bg-surface-2"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-text-primary">
+                      {p.label}
+                    </div>
+                    <div className="truncate text-[11px] text-text-faint">
+                      {p.role}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => restoreAuthored(p)}
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-border-subtle px-2.5 py-1 text-[11px] text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
+                  >
+                    <RotateCcw size={11} />
+                    Restore
+                  </button>
+                </div>
+              ))}
+              {hiddenArchetypeObjects.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 hover:bg-surface-2"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-text-primary">
+                      {p.label}{" "}
+                      <span className="text-text-faint">(built-in)</span>
+                    </div>
+                    <div className="truncate text-[11px] text-text-faint">
+                      {p.role}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => unhideArchetype(p.id)}
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-border-subtle px-2.5 py-1 text-[11px] text-text-muted transition-colors hover:bg-surface-1 hover:text-text-primary"
+                  >
+                    <RotateCcw size={11} />
+                    Restore
+                  </button>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+
         {editor && (
           <div className="mt-3 rounded-lg border border-border-subtle bg-surface-1 p-4">
             <div className="mb-2 text-xs font-medium text-text-primary">
-              {editor.editingId ? "Edit persona" : "Create a persona"}
+              {editor.editingId
+                ? "Edit persona"
+                : editor.forkFrom
+                  ? "Edit built-in (saves your own copy)"
+                  : "Create a persona"}
             </div>
             <label className="text-xs text-text-muted">
               Describe the person you want to rehearse with

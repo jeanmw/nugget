@@ -236,6 +236,44 @@ describe('/v1/personas routes', () => {
     });
     expect(gone.status).toBe(404);
   });
+
+  it('soft-deletes are listable and restorable within the window', async () => {
+    const { db, app } = makeApp();
+    const install = seedActivatedInstall(db);
+
+    const created = await app.request('/v1/personas', {
+      method: 'POST',
+      headers: install.headers,
+      body: JSON.stringify({ payload: personaPayload() }),
+    });
+    const id = ((await created.json()) as { id: string }).id;
+
+    await app.request(`/v1/personas/${id}`, { method: 'DELETE', headers: install.headers });
+
+    const live = await app.request('/v1/personas', { headers: install.headers });
+    expect(((await live.json()) as { personas: unknown[] }).personas).toHaveLength(0);
+    const deleted = await app.request('/v1/personas/deleted', { headers: install.headers });
+    const deletedBody = (await deleted.json()) as { personas: { id: string }[] };
+    expect(deletedBody.personas.map((p) => p.id)).toContain(id);
+
+    const restored = await app.request(`/v1/personas/${id}/restore`, {
+      method: 'POST',
+      headers: install.headers,
+    });
+    expect(restored.status).toBe(200);
+    const relive = await app.request('/v1/personas', { headers: install.headers });
+    expect(
+      ((await relive.json()) as { personas: { id: string }[] }).personas.map((p) => p.id),
+    ).toContain(id);
+  });
+
+  it("'deleted' is not captured as a persona id", async () => {
+    const { db, app } = makeApp();
+    const install = seedActivatedInstall(db);
+    const res = await app.request('/v1/personas/deleted', { headers: install.headers });
+    expect(res.status).toBe(200);
+    expect((await res.json()) as { personas: unknown[] }).toHaveProperty('personas');
+  });
 });
 
 describe('/v1/personas/compile', () => {

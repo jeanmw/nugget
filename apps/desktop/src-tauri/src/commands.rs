@@ -4562,6 +4562,63 @@ pub async fn update_practice_persona(
     Ok(saved)
 }
 
+/// Soft-deleted personas still within the restore window (backend
+/// 30-day window). Powers the "recently deleted" restore list.
+#[tauri::command]
+pub async fn list_deleted_practice_personas(
+    app: tauri::AppHandle,
+) -> Result<Vec<crate::practice::persona::PracticePersona>, String> {
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+    let resp = backend::authed_request(
+        &client,
+        reqwest::Method::GET,
+        "/v1/personas/deleted",
+        &install_id_str,
+    )
+    .map_err(|e| format!("build request: {e}"))?
+    .send()
+    .await
+    .map_err(|e| format!("list deleted request failed: {e}"))?;
+    #[derive(serde::Deserialize)]
+    struct R {
+        personas: Vec<crate::practice::persona::PracticePersona>,
+    }
+    let parsed: R = backend_json(resp, "list deleted practice personas").await?;
+    Ok(parsed.personas)
+}
+
+/// Undo a soft-delete within the restore window; re-adds the row to the
+/// local cache.
+#[tauri::command]
+pub async fn restore_practice_persona(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<crate::practice::persona::PracticePersona, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("resolve app data dir: {e}"))?;
+    let install_id_str = install_id(&app);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("build http client: {e}"))?;
+    let path = format!("/v1/personas/{id}/restore");
+    let resp = backend::authed_request(&client, reqwest::Method::POST, &path, &install_id_str)
+        .map_err(|e| format!("build request: {e}"))?
+        .send()
+        .await
+        .map_err(|e| format!("restore request failed: {e}"))?;
+    let saved: crate::practice::persona::PracticePersona =
+        backend_json(resp, "restore practice persona").await?;
+    persona_upsert_cache(data_dir, saved.clone()).await;
+    Ok(saved)
+}
+
 #[tauri::command]
 pub async fn delete_practice_persona(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let data_dir = app

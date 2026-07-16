@@ -427,6 +427,16 @@ export async function deletePracticePersona(id: string): Promise<void> {
   await invoke("delete_practice_persona", { id });
 }
 
+/** Soft-deleted personas still within the restore window (30 days). */
+export async function listDeletedPracticePersonas(): Promise<PracticePersona[]> {
+  return invoke<PracticePersona[]>("list_deleted_practice_personas");
+}
+
+/** Undo a soft-delete; the persona returns to the live list. */
+export async function restorePracticePersona(id: string): Promise<PracticePersona> {
+  return invoke<PracticePersona>("restore_practice_persona", { id });
+}
+
 // ── Compact coaching overlay ──────────────────────────────────────────
 // Pure window operations; the caller decides when based on
 // ui.coaching_window_mode. See src-tauri/src/commands.rs.

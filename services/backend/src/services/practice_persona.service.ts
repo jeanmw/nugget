@@ -43,7 +43,19 @@ export interface PracticePersonaService {
     input: UpdatePracticePersonaInput,
   ): PracticePersonaRow | null;
   remove(installId: string, id: string): boolean;
+
+  /// Soft-deleted personas still within the restore window, newest
+  /// first. Backs the "recently deleted" restore affordance.
+  listDeleted(installId: string): PracticePersonaRow[];
+
+  /// Undo a soft-delete within the restore window. Returns the restored
+  /// row, or null if it's unknown, not owned, or aged out.
+  restore(installId: string, id: string): PracticePersonaRow | null;
 }
+
+/// How long a deleted persona can be brought back. Matches nothing else
+/// in particular — long enough that "oops" is always recoverable.
+const RESTORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
@@ -162,6 +174,29 @@ export function createPracticePersonaService(db: DB): PracticePersonaService {
         )
         .run(Date.now(), id, installId);
       return result.changes > 0;
+    },
+
+    listDeleted(installId) {
+      const cutoff = Date.now() - RESTORE_WINDOW_MS;
+      const raws = db
+        .prepare<[string, number], RawRow>(
+          `SELECT * FROM practice_personas
+            WHERE install_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?
+            ORDER BY deleted_at DESC`,
+        )
+        .all(installId, cutoff);
+      return raws.map(rowToPersona);
+    },
+
+    restore(installId, id) {
+      const cutoff = Date.now() - RESTORE_WINDOW_MS;
+      const now = Date.now();
+      db.prepare(
+        `UPDATE practice_personas
+            SET deleted_at = NULL, updated_at = ?
+          WHERE id = ? AND install_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?`,
+      ).run(now, id, installId, cutoff);
+      return fetchActive(installId, id) ? rowToPersona(fetchActive(installId, id)!) : null;
     },
   };
 }
