@@ -265,6 +265,9 @@ export interface UtteranceRow {
   tStart: number;
   tEnd: number;
   isFinal: boolean;
+  /** 1-based distinct remote speaker index (Phase 2 multi-remote). Null for the
+   *  founder, single-remote calls, and rows written before the column existed. */
+  remoteLabel?: number | null;
 }
 
 export interface NudgeRow {

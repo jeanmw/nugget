@@ -38,6 +38,8 @@ import {
 } from "@/components/TranscriptCards";
 import {
   annotateNudgedLines,
+  hasMultipleRemotes,
+  numberedCounterpart,
   type ReviewNudge,
   type TranscriptLine,
 } from "@/lib/transcript";
@@ -544,6 +546,7 @@ export default function ReviewSession(): JSX.Element {
   }
 
   // ── Transcript lines shared renderer (used inside CollapsibleSection) ──
+  const multiRemote = hasMultipleRemotes(mergedLines);
   const transcriptContent = (
     <div>
       {mergedLines.length === 0 && (
@@ -596,13 +599,23 @@ export default function ReviewSession(): JSX.Element {
                         : "bg-surface-1 text-text-faint"
                   }`}
                 >
-                  {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
+                  {line.speaker === "founder"
+                    ? "Y"
+                    : line.speaker === "prospect"
+                      ? multiRemote && line.remoteLabel != null
+                        ? String(line.remoteLabel)
+                        : "T"
+                      : "?"}
                 </div>
               )}
               <div className="min-w-0">
                 {!isContinuation && (
                   <div className="text-[10px] uppercase tracking-widest text-text-faint">
-                    {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+                    {line.speaker === "founder"
+                      ? "You"
+                      : line.speaker === "prospect"
+                        ? numberedCounterpart("Them", line.remoteLabel, multiRemote)
+                        : "Unknown"}
                   </div>
                 )}
                 <p

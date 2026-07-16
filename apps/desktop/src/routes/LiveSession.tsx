@@ -62,7 +62,9 @@ import {
   appendFinalLine,
   type CoachAutoSelectedEvent,
   type GuidanceCardEvent,
+  hasMultipleRemotes,
   type NudgeEvent,
+  numberedCounterpart,
   type ReviewNudge,
   type SpeakerStatsEvent,
   type TranscriptLine,
@@ -143,6 +145,9 @@ function TranscriptDrawer({
   const tickerSpeaker =
     currentInterim?.speaker ?? lastLine?.speaker ?? "unknown";
   const tickerText = currentInterim?.text ?? lastLine?.text ?? "";
+  const multiRemote = hasMultipleRemotes(lines);
+  const tickerRemoteLabel =
+    currentInterim?.remote_label ?? lastLine?.remoteLabel;
 
   return (
     <div className="border-t border-border-subtle bg-surface-0/95 backdrop-blur">
@@ -160,7 +165,7 @@ function TranscriptDrawer({
           {tickerSpeaker === "founder"
             ? "You"
             : tickerSpeaker === "prospect"
-              ? "Them"
+              ? numberedCounterpart("Them", tickerRemoteLabel, multiRemote)
               : "—"}
         </span>
         <span
@@ -250,7 +255,11 @@ function TranscriptDrawer({
                             {line.speaker === "founder"
                               ? "You"
                               : line.speaker === "prospect"
-                                ? "Them"
+                                ? numberedCounterpart(
+                                    "Them",
+                                    line.remoteLabel,
+                                    multiRemote,
+                                  )
                                 : "—"}
                           </span>
                         )}
@@ -280,7 +289,13 @@ function TranscriptDrawer({
                 {currentInterim && (
                   <div className="flex gap-3 px-2 opacity-50">
                     <span className="mt-0.5 w-10 flex-shrink-0 text-[10px] uppercase tracking-widest text-text-faint">
-                      {currentInterim.speaker === "founder" ? "You" : "Them"}
+                      {currentInterim.speaker === "founder"
+                        ? "You"
+                        : numberedCounterpart(
+                            "Them",
+                            currentInterim.remote_label,
+                            multiRemote,
+                          )}
                     </span>
                     <p className="text-xs italic leading-relaxed text-text-muted">
                       {currentInterim.text}

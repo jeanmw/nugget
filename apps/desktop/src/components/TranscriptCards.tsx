@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { GuidanceCardRow } from "@/lib/types";
-import type { ReviewNudge, TranscriptLine } from "@/lib/transcript";
+import {
+  hasMultipleRemotes,
+  numberedCounterpart,
+  type ReviewNudge,
+  type TranscriptLine,
+} from "@/lib/transcript";
 
 /** "Ns ago" / "Nm ago" formatter for the lag badge. Seconds while
  *  under a minute (rounded), then minutes (floored) once we cross 60s
@@ -44,6 +49,7 @@ export function LiveNudgeCard({
   const [expanded, setExpanded] = useState(false);
   const canExpand = Boolean(getContext);
   const contextLines = expanded && getContext ? getContext(nudge.tAnchor) : [];
+  const multiRemote = hasMultipleRemotes(contextLines);
   const headline = headlineFor(nudge);
 
   return (
@@ -123,7 +129,7 @@ export function LiveNudgeCard({
                           {l.speaker === "founder"
                             ? "You"
                             : l.speaker === "prospect"
-                              ? "Them"
+                              ? numberedCounterpart("Them", l.remoteLabel, multiRemote)
                               : "—"}
                         </span>
                         <span className={isAnchor ? "font-medium" : ""}>

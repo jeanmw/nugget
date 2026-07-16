@@ -13,6 +13,9 @@ export interface TranscriptLine {
   t_start: number;
   t_end: number;
   is_final: boolean;
+  /** 1-based distinct remote speaker index (Speechmatics multi-remote). Null
+   *  for the founder, single-remote calls, and pre-Phase-2 rows. */
+  remoteLabel?: number | null;
   nudged: boolean;
 }
 
@@ -37,6 +40,28 @@ export interface UtteranceEvent {
   t_start: number;
   t_end: number;
   is_final: boolean;
+  remote_label?: number | null;
+}
+
+/** True when ≥2 distinct remotes were labeled on this transcript (a "2" only
+ *  appears after a "1"), so callers number the counterpart only when it
+ *  disambiguates — a 1-on-1 call stays a plain "Them", never "Them 1". Mirrors
+ *  `has_multiple_remotes` in the Rust transcribe module. */
+export function hasMultipleRemotes(
+  lines: Array<{ remoteLabel?: number | null }>,
+): boolean {
+  return lines.some((l) => (l.remoteLabel ?? 0) >= 2);
+}
+
+/** The counterpart display label, numbered ("Them 2") only when the call has
+ *  multiple remotes and the line carries an index. Mirrors the Rust
+ *  `counterpart_label`. */
+export function numberedCounterpart(
+  base: string,
+  remoteLabel: number | null | undefined,
+  multiRemote: boolean,
+): string {
+  return multiRemote && remoteLabel != null ? `${base} ${remoteLabel}` : base;
 }
 
 /** Silent coach swap by the live selector (`coach:auto_selected`). The
@@ -124,6 +149,7 @@ export function appendFinalLine(
         const updated = [...prev];
         updated[updated.length - 1] = {
           ...u,
+          remoteLabel: u.remote_label,
           id: last.id,
           nudged: last.nudged,
         };
@@ -131,7 +157,15 @@ export function appendFinalLine(
       }
     }
   }
-  return [...prev, { ...u, id: utteranceId(u.speaker, u.t_start), nudged: false }];
+  return [
+    ...prev,
+    {
+      ...u,
+      remoteLabel: u.remote_label,
+      id: utteranceId(u.speaker, u.t_start),
+      nudged: false,
+    },
+  ];
 }
 
 /** Map persisted session data into TranscriptLine[] with the `nudged`
@@ -171,6 +205,7 @@ export function annotateNudgedLines(data: SessionDetail): TranscriptLine[] {
     t_start: u.tStart,
     t_end: u.tEnd,
     is_final: u.isFinal,
+    remoteLabel: u.remoteLabel,
     nudged: nudgedIdx.has(i),
   }));
 }

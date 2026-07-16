@@ -338,8 +338,17 @@ partials) isn't consumed until Phase 2. No frontend change was needed.
   belt-and-suspenders text dedupe (removal is Phase 4). **Dogfood pending**:
   set `"provider": "speechmatics"` in settings.json's `transcription` block;
   verify finals-stability, latency, WER by ear, seat-pin telemetry.
-- **Phase 2 — labels through the stack.** `remote_label` → DB JSON → UI chips
-  → prompt line tags. This is the visible fix for the Jul 8 failure.
+- **Phase 2 — labels through the stack. Implemented 2026-07-16.**
+  `Utterance.remote_label: Option<u8>` (stable 1-based, assigned in
+  `spawn_channel_mapper` on finals in first-seen order; founder + Deepgram =
+  `None`) → additive nullable `utterances.remote_label` column → `UtteranceEvent`
+  + both live persist sites → prompt line tags (`PROSPECT 1`/`THEM 1`, numbered
+  only when ≥2 remotes, via `transcribe::{has_multiple_remotes,counterpart_label}`
+  in coach/guidance/ask/audit/flex) → UI "Them N" chips (`lib/transcript.ts`
+  `{hasMultipleRemotes,numberedCounterpart}` across Live + Review + nudge cards).
+  Partials look the label up read-only so an interim can't inflate the count.
+  Rust + frontend suites green; typecheck + lint clean. **Multi-remote dogfood
+  pending** (a real ≥2-remote call to confirm the chips + prompt attribution).
 - **Phase 3 — flip the default.** After ≥N clean dogfood calls (both
   platforms, headphones AND speakers): `provider: "speechmatics"` default;
   Deepgram stereo stays as automatic fallback on SM connect failure.
