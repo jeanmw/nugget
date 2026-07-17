@@ -243,6 +243,10 @@ impl MacOSAudioSource {
     /// helper is missing or voice processing fails to start, so a session never
     /// loses the founder's audio.
     fn start_mic_into(&mut self, chunk_tx: Sender<AudioChunk>) -> Result<()> {
+        if capture_forces_raw_mic() {
+            tracing::warn!("mic: NUGGET_CAPTURE_RAW_MIC set — using RAW cpal mic (AEC spike capture)");
+            return self.start_cpal_mic_into(chunk_tx);
+        }
         match self.start_voice_processed_mic_into(chunk_tx.clone()) {
             Ok(()) => {
                 tracing::info!("mic: voice-processed capture active (OS echo cancellation)");
@@ -490,6 +494,18 @@ impl MacOSAudioSource {
     }
 }
 
+/// True when a truthy value is present. Split from `capture_forces_raw_mic`
+/// so the parse rule is unit-testable without touching the process env.
+fn raw_mic_env_truthy(v: Option<&str>) -> bool {
+    matches!(v, Some("1") | Some("true") | Some("TRUE") | Some("yes"))
+}
+
+/// The AEC spike needs the raw (echo-contaminated) mic, not VPIO's
+/// pre-cleaned one. Dev-only; the shipped path never sets this.
+fn capture_forces_raw_mic() -> bool {
+    raw_mic_env_truthy(std::env::var("NUGGET_CAPTURE_RAW_MIC").ok().as_deref())
+}
+
 /// Linear interpolation resampling from source rate to target rate.
 fn resample(samples: &[f32], ratio: f64) -> Vec<f32> {
     if samples.is_empty() {
@@ -511,6 +527,20 @@ fn resample(samples: &[f32], ratio: f64) -> Vec<f32> {
         out.push(s);
     }
     out
+}
+
+#[cfg(test)]
+mod capture_raw_mic_tests {
+    use super::raw_mic_env_truthy;
+
+    #[test]
+    fn parses_truthy_env_values() {
+        assert!(raw_mic_env_truthy(Some("1")));
+        assert!(raw_mic_env_truthy(Some("true")));
+        assert!(!raw_mic_env_truthy(Some("0")));
+        assert!(!raw_mic_env_truthy(Some("")));
+        assert!(!raw_mic_env_truthy(None));
+    }
 }
 
 #[async_trait]
