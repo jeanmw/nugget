@@ -15,11 +15,13 @@ use webrtc_audio_processing::{Config, Processor};
 /// Echo-cancel `mic` using `sys` as the far-end reference. Feeds fixed 10 ms
 /// mono sub-frames (render then capture) -- the frame size the underlying
 /// C++ AudioProcessing module hard-requires (`Processor::num_samples_per_frame`
-/// == `sample_rate_hz / 100`; it panics on any other length). Fail-open: on
-/// any size mismatch, returns the mic unchanged.
+/// == `sample_rate_hz / 100`; it panics on any other length). The trailing
+/// remainder (< one sub-frame, e.g. a Ctrl-C-stopped capture whose length is
+/// not a multiple of 160) is passed through unchanged rather than fail-opening
+/// the whole signal. Fail-open only on a true channel-length mismatch.
 pub fn cancel(mic: &[f32], sys: &[f32], sample_rate: u32, delay_ms: i32) -> Vec<f32> {
     let sub = (sample_rate as usize) / 100; // 10ms
-    if mic.len() != sys.len() || sub == 0 || mic.len() % sub != 0 {
+    if mic.len() != sys.len() || sub == 0 {
         return mic.to_vec();
     }
 
@@ -39,7 +41,9 @@ pub fn cancel(mic: &[f32], sys: &[f32], sample_rate: u32, delay_ms: i32) -> Vec<
     };
     processor.set_config(config);
 
-    let mut out = vec![0.0f32; mic.len()];
+    // Seed with the raw mic so the trailing remainder (< sub) passes through
+    // unchanged; the loop overwrites every full frame.
+    let mut out = mic.to_vec();
     // Single-channel (mono) frames: Vec<Vec<f32>> with one inner channel Vec,
     // matching the crate's non-interleaved multichannel frame shape.
     let mut render_frame: Vec<Vec<f32>> = vec![vec![0.0f32; sub]];
