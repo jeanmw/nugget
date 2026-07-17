@@ -293,14 +293,16 @@ Pass 4 assessed live re-routing and **skipped** it (see `docs/DECISIONS.md` — 
 - **Should a strong custom-mode match beat a curated verdict?** Today the matcher only runs on `other` verdicts, so a curated misread never consults the user's own modes. **Decided 2026-07-08: keep curated-first for now**; revisit alongside any re-routing work.
 - **GEN-02/03 felt latency (~45-75s post-question).** Semi-inherent: "unanswered" is only observable after the answer window passes, and the dwell gates were tuned UP from earlier premature-fire rounds. Revisit only with real-call data.
 
-## Software AEC — remove the VPIO shared-state dependency (parked 2026-07-16, with trigger)
+## Software AEC — offline spike ran; BLOCKED on capture-side stream sync (2026-07-17)
 
-The macOS voice-processed mic (VPIO) conflicts with conferencing apps at the shared-device level (see `docs/DECISIONS.md` 2026-07-16); disabling its AGC fixed the acute far-end-can't-hear-founder bug but a slight residual outbound quieting remains whenever a session runs on speakers. The durable fix is the Granola/Recall.ai pattern: raw cpal mic + our own echo canceller with the SCK system-audio stream as the far-end reference (both streams already meet in the forwarder) — zero shared OS state, structurally cannot affect Zoom/Meet.
+The macOS voice-processed mic (VPIO) conflicts with conferencing apps at the shared-device level (see `docs/DECISIONS.md` 2026-07-16); disabling its AGC did NOT fix the far-end-can't-hear-founder bug (device-level starvation, confirmed on-branch). The proposed durable fix was the Granola/Recall.ai pattern: raw cpal mic + our own echo canceller with the SCK system-audio stream as the far-end reference.
 
-- **Candidate:** WebRTC AEC3 via `webrtc-audio-processing` (drift-tolerant delay estimation — needed, SCK and mic run on different clocks); speexdsp as the simpler fallback. Quality bar is attribution-grade (don't transcribe the remote as the founder), well below call-grade.
-- **De-risk offline first** (spike pattern, like `apps/desktop/spike/`): record raw mic + SCK streams from one real speaker call to disk, run AEC3 over the files, measure echo residue vs the VPIO transcript. Only then touch the live path.
-- **Dead ends already ruled out:** CATap/process taps (output-only), ScreenCaptureKit `captureMicrophone` (no built-in AEC), any "cooperative" VPIO mode (doesn't exist).
-- **Trigger to un-park:** any dogfooder's counterpart reports difficulty hearing them with the AGC-off build, or the residual quieting shows up as a complaint on a real call.
+**Spike ran (2026-07-17) and returned NO-GO — see `docs/DECISIONS.md` (2026-07-17).** libwebrtc AEC3 preserves the founder perfectly but cancels only ~1 dB (target ≥20); the separately-captured system channel is not a usable reference (mic↔system sample-correlation 0.02, envelope 0.10 — not a fixable fixed-delay offset). `sonora` is confirmed unusable (panics on real audio); `webrtc-audio-processing` (bundled libwebrtc) is the stable binding.
+
+- **The real blocker is NOT the AEC library — it's capture-side synchronization.** VPIO works because it has sample-accurate, privileged access to the OS output reference; our two independent userspace streams (cpal mic + SCK helper, different clocks/buffers, paired per forwarder tick) do not reconstruct that relationship well enough for a linear canceller. Un-parking this requires a shared-clock / sample-accurate mic+system capture first, then re-run the spike; success still not assured (nonlinear laptop-speaker echo).
+- **Reusable tooling exists:** `apps/desktop/aec-spike/` (offline harness) + the `NUGGET_CAPTURE_RAW_MIC`/`NUGGET_AUDIO_DEBUG_DIR` capture path. Re-run against any improved capture.
+- **Dead ends already ruled out:** CATap/process taps (output-only), ScreenCaptureKit `captureMicrophone` (no built-in AEC), any "cooperative" VPIO mode (doesn't exist), sonora (panics), AGC-off (device starvation unaffected).
+- **Open product decision (raised to Jean 2026-07-17):** keep VPIO (clean attribution) + mitigate the Zoom-speaker conflict pragmatically (e.g. detect speakers+conferencing-app → nudge headphones) vs. fund the capture-sync project.
 
 ## Practice Mode — "research a real person" persona feature (legal gate before build)
 
