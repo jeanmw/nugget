@@ -5362,6 +5362,16 @@ async fn run_live_recording(
 
                             let mic = deepgram::pop_frame(&mut mic_buf, FRAME_SAMPLES);
                             let sys = deepgram::pop_frame(&mut sys_buf, FRAME_SAMPLES);
+                            // AEC spike wants the RAW mic + RAW system, not the
+                            // gated/AEC'd mic_out/sys_out computed below (which
+                            // move `mic`/`sys`). Clone here, before those moves,
+                            // and only when capture is active so the shipped
+                            // path pays no per-frame cost.
+                            let (mic_dbg, sys_dbg) = if debug_capture.is_some() {
+                                (mic.clone(), sys.clone())
+                            } else {
+                                (Vec::new(), Vec::new())
+                            };
                             sys_history.extend(sys.iter().copied());
                             while sys_history.len() > FRAME_SAMPLES * 40 {
                                 sys_history.pop_front();
@@ -5501,7 +5511,10 @@ async fn run_live_recording(
                             #[cfg(not(target_os = "macos"))]
                             let aec_mic_rms = None;
                             if let Some(debug) = debug_capture.as_mut() {
-                                debug.write_audio(&pcm_i16);
+                                // Raw (pre-gate/pre-AEC) interleave, not the
+                                // `pcm_i16` fed to the live transcription sink.
+                                let raw_interleaved = deepgram::interleave_lr(&mic_dbg, &sys_dbg);
+                                debug.write_audio(&deepgram::f32_to_i16(&raw_interleaved));
                                 debug.write_metrics(&AudioDebugMetrics {
                                     tick: tick_count,
                                     t_sec: tick_count as f64 * (EMIT_MS as f64 / 1000.0),
