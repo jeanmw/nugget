@@ -235,6 +235,244 @@ class MicCapture {
     }
 }
 
+/// Single-stream mic + system capture on a shared ScreenCaptureKit clock.
+///
+/// Spike goal: prove that pulling BOTH the microphone (`.microphone`, macOS 15+)
+/// and system audio (`.audio`) out of ONE SCStream yields a time-aligned pair.
+/// Because both buffer types are stamped by the same stream clock, aligning each
+/// source on its presentation timestamp — rather than on arrival order or two
+/// independent device clocks — keeps mic and system sample-accurate to each
+/// other, which is the precondition for offline acoustic echo cancellation. Both
+/// sources are resampled to a canonical 16 kHz mono Float32 grid and written as
+/// an L=mic / R=system stereo WAV so the pair can be inspected/aligned later.
+@available(macOS 15.0, *)
+final class SyncedCapture: NSObject, SCStreamOutput {
+    private let outputPath: String
+    private let targetRate: Double = 16000
+    private var stream: SCStream?
+
+    // Guards the shared timelines below: capture callbacks run on the SCStream
+    // handler queue while the stop/flush path snapshots from another thread.
+    private let lock = NSLock()
+    private var t0: CMTime?
+    private var micSamples: [Float] = []
+    private var sysSamples: [Float] = []
+    private var didFinish = false
+
+    // Mic and system may arrive at different rates/channel layouts, so each
+    // source keeps its own converter; reusing it preserves resampler continuity
+    // across buffers of the same stream. Only ever touched on the handler queue.
+    private var micConverter: AVAudioConverter?
+    private var micInputFormat: AVAudioFormat?
+    private var sysConverter: AVAudioConverter?
+    private var sysInputFormat: AVAudioFormat?
+    private let outputFormat: AVAudioFormat
+
+    init(outputPath: String) {
+        self.outputPath = outputPath
+        self.outputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetRate,
+            channels: 1,
+            interleaved: false
+        )!
+        super.init()
+    }
+
+    func start() async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let display = content.displays.first else {
+            log("ERROR: no displays found")
+            exit(1)
+        }
+
+        let excluded = content.applications.filter {
+            $0.bundleIdentifier == Bundle.main.bundleIdentifier
+        }
+
+        let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
+
+        let config = SCStreamConfiguration()
+        config.capturesAudio = true
+        config.sampleRate = Int(targetRate)
+        config.channelCount = 1
+        config.captureMicrophone = true
+        config.excludesCurrentProcessAudio = true
+        config.width = 2
+        config.height = 2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+
+        let stream = SCStream(filter: filter, configuration: config, delegate: nil)
+        self.stream = stream
+
+        // One serial queue for both outputs so system + mic buffers (and the
+        // converters/timeline state they touch) never race each other.
+        let queue = DispatchQueue(label: "com.nugget.synced-capture", qos: .userInteractive)
+        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+        try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
+        try await stream.startCapture()
+        log("STATUS:capturing")
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio || type == .microphone else { return }
+        guard sampleBuffer.isValid else { return }
+        guard let samples = convert(sampleBuffer, isMic: type == .microphone), !samples.isEmpty else { return }
+
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+
+        lock.lock()
+        if t0 == nil {
+            t0 = pts
+            log("STATUS:first_audio")
+        }
+        let offset = CMTimeGetSeconds(CMTimeSubtract(pts, t0!))
+        // Clamp: a source whose first buffer is stamped slightly before the
+        // other's (which set t0) would otherwise index negative.
+        let index = max(0, Int((offset * targetRate).rounded()))
+        if type == .microphone {
+            place(samples, at: index, into: &micSamples)
+        } else {
+            place(samples, at: index, into: &sysSamples)
+        }
+        lock.unlock()
+    }
+
+    private func place(_ samples: [Float], at index: Int, into target: inout [Float]) {
+        let end = index + samples.count
+        if target.count < end {
+            target.append(contentsOf: repeatElement(0, count: end - target.count))
+        }
+        for i in 0..<samples.count {
+            target[index + i] = samples[i]
+        }
+    }
+
+    private func convert(_ sampleBuffer: CMSampleBuffer, isMic: Bool) -> [Float]? {
+        guard let fmtDesc = sampleBuffer.formatDescription,
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else { return nil }
+        var asbd = asbdPtr.pointee
+        guard let inputFormat = AVAudioFormat(streamDescription: &asbd) else { return nil }
+
+        let converted: [Float]?? = try? sampleBuffer.withAudioBufferList { audioBufferList, _ -> [Float]? in
+            guard let inputBuffer = AVAudioPCMBuffer(
+                pcmFormat: inputFormat,
+                bufferListNoCopy: audioBufferList.unsafePointer
+            ) else { return nil }
+            return self.resample(inputBuffer, from: inputFormat, isMic: isMic)
+        }
+        return converted ?? nil
+    }
+
+    private func resample(_ inputBuffer: AVAudioPCMBuffer, from inputFormat: AVAudioFormat, isMic: Bool) -> [Float]? {
+        let converter = cachedConverter(for: inputFormat, isMic: isMic)
+        let ratio = outputFormat.sampleRate / inputFormat.sampleRate
+        let capacity = AVAudioFrameCount((Double(inputBuffer.frameLength) * ratio).rounded(.up)) + 32
+        guard capacity > 0, let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return nil }
+
+        var consumed = false
+        var conversionError: NSError?
+        let status = converter.convert(to: outputBuffer, error: &conversionError) { _, inputStatus in
+            if consumed {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            inputStatus.pointee = .haveData
+            return inputBuffer
+        }
+        guard status != .error, let channel = outputBuffer.floatChannelData else { return nil }
+        return Array(UnsafeBufferPointer(start: channel[0], count: Int(outputBuffer.frameLength)))
+    }
+
+    private func cachedConverter(for inputFormat: AVAudioFormat, isMic: Bool) -> AVAudioConverter {
+        if isMic {
+            if micConverter == nil || !(micInputFormat?.isEqual(inputFormat) ?? false) {
+                micConverter = AVAudioConverter(from: inputFormat, to: outputFormat)
+                micInputFormat = inputFormat
+            }
+            return micConverter!
+        } else {
+            if sysConverter == nil || !(sysInputFormat?.isEqual(inputFormat) ?? false) {
+                sysConverter = AVAudioConverter(from: inputFormat, to: outputFormat)
+                sysInputFormat = inputFormat
+            }
+            return sysConverter!
+        }
+    }
+
+    func finishAndWrite() {
+        lock.lock()
+        if didFinish {
+            lock.unlock()
+            return
+        }
+        didFinish = true
+        var mic = micSamples
+        var sys = sysSamples
+        lock.unlock()
+
+        let frames = max(mic.count, sys.count)
+        if mic.count < frames { mic.append(contentsOf: repeatElement(0, count: frames - mic.count)) }
+        if sys.count < frames { sys.append(contentsOf: repeatElement(0, count: frames - sys.count)) }
+
+        var interleaved = [Int16]()
+        interleaved.reserveCapacity(frames * 2)
+        for i in 0..<frames {
+            interleaved.append(floatToI16(mic[i]))
+            interleaved.append(floatToI16(sys[i]))
+        }
+
+        writeWav(interleaved, frames: frames)
+        log("WROTE:\(outputPath) frames=\(frames)")
+    }
+
+    private func floatToI16(_ f: Float) -> Int16 {
+        let clamped = max(-1.0, min(1.0, f))
+        return Int16((clamped * 32767.0).rounded())
+    }
+
+    private func writeWav(_ samples: [Int16], frames: Int) {
+        let channels = 2
+        let bitsPerSample = 16
+        let bytesPerSample = bitsPerSample / 8
+        let dataSize = samples.count * bytesPerSample
+        let byteRate = Int(targetRate) * channels * bytesPerSample
+        let blockAlign = channels * bytesPerSample
+
+        var header = Data(capacity: 44)
+        func appendLE32(_ v: UInt32) { var x = v.littleEndian; header.append(Data(bytes: &x, count: 4)) }
+        func appendLE16(_ v: UInt16) { var x = v.littleEndian; header.append(Data(bytes: &x, count: 2)) }
+
+        header.append(contentsOf: Array("RIFF".utf8))
+        appendLE32(UInt32(36 + dataSize))
+        header.append(contentsOf: Array("WAVE".utf8))
+        header.append(contentsOf: Array("fmt ".utf8))
+        appendLE32(16)
+        appendLE16(1)
+        appendLE16(UInt16(channels))
+        appendLE32(UInt32(targetRate))
+        appendLE32(UInt32(byteRate))
+        appendLE16(UInt16(blockAlign))
+        appendLE16(UInt16(bitsPerSample))
+        header.append(contentsOf: Array("data".utf8))
+        appendLE32(UInt32(dataSize))
+
+        var out = header
+        // Apple platforms are little-endian, so the in-memory i16 bytes already
+        // match the WAV sample byte order — no per-sample swap needed.
+        samples.withUnsafeBytes { raw in
+            out.append(raw.bindMemory(to: UInt8.self))
+        }
+
+        do {
+            try out.write(to: URL(fileURLWithPath: outputPath))
+        } catch {
+            log("ERROR: failed to write WAV: \(error.localizedDescription)")
+        }
+    }
+}
+
 // --- Entry point ---
 
 // Intentionally NOT setting NSApp.setActivationPolicy here.
@@ -265,6 +503,59 @@ if CommandLine.arguments.contains("--check-mic-permission") {
     let status = AVCaptureDevice.authorizationStatus(for: .audio)
     print(status.rawValue)
     exit(0)
+}
+
+// Synced-capture spike: mic + system through ONE SCStream (shared clock),
+// written to a stereo WAV (L=mic, R=system) on stop. Runs standalone — its own
+// stop wiring flushes the WAV before exit, so it must be handled before the
+// default modes' signal handlers (which just exit(0) without flushing).
+if let syncedIdx = CommandLine.arguments.firstIndex(of: "--synced-capture") {
+    guard syncedIdx + 1 < CommandLine.arguments.count else {
+        log("ERROR: --synced-capture requires an output path")
+        exit(1)
+    }
+    let outputPath = CommandLine.arguments[syncedIdx + 1]
+
+    guard #available(macOS 15.0, *) else {
+        log("ERROR: --synced-capture requires macOS 15+")
+        exit(1)
+    }
+
+    let synced = SyncedCapture(outputPath: outputPath)
+
+    func finishSynced() {
+        synced.finishAndWrite()
+        log("STATUS:stopped")
+        exit(0)
+    }
+
+    // Dispatch sources (not C signal handlers) so the flush path can touch the
+    // filesystem safely; SIG_IGN suppresses the default terminate-before-flush.
+    // SIGINT covers a terminal Ctrl-C; SIGTERM covers a parent-issued stop.
+    signal(SIGINT, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
+    let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+    sigintSource.setEventHandler { finishSynced() }
+    sigintSource.resume()
+    let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    sigtermSource.setEventHandler { finishSynced() }
+    sigtermSource.resume()
+
+    Task {
+        do {
+            try await synced.start()
+        } catch {
+            log("ERROR: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    DispatchQueue.global(qos: .utility).async {
+        _ = readLine()
+        finishSynced()
+    }
+
+    RunLoop.current.run()
 }
 
 // Mic mode: capture the voice-processed (echo-cancelled) microphone instead
