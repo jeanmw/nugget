@@ -2,43 +2,57 @@
 //! testable independent of which AEC binding backs it -- swapping AEC3 impls
 //! (sonora <-> webrtc-audio-processing <-> speex) is then a one-file change.
 //!
-//! Binding: sonora (pure-Rust WebRTC AEC3 port), the same crate already
-//! proven to compile in `src-tauri/src/audio/aec.rs`. Fixed 10ms sub-framing
-//! (render-then-capture) is deliberate: sonora 0.1's adaptive filter has a
-//! known off-by-one panic on some frame sizes/signals in the live path, and
-//! this controlled, always-10ms-multiple offline framing is what avoids that
-//! trigger here.
+//! Binding: webrtc-audio-processing (`bundled` feature -- compiles libwebrtc's
+//! own AudioProcessing module from source via meson/ninja rather than
+//! requiring a system-installed libwebrtc-audio-processing-dev). Replaces
+//! sonora (pure-Rust AEC3 port), which panics on real audio -- "slice index
+//! starts at 13 but ends at 12" -- inside its adaptive filter. This is the
+//! mature, battle-tested C++ implementation instead of a young reimplementation.
 
-use sonora::config::EchoCanceller;
-use sonora::{AudioProcessing, Config, StreamConfig};
+use webrtc_audio_processing::config::EchoCanceller;
+use webrtc_audio_processing::{Config, Processor};
 
 /// Echo-cancel `mic` using `sys` as the far-end reference. Feeds fixed 10 ms
-/// sub-frames (render then capture) -- the controlled framing that avoids the
-/// live frame-size panic the May integration hit. Fail-open: on any size
-/// mismatch, returns the mic unchanged.
+/// mono sub-frames (render then capture) -- the frame size the underlying
+/// C++ AudioProcessing module hard-requires (`Processor::num_samples_per_frame`
+/// == `sample_rate_hz / 100`; it panics on any other length). Fail-open: on
+/// any size mismatch, returns the mic unchanged.
 pub fn cancel(mic: &[f32], sys: &[f32], sample_rate: u32, delay_ms: i32) -> Vec<f32> {
     let sub = (sample_rate as usize) / 100; // 10ms
     if mic.len() != sys.len() || sub == 0 || mic.len() % sub != 0 {
         return mic.to_vec();
     }
-    let config = Config { echo_canceller: Some(EchoCanceller::default()), ..Default::default() };
-    let mut apm = AudioProcessing::builder()
-        .config(config)
-        .capture_config(StreamConfig::new(sample_rate, 1))
-        .render_config(StreamConfig::new(sample_rate, 1))
-        .build();
-    if delay_ms >= 0 {
-        let _ = apm.set_stream_delay_ms(delay_ms);
-    }
+
+    let processor = Processor::new(sample_rate)
+        .expect("webrtc AudioProcessing failed to initialize for the given sample rate");
+
+    // AEC3 ("Full") runs its own internal delay estimation and is inherently
+    // delay-agnostic -- unlike the mobile AECM variant, this binding has no
+    // separate delay-agnostic toggle for it. `stream_delay_ms` is just a
+    // hint fed to that estimator: pass the swept candidate when the caller
+    // has one, or None (let AEC3 estimate it from the signal itself) for the
+    // negative sentinel.
+    let stream_delay_ms = if delay_ms >= 0 { Some(delay_ms as u16) } else { None };
+    let config = Config {
+        echo_canceller: Some(EchoCanceller::Full { stream_delay_ms }),
+        ..Default::default()
+    };
+    processor.set_config(config);
 
     let mut out = vec![0.0f32; mic.len()];
-    let mut render_out = vec![0.0f32; sub];
-    let mut cap_out = vec![0.0f32; sub];
+    // Single-channel (mono) frames: Vec<Vec<f32>> with one inner channel Vec,
+    // matching the crate's non-interleaved multichannel frame shape.
+    let mut render_frame: Vec<Vec<f32>> = vec![vec![0.0f32; sub]];
+    let mut capture_frame: Vec<Vec<f32>> = vec![vec![0.0f32; sub]];
     let mut i = 0;
     while i + sub <= mic.len() {
-        let _ = apm.process_render_f32(&[&sys[i..i + sub]], &mut [render_out.as_mut_slice()]);
-        let _ = apm.process_capture_f32(&[&mic[i..i + sub]], &mut [cap_out.as_mut_slice()]);
-        out[i..i + sub].copy_from_slice(&cap_out);
+        render_frame[0].copy_from_slice(&sys[i..i + sub]);
+        processor.process_render_frame(&mut render_frame).expect("process_render_frame");
+
+        capture_frame[0].copy_from_slice(&mic[i..i + sub]);
+        processor.process_capture_frame(&mut capture_frame).expect("process_capture_frame");
+
+        out[i..i + sub].copy_from_slice(&capture_frame[0]);
         i += sub;
     }
     out

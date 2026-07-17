@@ -18,4 +18,9 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 hound = "3.5"
 clap = { version = "4", features = ["derive"] }
-sonora = "0.1"
+# sonora (pure-Rust AEC3 port) has a fatal off-by-one panic on real audio
+# ("slice index starts at 13 but ends at 12") -- swapped for the mature
+# libwebrtc binding. `bundled` compiles libwebrtc's AudioProcessing module
+# from source (needs meson/ninja/pkg-config/cmake + abseil) instead of
+# requiring a system-installed libwebrtc-audio-processing-dev.
+webrtc-audio-processing = { version = "2", features = ["bundled"] }
