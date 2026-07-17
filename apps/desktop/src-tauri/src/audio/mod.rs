@@ -49,6 +49,9 @@ pub mod file_source;
 #[cfg(target_os = "macos")]
 pub mod aec;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod aec3;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
