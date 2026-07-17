@@ -109,6 +109,15 @@ jobs:
       - name: Install pnpm deps
         run: pnpm install --frozen-lockfile
 
+      # The Apple-Silicon slice links bundled libwebrtc AEC3
+      # (webrtc-audio-processing, `bundled`), whose build.rs compiles the C++
+      # from source via meson + ninja. The macos-14 runner ships neither, so
+      # the build fails with "Failed to execute meson. Do you have it
+      # installed?" without this. (pkg-config is preinstalled; ninja comes as a
+      # meson dep but is pinned here so the toolchain is explicit.)
+      - name: Install meson + ninja (bundled libwebrtc AEC3 C++ build)
+        run: brew install meson ninja
+
       - name: tauri-action (build, sign, notarize, package)
         uses: tauri-apps/tauri-action@v0
         with:
