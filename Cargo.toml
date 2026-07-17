@@ -5,6 +5,7 @@ members = [
     "apps/desktop/eval",
     "apps/desktop/spike",
     "apps/desktop/practice-spike",
+    "apps/desktop/aec-spike",
 ]
 
 [workspace.package]

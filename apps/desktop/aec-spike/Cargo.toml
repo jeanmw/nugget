@@ -1,0 +1,20 @@
+# Dev-only offline AEC validation spike. Own workspace crate for the same
+# reason as nugget-eval / nugget-diar-spike: an app-package [[bin]] breaks the
+# macOS release bundler. Does NOT depend on the nugget lib.
+#
+# Run: cargo run -p nugget-aec-spike -- --wav <stereo.wav>
+[package]
+name = "nugget-aec-spike"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aec-spike"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+hound = "3.5"
+clap = { version = "4", features = ["derive"] }
