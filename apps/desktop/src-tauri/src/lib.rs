@@ -163,14 +163,6 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
 
-            // Shippability probe for the bundled libwebrtc AEC3 (single-clock
-            // capture path). Constructing the Processor here forces the C++
-            // library to link into the release binary so CI proves it survives
-            // the universal build + notarization; remove once the real
-            // forwarder integration lands.
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            tracing::info!(ok = crate::audio::aec3::selftest(), "aec3 shippability selftest");
-
             // ── Pill overlay window flags ────────────────────────────
             // Applied once before the overlay's first show(): the Space
             // bits (canJoinAllSpaces / fullScreenAuxiliary) are more
