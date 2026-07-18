@@ -485,6 +485,11 @@ impl MacOSAudioSource {
     /// `.microphone` output type this depends on), and the helper present.
     /// Runtime OS check via `sw_vers`; failure to read it disqualifies (fail to
     /// the proven VPIO/system path rather than guess).
+    ///
+    /// Only called from the aarch64 synced-capture branch in `start()`, so
+    /// gate the definition too — otherwise the x86_64 slice of the universal
+    /// build sees it as unreferenced and warns `dead_code`.
+    #[cfg(target_arch = "aarch64")]
     fn synced_capture_eligible() -> bool {
         synced_eligible_for(
             cfg!(target_arch = "aarch64"),
@@ -751,6 +756,10 @@ fn capture_forces_raw_mic() -> bool {
 /// echo path into the mic. Headphone/earbud routes don't, so AEC should be
 /// bypassed there. Conservative: unknown names are treated as speakers (AEC on)
 /// — a missed bypass only spends CPU, while a wrong bypass would leak echo.
+///
+/// Only reachable from the aarch64 synced-capture branch — see
+/// `synced_capture_eligible`'s cfg note.
+#[cfg(target_arch = "aarch64")]
 fn output_route_is_headphones(name: &str) -> bool {
     let n = name.to_lowercase();
     n.contains("airpod") || n.contains("headphone") || n.contains("earbud") || n.contains("beats")
@@ -759,6 +768,7 @@ fn output_route_is_headphones(name: &str) -> bool {
 /// Queries the current default output device name and classifies it. `None`
 /// (no default output device resolvable) falls to the conservative "not
 /// headphones" default so AEC stays on.
+#[cfg(target_arch = "aarch64")]
 fn output_is_headphones() -> bool {
     let (_input, output) = MacOSAudioSource::current_default_device_names();
     output
@@ -767,12 +777,14 @@ fn output_is_headphones() -> bool {
 }
 
 /// Parse the major version from an `sw_vers -productVersion` style string.
+#[cfg(target_arch = "aarch64")]
 fn macos_major_from(v: &str) -> Option<u32> {
     v.split('.').next()?.parse().ok()
 }
 
 /// Pure predicate, separated for unit testing. `is_aarch64` = build arch;
 /// `macos_major` = runtime OS major; `helper_present` = synced helper found.
+#[cfg(target_arch = "aarch64")]
 fn synced_eligible_for(is_aarch64: bool, macos_major: Option<u32>, helper_present: bool) -> bool {
     is_aarch64 && helper_present && matches!(macos_major, Some(m) if m >= 15)
 }
@@ -814,7 +826,9 @@ mod capture_raw_mic_tests {
     }
 }
 
-#[cfg(test)]
+// Both test modules below exercise aarch64-only fns (see the cfg note on
+// `synced_capture_eligible`), so they only compile where those fns exist.
+#[cfg(all(test, target_arch = "aarch64"))]
 mod output_route_tests {
     use super::*;
     #[test]
@@ -827,7 +841,7 @@ mod output_route_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "aarch64"))]
 mod synced_eligibility_tests {
     use super::*;
 
