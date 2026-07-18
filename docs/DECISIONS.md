@@ -986,3 +986,13 @@ Transcribed the raw mic vs the AEC-cleaned mic (both from the single-clock `sync
 - **Cleaned mic:** the entire 00:00–00:17 window is **empty**; the transcript begins only when the founder actually speaks at 00:20 — 63 words, **1 speaker**, 0 switches. ~106 echo words removed; the founder's own speech (including the talk-over-video phase) is fully preserved.
 
 **End-to-end result: the single-clock capture + libwebrtc AEC3 eliminates the echo misattribution** (the actual product harm), not just reduces echo energy. Combined with the −14.8 dB acoustic reduction and ±0.0 dB founder preservation, the approach is fully validated. Cleared to plan live integration (path #1: mic onto the SCK stream, drop VPIO on macOS 15+, AEC3 in the forwarder, bypass-on-headphones, 14.x fallback).
+
+### Shippability CONFIRMED (2026-07-17): libwebrtc notarizes in the signed universal app
+
+The `v0.2.0-internal.7` de-risk build (bundled libwebrtc linked on the Apple-Silicon slice via the `aec3::selftest` probe) built, signed, and **notarized — "status Accepted"** — and produced `Nugget_0.2.0-internal.7_universal.dmg`. So shipping AEC3 in the release app is proven. Three CI-environment fixes were required, surfaced one at a time by the de-risk (all now in `.github/workflows/release.yml`):
+
+1. **meson + ninja** must be installed on the macOS runner — the bundled `webrtc-audio-processing` C++ build needs them (`brew install meson ninja`); the runner shipped neither → "Failed to execute meson".
+2. **Runner bumped `macos-14` → `macos-15`** — the Swift helper's single-clock capture uses the macOS 15 `captureMicrophone` API, whose symbols are absent from the macOS 14 SDK. (Deployment target unchanged; the API is `@available`-gated, so older-macOS users are unaffected.)
+3. **libwebrtc scoped to `target_arch = "aarch64"`** (from the earlier entry) — it does not cross-compile x86_64 on the arm64 runner; the x86_64 slice omits it and Intel Macs fall back.
+
+Net: AEC3 ships on Apple Silicon (macOS 15+); Intel/older macOS keep the current mic path. The `aec3::selftest` startup probe is temporary scaffolding — the real forwarder integration replaces it. **Green light for the full live-integration spec.**
