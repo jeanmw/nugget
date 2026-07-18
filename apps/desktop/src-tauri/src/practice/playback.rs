@@ -163,7 +163,7 @@ impl PlaybackRing {
 /// true. Segment starts are reported on `started_tx`; playback energy is
 /// stamped on the shared session clock so echo decisions can be aligned
 /// to when the words were actually audible.
-pub fn spawn_output_thread(
+pub(crate) fn spawn_output_thread(
     ring: Arc<PlaybackRing>,
     levels: Arc<Levels>,
     clock: Arc<super::SessionClock>,
