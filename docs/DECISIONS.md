@@ -996,3 +996,15 @@ The `v0.2.0-internal.7` de-risk build (bundled libwebrtc linked on the Apple-Sil
 3. **libwebrtc scoped to `target_arch = "aarch64"`** (from the earlier entry) — it does not cross-compile x86_64 on the arm64 runner; the x86_64 slice omits it and Intel Macs fall back.
 
 Net: AEC3 ships on Apple Silicon (macOS 15+); Intel/older macOS keep the current mic path. The `aec3::selftest` startup probe is temporary scaffolding — the real forwarder integration replaces it. **Green light for the full live-integration spec.**
+
+### Live integration VALIDATED on real hardware (2026-07-17)
+
+The single-clock SCK capture + streaming libwebrtc AEC3 path (macOS 15+/arm64) was integrated into the live call path (spec + plan under `docs/superpowers/specs|plans/2026-07-17-aec-live-integration*`) and validated by a solo real-hardware test on a local dev build (speakers, no headphones, YouTube video as the stand-in remote, QuickTime recording the mic as the stand-in far end):
+
+- **New path engaged, not fallback:** log confirmed `audio layout: stereo (single-clock SCK + AEC3) bypass_aec=false` + `synced capture confirmed flowing` (VPIO not used).
+- **Echo cancelled / attribution clean:** the video's speech transcribed onto the Prospect channel only; the founder channel carried only the founder — no echo misattribution (the failure the whole effort targeted).
+- **Far-end no longer starved:** the QuickTime mic recording stayed at consistent levels through the session start — the ~35 dB collapse seen on internal.6 (VPIO device starvation) is gone.
+
+So on Apple Silicon / macOS 15+, the founder is now echo-cancelled by our own AEC3 without VPIO, fixing both the attribution *and* the conferencing-app mic-starvation, app-agnostically. Shipped as an aarch64-scoped dependency; Intel/older macOS keep the current path; notarized dist build cut as `v0.2.0-internal.8`.
+
+**Before fleet promotion (fast-follows, not blockers to the validated build):** (1) extract + unit-test the deinterleave (even=mic/odd=sys) — highest-risk code, currently trace-verified only; (2) assess/disable the now-redundant forwarder sonora-AEC on the already-cleaned synced mic; (3) mic-liveness independence from system-tap liveness (founder-survives-dead-tap); (4) capture-path telemetry (backend); (5) a real two-party call as the final production confirmation. See the plan's Task 6 + the SDD progress ledger.
