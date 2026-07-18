@@ -247,9 +247,11 @@ class MicCapture {
 /// an L=mic / R=system stereo WAV so the pair can be inspected/aligned later.
 @available(macOS 15.0, *)
 final class SyncedCapture: NSObject, SCStreamOutput {
-    private let outputPath: String
+    private let outputPath: String?
+    private let streamToStdout: Bool
     private let targetRate: Double = 16000
     private var stream: SCStream?
+    private var pumpTimer: DispatchSourceTimer?
 
     // Guards the shared timelines below: capture callbacks run on the SCStream
     // handler queue while the stop/flush path snapshots from another thread.
@@ -257,6 +259,10 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     private var t0: CMTime?
     private var micSamples: [Float] = []
     private var sysSamples: [Float] = []
+    // Frames already emitted to stdout in streaming mode. place() only grows
+    // or overwrites the timelines by index (never truncates), so this cursor
+    // is the sole bookkeeping needed to avoid re-emitting a frame.
+    private var flushedFrames: Int = 0
     private var didFinish = false
 
     // Mic and system may arrive at different rates/channel layouts, so each
@@ -268,8 +274,9 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     private var sysInputFormat: AVAudioFormat?
     private let outputFormat: AVAudioFormat
 
-    init(outputPath: String) {
+    init(outputPath: String? = nil, streamToStdout: Bool = false) {
         self.outputPath = outputPath
+        self.streamToStdout = streamToStdout
         self.outputFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: targetRate,
@@ -302,6 +309,12 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         config.height = 2
         config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 
+        // Handshake the Rust parent reads off stderr before trusting stdout,
+        // same contract as AudioCapture/MicCapture's mono modes.
+        if streamToStdout {
+            log("SAMPLE_RATE:\(Int(targetRate))")
+        }
+
         let stream = SCStream(filter: filter, configuration: config, delegate: nil)
         self.stream = stream
 
@@ -312,6 +325,14 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
         try await stream.startCapture()
         log("STATUS:capturing")
+
+        if streamToStdout {
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.nugget.synced-capture-stream-pump"))
+            timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
+            timer.setEventHandler { [weak self] in self?.flushReady() }
+            timer.resume()
+            pumpTimer = timer
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -401,6 +422,49 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         }
     }
 
+    // Emits the sample-aligned prefix both timelines now cover (min of the two
+    // filled lengths) so stdout never carries a mic frame without its system
+    // counterpart or vice versa. Arrays are left intact — only flushedFrames
+    // advances — so a late-arriving buffer that backfills behind the cursor
+    // (shouldn't happen given PTS ordering, but cheap to be robust to) can't
+    // corrupt an already-written prefix.
+    private func flushReady() {
+        lock.lock()
+        let ready = min(micSamples.count, sysSamples.count) - flushedFrames
+        guard ready > 0 else {
+            lock.unlock()
+            return
+        }
+        let start = flushedFrames
+        let micChunk = Array(micSamples[start..<start + ready])
+        let sysChunk = Array(sysSamples[start..<start + ready])
+        flushedFrames += ready
+        lock.unlock()
+
+        var interleaved = [Float]()
+        interleaved.reserveCapacity(ready * 2)
+        for i in 0..<ready {
+            interleaved.append(micChunk[i])
+            interleaved.append(sysChunk[i])
+        }
+        interleaved.withUnsafeBytes { FileHandle.standardOutput.write(Data($0)) }
+    }
+
+    func finishStreaming() {
+        lock.lock()
+        if didFinish {
+            lock.unlock()
+            return
+        }
+        didFinish = true
+        lock.unlock()
+
+        // Cancel first so no in-flight timer fire races the final flush below.
+        pumpTimer?.cancel()
+        pumpTimer = nil
+        flushReady()
+    }
+
     func finishAndWrite() {
         lock.lock()
         if didFinish {
@@ -424,7 +488,7 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         }
 
         writeWav(interleaved, frames: frames)
-        log("WROTE:\(outputPath) frames=\(frames)")
+        log("WROTE:\(outputPath ?? "?") frames=\(frames)")
     }
 
     private func floatToI16(_ f: Float) -> Int16 {
@@ -433,6 +497,10 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     }
 
     private func writeWav(_ samples: [Int16], frames: Int) {
+        guard let outputPath = outputPath else {
+            log("ERROR: writeWav called without an outputPath")
+            return
+        }
         let channels = 2
         let bitsPerSample = 16
         let bytesPerSample = bitsPerSample / 8
@@ -503,6 +571,56 @@ if CommandLine.arguments.contains("--check-mic-permission") {
     let status = AVCaptureDevice.authorizationStatus(for: .audio)
     print(status.rawValue)
     exit(0)
+}
+
+// Synced-capture streaming: mic + system through ONE SCStream (shared clock),
+// streamed as interleaved f32 (L=mic, R=system) to stdout continuously for the
+// live app to consume. Checked before --synced-capture (WAV) below since it's
+// the mode the running app actually uses; --synced-capture stays for offline
+// inspection. Runs standalone — its own stop wiring flushes the final aligned
+// prefix before exit, so it must be handled before the default modes' signal
+// handlers (which just exit(0) without flushing).
+if CommandLine.arguments.contains("--synced-capture-stream") {
+    guard #available(macOS 15.0, *) else {
+        log("ERROR: --synced-capture-stream requires macOS 15+")
+        exit(1)
+    }
+
+    let syncedStream = SyncedCapture(streamToStdout: true)
+
+    func finishSyncedStream() {
+        syncedStream.finishStreaming()
+        log("STATUS:stopped")
+        exit(0)
+    }
+
+    // Same stop wiring as --synced-capture: dispatch sources (not C signal
+    // handlers) so the final flush can touch the FileHandle safely; SIG_IGN
+    // suppresses the default terminate-before-flush.
+    signal(SIGINT, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
+    let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+    sigintSource.setEventHandler { finishSyncedStream() }
+    sigintSource.resume()
+    let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    sigtermSource.setEventHandler { finishSyncedStream() }
+    sigtermSource.resume()
+
+    Task {
+        do {
+            try await syncedStream.start()
+        } catch {
+            log("ERROR: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    DispatchQueue.global(qos: .utility).async {
+        _ = readLine()
+        finishSyncedStream()
+    }
+
+    RunLoop.current.run()
 }
 
 // Synced-capture spike: mic + system through ONE SCStream (shared clock),
