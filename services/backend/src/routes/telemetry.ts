@@ -152,6 +152,10 @@ const eventSchema = z.discriminatedUnion('type', [
       seat_pin_seconds: z.number().int().nonnegative().max(86_400).optional(),
       // Mirrors session_started.is_practice — optional for old clients.
       is_practice: z.boolean().optional(),
+      // Which macOS audio capture path ran the session (single-clock SCK +
+      // streaming AEC3 vs the pre-existing VPIO/cpal path). Optional for
+      // back-compat and absent on non-macOS/non-live clients.
+      capture_path: z.enum(['synced_aec3', 'synced_aec3_headphone_bypass', 'legacy']).optional(),
     }),
   }),
   baseEvent.extend({

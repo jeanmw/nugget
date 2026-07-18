@@ -477,6 +477,7 @@ impl MacOSAudioSource {
             layout: AudioLayout::Mono,
             input_device_name: None,
             output_device_name: None,
+            capture_path: None,
         })
     }
 
@@ -902,6 +903,11 @@ impl AudioSource for MacOSAudioSource {
                         layout: AudioLayout::StereoMicSystem,
                         input_device_name,
                         output_device_name,
+                        capture_path: Some(if bypass {
+                            crate::telemetry::events::CapturePath::SyncedAec3HeadphoneBypass
+                        } else {
+                            crate::telemetry::events::CapturePath::SyncedAec3
+                        }),
                     });
                 }
                 Err(e) => {
@@ -965,6 +971,7 @@ impl AudioSource for MacOSAudioSource {
             layout,
             input_device_name,
             output_device_name,
+            capture_path: Some(crate::telemetry::events::CapturePath::Legacy),
         })
     }
 

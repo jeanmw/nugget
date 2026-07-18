@@ -2890,6 +2890,10 @@ struct ActiveSession {
     /// session degraded to Deepgram (token/connect failure).
     transcription_provider: tel::TranscriptionProvider,
     sm_fallback: bool,
+    /// macOS capture path chosen at start (`StartedAudio::capture_path`),
+    /// read at stop for `session_ended` telemetry. None on non-macOS,
+    /// file-replay, and practice sessions.
+    capture_path: Option<tel::CapturePath>,
     /// Practice sessions only: the engine's behavioral counters, read at
     /// stop for `practice_session_ended`. None for every other session.
     practice_counters: Option<Arc<crate::practice::turn::Counters>>,
@@ -3434,6 +3438,9 @@ pub async fn start_file_session(
                 remote_count: session_remote_count,
                 transcription_provider: session_provider,
                 sm_fallback: session_sm_fallback,
+                // File replay is a decoded-file mono stream, not a macOS
+                // capture path.
+                capture_path: None,
                 practice_counters: None,
             },
         );
@@ -3703,6 +3710,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 sm_fallback: session.sm_fallback.then_some(true),
                 remote_speaker_count: session.remote_count.as_ref().map(|c| c.get()),
                 is_practice: false,
+                capture_path: session.capture_path,
             }));
         }
 
@@ -3980,6 +3988,9 @@ pub async fn start_practice_session(
                 remote_count: None,
                 transcription_provider: tel::TranscriptionProvider::Deepgram,
                 sm_fallback: false,
+                // Practice runs mic-only capture — no macOS synced/legacy
+                // path to record.
+                capture_path: None,
                 practice_counters: Some(Arc::clone(&counters)),
             },
         );
@@ -4332,6 +4343,7 @@ pub async fn stop_practice_session(
                 transcription_provider: Some(tel::TranscriptionProvider::Deepgram),
                 sm_fallback: None,
                 remote_speaker_count: None,
+                capture_path: None,
             }));
             if let Some(c) = &session.practice_counters {
                 use std::sync::atomic::Ordering;
@@ -4983,6 +4995,7 @@ async fn run_live_recording(
         .map_err(|e| format!("audio capture failed: {e}"))?;
     let mut audio_rx = started.rx;
     let audio_layout = started.layout;
+    let capture_path = started.capture_path;
     let mut input_device_name = started.input_device_name.clone();
     let mut output_device_name = started.output_device_name.clone();
 
@@ -5083,6 +5096,7 @@ async fn run_live_recording(
                 remote_count: session_remote_count,
                 transcription_provider: session_provider,
                 sm_fallback: session_sm_fallback,
+                capture_path,
                 practice_counters: None,
             },
         );
@@ -6022,6 +6036,7 @@ pub async fn stop_live_session(
                 sm_fallback: session.sm_fallback.then_some(true),
                 remote_speaker_count: session.remote_count.as_ref().map(|c| c.get()),
                 is_practice: false,
+                capture_path: session.capture_path,
             }));
         }
 
@@ -11299,6 +11314,7 @@ mod active_session_tests {
                 remote_count: None,
                 transcription_provider: tel::TranscriptionProvider::Deepgram,
                 sm_fallback: false,
+                capture_path: None,
                 practice_counters: None,
             },
         );

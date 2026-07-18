@@ -180,6 +180,10 @@ pub struct SessionEndedAttrs {
     /// only — never labels or content. None on Deepgram.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_speaker_count: Option<u8>,
+    /// macOS capture path (single-clock SCK+AEC3 vs the pre-existing path).
+    /// None on non-macOS / non-live sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_path: Option<CapturePath>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -187,6 +191,17 @@ pub struct SessionEndedAttrs {
 pub enum TranscriptionProvider {
     Deepgram,
     Speechmatics,
+}
+
+/// Which macOS audio capture path ran the session (Apple Silicon / macOS 15+
+/// gets the single-clock SCK + AEC3 path; everything else the pre-existing
+/// path). None on non-macOS and non-live sessions. Enum only — no content.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CapturePath {
+    SyncedAec3,
+    SyncedAec3HeadphoneBypass,
+    Legacy,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -915,6 +930,7 @@ mod tests {
             transcription_provider: None,
             sm_fallback: None,
             remote_speaker_count: None,
+            capture_path: None,
         }));
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
@@ -937,6 +953,7 @@ mod tests {
             transcription_provider: None,
             sm_fallback: None,
             remote_speaker_count: None,
+            capture_path: None,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
         assert_eq!(v["attrs"]["sys_active_pct"], 0);
@@ -963,6 +980,7 @@ mod tests {
                 transcription_provider: None,
                 sm_fallback: None,
                 remote_speaker_count: None,
+                capture_path: None,
             }));
             assert_eq!(v["attrs"]["end_reason"], expected);
         }
