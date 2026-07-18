@@ -747,6 +747,25 @@ fn capture_forces_raw_mic() -> bool {
     raw_mic_env_truthy(std::env::var("NUGGET_CAPTURE_RAW_MIC").ok().as_deref())
 }
 
+/// Heuristic: only the built-in / external *speaker* routes create an acoustic
+/// echo path into the mic. Headphone/earbud routes don't, so AEC should be
+/// bypassed there. Conservative: unknown names are treated as speakers (AEC on)
+/// — a missed bypass only spends CPU, while a wrong bypass would leak echo.
+fn output_route_is_headphones(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("airpod") || n.contains("headphone") || n.contains("earbud") || n.contains("beats")
+}
+
+/// Queries the current default output device name and classifies it. `None`
+/// (no default output device resolvable) falls to the conservative "not
+/// headphones" default so AEC stays on.
+fn output_is_headphones() -> bool {
+    let (_input, output) = MacOSAudioSource::current_default_device_names();
+    output
+        .map(|n| output_route_is_headphones(&n))
+        .unwrap_or(false)
+}
+
 /// Parse the major version from an `sw_vers -productVersion` style string.
 fn macos_major_from(v: &str) -> Option<u32> {
     v.split('.').next()?.parse().ok()
@@ -796,6 +815,19 @@ mod capture_raw_mic_tests {
 }
 
 #[cfg(test)]
+mod output_route_tests {
+    use super::*;
+    #[test]
+    fn classifies_builtin_speakers_as_not_headphones() {
+        assert!(!output_route_is_headphones("MacBook Pro Speakers"));
+        assert!(!output_route_is_headphones("Studio Display Speakers")); // external speakers still echo
+        assert!(output_route_is_headphones("AirPods Pro"));
+        assert!(output_route_is_headphones("Jean's AirPods"));
+        assert!(output_route_is_headphones("External Headphones"));
+    }
+}
+
+#[cfg(test)]
 mod synced_eligibility_tests {
     use super::*;
 
@@ -829,9 +861,9 @@ impl AudioSource for MacOSAudioSource {
         // proven VPIO/system path below.
         #[cfg(target_arch = "aarch64")]
         if Self::synced_capture_eligible() {
-            // TODO(Task 4): output_is_headphones() — headphones need no AEC, so
-            // bypass it there. Until that lands, always run AEC (false).
-            let bypass = false;
+            // Headphone/earbud routes have no acoustic echo path into the mic,
+            // so AEC would just spend CPU for nothing — bypass it there.
+            let bypass = output_is_headphones();
             match self
                 .start_synced_capture_into(chunk_tx.clone(), bypass)
                 .await
