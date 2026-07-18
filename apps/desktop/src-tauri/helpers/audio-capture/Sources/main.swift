@@ -331,13 +331,16 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         log("STATUS:capturing")
 
         if streamToStdout {
+            // pumpTimer is assigned once here and read once in finishStreaming;
+            // not lock-guarded because NSLock is unavailable in this async
+            // context (Swift 6 errors on it), and the flush ORDER — the race
+            // that mattered — is already handled by serializing every flush on
+            // pumpQueue.
             let timer = DispatchSource.makeTimerSource(queue: pumpQueue)
             timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
             timer.setEventHandler { [weak self] in self?.flushReady() }
             timer.resume()
-            lock.lock()
             pumpTimer = timer
-            lock.unlock()
         }
     }
 
