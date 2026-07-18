@@ -252,6 +252,10 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     private let targetRate: Double = 16000
     private var stream: SCStream?
     private var pumpTimer: DispatchSourceTimer?
+    // Stored (not inline-created) so the timer tick and the final flush in
+    // finishStreaming() serialize on the SAME serial queue — that's what makes
+    // their flushReady() calls, and thus their stdout writes, FIFO-ordered.
+    private let pumpQueue = DispatchQueue(label: "com.nugget.synced-capture-stream-pump")
 
     // Guards the shared timelines below: capture callbacks run on the SCStream
     // handler queue while the stop/flush path snapshots from another thread.
@@ -327,11 +331,13 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         log("STATUS:capturing")
 
         if streamToStdout {
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.nugget.synced-capture-stream-pump"))
+            let timer = DispatchSource.makeTimerSource(queue: pumpQueue)
             timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
             timer.setEventHandler { [weak self] in self?.flushReady() }
             timer.resume()
+            lock.lock()
             pumpTimer = timer
+            lock.unlock()
         }
     }
 
@@ -459,10 +465,23 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         didFinish = true
         lock.unlock()
 
-        // Cancel first so no in-flight timer fire races the final flush below.
-        pumpTimer?.cancel()
+        // Take the timer out from under `lock` before touching it — cancel()
+        // and pumpQueue.sync below must never run while `lock` is held, or a
+        // flushReady() tick already on pumpQueue (which itself takes `lock`)
+        // could deadlock against us.
+        lock.lock()
+        let timer = pumpTimer
         pumpTimer = nil
-        flushReady()
+        lock.unlock()
+
+        // cancel() only stops FUTURE fires — it does not stop a tick that's
+        // already executing or already queued on pumpQueue. Routing this
+        // final flush through pumpQueue.sync (rather than calling flushReady()
+        // directly on this thread) queues it behind any such in-flight tick,
+        // so the serial queue's FIFO order guarantees our write is the LAST
+        // one to hit stdout, keeping the stream's tail bytes in order.
+        timer?.cancel()
+        pumpQueue.sync { self.flushReady() }
     }
 
     func finishAndWrite() {
