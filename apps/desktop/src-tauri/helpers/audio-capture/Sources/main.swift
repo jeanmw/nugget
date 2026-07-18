@@ -263,10 +263,13 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     private var t0: CMTime?
     private var micSamples: [Float] = []
     private var sysSamples: [Float] = []
-    // Frames already emitted to stdout in streaming mode. place() only grows
-    // or overwrites the timelines by index (never truncates), so this cursor
-    // is the sole bookkeeping needed to avoid re-emitting a frame.
-    private var flushedFrames: Int = 0
+    // Frames already dropped from the FRONT of micSamples/sysSamples in
+    // streaming mode (WAV mode never calls flushReady(), so this stays 0
+    // there and finishAndWrite's full-array behavior is unchanged). place()
+    // subtracts this from an absolute PTS-derived index to get the index
+    // into the current (compacted) array, so growing the arrays in place()
+    // and shrinking them in flushReady() stay consistent with each other.
+    private var baseOffset: Int = 0
     private var didFinish = false
 
     // Mic and system may arrive at different rates/channel layouts, so each
@@ -368,13 +371,22 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         lock.unlock()
     }
 
-    private func place(_ samples: [Float], at index: Int, into target: inout [Float]) {
-        let end = index + samples.count
+    // `absoluteIndex` is the PTS-derived frame position since t0 — stable for
+    // the life of the session. The array itself is compacted over time (see
+    // flushReady()), so we translate to a current-array index by subtracting
+    // baseOffset (the frame count already dropped from the front). A `rel`
+    // that comes out negative means this buffer belongs to a region already
+    // flushed and removed — shouldn't happen given PTS-ordered delivery, but
+    // skip rather than corrupt/crash if it ever does.
+    private func place(_ samples: [Float], at absoluteIndex: Int, into target: inout [Float]) {
+        let rel = absoluteIndex - baseOffset
+        guard rel >= 0 else { return }
+        let end = rel + samples.count
         if target.count < end {
             target.append(contentsOf: repeatElement(0, count: end - target.count))
         }
         for i in 0..<samples.count {
-            target[index + i] = samples[i]
+            target[rel + i] = samples[i]
         }
     }
 
@@ -433,21 +445,29 @@ final class SyncedCapture: NSObject, SCStreamOutput {
 
     // Emits the sample-aligned prefix both timelines now cover (min of the two
     // filled lengths) so stdout never carries a mic frame without its system
-    // counterpart or vice versa. Arrays are left intact — only flushedFrames
-    // advances — so a late-arriving buffer that backfills behind the cursor
-    // (shouldn't happen given PTS ordering, but cheap to be robust to) can't
-    // corrupt an already-written prefix.
+    // counterpart or vice versa, then COMPACTS both arrays by dropping that
+    // emitted prefix from the front and advancing baseOffset by the same
+    // amount — this is what keeps streaming-mode memory bounded to the
+    // un-flushed window instead of growing for the life of the call (WAV
+    // mode never calls this, so finishAndWrite's full-array behavior is
+    // unchanged). place() subtracts baseOffset from the absolute PTS-derived
+    // index before indexing, so a frame that lands after this compaction
+    // still resolves to the correct (now-shifted) array position, and a
+    // hypothetical late frame for an already-flushed region resolves to a
+    // negative `rel` and is dropped rather than corrupting the compacted
+    // array.
     private func flushReady() {
         lock.lock()
-        let ready = min(micSamples.count, sysSamples.count) - flushedFrames
+        let ready = min(micSamples.count, sysSamples.count)
         guard ready > 0 else {
             lock.unlock()
             return
         }
-        let start = flushedFrames
-        let micChunk = Array(micSamples[start..<start + ready])
-        let sysChunk = Array(sysSamples[start..<start + ready])
-        flushedFrames += ready
+        let micChunk = Array(micSamples[0..<ready])
+        let sysChunk = Array(sysSamples[0..<ready])
+        micSamples.removeFirst(ready)
+        sysSamples.removeFirst(ready)
+        baseOffset += ready
         lock.unlock()
 
         var interleaved = [Float]()
