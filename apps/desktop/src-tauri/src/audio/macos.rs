@@ -634,25 +634,8 @@ impl MacOSAudioSource {
                 // aligned across arbitrary read boundaries — a partial pair stays
                 // in byte_rem for the next read.
                 byte_rem.extend_from_slice(&buf[..n]);
-                let pairs = byte_rem.len() / 8;
-                for p in 0..pairs {
-                    let b = p * 8;
-                    let mic = f32::from_le_bytes([
-                        byte_rem[b],
-                        byte_rem[b + 1],
-                        byte_rem[b + 2],
-                        byte_rem[b + 3],
-                    ]);
-                    let sys = f32::from_le_bytes([
-                        byte_rem[b + 4],
-                        byte_rem[b + 5],
-                        byte_rem[b + 6],
-                        byte_rem[b + 7],
-                    ]);
-                    mic_acc.push(mic);
-                    sys_acc.push(sys);
-                }
-                byte_rem.drain(0..pairs * 8);
+                let consumed = deinterleave_pairs(&byte_rem, &mut mic_acc, &mut sys_acc);
+                byte_rem.drain(0..consumed);
 
                 // Emit every complete 10 ms frame we now have.
                 while mic_acc.len() >= SUB {
@@ -790,6 +773,37 @@ fn synced_eligible_for(is_aarch64: bool, macos_major: Option<u32>, helper_presen
     is_aarch64 && helper_present && matches!(macos_major, Some(m) if m >= 15)
 }
 
+/// Deinterleave the leading COMPLETE stereo pairs from an accumulated byte
+/// buffer of interleaved f32 samples (`[mic0, sys0, mic1, sys1, ...]`, 8 bytes
+/// per pair: mic f32 then system f32). Appends mic samples to `mic_out` and
+/// system samples to `sys_out` in lockstep, and returns the number of bytes
+/// consumed — the caller drains that many and keeps any trailing partial pair
+/// for the next read (so mic/system stay sample-aligned across read boundaries).
+///
+/// The `even → mic, odd → system` mapping here is the single place a silent
+/// channel swap would reverse founder/remote attribution — hence the dedicated
+/// unit test below. Extracted from the synced-capture reader for exactly that.
+#[cfg(target_arch = "aarch64")]
+fn deinterleave_pairs(bytes: &[u8], mic_out: &mut Vec<f32>, sys_out: &mut Vec<f32>) -> usize {
+    let pairs = bytes.len() / 8;
+    for p in 0..pairs {
+        let b = p * 8;
+        mic_out.push(f32::from_le_bytes([
+            bytes[b],
+            bytes[b + 1],
+            bytes[b + 2],
+            bytes[b + 3],
+        ]));
+        sys_out.push(f32::from_le_bytes([
+            bytes[b + 4],
+            bytes[b + 5],
+            bytes[b + 6],
+            bytes[b + 7],
+        ]));
+    }
+    pairs * 8
+}
+
 /// Linear interpolation resampling from source rate to target rate.
 fn resample(samples: &[f32], ratio: f64) -> Vec<f32> {
     if samples.is_empty() {
@@ -862,6 +876,59 @@ mod synced_eligibility_tests {
         assert!(!synced_eligible_for(false, Some(15), true)); // not aarch64
         assert!(!synced_eligible_for(true, None, true)); // unknown version
         assert!(!synced_eligible_for(true, Some(15), false)); // helper missing
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod deinterleave_tests {
+    use super::*;
+
+    fn pair_bytes(mic: f32, sys: f32) -> Vec<u8> {
+        let mut b = Vec::with_capacity(8);
+        b.extend_from_slice(&mic.to_le_bytes());
+        b.extend_from_slice(&sys.to_le_bytes());
+        b
+    }
+
+    /// The load-bearing invariant: mic (even f32) lands in `mic_out`, system
+    /// (odd f32) in `sys_out` — NOT swapped. A reversed mapping (which would
+    /// silently invert founder/remote attribution on every call) fails here.
+    #[test]
+    fn splits_mic_even_system_odd_not_swapped() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&pair_bytes(0.25, -0.25));
+        bytes.extend_from_slice(&pair_bytes(0.5, -0.5));
+        let mut mic = Vec::new();
+        let mut sys = Vec::new();
+        let consumed = deinterleave_pairs(&bytes, &mut mic, &mut sys);
+        assert_eq!(consumed, 16, "2 pairs * 8 bytes");
+        assert_eq!(mic, vec![0.25, 0.5], "mic is the EVEN f32");
+        assert_eq!(sys, vec![-0.25, -0.5], "system is the ODD f32");
+    }
+
+    /// A trailing partial pair (<8 bytes) must NOT be consumed — it stays for
+    /// the next read, keeping mic/system aligned across arbitrary read splits.
+    #[test]
+    fn leaves_trailing_partial_pair_unconsumed() {
+        let mut bytes = pair_bytes(1.0, -1.0);
+        bytes.extend_from_slice(&[0u8; 5]); // partial next pair
+        let mut mic = Vec::new();
+        let mut sys = Vec::new();
+        let consumed = deinterleave_pairs(&bytes, &mut mic, &mut sys);
+        assert_eq!(consumed, 8, "only the one complete pair");
+        assert_eq!(mic, vec![1.0]);
+        assert_eq!(sys, vec![-1.0]);
+        assert_eq!(bytes.len() - consumed, 5, "5 partial bytes remain");
+    }
+
+    /// Fewer than one full pair consumes nothing.
+    #[test]
+    fn partial_only_consumes_nothing() {
+        let bytes = vec![0u8; 7];
+        let mut mic = Vec::new();
+        let mut sys = Vec::new();
+        assert_eq!(deinterleave_pairs(&bytes, &mut mic, &mut sys), 0);
+        assert!(mic.is_empty() && sys.is_empty());
     }
 }
 
