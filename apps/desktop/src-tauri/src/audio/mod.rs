@@ -34,6 +34,8 @@ pub struct StartedAudio {
     pub layout: AudioLayout,
     pub input_device_name: Option<String>,
     pub output_device_name: Option<String>,
+    /// The macOS capture path chosen at start (for session_ended telemetry).
+    pub capture_path: Option<crate::telemetry::events::CapturePath>,
 }
 
 #[async_trait]
@@ -48,6 +50,9 @@ pub mod file_source;
 
 #[cfg(target_os = "macos")]
 pub mod aec;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod aec3;
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -59,3 +59,6 @@ pnpm-debug.log*
 
 # Prompt eval outputs
 packages/prompts/eval-runs/
+
+# Diarization spike outputs (transcripts of real calls — never commit)
+spike-out/

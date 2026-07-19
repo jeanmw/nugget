@@ -82,14 +82,19 @@ fn build_user_prompt(
     let mut s = String::new();
     s.push_str("## Full transcript\n\n");
 
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(utterances.iter().map(|u| u.remote_label));
+
     for u in utterances {
         if !u.is_final {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         s.push_str(&format!(
             "[{}] {}: {}\n",
@@ -124,6 +129,7 @@ mod tests {
             t_start: t,
             t_end: t + 2.0,
             is_final: true,
+            remote_label: None,
         }
     }
 

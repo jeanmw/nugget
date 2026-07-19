@@ -1,0 +1,26 @@
+# Dev-only offline AEC validation spike. Own workspace crate for the same
+# reason as nugget-eval / nugget-diar-spike: an app-package [[bin]] breaks the
+# macOS release bundler. Does NOT depend on the nugget lib.
+#
+# Run: cargo run -p nugget-aec-spike -- --wav <stereo.wav>
+[package]
+name = "nugget-aec-spike"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aec-spike"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+hound = "3.5"
+clap = { version = "4", features = ["derive"] }
+# sonora (pure-Rust AEC3 port) has a fatal off-by-one panic on real audio
+# ("slice index starts at 13 but ends at 12") -- swapped for the mature
+# libwebrtc binding. `bundled` compiles libwebrtc's AudioProcessing module
+# from source (needs meson/ninja/pkg-config/cmake + abseil) instead of
+# requiring a system-installed libwebrtc-audio-processing-dev.
+webrtc-audio-processing = { version = "2", features = ["bundled"] }

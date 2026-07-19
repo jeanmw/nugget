@@ -135,14 +135,19 @@ export default function OrphanRecoveryPrompt(): JSX.Element | null {
                   >
                     {busyId === o.session_id ? "…" : "Close"}
                   </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={busyId !== null}
-                    onClick={() => void handleResume(o.session_id)}
-                  >
-                    {busyId === o.session_id ? "Resuming…" : "Resume"}
-                  </Button>
+                  {/* Practice roleplays can't resume (the counterpart
+                      engine can't respawn onto an existing session) —
+                      close-out is the only disposition. */}
+                  {!o.is_practice && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busyId !== null}
+                      onClick={() => void handleResume(o.session_id)}
+                    >
+                      {busyId === o.session_id ? "Resuming…" : "Resume"}
+                    </Button>
+                  )}
                 </div>
               </li>
             ))}

@@ -136,8 +136,26 @@ const eventSchema = z.discriminatedUnion('type', [
       // watchdog), or orphan (Task 8: relaunch-time cleanup of a session
       // left "active" with no live process behind it).
       end_reason: z.enum(['user_stop', 'auto_stop', 'cap', 'orphan']).optional(),
+      // Added with the Speechmatics diarization migration (2026-07) — all
+      // optional for back-compat. Which provider transcribed the session,
+      // whether a configured Speechmatics session degraded to Deepgram, and
+      // the mic-evidence seat-pinning outcome (bool + seconds + count — no
+      // labels, no content).
+      transcription_provider: z.enum(['deepgram', 'speechmatics']).optional(),
+      sm_fallback: z.boolean().optional(),
+      // Distinct remote speakers from Speechmatics channel_and_speaker (the
+      // system channel diarized). The earlier seat_pinned/seat_pin_seconds
+      // fields belonged to the abandoned mono+pinning approach and were never
+      // shipped; channel mode has no pin. Kept lenient for any straggler.
+      remote_speaker_count: z.number().int().nonnegative().max(64).optional(),
+      seat_pinned: z.boolean().optional(),
+      seat_pin_seconds: z.number().int().nonnegative().max(86_400).optional(),
       // Mirrors session_started.is_practice — optional for old clients.
       is_practice: z.boolean().optional(),
+      // Which macOS audio capture path ran the session (single-clock SCK +
+      // streaming AEC3 vs the pre-existing VPIO/cpal path). Optional for
+      // back-compat and absent on non-macOS/non-live clients.
+      capture_path: z.enum(['synced_aec3', 'synced_aec3_headphone_bypass', 'legacy']).optional(),
     }),
   }),
   baseEvent.extend({

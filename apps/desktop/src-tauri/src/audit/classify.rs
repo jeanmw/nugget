@@ -622,6 +622,7 @@ mod tests {
             t_start,
             t_end,
             is_final,
+            remote_label: None,
         }
     }
 

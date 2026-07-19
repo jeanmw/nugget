@@ -106,6 +106,24 @@ impl TranscriptBuffer {
         self.prospect_label = label.into();
     }
 
+    /// Whether this transcript has ≥2 distinct remote speakers, so the
+    /// counterpart lines should be numbered (PROSPECT 1 / PROSPECT 2).
+    fn multi_remote(&self) -> bool {
+        crate::transcribe::has_multiple_remotes(self.utterances.iter().map(|u| u.remote_label))
+    }
+
+    /// The line tag for one utterance: founder/unknown as-is, counterpart
+    /// numbered only when the call has multiple remotes (see `multi_remote`).
+    fn speaker_label(&self, u: &Utterance, multi_remote: bool) -> String {
+        match u.speaker {
+            SpeakerId::Founder => self.founder_label.clone(),
+            SpeakerId::Prospect => {
+                crate::transcribe::counterpart_label(&self.prospect_label, u.remote_label, multi_remote)
+            }
+            SpeakerId::Unknown => "UNKNOWN".to_string(),
+        }
+    }
+
     pub fn set_context(&mut self, context: SessionContext) {
         self.context = context;
     }
@@ -249,13 +267,10 @@ impl TranscriptBuffer {
 
         let mut founder_duration = 0.0_f64;
         let mut prospect_duration = 0.0_f64;
+        let multi_remote = self.multi_remote();
 
         for u in &window {
-            let label = match u.speaker {
-                SpeakerId::Founder => self.founder_label.as_str(),
-                SpeakerId::Prospect => self.prospect_label.as_str(),
-                SpeakerId::Unknown => "UNKNOWN",
-            };
+            let label = self.speaker_label(u, multi_remote);
             lines.push(format!(
                 "[{:.1}s-{:.1}s] {}: {}",
                 u.t_start, u.t_end, label, u.text
@@ -334,16 +349,13 @@ impl TranscriptBuffer {
         let mut founder_duration = 0.0_f64;
         let mut prospect_duration = 0.0_f64;
         let mut anchor = 0.0_f64;
+        let multi_remote = self.multi_remote();
 
         for (idx, u) in self.utterances.iter().enumerate() {
             if !u.is_final || u.t_end < cutoff {
                 continue;
             }
-            let label = match u.speaker {
-                SpeakerId::Founder => self.founder_label.as_str(),
-                SpeakerId::Prospect => self.prospect_label.as_str(),
-                SpeakerId::Unknown => "UNKNOWN",
-            };
+            let label = self.speaker_label(u, multi_remote);
             let line = format!("[{:.1}s-{:.1}s] {}: {}", u.t_start, u.t_end, label, u.text);
 
             if idx < new_after {
@@ -508,15 +520,12 @@ impl TranscriptBuffer {
     /// the current total utterance count so the caller can advance its cursor.
     pub fn snapshot_for_state(&self, since_index: usize) -> StateSnapshot {
         let mut lines = Vec::new();
+        let multi_remote = self.multi_remote();
         for u in self.utterances.iter().skip(since_index) {
             if !u.is_final {
                 continue;
             }
-            let label = match u.speaker {
-                SpeakerId::Founder => self.founder_label.as_str(),
-                SpeakerId::Prospect => self.prospect_label.as_str(),
-                SpeakerId::Unknown => "UNKNOWN",
-            };
+            let label = self.speaker_label(u, multi_remote);
             lines.push(format!("[{:.1}s] {}: {}", u.t_end, label, u.text));
         }
         let elapsed = self
@@ -848,6 +857,7 @@ mod tests {
             t_start,
             t_end,
             is_final: true,
+            remote_label: None,
         }
     }
 
@@ -916,6 +926,7 @@ mod tests {
             t_start: 20.0,
             t_end: 24.0,
             is_final: false,
+            remote_label: None,
         });
 
         let r = buf.question_recency();

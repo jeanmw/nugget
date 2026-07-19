@@ -198,6 +198,9 @@ pub struct SessionEndMeta {
     pub started_at: String,
     pub mode: String,
     pub duration_sec: i64,
+    /// Practice sessions can never resume after a stop: resume re-enters the
+    /// live-call path, which has no counterpart engine to respawn.
+    pub is_practice: bool,
 }
 
 /// A `status = 'recording'` row, as read at launch by the orphan-recovery
@@ -209,6 +212,9 @@ pub struct RecordingSessionRow {
     pub id: String,
     pub title: String,
     pub started_at: String,
+    /// Lets the orphan-recovery UI offer close-out only (no Resume) for
+    /// orphaned practice sessions — see `SessionEndMeta::is_practice`.
+    pub is_practice: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +228,10 @@ pub struct UtteranceRow {
     pub t_end: f64,
     #[serde(rename = "isFinal")]
     pub is_final: bool,
+    /// 1-based distinct remote speaker index (Phase 2). `None` for the founder,
+    /// single-remote calls, and pre-Phase-2 rows.
+    #[serde(rename = "remoteLabel")]
+    pub remote_label: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -454,6 +464,10 @@ impl Store {
         // (nulled after a save).
         add_column_if_missing(&conn, "sessions", "auto_coach_label", "TEXT")?;
         add_column_if_missing(&conn, "sessions", "auto_coach_json", "TEXT")?;
+        // 1-based distinct remote speaker index (Speechmatics channel_and_speaker,
+        // Phase 2). Nullable — founder rows, single-remote calls, and every row
+        // written before this column are NULL and render as a plain Prospect.
+        add_column_if_missing(&conn, "utterances", "remote_label", "INTEGER")?;
         // Practice sessions (spoken AI roleplay). is_practice segments
         // every downstream consumer (analytics, report routing);
         // practice_json snapshots the persona {id, label, role, voice}
@@ -557,7 +571,7 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let meta = conn
             .query_row(
-                "SELECT status, ended_at, started_at, mode, duration_sec
+                "SELECT status, ended_at, started_at, mode, duration_sec, is_practice
                  FROM sessions WHERE id = ?1",
                 rusqlite::params![id],
                 |row| {
@@ -569,6 +583,7 @@ impl Store {
                             .get::<_, Option<String>>(3)?
                             .unwrap_or_else(|| "discovery".to_string()),
                         duration_sec: row.get(4)?,
+                        is_practice: row.get::<_, i64>(5)? != 0,
                     })
                 },
             )
@@ -598,7 +613,7 @@ impl Store {
     pub fn list_recording_sessions(&self) -> Result<Vec<RecordingSessionRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, title, started_at FROM sessions WHERE status = 'recording' ORDER BY started_at DESC",
+            "SELECT id, title, started_at, is_practice FROM sessions WHERE status = 'recording' ORDER BY started_at DESC",
         )?;
         let rows: Vec<RecordingSessionRow> = stmt
             .query_map([], |row| {
@@ -606,6 +621,7 @@ impl Store {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     started_at: row.get(2)?,
+                    is_practice: row.get::<_, i64>(3)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -764,11 +780,12 @@ impl Store {
         text: &str,
         t_start: f64,
         t_end: f64,
+        remote_label: Option<u8>,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
-            "INSERT INTO utterances (session_id, speaker, text, t_start, t_end) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![session_id, speaker, text, t_start, t_end],
+            "INSERT INTO utterances (session_id, speaker, text, t_start, t_end, remote_label) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![session_id, speaker, text, t_start, t_end, remote_label],
         )?;
         Ok(())
     }
@@ -898,7 +915,7 @@ impl Store {
         let (session, auto_coach_json, practice_json) = session;
 
         let mut u_stmt = conn.prepare(
-            "SELECT id, speaker, text, t_start, t_end, is_final
+            "SELECT id, speaker, text, t_start, t_end, is_final, remote_label
              FROM utterances WHERE session_id = ?1 ORDER BY t_start ASC",
         )?;
         let utterances: Vec<UtteranceRow> = u_stmt
@@ -910,6 +927,7 @@ impl Store {
                     t_start: row.get(3)?,
                     t_end: row.get(4)?,
                     is_final: row.get::<_, i32>(5)? != 0,
+                    remote_label: row.get::<_, Option<u8>>(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1101,7 +1119,7 @@ impl Store {
     pub fn list_utterances(&self, session_id: &str) -> Result<Vec<UtteranceRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, speaker, text, t_start, t_end, is_final
+            "SELECT id, speaker, text, t_start, t_end, is_final, remote_label
              FROM utterances WHERE session_id = ?1 ORDER BY t_start ASC",
         )?;
         let rows: Vec<UtteranceRow> = stmt
@@ -1113,6 +1131,7 @@ impl Store {
                     t_start: row.get(3)?,
                     t_end: row.get(4)?,
                     is_final: row.get::<_, i32>(5)? != 0,
+                    remote_label: row.get::<_, Option<u8>>(6)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1573,6 +1592,30 @@ mod tests {
         assert_eq!(meta.started_at, "2026-07-07T00:00:00Z");
         assert_eq!(meta.mode, "sales");
         assert_eq!(meta.duration_sec, 42);
+        assert!(!meta.is_practice);
+    }
+
+    #[test]
+    fn session_end_meta_flags_practice_sessions() {
+        let store = in_memory_store();
+        store
+            .create_practice_session(
+                "sess-practice",
+                "2026-07-07T00:00:00Z",
+                "Practice: Skeptical seed VC",
+                "fundraising",
+                "{}",
+            )
+            .expect("create practice session");
+        store
+            .finish_session("sess-practice", "2026-07-07T00:10:00Z", 600, "user_stop")
+            .expect("finish session");
+
+        let meta = store
+            .session_end_meta("sess-practice")
+            .expect("query meta")
+            .expect("meta present");
+        assert!(meta.is_practice);
     }
 
     #[test]
@@ -1662,6 +1705,27 @@ mod tests {
         assert_eq!(recording[0].id, "sess-recording");
         assert_eq!(recording[0].title, "Still going");
         assert_eq!(recording[0].started_at, "2026-07-07T00:00:00Z");
+        assert!(!recording[0].is_practice);
+    }
+
+    #[test]
+    fn list_recording_sessions_flags_practice_rows() {
+        let store = in_memory_store();
+        store
+            .create_practice_session(
+                "sess-practice-orphan",
+                "2026-07-07T00:00:00Z",
+                "Practice: Skeptical seed VC",
+                "fundraising",
+                "{}",
+            )
+            .expect("create practice session");
+
+        let recording = store
+            .list_recording_sessions()
+            .expect("list recording sessions");
+        assert_eq!(recording.len(), 1);
+        assert!(recording[0].is_practice);
     }
 
     /// Pass 2 injects a `classification` key into stored tier-1 audit

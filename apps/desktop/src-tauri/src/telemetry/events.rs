@@ -167,6 +167,41 @@ pub struct SessionEndedAttrs {
     /// Mirrors `SessionStartedAttrs::is_practice` so started/ended stay a
     /// joinable pair and completion-rate metrics can exclude practice.
     pub is_practice: bool,
+    /// Which transcription provider ran the session. Absent on events from
+    /// builds predating the Speechmatics migration (implicitly deepgram).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcription_provider: Option<TranscriptionProvider>,
+    /// `true` when Speechmatics was configured but connect/token failed and
+    /// the session fell back to Deepgram — the provider-outage signal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sm_fallback: Option<bool>,
+    /// Distinct remote diarizer speakers seen this session (Speechmatics
+    /// channel_and_speaker; the system channel diarized into remotes). Count
+    /// only — never labels or content. None on Deepgram.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_speaker_count: Option<u8>,
+    /// macOS capture path (single-clock SCK+AEC3 vs the pre-existing path).
+    /// None on non-macOS / non-live sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_path: Option<CapturePath>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionProvider {
+    Deepgram,
+    Speechmatics,
+}
+
+/// Which macOS audio capture path ran the session (Apple Silicon / macOS 15+
+/// gets the single-clock SCK + AEC3 path; everything else the pre-existing
+/// path). None on non-macOS and non-live sessions. Enum only — no content.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CapturePath {
+    SyncedAec3,
+    SyncedAec3HeadphoneBypass,
+    Legacy,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -892,6 +927,10 @@ mod tests {
             sys_active_pct: None,
             end_reason: EndReason::UserStop,
             is_practice: false,
+            transcription_provider: None,
+            sm_fallback: None,
+            remote_speaker_count: None,
+            capture_path: None,
         }));
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
@@ -911,6 +950,10 @@ mod tests {
             sys_active_pct: Some(0),
             end_reason: EndReason::AutoStop,
             is_practice: false,
+            transcription_provider: None,
+            sm_fallback: None,
+            remote_speaker_count: None,
+            capture_path: None,
         }));
         assert_eq!(v["attrs"]["sys_channel_silent"], true);
         assert_eq!(v["attrs"]["sys_active_pct"], 0);
@@ -934,6 +977,10 @@ mod tests {
                 sys_active_pct: None,
                 end_reason: reason,
                 is_practice: false,
+                transcription_provider: None,
+                sm_fallback: None,
+                remote_speaker_count: None,
+                capture_path: None,
             }));
             assert_eq!(v["attrs"]["end_reason"], expected);
         }

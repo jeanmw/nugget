@@ -171,6 +171,7 @@ pub fn to_utterance_rows(utts: &[Utterance]) -> Vec<UtteranceRow> {
             t_start: u.t_start,
             t_end: u.t_end,
             is_final: u.is_final,
+            remote_label: u.remote_label,
         })
         .collect()
 }
@@ -409,6 +410,7 @@ mod tests {
             t_start,
             t_end,
             is_final,
+            remote_label: None,
         }
     }
 

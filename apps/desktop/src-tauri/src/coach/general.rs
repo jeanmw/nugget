@@ -673,6 +673,7 @@ mod tests {
             t_start,
             t_end,
             is_final: true,
+            remote_label: None,
         }
     }
 

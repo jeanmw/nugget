@@ -55,7 +55,7 @@ If the founder ended the call with soft commitments and no real advance, say so 
 Direct and honest, not soft. The audit is the founder's mirror — its value comes from telling them what they actually did, not from sparing their feelings. Name misses plainly; pair each one with the concrete move that would have worked. Cite the quote. Don't moralize, don't pile on, and don't talk down to the prospect — critique the founder's *move*, not the prospect's character (no "fluff" / "noise" framing of their words). The narrative `summary` and `highlights.commentary` can absolutely use "you accepted X" or "you missed Y" — that's the feedback the founder needs.
 
 ## Naming people naturally
-When a "## Participants" section names the other party, use that name or role in your prose — "Kenneth pushed back on pricing", not "the prospect pushed back". Transcript labels (FOUNDER, PROSPECT) are line tags, never names — do not use them as words in prose. Without a Participants section, write naturally: "they", "the prospect". Do not infer or assume anyone's gender. Use gender-neutral language (they/them) for any person whose gender is not explicitly established in the transcript — including people referred to by name or role. Use he/she only when the transcript makes a person's gender unambiguous.
+When a "## Participants" section names the other party, use that name or role in your prose — "Kenneth pushed back on pricing", not "the prospect pushed back". Transcript labels (FOUNDER, PROSPECT) are line tags, never names — do not use them as words in prose. When multiple remote speakers are present the counterpart tags are numbered (PROSPECT 1, PROSPECT 2, …), one per distinct person; treat them as separate people and distinguish them in prose ("one participant asked about pricing while another raised security"), but still don't use the numbered tag as a name. Without a Participants section, write naturally: "they", "the prospect". Do not infer or assume anyone's gender. Use gender-neutral language (they/them) for any person whose gender is not explicitly established in the transcript — including people referred to by name or role. Use he/she only when the transcript makes a person's gender unambiguous.
 
 ## What to evaluate
 - Did the founder explore the prospect's life, or pitch their idea? Count instances.
@@ -299,13 +299,18 @@ impl Participants {
                 "- The person being coached: name unknown — address as \"you\"".to_string(),
             ),
         }
+        // `is_empty()` is false when only the user's name is known, so the
+        // counterpart can legitimately be fully unknown here — don't assume
+        // it's Some (this `unreachable!` panicked a worker on such a session).
         let counterpart = match (&self.counterpart_name, &self.counterpart_role) {
-            (Some(n), Some(r)) => format!("{n} ({r})"),
-            (Some(n), None) => n.clone(),
-            (None, Some(r)) => r.clone(),
-            (None, None) => unreachable!("is_empty checked above"),
+            (Some(n), Some(r)) => Some(format!("{n} ({r})")),
+            (Some(n), None) => Some(n.clone()),
+            (None, Some(r)) => Some(r.clone()),
+            (None, None) => None,
         };
-        lines.push(format!("- The other party: {counterpart}"));
+        if let Some(counterpart) = counterpart {
+            lines.push(format!("- The other party: {counterpart}"));
+        }
         lines.push(
             "In your prose, refer to the other party by this name or role — natural \
              language. Transcript labels (YOU, THEM, FOUNDER, PROSPECT, INVESTOR, or \
@@ -421,14 +426,16 @@ pub(crate) fn format_mmss(t_seconds: f64) -> String {
 /// stay independent of the live session mode.
 pub(crate) fn render_transcript_neutral(utterances: &[UtteranceRow]) -> String {
     let mut out = String::new();
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(utterances.iter().map(|u| u.remote_label));
     for u in utterances {
         if !u.is_final {
             continue;
         }
         let label = match u.speaker.as_str() {
-            "founder" => "YOU",
-            "prospect" => "THEM",
-            _ => "UNKNOWN",
+            "founder" => "YOU".to_string(),
+            "prospect" => crate::transcribe::counterpart_label("THEM", u.remote_label, multi_remote),
+            _ => "UNKNOWN".to_string(),
         };
         out.push_str(&format!(
             "[{}] {}: {}\n",
@@ -506,12 +513,16 @@ pub fn build_user_prompt_with_labels(
 
     let mut founder_duration = 0.0_f64;
     let mut prospect_duration = 0.0_f64;
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(utterances.iter().map(|u| u.remote_label));
 
     for u in utterances {
         let label = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => prospect_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(prospect_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         lines.push(format!(
             "[{:.1}s-{:.1}s] {}: {}",
@@ -856,6 +867,39 @@ impl AnthropicStreamAccumulator {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod participants_tests {
+    use super::Participants;
+
+    #[test]
+    fn user_name_only_does_not_panic_and_omits_counterpart() {
+        let p = Participants {
+            user_name: Some("Jean".into()),
+            counterpart_name: None,
+            counterpart_role: None,
+        };
+        let block = p.prompt_block().expect("non-empty");
+        assert!(block.contains("Jean"));
+        assert!(!block.contains("The other party"));
+    }
+
+    #[test]
+    fn all_none_yields_no_block() {
+        assert!(Participants::default().prompt_block().is_none());
+    }
+
+    #[test]
+    fn counterpart_role_only_renders() {
+        let p = Participants {
+            user_name: None,
+            counterpart_name: None,
+            counterpart_role: Some("VP Eng".into()),
+        };
+        let block = p.prompt_block().expect("non-empty");
+        assert!(block.contains("The other party: VP Eng"));
     }
 }
 

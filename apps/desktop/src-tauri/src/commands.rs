@@ -22,6 +22,7 @@ use crate::store::settings as settings_mod;
 use crate::store::{self, Store};
 use crate::telemetry::{self, events as tel, TelemetryClient};
 use crate::transcribe::deepgram::{self, ChannelLayout, DeepgramStream};
+use crate::transcribe::speechmatics::{self, Chan, SpeechmaticsStream};
 use crate::transcribe::SpeakerId;
 
 /// Pull the telemetry client out of Tauri state. Returns `None` only in
@@ -210,6 +211,7 @@ struct AudioDebugCapture {
     wav: std::fs::File,
     jsonl: std::fs::File,
     wav_data_len: u32,
+    channels: u16,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -287,6 +289,7 @@ impl AudioDebugCapture {
             wav,
             jsonl,
             wav_data_len: 0,
+            channels: 2,
         })
     }
 
@@ -311,7 +314,7 @@ impl AudioDebugCapture {
 
     fn finish(mut self) {
         if self.wav.seek(SeekFrom::Start(0)).is_ok() {
-            let _ = write_wav_header(&mut self.wav, 2, self.wav_data_len);
+            let _ = write_wav_header(&mut self.wav, self.channels, self.wav_data_len);
         }
         let _ = self.wav.flush();
         let _ = self.jsonl.flush();
@@ -703,6 +706,7 @@ struct UtteranceEvent {
     t_start: f64,
     t_end: f64,
     is_final: bool,
+    remote_label: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2879,6 +2883,17 @@ struct ActiveSession {
     /// flag a silently-dead system channel (the other party missing) in
     /// `session_ended` telemetry. Stays zero on mono/replay sessions.
     audio_health: Arc<crate::audio::channel_health::AudioChannelHealth>,
+    /// Distinct remote diarizer speakers seen (Speechmatics channel mode;
+    /// None on Deepgram) — read at stop for `remote_speaker_count` telemetry.
+    remote_count: Option<speechmatics::RemoteSpeakerCount>,
+    /// Which provider actually ran, and whether a configured Speechmatics
+    /// session degraded to Deepgram (token/connect failure).
+    transcription_provider: tel::TranscriptionProvider,
+    sm_fallback: bool,
+    /// macOS capture path chosen at start (`StartedAudio::capture_path`),
+    /// read at stop for `session_ended` telemetry. None on non-macOS,
+    /// file-replay, and practice sessions.
+    capture_path: Option<tel::CapturePath>,
     /// Practice sessions only: the engine's behavioral counters, read at
     /// stop for `practice_session_ended`. None for every other session.
     practice_counters: Option<Arc<crate::practice::turn::Counters>>,
@@ -3381,23 +3396,26 @@ pub async fn start_file_session(
     // Convert to i16 for Deepgram
     let pcm_i16 = deepgram::f32_to_i16(&pcm_f32);
 
-    // Connect to Deepgram (file playback is always mono). Short-lived grant
-    // token; the long-lived key never reaches the desktop.
-    let dg_key = SecretString::from(
-        backend::fetch_deepgram_token(&install_id_str)
-            .await
-            .map_err(|e| {
-                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
-            })?,
-    );
-    let mut dg = DeepgramStream::connect(&dg_key, "nova-3", ChannelLayout::Mono)
-        .await
-        .map_err(|e| format!("deepgram connect failed: {e}"))?;
-
-    let audio_tx = dg.audio_tx.clone();
-    let mut utterance_rx = dg
-        .take_utterance_rx()
-        .ok_or_else(|| "utterance receiver already taken".to_string())?;
+    // Connect the transcription provider. File playback is a single mixed
+    // mono stream, which can't feed channel_and_speaker, so this always
+    // resolves to Deepgram (mono diarization). Short-lived tokens; long-lived
+    // keys never reach the desktop.
+    let conn = connect_transcription(
+        &install_id_str,
+        &settings.transcription.provider,
+        ChannelLayout::Mono,
+    )
+    .await?;
+    let audio_tx = match conn.sink {
+        AudioSink::Deepgram(tx) => tx,
+        AudioSink::Speechmatics(_) => {
+            return Err("file replay expects the mono Deepgram path".to_string())
+        }
+    };
+    let mut utterance_rx = conn.utterance_rx;
+    let session_remote_count = conn.remote_count;
+    let session_provider = conn.provider;
+    let session_sm_fallback = conn.sm_fallback;
 
     // Cancellation — coach-layer tasks get a per-generation channel
     // inside `spawn_coach_layer`; only session-level tasks subscribe here.
@@ -3417,6 +3435,12 @@ pub async fn start_file_session(
                 mic_muted: Arc::new(AtomicBool::new(false)),
                 paused: Arc::new(AtomicBool::new(false)),
                 audio_health: Arc::new(crate::audio::channel_health::AudioChannelHealth::default()),
+                remote_count: session_remote_count,
+                transcription_provider: session_provider,
+                sm_fallback: session_sm_fallback,
+                // File replay is a decoded-file mono stream, not a macOS
+                // capture path.
+                capture_path: None,
                 practice_counters: None,
             },
         );
@@ -3517,6 +3541,7 @@ pub async fn start_file_session(
                 t_start: u.t_start,
                 t_end: u.t_end,
                 is_final: u.is_final,
+                remote_label: u.remote_label,
             };
 
             let _ = app_for_utterances.emit("transcript:utterance", &event);
@@ -3535,8 +3560,9 @@ pub async fn start_file_session(
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
+                let remote_label = u.remote_label;
                 if let Err(e) = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end, remote_label) {
                         tracing::error!("failed to persist utterance: {e}");
                     }
                 })
@@ -3680,7 +3706,11 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 sys_channel_silent: None,
                 sys_active_pct: None,
                 end_reason: tel::EndReason::UserStop,
+                transcription_provider: Some(session.transcription_provider),
+                sm_fallback: session.sm_fallback.then_some(true),
+                remote_speaker_count: session.remote_count.as_ref().map(|c| c.get()),
                 is_practice: false,
+                capture_path: session.capture_path,
             }));
         }
 
@@ -3952,6 +3982,15 @@ pub async fn start_practice_session(
                 mic_muted,
                 paused,
                 audio_health: Arc::new(crate::audio::channel_health::AudioChannelHealth::default()),
+                // Practice is mic-only Deepgram by construction (the turn
+                // engine consumes Deepgram raw events; channel_and_speaker
+                // is stereo-only) — the provider setting never applies.
+                remote_count: None,
+                transcription_provider: tel::TranscriptionProvider::Deepgram,
+                sm_fallback: false,
+                // Practice runs mic-only capture — no macOS synced/legacy
+                // path to record.
+                capture_path: None,
                 practice_counters: Some(Arc::clone(&counters)),
             },
         );
@@ -4103,6 +4142,7 @@ pub async fn start_practice_session(
                 t_start: u.t_start,
                 t_end: u.t_end,
                 is_final: u.is_final,
+                remote_label: u.remote_label,
             };
             let _ = app_for_utterances.emit("transcript:utterance", &event);
 
@@ -4130,8 +4170,11 @@ pub async fn start_practice_session(
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
+                let remote_label = u.remote_label;
                 if let Err(e) = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                    if let Err(e) =
+                        db.insert_utterance(&sid, &speaker, &text, t_start, t_end, remote_label)
+                    {
                         tracing::error!("failed to persist utterance: {e}");
                     }
                 })
@@ -4297,6 +4340,10 @@ pub async fn stop_practice_session(
                 sys_active_pct: None,
                 end_reason: tel::EndReason::UserStop,
                 is_practice: true,
+                transcription_provider: Some(tel::TranscriptionProvider::Deepgram),
+                sm_fallback: None,
+                remote_speaker_count: None,
+                capture_path: None,
             }));
             if let Some(c) = &session.practice_counters {
                 use std::sync::atomic::Ordering;
@@ -4775,6 +4822,93 @@ fn resume_time_offset(prior_utterances: &[crate::transcribe::Utterance]) -> f64 
         .fold(0.0_f64, f64::max)
 }
 
+/// Where a session's forwarder sends audio. Deepgram takes a single
+/// mono/interleaved i16 stream; Speechmatics `channel_and_speaker` takes the
+/// mic and system channels separately (mic → "you", system → diarized).
+enum AudioSink {
+    Deepgram(tokio::sync::mpsc::Sender<Vec<i16>>),
+    Speechmatics(tokio::sync::mpsc::Sender<speechmatics::ChannelFrame>),
+}
+
+/// A session's transcription hookup — provider chosen by
+/// `settings.transcription.provider`, with automatic Deepgram fallback so a
+/// Speechmatics outage never loses a call (design doc §"Rollout", Phase 1).
+struct TranscriptionConn {
+    sink: AudioSink,
+    utterance_rx: tokio::sync::mpsc::UnboundedReceiver<crate::transcribe::Utterance>,
+    provider: tel::TranscriptionProvider,
+    sm_fallback: bool,
+    /// Distinct remote diarizer speakers seen (Speechmatics channel mode);
+    /// None on Deepgram.
+    remote_count: Option<speechmatics::RemoteSpeakerCount>,
+}
+
+/// Connect the configured provider. Speechmatics runs `channel_and_speaker`
+/// and needs BOTH channels, so it's attempted only on stereo capture; mono
+/// (mic-only fallback, file replay) always uses Deepgram. Any Speechmatics
+/// token/connect failure falls back to Deepgram — a call is never lost.
+async fn connect_transcription(
+    install_id: &str,
+    provider_pref: &str,
+    layout: ChannelLayout,
+) -> Result<TranscriptionConn, String> {
+    let mut sm_fallback = false;
+    if provider_pref == "speechmatics" && layout == ChannelLayout::Stereo {
+        let attempt = async {
+            let jwt = SecretString::from(
+                backend::fetch_speechmatics_token(install_id)
+                    .await
+                    .map_err(|e| format!("speechmatics token: {e}"))?,
+            );
+            SpeechmaticsStream::connect(&jwt)
+                .await
+                .map_err(|e| format!("speechmatics connect: {e}"))
+        };
+        match attempt.await {
+            Ok(mut sm) => {
+                let audio_tx = sm.audio_tx.clone();
+                let (utterance_rx, remote_count) = sm
+                    .take_stream()
+                    .ok_or_else(|| "speechmatics stream already taken".to_string())?;
+                return Ok(TranscriptionConn {
+                    sink: AudioSink::Speechmatics(audio_tx),
+                    utterance_rx,
+                    provider: tel::TranscriptionProvider::Speechmatics,
+                    sm_fallback: false,
+                    remote_count: Some(remote_count),
+                });
+            }
+            Err(e) => {
+                tracing::warn!("speechmatics unavailable, falling back to deepgram: {e}");
+                sm_fallback = true;
+            }
+        }
+    } else if provider_pref == "speechmatics" {
+        // Mono capture can't feed channel_and_speaker; use Deepgram silently.
+        tracing::info!("speechmatics selected but capture is mono; using deepgram for this session");
+    }
+    let dg_key = SecretString::from(
+        backend::fetch_deepgram_token(install_id)
+            .await
+            .map_err(|e| {
+                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
+            })?,
+    );
+    let mut dg = DeepgramStream::connect(&dg_key, "nova-3", layout)
+        .await
+        .map_err(|e| format!("deepgram connect failed: {e}"))?;
+    let utterance_rx = dg
+        .take_utterance_rx()
+        .ok_or_else(|| "utterance receiver already taken".to_string())?;
+    Ok(TranscriptionConn {
+        sink: AudioSink::Deepgram(dg.audio_tx.clone()),
+        utterance_rx,
+        provider: tel::TranscriptionProvider::Deepgram,
+        sm_fallback,
+        remote_count: None,
+    })
+}
+
 async fn run_live_recording(
     app: &tauri::AppHandle,
     session_id: String,
@@ -4786,16 +4920,6 @@ async fn run_live_recording(
 ) -> Result<(), String> {
     let settings = load_settings_sync(app);
     let install_id_str = settings.privacy.install_id.clone().unwrap_or_default();
-    // Short-lived Deepgram grant token — the long-lived key never reaches the
-    // desktop. Only needs to be valid at the WS handshake; the stream stays
-    // open past its TTL. See docs/DECISIONS.md (deepgram scoped tokens).
-    let dg_key = SecretString::from(
-        backend::fetch_deepgram_token(&install_id_str)
-            .await
-            .map_err(|e| {
-                format!("couldn't get a Deepgram token (is the backend reachable?): {e}")
-            })?,
-    );
     let snapshot = surface_models(app).await;
     let coach_model = backend::assignment_for(&snapshot, "live").model;
     let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
@@ -4871,6 +4995,7 @@ async fn run_live_recording(
         .map_err(|e| format!("audio capture failed: {e}"))?;
     let mut audio_rx = started.rx;
     let audio_layout = started.layout;
+    let capture_path = started.capture_path;
     let mut input_device_name = started.input_device_name.clone();
     let mut output_device_name = started.output_device_name.clone();
 
@@ -4916,15 +5041,18 @@ async fn run_live_recording(
         }));
     }
 
-    // Connect to Deepgram
-    let mut dg = DeepgramStream::connect(&dg_key, "nova-3", dg_layout)
-        .await
-        .map_err(|e| format!("deepgram connect failed: {e}"))?;
-
-    let audio_tx = dg.audio_tx.clone();
-    let mut utterance_rx = dg
-        .take_utterance_rx()
-        .ok_or_else(|| "utterance receiver already taken".to_string())?;
+    // Connect the configured transcription provider. On stereo capture a
+    // Speechmatics session seat-pins via mic evidence; mono keeps the legacy
+    // first-speaker heuristic (no system stream to compare against). Token
+    // fetch happens here — after the summarization wait — so it's fresh at
+    // the WS handshake.
+    let conn =
+        connect_transcription(&install_id_str, &settings.transcription.provider, dg_layout).await?;
+    let mut utterance_rx = conn.utterance_rx;
+    let session_remote_count = conn.remote_count.clone();
+    let session_provider = conn.provider;
+    let session_sm_fallback = conn.sm_fallback;
+    let mut audio_sink = Some(conn.sink);
 
     // The coach-layer tasks subscribe to a per-generation channel inside
     // `spawn_coach_layer`; only session-level tasks subscribe here.
@@ -4965,6 +5093,10 @@ async fn run_live_recording(
                 mic_muted,
                 paused,
                 audio_health,
+                remote_count: session_remote_count,
+                transcription_provider: session_provider,
+                sm_fallback: session_sm_fallback,
+                capture_path,
                 practice_counters: None,
             },
         );
@@ -5085,13 +5217,21 @@ async fn run_live_recording(
         ));
     }
 
+    // The forwarder's post-echo mic_out/sys_out feed one of two sinks
+    // (identical audio preprocessing for both providers — see the send step):
+    //   Deepgram      → L/R interleaved single stream (channel attribution).
+    //   Speechmatics  → mic and system sent as SEPARATE channels for
+    //                   channel_and_speaker (mic = "you", system diarized).
+    let audio_sink = audio_sink.take().expect("audio sink taken once");
     // Spawn audio forwarder.
-    // Stereo: buffer per-channel f32 samples, emit L/R-interleaved frames on a
-    //         fixed 100ms cadence so Deepgram stays fed even when one side is
-    //         momentarily quiet. L = mic (founder), R = system (prospect).
-    // Mono:   pass chunks straight through as before.
+    // Stereo: buffer per-channel f32 samples, emit fixed-100ms frames so the
+    //         provider stays fed even when one side is momentarily quiet.
+    //         L = mic (founder), R = system (prospect).
+    // Mono:   pass chunks straight through (Deepgram only — Speechmatics is
+    //         stereo-only, so mono capture always resolved to Deepgram).
     tokio::spawn(async move {
         let mut cancel = cancel_rx_audio;
+        let audio_sink = audio_sink;
         match audio_layout {
             AudioLayout::StereoMicSystem => {
                 const FRAME_SAMPLES: usize = 1_600; // 100ms @ 16 kHz
@@ -5236,6 +5376,16 @@ async fn run_live_recording(
 
                             let mic = deepgram::pop_frame(&mut mic_buf, FRAME_SAMPLES);
                             let sys = deepgram::pop_frame(&mut sys_buf, FRAME_SAMPLES);
+                            // AEC spike wants the RAW mic + RAW system, not the
+                            // gated/AEC'd mic_out/sys_out computed below (which
+                            // move `mic`/`sys`). Clone here, before those moves,
+                            // and only when capture is active so the shipped
+                            // path pays no per-frame cost.
+                            let (mic_dbg, sys_dbg) = if debug_capture.is_some() {
+                                (mic.clone(), sys.clone())
+                            } else {
+                                (Vec::new(), Vec::new())
+                            };
                             sys_history.extend(sys.iter().copied());
                             while sys_history.len() > FRAME_SAMPLES * 40 {
                                 sys_history.pop_front();
@@ -5375,7 +5525,10 @@ async fn run_live_recording(
                             #[cfg(not(target_os = "macos"))]
                             let aec_mic_rms = None;
                             if let Some(debug) = debug_capture.as_mut() {
-                                debug.write_audio(&pcm_i16);
+                                // Raw (pre-gate/pre-AEC) interleave, not the
+                                // `pcm_i16` fed to the live transcription sink.
+                                let raw_interleaved = deepgram::interleave_lr(&mic_dbg, &sys_dbg);
+                                debug.write_audio(&deepgram::f32_to_i16(&raw_interleaved));
                                 debug.write_metrics(&AudioDebugMetrics {
                                     tick: tick_count,
                                     t_sec: tick_count as f64 * (EMIT_MS as f64 / 1000.0),
@@ -5428,7 +5581,41 @@ async fn run_live_recording(
                                 dg_bytes_last_sec = 0;
                             }
 
-                            if audio_tx.send(pcm_i16).await.is_err() {
+                            // Identical audio to both providers; only the
+                            // wire framing differs. Deepgram gets the L/R
+                            // interleave (channel attribution); Speechmatics
+                            // gets mic + system as separate channels for
+                            // channel_and_speaker (mic = "you", system
+                            // diarized). Founder attribution is the same
+                            // mechanism on both — only remote-speaker
+                            // separation is added.
+                            let send_ok = match &audio_sink {
+                                AudioSink::Deepgram(tx) => tx.send(pcm_i16).await.is_ok(),
+                                AudioSink::Speechmatics(tx) => {
+                                    // Same mic_out as the Deepgram path (macOS:
+                                    // raw + conditional AEC on detected bleed;
+                                    // Windows: OS-AEC'd comms mic). Echo on the
+                                    // mic is removed downstream by the text-
+                                    // level EchoGuard — same layering as the
+                                    // shipped Deepgram stereo path.
+                                    let mic_i16 = deepgram::f32_to_i16(&mic_out);
+                                    let sys_i16 = deepgram::f32_to_i16(&sys_out);
+                                    tx.send(speechmatics::ChannelFrame {
+                                        chan: Chan::Mic,
+                                        pcm: mic_i16,
+                                    })
+                                    .await
+                                    .is_ok()
+                                        && tx
+                                            .send(speechmatics::ChannelFrame {
+                                                chan: Chan::System,
+                                                pcm: sys_i16,
+                                            })
+                                            .await
+                                            .is_ok()
+                                }
+                            };
+                            if !send_ok {
                                 break;
                             }
                         }
@@ -5456,7 +5643,18 @@ async fn run_live_recording(
                                 } else {
                                     deepgram::f32_to_i16(&chunk.pcm)
                                 };
-                                if audio_tx.send(pcm_i16).await.is_err() {
+                                // Mono capture only ever resolves to Deepgram
+                                // (channel_and_speaker needs both channels).
+                                let sent = match &audio_sink {
+                                    AudioSink::Deepgram(tx) => tx.send(pcm_i16).await.is_ok(),
+                                    AudioSink::Speechmatics(_) => {
+                                        tracing::error!(
+                                            "speechmatics sink on mono capture — unreachable"
+                                        );
+                                        false
+                                    }
+                                };
+                                if !sent {
                                     break;
                                 }
                             }
@@ -5471,7 +5669,7 @@ async fn run_live_recording(
                 }
             },
         }
-        drop(audio_tx);
+        drop(audio_sink);
         audio_source.stop().await;
         tracing::info!("live audio streaming stopped");
     });
@@ -5527,6 +5725,7 @@ async fn run_live_recording(
                 t_start: u.t_start,
                 t_end: u.t_end,
                 is_final: u.is_final,
+                remote_label: u.remote_label,
             };
 
             let _ = app_for_utterances.emit("transcript:utterance", &event);
@@ -5545,8 +5744,9 @@ async fn run_live_recording(
                 let text = u.text.clone();
                 let t_start = u.t_start;
                 let t_end = u.t_end;
+                let remote_label = u.remote_label;
                 if let Err(e) = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end) {
+                    if let Err(e) = db.insert_utterance(&sid, &speaker, &text, t_start, t_end, remote_label) {
                         tracing::error!("failed to persist utterance: {e}");
                     }
                 })
@@ -5832,7 +6032,11 @@ pub async fn stop_live_session(
                 sys_channel_silent,
                 sys_active_pct,
                 end_reason: reason,
+                transcription_provider: Some(session.transcription_provider),
+                sm_fallback: session.sm_fallback.then_some(true),
+                remote_speaker_count: session.remote_count.as_ref().map(|c| c.get()),
                 is_practice: false,
+                capture_path: session.capture_path,
             }));
         }
 
@@ -6215,6 +6419,15 @@ fn resume_eligible(
     now: chrono::DateTime<chrono::Utc>,
     from_orphan: bool,
 ) -> bool {
+    // Practice sessions can never resume after a stop (orphaned or not):
+    // this path re-enters `run_live_recording`, which has no counterpart
+    // engine — the roleplay would come back voiceless, with the system-audio
+    // leg and diarization active in violation of the practice invariants.
+    // Restarting from the Practice screen is the supported loop; in-call
+    // pause/resume (the session-map `paused` flag) is unaffected.
+    if meta.is_practice {
+        return false;
+    }
     if from_orphan {
         // An orphan is a session that never cleanly ended — it's still sitting
         // in `recording` because the finalizer never ran. Only those qualify
@@ -6255,6 +6468,7 @@ fn utterance_from_row(row: &store::UtteranceRow) -> crate::transcribe::Utterance
         t_start: row.t_start,
         t_end: row.t_end,
         is_final: true,
+        remote_label: row.remote_label,
     }
 }
 
@@ -6385,6 +6599,9 @@ pub struct OrphanSession {
     pub session_id: String,
     pub title: String,
     pub started_at: String,
+    /// Practice orphans get close-out only — `resume_eligible` refuses
+    /// them, so the UI must not offer a Resume that can only error.
+    pub is_practice: bool,
 }
 
 /// Rows the DB thinks are still recording, minus any id the in-memory
@@ -6411,6 +6628,7 @@ pub async fn list_orphan_sessions(app: tauri::AppHandle) -> Result<Vec<OrphanSes
             session_id: row.id,
             title: row.title,
             started_at: row.started_at,
+            is_practice: row.is_practice,
         })
         .collect())
 }
@@ -7534,14 +7752,18 @@ fn render_transcript_md(
         session.utterances.len()
     ));
     out.push_str("## Transcript\n\n");
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(session.utterances.iter().map(|u| u.remote_label));
     for u in &session.utterances {
         if !u.is_final {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         out.push_str(&format!(
             "**[{}] {}:** {}\n\n",
@@ -7916,14 +8138,18 @@ fn render_transcript_txt(
         session.session.duration_sec,
         session.utterances.len()
     ));
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(session.utterances.iter().map(|u| u.remote_label));
     for u in &session.utterances {
         if !u.is_final {
             continue;
         }
         let role = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         out.push_str(&format!(
             "[{}] {}: {}\n",
@@ -8637,6 +8863,7 @@ pub async fn replay_session_nudges(
             t_start: r.t_start,
             t_end: r.t_end,
             is_final: r.is_final,
+            remote_label: r.remote_label,
         })
         .collect();
 
@@ -9658,11 +9885,15 @@ fn render_transcript_for_email(
 ) -> String {
     const CAP: usize = 60_000;
     let mut out = String::new();
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(utterances.iter().map(|u| u.remote_label));
     for u in utterances.iter().filter(|u| u.is_final) {
         let label = match u.speaker.as_str() {
-            "founder" => user_label,
-            "prospect" => counterpart_label,
-            _ => "UNKNOWN",
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
         };
         let line = format!("{label}: {}\n", u.text);
         if out.len() + line.len() > CAP {
@@ -10631,6 +10862,15 @@ mod resume_tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             mode: "discovery".into(),
             duration_sec: 10,
+            is_practice: false,
+        }
+    }
+
+    fn practice_meta(status: &str, ended: Option<String>) -> store::SessionEndMeta {
+        store::SessionEndMeta {
+            is_practice: true,
+            mode: "fundraising".into(),
+            ..meta(status, ended)
         }
     }
 
@@ -10655,6 +10895,23 @@ mod resume_tests {
         assert!(!resume_eligible(&meta("complete", None), now, false));
     }
 
+    /// Practice sessions are NEVER resumable, even when they'd otherwise
+    /// qualify: resume re-enters `run_live_recording`, which cannot respawn
+    /// the counterpart engine (turn gate, TTS, playback) — the roleplay
+    /// would come back voiceless, on a diarize-on, non-mic-only pipeline.
+    /// (In-call pause/resume is unaffected — that's the session-map
+    /// `paused` flag, not this path.)
+    #[test]
+    fn resume_eligible_refuses_practice_sessions() {
+        let now = chrono::Utc::now();
+        let recent = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
+
+        // recent + complete would qualify for a live call -> still refused
+        assert!(!resume_eligible(&practice_meta("complete", recent), now, false));
+        // orphaned practice row (app killed mid-roleplay) -> close-out only
+        assert!(!resume_eligible(&practice_meta("recording", None), now, true));
+    }
+
     #[test]
     fn resume_eligible_orphan_only_when_recording() {
         let now = chrono::Utc::now();
@@ -10672,6 +10929,7 @@ mod resume_tests {
             t_start,
             t_end,
             is_final: true,
+            remote_label: None,
         }
     }
 
@@ -11053,6 +11311,10 @@ mod active_session_tests {
                 audio_health: std::sync::Arc::new(
                     crate::audio::channel_health::AudioChannelHealth::default(),
                 ),
+                remote_count: None,
+                transcription_provider: tel::TranscriptionProvider::Deepgram,
+                sm_fallback: false,
+                capture_path: None,
                 practice_counters: None,
             },
         );
@@ -11119,6 +11381,7 @@ mod export_tests {
                 t_start: 1.0,
                 t_end: 3.0,
                 is_final: true,
+                remote_label: None,
             }],
             nudges: vec![],
             guidance: vec![],

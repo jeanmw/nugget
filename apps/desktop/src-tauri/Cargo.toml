@@ -74,6 +74,8 @@ tempfile = "3"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.23"
 core-foundation = "0.9"
+# (webrtc-audio-processing AEC3 dep is Apple-Silicon-only — see the
+# aarch64-scoped target section below.)
 # mac-notification-sys is the dev/unsigned fallback only. Real builds
 # deliver via UNUserNotificationCenter (objc2-user-notifications) so
 # banners are reliable + ephemeral on modern macOS — the legacy
@@ -132,6 +134,17 @@ block2 = "0.6"
 # eCommunications endpoint which already has hardware AEC. Pure Rust (no
 # C++/meson/bundled lib) so it adds no codesign/notarization risk.
 sonora = "0.1"
+
+# libwebrtc AEC3 (bundled C++ built via meson/ninja) for the single-clock
+# capture path — scoped to Apple Silicon ONLY. The bundled crate does not
+# cross-compile x86_64 on an arm64 host (abseil headers unresolved in the C++
+# wrapper), which is exactly what the `macos-14` (arm64) universal CI runner
+# does for the x86_64 slice. Scoping the dep to aarch64 keeps the universal
+# build working: Intel Macs simply don't include AEC3 and fall back to the
+# existing mic path. Validated in nugget-aec-spike (~15 dB, echo misattribution
+# eliminated). macOS 15+ hardware is overwhelmingly Apple Silicon anyway.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+webrtc-audio-processing = { version = "2", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

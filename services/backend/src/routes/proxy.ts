@@ -35,6 +35,10 @@ export interface ProxyRouteDeps {
   /// tokens at /v1/deepgram/token. Never returned to clients; null disables
   /// the endpoint (503). Distinct from the provider_keys 'deepgram' key.
   deepgramGrantKey: string | null;
+  /// Speechmatics org API key used solely to mint short-lived RT JWTs at
+  /// /v1/speechmatics/token. Never returned to clients; null disables the
+  /// endpoint (503).
+  speechmaticsApiKey: string | null;
   log: Logger;
 }
 
@@ -70,6 +74,10 @@ const UPSTREAM_TTFB_TIMEOUT_MS = 60_000;
 /// reconnect. Constant for now; promote to config if we ever need to tune
 /// it per environment.
 const DEEPGRAM_TOKEN_TTL_SECONDS = 60;
+
+/// TTL for minted Speechmatics RT JWTs. 60s is the mint API's floor and,
+/// as with Deepgram, the token only needs to survive the WS handshake.
+const SPEECHMATICS_TOKEN_TTL_SECONDS = 60;
 
 interface Bucket {
   tokens: number;
@@ -176,6 +184,7 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     activation,
     proxySecret,
     deepgramGrantKey,
+    speechmaticsApiKey,
     log,
   } = deps;
   const app = new Hono();
@@ -313,6 +322,53 @@ export function createProxyRoutes(deps: ProxyRouteDeps): Hono {
     return c.json({
       access_token: body.access_token,
       expires_in: body.expires_in ?? DEEPGRAM_TOKEN_TTL_SECONDS,
+    });
+  });
+
+  // ── Speechmatics short-lived token ─────────────────────────────
+  // Mirrors /deepgram/token: mints a short-lived RT JWT from the
+  // backend-held SPEECHMATICS_API_KEY so the org key never reaches a
+  // device. Speechmatics management platform: POST /v1/api_keys?type=rt
+  // with {ttl, region} → 201 {key_value}. Self-service accounts are
+  // EU-region only.
+  app.get('/speechmatics/token', async (c) => {
+    const auth = authenticate(c);
+    if (!auth.ok) return c.json(auth.body, auth.status as 401 | 403);
+    const installId = auth.installId;
+    if (!rateLimit(installId)) {
+      log.warn({ installId }, 'speechmatics token fetch rate-limited');
+      return c.json({ error: 'rate_limited' }, 429);
+    }
+    if (!speechmaticsApiKey) {
+      log.error({}, 'speechmatics token mint: SPEECHMATICS_API_KEY not configured');
+      return c.json({ error: 'provider_key_missing' }, 503);
+    }
+    let upstream: Response;
+    try {
+      upstream = await fetch('https://mp.speechmatics.com/v1/api_keys?type=rt', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${speechmaticsApiKey}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ ttl: SPEECHMATICS_TOKEN_TTL_SECONDS, region: 'eu' }),
+      });
+    } catch (err) {
+      log.error({ err }, 'speechmatics token mint: request failed');
+      return c.json({ error: 'speechmatics_unreachable' }, 502);
+    }
+    if (!upstream.ok) {
+      log.error({ status: upstream.status }, 'speechmatics token mint: rejected');
+      return c.json({ error: 'speechmatics_mint_failed' }, 502);
+    }
+    const body = (await upstream.json().catch(() => null)) as { key_value?: string } | null;
+    if (!body?.key_value) {
+      log.error({}, 'speechmatics token mint: missing key_value in response');
+      return c.json({ error: 'speechmatics_mint_failed' }, 502);
+    }
+    return c.json({
+      key_value: body.key_value,
+      expires_in: SPEECHMATICS_TOKEN_TTL_SECONDS,
     });
   });
 

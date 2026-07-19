@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { appendFinalLine, type TranscriptLine, type UtteranceEvent } from "./transcript";
+import {
+  appendFinalLine,
+  hasMultipleRemotes,
+  numberedCounterpart,
+  type TranscriptLine,
+  type UtteranceEvent,
+} from "./transcript";
 
 let nextId = 0;
 
@@ -23,6 +29,36 @@ function line(
 function final(speaker: UtteranceEvent["speaker"], text: string): UtteranceEvent {
   return { speaker, text, t_start: 2, t_end: 3, is_final: true };
 }
+
+describe("remote speaker labeling", () => {
+  it("multiRemote is true only once a second speaker is labeled", () => {
+    expect(hasMultipleRemotes([{ remoteLabel: 1 }, { remoteLabel: 1 }])).toBe(
+      false,
+    );
+    expect(hasMultipleRemotes([{ remoteLabel: null }, {}])).toBe(false);
+    expect(hasMultipleRemotes([{ remoteLabel: 1 }, { remoteLabel: 2 }])).toBe(
+      true,
+    );
+  });
+
+  it("numbers the counterpart only when multi-remote and indexed", () => {
+    expect(numberedCounterpart("Them", 1, false)).toBe("Them");
+    expect(numberedCounterpart("Them", 2, true)).toBe("Them 2");
+    expect(numberedCounterpart("Them", null, true)).toBe("Them");
+  });
+
+  it("carries remote_label from a live event onto the appended line", () => {
+    const out = appendFinalLine([], {
+      speaker: "prospect",
+      text: "Second speaker here.",
+      t_start: 2,
+      t_end: 3,
+      is_final: true,
+      remote_label: 2,
+    });
+    expect(out[0]!.remoteLabel).toBe(2);
+  });
+});
 
 describe("appendFinalLine", () => {
   it("appends to an empty transcript", () => {

@@ -610,6 +610,37 @@ pub async fn fetch_deepgram_token(install_id: &str) -> Result<String> {
     Ok(body.access_token)
 }
 
+/// Mint a short-lived Speechmatics RT JWT from the backend
+/// (`/v1/speechmatics/token`) — same auth/identity shape as
+/// `fetch_deepgram_token`. The org key never reaches the desktop.
+pub async fn fetch_speechmatics_token(install_id: &str) -> Result<String> {
+    let base = base_url().context("backend URL disabled")?;
+    let url = format!("{}/v1/speechmatics/token", base);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .context("build http client")?;
+    let (install_id, bearer) = resolve_identity(install_id);
+    let mut req = client
+        .get(&url)
+        .header("x-install-id", &install_id)
+        .header("x-nugget-version", APP_VERSION);
+    if let Some(bearer) = &bearer {
+        req = req.header("authorization", format!("Bearer {}", bearer));
+    }
+    let resp = req.send().await.context("fetch speechmatics/token")?;
+    if !resp.status().is_success() {
+        clear_auth_on_unauthorized(resp.status());
+        anyhow::bail!("speechmatics/token returned {}", resp.status());
+    }
+    #[derive(Deserialize)]
+    struct R {
+        key_value: String,
+    }
+    let body: R = resp.json().await.context("parse speechmatics/token")?;
+    Ok(body.key_value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::semver_less;

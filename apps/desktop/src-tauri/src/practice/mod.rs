@@ -495,6 +495,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                             t_start,
                             t_end,
                             is_final,
+                            remote_label: None,
                         });
 
                         // Barge-in: ≥2-word speech while audio is in the
@@ -632,6 +633,7 @@ async fn run_engine(mut ctx: EngineCtx) {
                         t_start: t,
                         t_end: t + dur,
                         is_final: true,
+                        remote_label: None,
                     });
                     log_ev(&ctx.log, "segment_started", &format!("#{} dur~{dur:.1}s", seg.id));
                     if let Some(t_commit) = awaiting_first_audio.take() {

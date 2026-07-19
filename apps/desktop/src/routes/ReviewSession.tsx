@@ -39,6 +39,8 @@ import {
 } from "@/components/TranscriptCards";
 import {
   annotateNudgedLines,
+  hasMultipleRemotes,
+  numberedCounterpart,
   type ReviewNudge,
   type TranscriptLine,
 } from "@/lib/transcript";
@@ -51,12 +53,16 @@ const RESUMABLE_WINDOW_MS = 15 * 60 * 1000;
  *  session must have actually ended (not still recording / not a planned
  *  session that never started) and the gap since it ended must be within
  *  the 15-minute resumable window the Rust `resume_live_session` command
- *  enforces (`fromOrphan = false` path — see ipc.ts). */
+ *  enforces (`fromOrphan = false` path — see ipc.ts). Practice sessions
+ *  are never resumable — resume re-enters the live-call path, which
+ *  cannot respawn the AI counterpart (mirrors `resume_eligible` in Rust). */
 export function canResumeFromReport(
   status: string,
   endedAt: string | null,
   now: number,
+  isPractice?: boolean,
 ): boolean {
+  if (isPractice) return false;
   if (status !== "complete" || endedAt === null) return false;
   const endedAtMs = Date.parse(endedAt);
   if (Number.isNaN(endedAtMs)) return false;
@@ -570,6 +576,7 @@ export default function ReviewSession(): JSX.Element {
   }
 
   // ── Transcript lines shared renderer (used inside CollapsibleSection) ──
+  const multiRemote = hasMultipleRemotes(mergedLines);
   const transcriptContent = (
     <div>
       {mergedLines.length === 0 && (
@@ -622,13 +629,23 @@ export default function ReviewSession(): JSX.Element {
                         : "bg-surface-1 text-text-faint"
                   }`}
                 >
-                  {line.speaker === "founder" ? "Y" : line.speaker === "prospect" ? "T" : "?"}
+                  {line.speaker === "founder"
+                    ? "Y"
+                    : line.speaker === "prospect"
+                      ? multiRemote && line.remoteLabel != null
+                        ? String(line.remoteLabel)
+                        : "T"
+                      : "?"}
                 </div>
               )}
               <div className="min-w-0">
                 {!isContinuation && (
                   <div className="text-[10px] uppercase tracking-widest text-text-faint">
-                    {line.speaker === "founder" ? "You" : line.speaker === "prospect" ? "Them" : "Unknown"}
+                    {line.speaker === "founder"
+                      ? "You"
+                      : line.speaker === "prospect"
+                        ? numberedCounterpart("Them", line.remoteLabel, multiRemote)
+                        : "Unknown"}
                   </div>
                 )}
                 <p
@@ -922,7 +939,12 @@ export default function ReviewSession(): JSX.Element {
           }
           actions={
             <div className="flex items-center gap-2">
-              {canResumeFromReport(reviewData.status, reviewData.endedAt, Date.now()) && (
+              {canResumeFromReport(
+                reviewData.status,
+                reviewData.endedAt,
+                Date.now(),
+                reviewData.isPractice,
+              ) && (
                 <div className="flex items-center gap-2">
                   {resumeError && (
                     <span className="text-xs text-signal-error">{resumeError}</span>

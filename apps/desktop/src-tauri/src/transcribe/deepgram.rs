@@ -525,6 +525,10 @@ fn utterances_from_message(text: &str, layout: ChannelLayout) -> Vec<Utterance> 
         t_start,
         t_end,
         is_final,
+        // Deepgram stereo attributes by channel, not per-remote diarization —
+        // the remote side is a single Prospect. Per-remote labels are the
+        // Speechmatics channel_and_speaker path only.
+        remote_label: None,
     }]
 }
 
@@ -559,6 +563,7 @@ fn split_mono_final(words: &[DgWord]) -> Option<Vec<Utterance>> {
             t_start: run[0].start,
             t_end: run[run.len() - 1].end,
             is_final: true,
+            remote_label: None,
         });
         run_start = i;
     }

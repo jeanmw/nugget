@@ -176,6 +176,7 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       activation: activationService,
       proxySecret: config.NUGGET_PROXY_SECRET ?? null,
       deepgramGrantKey: config.DEEPGRAM_GRANT_KEY ?? null,
+      speechmaticsApiKey: config.SPEECHMATICS_API_KEY ?? null,
       log,
     }),
   );

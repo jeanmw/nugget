@@ -3,7 +3,9 @@ resolver = "2"
 members = [
     "apps/desktop/src-tauri",
     "apps/desktop/eval",
+    "apps/desktop/spike",
     "apps/desktop/practice-spike",
+    "apps/desktop/aec-spike",
 ]
 
 [workspace.package]
@@ -14,7 +16,7 @@ members = [
 # app_version field — all three were silently stuck at "0.1.0-beta.1"
 # until beta.17 because this file wasn't being bumped on release.
 # CLAUDE.md "When releasing" lists all three files explicitly.
-version = "0.2.0-beta.9"
+version = "0.2.0-internal.8"
 edition = "2021"
 authors = ["Nugget team"]
 license = "UNLICENSED"

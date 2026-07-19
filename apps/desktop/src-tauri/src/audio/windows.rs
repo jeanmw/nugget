@@ -77,6 +77,7 @@ impl WindowsAudioSource {
             layout: AudioLayout::Mono,
             input_device_name: None,
             output_device_name: None,
+            capture_path: None,
         })
     }
 
@@ -820,6 +821,7 @@ impl AudioSource for WindowsAudioSource {
             layout,
             input_device_name: None,
             output_device_name: None,
+            capture_path: None,
         })
     }
 
