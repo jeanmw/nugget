@@ -381,11 +381,22 @@ fn spawn_channel_mapper(
         // speaker); the founder mic channel is always unlabeled.
         let mut emit_raw = |raw: RawUtterance, tx: &mpsc::UnboundedSender<Utterance>| -> bool {
             let remote_label = match raw.chan {
-                Chan::System if raw.is_final => {
-                    let v = assign_final_label(&raw.speaker, &mut remote_labels, &mut next_label);
-                    counter.observe(remote_labels.len().min(u8::MAX as usize) as u8);
-                    Some(v)
-                }
+                Chan::System if raw.is_final => match remote_labels.get(&raw.speaker) {
+                    Some(&v) => Some(v),
+                    None if distinct_word_count(&raw.text) >= MINT_MIN_DISTINCT_WORDS => {
+                        let v =
+                            assign_final_label(&raw.speaker, &mut remote_labels, &mut next_label);
+                        counter.observe(remote_labels.len().min(u8::MAX as usize) as u8);
+                        Some(v)
+                    }
+                    // A vendor id whose every final so far is backchannel-grade
+                    // ("Mhm", "Yeah. No no no no.") is far more likely a
+                    // diarizer fragment of an existing speaker than a new
+                    // person — leave it unnumbered instead of minting a
+                    // phantom "Them N". It can still earn a label from a later
+                    // substantive final. See MINT_MIN_DISTINCT_WORDS.
+                    None => None,
+                },
                 // Partial: number it ONLY if a final has already confirmed this
                 // speaker. Partial diarization is provisional and noisier than
                 // the committed pass, so trusting a partial's speaker label
@@ -503,6 +514,27 @@ fn spawn_channel_mapper(
         tracing::debug!("speechmatics channel mapper finished");
     });
     rx
+}
+
+/// A NEW remote diarizer speaker only earns a durable label once one of its
+/// finals contains at least this many distinct word tokens. Calibrated on
+/// dogfood data (2026-07-20 1:1 vs 2026-07-16 three-remote sessions): the
+/// diarizer splits one person's backchannels into fresh vendor ids whose
+/// finals never exceeded 4 distinct words ("Yeah. No no no no. This is"),
+/// while every genuine additional speaker opened with 5+ ("Now. Are you broke
+/// it."). Labels are evaluated on the merged utterance at flush, so a real
+/// speaker's fragmented opener still accumulates toward the bar.
+const MINT_MIN_DISTINCT_WORDS: usize = 5;
+
+/// Distinct word tokens (case-insensitive, apostrophes kept so "that's" is one
+/// token) — the phantom-vs-real signal is lexical diversity, not length:
+/// "no no no no" is emphatic backchannel, not conversation.
+fn distinct_word_count(text: &str) -> usize {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 /// Assign (or look up) the stable 1-based label for a distinct remote diarizer
@@ -713,10 +745,17 @@ mod tests {
         let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
         let mut out_rx = spawn_channel_mapper(raw_rx, RemoteSpeakerCount::default());
 
+        // Finals carry mint-worthy text (>= MINT_MIN_DISTINCT_WORDS distinct
+        // words); the partial's content is irrelevant since partials only look
+        // labels up.
         let mk = |spk: &str, t0: f64, is_final: bool| RawUtterance {
             chan: Chan::System,
             speaker: spk.into(),
-            text: "x".into(),
+            text: if is_final {
+                "let me share a substantive thought".into()
+            } else {
+                "x".into()
+            },
             t_start: t0,
             t_end: t0 + 1.0,
             is_final,
@@ -746,10 +785,10 @@ mod tests {
         // Two distinct system speakers + a founder turn. First-seen remote → 1,
         // second → 2, the founder is unlabeled, and S1 seen again keeps label 1.
         for (chan, spk, t0, t1, txt) in [
-            (Chan::System, "S1", 0.0, 1.0, "alpha"),
-            (Chan::System, "S2", 2.0, 3.0, "beta"),
-            (Chan::Mic, "S9", 4.0, 5.0, "mine"),
-            (Chan::System, "S1", 6.0, 7.0, "alpha again"),
+            (Chan::System, "S1", 0.0, 1.0, "here is my opening substantive turn"),
+            (Chan::System, "S2", 2.0, 3.0, "and here is a second speaker talking"),
+            (Chan::Mic, "S9", 4.0, 5.0, "the founder says something long here too"),
+            (Chan::System, "S1", 6.0, 7.0, "the first speaker takes another turn"),
         ] {
             raw_tx
                 .send(RawUtterance {
@@ -780,11 +819,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backchannel_only_speakers_never_mint_labels() {
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
+        let counter = RemoteSpeakerCount::default();
+        let mut out_rx = spawn_channel_mapper(raw_rx, counter.clone());
+
+        // The 2026-07-20 dogfood failure in miniature: the diarizer splits one
+        // remote human's backchannels into fresh vendor ids (S2/S3 here), and
+        // every one of those finals is lexically trivial — the richest phantom
+        // observed was "Yeah. No no no no. This is" (4 distinct words). A vendor
+        // id must not earn a durable "Them N" label until it produces a final
+        // with real lexical content; a later genuinely-substantive new speaker
+        // (S4) still mints immediately.
+        let mk = |spk: &str, t0: f64, txt: &str| RawUtterance {
+            chan: Chan::System,
+            speaker: spk.into(),
+            text: txt.into(),
+            t_start: t0,
+            t_end: t0 + 1.0,
+            is_final: true,
+        };
+        raw_tx
+            .send(mk("S1", 0.0, "let's walk through the rollout plan for the quarter"))
+            .unwrap();
+        raw_tx.send(mk("S2", 5.0, "Mhm.")).unwrap();
+        raw_tx.send(mk("S3", 10.0, "Yeah. No no no no. This is")).unwrap();
+        raw_tx.send(mk("S2", 15.0, "Yes, yes")).unwrap();
+        raw_tx
+            .send(mk("S4", 20.0, "sorry to interject but the budget approval just landed"))
+            .unwrap();
+        raw_tx.send(mk("S3", 25.0, "I agree. I agree")).unwrap();
+        drop(raw_tx);
+
+        let mut got = Vec::new();
+        while let Some(u) = out_rx.recv().await {
+            got.push((u.text, u.remote_label));
+        }
+        let labels: Vec<Option<u8>> = got.iter().map(|(_, l)| *l).collect();
+        assert_eq!(
+            labels,
+            vec![Some(1), None, None, None, Some(2), None],
+            "phantom backchannel speakers must stay unnumbered; got {got:?}"
+        );
+        // Telemetry must count substantive remotes only — a 1:1 with grunt
+        // phantoms reported remote_speaker_count=6 and corrupted the rollout
+        // metric.
+        assert_eq!(counter.get(), 2);
+    }
+
+    #[tokio::test]
     async fn finals_still_merge_within_span() {
         let (raw_tx, raw_rx) = mpsc::unbounded_channel::<RawUtterance>();
         let mut out_rx = spawn_channel_mapper(raw_rx, RemoteSpeakerCount::default());
 
-        for (t0, t1, txt) in [(0.0, 1.0, "one"), (1.2, 2.0, "two")] {
+        // The merged utterance (not each fragment) is what the label mint
+        // evaluates at flush, so two sub-threshold fragments that merge into a
+        // substantive utterance still earn the label.
+        for (t0, t1, txt) in [(0.0, 1.0, "we should review the"), (1.2, 2.0, "plan tomorrow")] {
             raw_tx
                 .send(RawUtterance {
                     chan: Chan::System,
@@ -800,7 +891,7 @@ mod tests {
 
         let got = out_rx.recv().await.expect("merged final emitted");
         assert!(got.is_final);
-        assert_eq!(got.text, "one two");
+        assert_eq!(got.text, "we should review the plan tomorrow");
         assert_eq!(got.remote_label, Some(1));
     }
 
