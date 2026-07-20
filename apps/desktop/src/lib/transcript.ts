@@ -64,6 +64,62 @@ export function numberedCounterpart(
   return multiRemote && remoteLabel != null ? `${base} ${remoteLabel}` : base;
 }
 
+/** Whether `line` renders as a continuation paragraph of `prev` (same turn:
+ *  no repeated avatar/label). Requires the same coarse speaker AND the same
+ *  remote label — otherwise a switch between distinct remotes (Them 1 → Them 2,
+ *  both `prospect`) would be hidden under the first speaker's block, dropping
+ *  the second speaker's header from the view even though the data is correct. */
+export function isContinuationLine(
+  prev: Pick<TranscriptLine, "speaker" | "remoteLabel" | "is_final"> | null,
+  line: Pick<TranscriptLine, "speaker" | "remoteLabel" | "is_final">,
+): boolean {
+  return (
+    prev !== null &&
+    prev.speaker === line.speaker &&
+    (prev.remoteLabel ?? null) === (line.remoteLabel ?? null) &&
+    prev.is_final &&
+    line.is_final
+  );
+}
+
+/** Stitch granular utterances into readable display paragraphs. A new paragraph
+ *  starts on a speaker change, a REMOTE-SPEAKER change (distinct "Them N" must
+ *  never be concatenated into one another — this is what kept the review view
+ *  from showing all speakers even though the data was correct), a pause past
+ *  PARA_PAUSE_SEC, or once the paragraph would exceed SEG_SOFT_CHARS. Raw lines
+ *  stay granular elsewhere; this is purely a rendering concern. The earliest
+ *  t_start / latest t_end / OR-joined nudged flag are preserved so nudge
+ *  anchoring still maps to the right paragraph. */
+export function mergeParagraphs(lines: TranscriptLine[]): TranscriptLine[] {
+  const PARA_PAUSE_SEC = 2.0;
+  const SEG_SOFT_CHARS = 250;
+  const out: TranscriptLine[] = [];
+  for (const l of lines) {
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      prev.is_final &&
+      l.is_final &&
+      prev.speaker === l.speaker &&
+      (prev.remoteLabel ?? null) === (l.remoteLabel ?? null) &&
+      l.t_start - prev.t_end < PARA_PAUSE_SEC
+    ) {
+      const joined = `${prev.text.trim()} ${l.text.trim()}`.replace(/\s+/g, " ");
+      if (joined.length <= SEG_SOFT_CHARS) {
+        out[out.length - 1] = {
+          ...prev,
+          text: joined,
+          t_end: l.t_end,
+          nudged: prev.nudged || l.nudged,
+        };
+        continue;
+      }
+    }
+    out.push({ ...l });
+  }
+  return out;
+}
+
 /** Silent coach swap by the live selector (`coach:auto_selected`). The
  *  mode chip updates quietly — no modal, no toast. */
 export interface CoachAutoSelectedEvent {

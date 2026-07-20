@@ -41,6 +41,8 @@ import {
   annotateNudgedLines,
   hasMultipleRemotes,
   numberedCounterpart,
+  isContinuationLine,
+  mergeParagraphs,
   type ReviewNudge,
   type TranscriptLine,
 } from "@/lib/transcript";
@@ -346,34 +348,10 @@ export default function ReviewSession(): JSX.Element {
    *  paragraph carries the earliest t_start, the latest t_end, OR-joined nudged
    *  flag, and the concatenated text, so timestamp-based nudge anchoring still
    *  maps each nudge to the exact paragraph it's about. */
-  const mergedLines = useMemo<TranscriptLine[]>(() => {
-    const PARA_PAUSE_SEC = 2.0;
-    const SEG_SOFT_CHARS = 250;
-    const out: TranscriptLine[] = [];
-    for (const l of lines) {
-      const prev = out[out.length - 1];
-      if (
-        prev &&
-        prev.is_final &&
-        l.is_final &&
-        prev.speaker === l.speaker &&
-        l.t_start - prev.t_end < PARA_PAUSE_SEC
-      ) {
-        const joined = `${prev.text.trim()} ${l.text.trim()}`.replace(/\s+/g, " ");
-        if (joined.length <= SEG_SOFT_CHARS) {
-          out[out.length - 1] = {
-            ...prev,
-            text: joined,
-            t_end: l.t_end,
-            nudged: prev.nudged || l.nudged,
-          };
-          continue;
-        }
-      }
-      out.push({ ...l });
-    }
-    return out;
-  }, [lines]);
+  const mergedLines = useMemo<TranscriptLine[]>(
+    () => mergeParagraphs(lines),
+    [lines],
+  );
 
   /** Given a nudge's anchor timestamp and/or evidence quote, find the
    *  merged-bubble index most likely to be the one it's about. Used by
@@ -593,11 +571,7 @@ export default function ReviewSession(): JSX.Element {
         // and sit tight beneath the first, so a long turn reads as grouped
         // paragraphs rather than repeated headers.
         const prevLine = i > 0 ? mergedLines[i - 1]! : null;
-        const isContinuation =
-          prevLine !== null &&
-          prevLine.speaker === line.speaker &&
-          prevLine.is_final &&
-          line.is_final;
+        const isContinuation = isContinuationLine(prevLine, line);
         return (
           <div
             key={i}
