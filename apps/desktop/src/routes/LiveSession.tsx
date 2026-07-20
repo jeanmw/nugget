@@ -64,6 +64,7 @@ import {
   type CoachAutoSelectedEvent,
   type GuidanceCardEvent,
   hasMultipleRemotes,
+  isContinuationLine,
   type NudgeEvent,
   numberedCounterpart,
   type ReviewNudge,
@@ -226,13 +227,13 @@ function TranscriptDrawer({
                   const lineNudges = nudgesByLineIdx.get(i) ?? [];
                   const lineGuidance = guidanceByLineIdx.get(i) ?? [];
                   // Group a speaker's paragraphs under one label, like the
-                  // review surface: continuations drop the "You/Them" tag.
+                  // review surface. Shared helper, NOT an inline speaker
+                  // check: it also breaks on a remote-label change, so Them
+                  // 2's turn never renders as an unlabeled continuation of
+                  // Them 1's block (the live twin of the review-view
+                  // collapse fixed in 06c9511).
                   const prevLine = i > 0 ? lines[i - 1]! : null;
-                  const isContinuation =
-                    prevLine !== null &&
-                    prevLine.speaker === line.speaker &&
-                    prevLine.is_final &&
-                    line.is_final;
+                  const isContinuation = isContinuationLine(prevLine, line);
                   return (
                     <div
                       key={i}
