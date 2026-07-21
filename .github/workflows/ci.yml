@@ -88,6 +88,12 @@ jobs:
       - name: Build Swift audio helper
         run: swift build -c release --arch arm64 --arch x86_64 --package-path apps/desktop/src-tauri/helpers/audio-capture
 
+      # Same as release.yml: the arm64 slice links bundled libwebrtc AEC3
+      # (webrtc-audio-processing, `bundled`), whose build.rs compiles the C++
+      # from source via meson + ninja — neither is preinstalled on the runner.
+      - name: Install meson + ninja (bundled libwebrtc AEC3 C++ build)
+        run: brew install meson ninja
+
       - name: Compile all targets
         run: cargo check -p nugget --all-targets --locked
 
