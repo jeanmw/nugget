@@ -72,6 +72,8 @@ import {
   type TranscriptLine,
   type UtteranceEvent,
 } from "@/lib/transcript";
+import { formatTimestamp } from "@/lib/format";
+import { useTranscriptTimestamps } from "@/lib/useTranscriptTimestamps";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
@@ -148,6 +150,9 @@ function TranscriptDrawer({
     currentInterim?.speaker ?? lastLine?.speaker ?? "unknown";
   const tickerText = currentInterim?.text ?? lastLine?.text ?? "";
   const multiRemote = hasMultipleRemotes(lines);
+  // Shared preference with the review view (same localStorage key); the
+  // drawer has no toggle of its own — flip it from a session review.
+  const [showTimestamps] = useTranscriptTimestamps();
   const tickerRemoteLabel =
     currentInterim?.remote_label ?? lastLine?.remoteLabel;
 
@@ -266,7 +271,7 @@ function TranscriptDrawer({
                           </span>
                         )}
                         <p
-                          className={`text-xs leading-relaxed ${
+                          className={`min-w-0 flex-1 text-xs leading-relaxed ${
                             line.is_final
                               ? "text-text-primary"
                               : "italic text-text-muted"
@@ -274,6 +279,11 @@ function TranscriptDrawer({
                         >
                           {line.text}
                         </p>
+                        {showTimestamps && !isContinuation && (
+                          <span className="mt-0.5 flex-shrink-0 text-[10px] tabular-nums text-text-faint/70">
+                            {formatTimestamp(line.t_start)}
+                          </span>
+                        )}
                       </div>
                       {(lineNudges.length > 0 || lineGuidance.length > 0) && (
                         <aside className="space-y-1">
