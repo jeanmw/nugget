@@ -46,6 +46,8 @@ import {
   type ReviewNudge,
   type TranscriptLine,
 } from "@/lib/transcript";
+import { formatTimestamp } from "@/lib/format";
+import { useTranscriptTimestamps } from "@/lib/useTranscriptTimestamps";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
 
@@ -97,6 +99,7 @@ export default function ReviewSession(): JSX.Element {
   const { refresh: refreshActiveSession } = useActiveSession();
 
   const [lines, setLines] = useState<TranscriptLine[]>([]);
+  const [showTimestamps, toggleTimestamps] = useTranscriptTimestamps();
   const [reviewNudges, setReviewNudges] = useState<ReviewNudge[]>([]);
   const [elapsed, setElapsed] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -620,9 +623,15 @@ export default function ReviewSession(): JSX.Element {
                       : line.speaker === "prospect"
                         ? numberedCounterpart("Them", line.remoteLabel, multiRemote)
                         : "Unknown"}
+                    {showTimestamps && (
+                      <span className="ml-2 normal-case tracking-normal tabular-nums text-text-faint/80">
+                        {formatTimestamp(line.t_start)}
+                      </span>
+                    )}
                   </div>
                 )}
                 <p
+                  title={formatTimestamp(line.t_start)}
                   className={`text-sm leading-relaxed ${
                     isContinuation ? "" : "mt-0.5"
                   } ${
@@ -725,6 +734,23 @@ export default function ReviewSession(): JSX.Element {
       content: (
         <div className="px-8 py-8">
           <div className="mx-auto max-w-4xl">
+            <div className="mb-4 flex justify-end">
+              <button
+                type="button"
+                onClick={toggleTimestamps}
+                aria-pressed={showTimestamps}
+                className={`rounded-full border px-3 py-1 text-[11px] transition-colors ${
+                  showTimestamps
+                    ? "border-border-subtle bg-surface-2 text-text-muted"
+                    : "border-border-subtle bg-transparent text-text-faint hover:text-text-muted"
+                }`}
+                title={
+                  showTimestamps ? "Hide timestamps" : "Show timestamps"
+                }
+              >
+                ⏱ Timestamps {showTimestamps ? "on" : "off"}
+              </button>
+            </div>
             {transcriptContent}
             {coachingHistory.length > 0 && (
               <div className="mt-10">

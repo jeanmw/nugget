@@ -15,6 +15,21 @@ export function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/** Elapsed transcript time (`t_start` seconds) as `m:ss` / `h:mm:ss`.
+ *  Deliberately elapsed rather than wall-clock: resumed sessions append with
+ *  CONTINUOUS transcript time across the resume gap, so `started_at + t_start`
+ *  would misstate wall time for everything after a resume. Distinct from
+ *  `formatDuration`, which renders "—" for 0 — 0:00 is a real timestamp. */
+export function formatTimestamp(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0)
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 export function formatDate(iso: string): string {
   try {
     return new Date(iso).toLocaleString(undefined, {

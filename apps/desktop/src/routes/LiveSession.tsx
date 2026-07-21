@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   askSession,
+  copySessionExport,
   dismissGuidanceCard,
   getCustomMode,
   getSession,
@@ -72,6 +74,8 @@ import {
   type TranscriptLine,
   type UtteranceEvent,
 } from "@/lib/transcript";
+import { formatTimestamp } from "@/lib/format";
+import { useTranscriptTimestamps } from "@/lib/useTranscriptTimestamps";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 
 const DEFAULT_SESSION_TITLE = "Untitled session";
@@ -125,6 +129,7 @@ function TranscriptDrawer({
   nudgesByLineIdx,
   guidanceByLineIdx,
   currentInterim,
+  sessionId,
 }: {
   open: boolean;
   onToggle: () => void;
@@ -132,6 +137,10 @@ function TranscriptDrawer({
   nudgesByLineIdx: Map<number, ReviewNudge[]>;
   guidanceByLineIdx: Map<number, GuidanceCardRow[]>;
   currentInterim: UtteranceEvent | null;
+  /** Live session row id — enables mid-call "Copy transcript" (utterances
+   *  persist as they finalize, so the review-side export renders fine on a
+   *  still-running session). Null until the session row resolves. */
+  sessionId: string | null;
 }): JSX.Element {
   // Ref + auto-scroll-to-bottom for the expanded transcript so newly
   // arriving lines stay visible without the user manually scrolling.
@@ -148,6 +157,27 @@ function TranscriptDrawer({
     currentInterim?.speaker ?? lastLine?.speaker ?? "unknown";
   const tickerText = currentInterim?.text ?? lastLine?.text ?? "";
   const multiRemote = hasMultipleRemotes(lines);
+  // Shared preference with the review view (same localStorage key); the
+  // drawer has no toggle of its own — flip it from a session review.
+  const [showTimestamps] = useTranscriptTimestamps();
+
+  // Mid-call copy: same renderer + telemetry path as the review ExportMenu
+  // (copySessionExport reads persisted finals, so it captures the call so
+  // far). Brief "Copied" confirmation, then back to the idle label.
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
+  const copyLive = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const text = await copySessionExport(sessionId, "transcript_md");
+      await writeText(text);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+    window.setTimeout(() => setCopyState("idle"), 1600);
+  }, [sessionId]);
   const tickerRemoteLabel =
     currentInterim?.remote_label ?? lastLine?.remoteLabel;
 
@@ -218,6 +248,22 @@ function TranscriptDrawer({
               className="h-full overflow-y-auto px-4 py-3 sm:px-8 sm:py-4"
             >
               <div className="mx-auto max-w-3xl space-y-3">
+                {lines.length > 0 && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={copyLive}
+                      disabled={!sessionId || copyState !== "idle"}
+                      className="rounded-full border border-border-subtle px-3 py-1 text-[11px] text-text-faint transition-colors hover:text-text-muted disabled:opacity-60"
+                    >
+                      {copyState === "copied"
+                        ? "Copied ✓"
+                        : copyState === "failed"
+                          ? "Copy failed"
+                          : "Copy transcript so far"}
+                    </button>
+                  </div>
+                )}
                 {lines.length === 0 && (
                   <div className="py-8 text-center text-xs text-text-faint">
                     Waiting for the first utterance…
@@ -266,7 +312,7 @@ function TranscriptDrawer({
                           </span>
                         )}
                         <p
-                          className={`text-xs leading-relaxed ${
+                          className={`min-w-0 flex-1 text-xs leading-relaxed ${
                             line.is_final
                               ? "text-text-primary"
                               : "italic text-text-muted"
@@ -274,6 +320,11 @@ function TranscriptDrawer({
                         >
                           {line.text}
                         </p>
+                        {showTimestamps && !isContinuation && (
+                          <span className="mt-0.5 flex-shrink-0 text-[10px] tabular-nums text-text-faint/70">
+                            {formatTimestamp(line.t_start)}
+                          </span>
+                        )}
                       </div>
                       {(lineNudges.length > 0 || lineGuidance.length > 0) && (
                         <aside className="space-y-1">
@@ -1720,6 +1771,7 @@ export default function LiveSession(): JSX.Element {
         nudgesByLineIdx={nudgesByLineIdx}
         guidanceByLineIdx={guidanceByLineIdx}
         currentInterim={currentInterim}
+        sessionId={sessionId}
       />
 
       <GuidancePanel
