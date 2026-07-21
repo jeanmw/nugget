@@ -507,7 +507,7 @@ export default function Settings(): JSX.Element {
             Auto-select coach (experimental)
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            In General mode, Nugget watches the conversation and — once the
+            In Auto-detect mode, Nugget watches the conversation and — once the
             call type is clear — quietly switches to the matching coach
             (built-in, one of your custom modes, or one built on the fly).
             No prompts mid-call; the mode chip just updates.
@@ -519,7 +519,7 @@ export default function Settings(): JSX.Element {
                   Detect the call type and switch coaches automatically
                 </div>
                 <div className="text-xs text-text-faint">
-                  Applies to sessions started in General mode only.
+                  Applies to sessions started in Auto-detect mode only.
                 </div>
               </div>
               <div className="flex gap-2">

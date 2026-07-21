@@ -67,9 +67,9 @@ const BUILTIN_MODES: BuiltinModeInfo[] = [
   },
   {
     emoji: "🎧",
-    label: "General",
+    label: "Auto-detect",
     oneLiner:
-      "Listening mode: neutral, factual observations about the shape of any call — talk ratio, open questions, wind-down. No methodology, no advice.",
+      "Detects the call type live and switches to the matching coach. Until then: neutral, factual observations — talk ratio, open questions, wind-down.",
     accentColor: "#64748b",
   },
 ];

@@ -43,7 +43,7 @@ const BUILTIN_CHIPS: ModeChip[] = [
   { mode: DISCOVERY_MODE, emoji: "🔍", title: "Discovery" },
   { mode: SALES_MODE, emoji: "💼", title: "Sales" },
   { mode: FUNDRAISING_MODE, emoji: "💰", title: "Fundraising" },
-  { mode: GENERAL_MODE, emoji: "🎧", title: "General" },
+  { mode: GENERAL_MODE, emoji: "🎧", title: "Auto-detect" },
 ];
 
 // Aura-2 voices — must stay in sync with ALLOWED_VOICES in
@@ -172,7 +172,7 @@ export default function Practice(): JSX.Element {
       { value: "discovery", label: "Discovery" },
       { value: "sales", label: "Sales" },
       { value: "fundraising", label: "Fundraising" },
-      { value: "general", label: "General" },
+      { value: "general", label: "Auto-detect" },
       ...customModes.map((cm) => ({ value: `custom:${cm.id}`, label: cm.label })),
     ],
     [customModes],

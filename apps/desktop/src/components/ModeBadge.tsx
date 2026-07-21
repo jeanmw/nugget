@@ -14,7 +14,7 @@ interface ModeBadgeProps {
   customMode?: CustomMode | null;
   /** Label of the live-GENERATED coach that actually ran the session.
    *  Generated swaps keep the stored mode "general", so when present and
-   *  the mode is general, the badge shows this instead of "General". */
+   *  the mode is general, the badge shows this instead of "Auto-detect". */
   autoLabel?: string | null;
   size?: "sm" | "md";
 }
@@ -23,7 +23,7 @@ const BUILTIN_STYLE: Record<BuiltinMode, { bg: string; text: string; label: stri
   discovery: { bg: "bg-teal-500/15", text: "text-teal-400", label: "Discovery" },
   sales: { bg: "bg-purple-500/15", text: "text-purple-400", label: "Sales" },
   fundraising: { bg: "bg-amber-500/15", text: "text-amber-400", label: "Fundraising" },
-  general: { bg: "bg-slate-500/15", text: "text-slate-400", label: "General" },
+  general: { bg: "bg-slate-500/15", text: "text-slate-400", label: "Auto-detect" },
 };
 
 function normalize(mode: SessionMode | SessionModeWire): SessionMode {

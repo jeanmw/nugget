@@ -54,8 +54,8 @@ const BUILTIN_MODE_META: { id: BuiltinMode; emoji: string; label: string; desc: 
   {
     id: "general",
     emoji: "🎧",
-    label: "General",
-    desc: "Listening mode — neutral observations about the shape of the conversation, no coaching.",
+    label: "Auto-detect",
+    desc: "Detects the call type and switches to the matching coach — neutral observations until then.",
   },
 ];
 
