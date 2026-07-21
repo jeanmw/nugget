@@ -66,8 +66,8 @@ const BUILTIN_OPTIONS: ModeOption[] = [
   {
     mode: GENERAL_MODE,
     emoji: "🎧",
-    title: "General",
-    subtitle: "Listening — neutral observations, no coaching",
+    title: "Auto-detect",
+    subtitle: "Detects the call type and switches coaches — neutral observations until then",
     accent: "border-l-slate-500",
     hoverBg: "hover:bg-slate-500/10",
     disabled: false,

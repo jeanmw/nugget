@@ -87,7 +87,7 @@ const BUILTIN_CHIP_LABEL: Record<BuiltinMode, string> = {
   discovery: "Discovery",
   sales: "Sales",
   fundraising: "Fundraising",
-  general: "General",
+  general: "Auto-detect",
 };
 
 /** Merge persisted transcript lines with incoming ones (live-streamed or
