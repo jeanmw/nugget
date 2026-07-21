@@ -185,18 +185,24 @@ function utteranceId(speaker: UtteranceEvent["speaker"], tStart: number): string
  *  the last line is dropped; a superset replaces the last line and
  *  inherits its `nudged` flag.
  *
- *  The containment checks are scoped to the SAME speaker — resends are
- *  same-speaker by construction, while cross-speaker containment is
- *  legitimate conversation. After mono-final splitting, adjacent finals
- *  are routinely different speakers and short acknowledgements ("Yeah.")
- *  would otherwise vanish from the live view while the DB keeps them. */
+ *  The containment checks are scoped to the SAME speaker AND the same
+ *  remote label — resends are same-diarized-speaker by construction,
+ *  while cross-speaker containment is legitimate conversation. After
+ *  mono-final splitting, adjacent finals are routinely different
+ *  speakers and short acknowledgements ("Yeah.") would otherwise vanish
+ *  from the live view while the DB keeps them; likewise Them 2's short
+ *  reply right after Them 1 must not be absorbed as a "resend" of Them
+ *  1's line. */
 export function appendFinalLine(
   prev: TranscriptLine[],
   u: UtteranceEvent,
 ): TranscriptLine[] {
   if (prev.length > 0) {
     const last = prev[prev.length - 1]!;
-    if (last.speaker === u.speaker) {
+    if (
+      last.speaker === u.speaker &&
+      (last.remoteLabel ?? null) === (u.remote_label ?? null)
+    ) {
       const lastText = last.text.trim();
       const newText = u.text.trim();
       if (lastText === newText) return prev;

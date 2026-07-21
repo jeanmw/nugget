@@ -92,6 +92,33 @@ describe("appendFinalLine", () => {
     });
   });
 
+  it("keeps a different REMOTE's short reply contained in the last line", () => {
+    // Two remote people share the coarse "prospect" speaker. A resend can
+    // only come from the same diarized remote, so Them 2's contained reply
+    // ("Yeah.") right after Them 1 is real conversation, not a resend — it
+    // must survive, and Them 1's superset-looking line must not steal Them
+    // 2's identity via the replace path either.
+    const prev = [{ ...line("prospect", "Yeah, exactly. Yeah."), remoteLabel: 1 }];
+    const out = appendFinalLine(prev, {
+      ...final("prospect", "Yeah."),
+      remote_label: 2,
+    });
+    expect(out).toHaveLength(2);
+    expect(out[1]).toMatchObject({ text: "Yeah.", remoteLabel: 2 });
+
+    const prev2 = [{ ...line("prospect", "Yeah."), remoteLabel: 1 }];
+    const out2 = appendFinalLine(prev2, {
+      ...final("prospect", "Yeah. So about pricing."),
+      remote_label: 2,
+    });
+    expect(out2).toHaveLength(2);
+    expect(out2[0]).toMatchObject({ text: "Yeah.", remoteLabel: 1 });
+    expect(out2[1]).toMatchObject({
+      text: "Yeah. So about pricing.",
+      remoteLabel: 2,
+    });
+  });
+
   it("keeps a different speaker's short reply contained in the last line", () => {
     // Post mono-final splitting, adjacent finals are routinely different
     // speakers and short acknowledgements are common — they must not be
