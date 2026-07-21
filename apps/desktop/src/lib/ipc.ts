@@ -166,6 +166,7 @@ export async function getActiveSession(): Promise<ActiveSessionInfo | null> {
 export type ExportFormat =
   | "transcript_md"
   | "transcript_txt"
+  | "transcript_coaching_md"
   | "audit_md"
   | "audit_pdf"
   | "both_md";

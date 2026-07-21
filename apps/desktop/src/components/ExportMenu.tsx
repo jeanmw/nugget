@@ -23,7 +23,7 @@ type SaveEntry = {
   ext: "md" | "txt" | "pdf";
   /** Content kind suffix appended to the slugified session title in the
    *  save-dialog default filename — e.g. `<title>-transcript.md`. */
-  kind: "transcript" | "audit" | "session";
+  kind: "transcript" | "coaching" | "audit" | "session";
   requiresAudit: boolean;
 };
 
@@ -68,6 +68,13 @@ const SAVE_ENTRIES: SaveEntry[] = [
     requiresAudit: false,
   },
   {
+    label: "Transcript + coaching (markdown)",
+    format: "transcript_coaching_md",
+    ext: "md",
+    kind: "coaching",
+    requiresAudit: false,
+  },
+  {
     label: "Summary (markdown)",
     format: "audit_md",
     ext: "md",
@@ -92,6 +99,11 @@ const SAVE_ENTRIES: SaveEntry[] = [
 
 const COPY_ENTRIES: CopyEntry[] = [
   { label: "Copy transcript", format: "transcript_md", requiresAudit: false },
+  {
+    label: "Copy transcript + coaching",
+    format: "transcript_coaching_md",
+    requiresAudit: false,
+  },
   { label: "Copy summary", format: "audit_md", requiresAudit: true },
   { label: "Copy both combined", format: "both_md", requiresAudit: true },
 ];

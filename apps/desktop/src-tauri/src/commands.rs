@@ -7385,6 +7385,8 @@ fn parse_stored_audit(json: &str) -> Result<ParsedAudit, ExportError> {
 /// Format IDs:
 /// - `"transcript_md"` — markdown transcript, bold speaker + [mm:ss]
 /// - `"transcript_txt"` — plain text, paste-friendly, no markdown
+/// - `"transcript_coaching_md"` — transcript with nudges + guidance cards
+///   interleaved at their t_anchor as blockquotes (review-view placement)
 /// - `"audit_md"` — the session's post-call report as markdown
 /// - `"audit_pdf"` — the same report rendered as PDF (Helvetica, Letter)
 /// - `"both_md"` — report first, then transcript, separated by a rule
@@ -7443,6 +7445,12 @@ fn render_export_content(
         "transcript_txt" => {
             Ok(render_transcript_txt(session, user_label, counterpart_label).into_bytes())
         }
+        "transcript_coaching_md" => Ok(render_transcript_coaching_md(
+            session,
+            user_label,
+            counterpart_label,
+        )
+        .into_bytes()),
         "audit_md" => Ok(render_parsed_audit_md(&parse_audit()?).into_bytes()),
         "audit_pdf" => render_parsed_audit_pdf(&parse_audit()?)
             .map_err(|e| ExportError::PdfRender(e.to_string())),
@@ -7773,6 +7781,132 @@ fn render_transcript_md(
         ));
     }
     out
+}
+
+/// One coaching item (nudge or guidance card) for inline transcript
+/// placement, unified so both kinds sort on one t_anchor timeline.
+enum CoachingItem<'a> {
+    Nudge(&'a store::NudgeRow),
+    Card(&'a store::GuidanceCardRow),
+}
+
+impl CoachingItem<'_> {
+    fn t_anchor(&self) -> f64 {
+        match self {
+            CoachingItem::Nudge(n) => n.t_anchor,
+            CoachingItem::Card(c) => c.t_anchor,
+        }
+    }
+}
+
+/// Markdown transcript with the live coaching interleaved: each nudge and
+/// guidance card renders as a blockquote right after the utterance its
+/// t_anchor falls in — the placement the review view shows — plus an empty
+/// `Rating:` scaffold line, because the observed use of this export is
+/// post-call nudge-quality annotation (previously done by copy-pasting the
+/// review screen, which loses timestamps and metadata).
+fn render_transcript_coaching_md(
+    session: &store::SessionDetail,
+    user_label: &str,
+    counterpart_label: &str,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# {}\n\n", session.session.title));
+    out.push_str(&format!(
+        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}\n\n",
+        session.session.started_at,
+        session.session.duration_sec,
+        session.utterances.len(),
+        session.nudges.len(),
+        if session.nudges.len() == 1 { "" } else { "s" },
+        session.guidance.len(),
+        if session.guidance.len() == 1 { "" } else { "s" },
+    ));
+    out.push_str("## Transcript\n\n");
+
+    let mut items: Vec<CoachingItem> = session
+        .nudges
+        .iter()
+        .map(CoachingItem::Nudge)
+        .chain(session.guidance.iter().map(CoachingItem::Card))
+        .collect();
+    items.sort_by(|a, b| a.t_anchor().total_cmp(&b.t_anchor()));
+    let mut items = items.into_iter().peekable();
+
+    let multi_remote =
+        crate::transcribe::has_multiple_remotes(session.utterances.iter().map(|u| u.remote_label));
+    let finals: Vec<_> = session.utterances.iter().filter(|u| u.is_final).collect();
+    for (i, u) in finals.iter().enumerate() {
+        let role = match u.speaker.as_str() {
+            "founder" => user_label.to_string(),
+            "prospect" => {
+                crate::transcribe::counterpart_label(counterpart_label, u.remote_label, multi_remote)
+            }
+            _ => "UNKNOWN".to_string(),
+        };
+        out.push_str(&format!(
+            "**[{}] {}:** {}\n\n",
+            format_mmss(u.t_start),
+            role,
+            u.text.trim()
+        ));
+        // Emit every item anchored before the NEXT utterance starts (an
+        // anchor mid-utterance lands after that utterance; the last
+        // utterance drains the rest). Unanchored items (t_anchor 0) fall
+        // out after the first utterance, matching the UI's nearest-line
+        // anchoring rather than getting an orphan section.
+        let next_start = finals.get(i + 1).map(|n| n.t_start).unwrap_or(f64::MAX);
+        while items
+            .peek()
+            .is_some_and(|item| item.t_anchor() < next_start)
+        {
+            push_coaching_item_md(&mut out, &items.next().expect("peeked"));
+        }
+    }
+    // No finals at all: still surface the coaching so it isn't silently lost.
+    for item in items {
+        push_coaching_item_md(&mut out, &item);
+    }
+    out
+}
+
+fn push_coaching_item_md(out: &mut String, item: &CoachingItem) {
+    match item {
+        CoachingItem::Nudge(n) => {
+            let label = if n.label.is_empty() {
+                "Nudge".to_string()
+            } else {
+                format!("Nudge — {}", n.label)
+            };
+            out.push_str(&format!(
+                "> [{}] {} **{}** ({}) — {}\n",
+                format_mmss(n.t_anchor),
+                n.emoji,
+                label,
+                n.severity,
+                n.text.trim()
+            ));
+            if !n.evidence_quote.trim().is_empty() {
+                out.push_str(&format!("> Evidence: \"{}\"\n", n.evidence_quote.trim()));
+            }
+        }
+        CoachingItem::Card(c) => {
+            let dismissed = if c.dismissed { ", dismissed" } else { "" };
+            out.push_str(&format!(
+                "> [{}] {} **Guidance — {}** ({}{}) — {}\n",
+                format_mmss(c.t_anchor),
+                c.emoji,
+                c.kind,
+                c.priority,
+                dismissed,
+                c.text.trim()
+            ));
+            if !c.evidence_quote.trim().is_empty() {
+                out.push_str(&format!("> Evidence: \"{}\"\n", c.evidence_quote.trim()));
+            }
+        }
+    }
+    out.push_str("> Rating:\n\n");
 }
 
 fn render_audit_md(audit: &MethodologyAudit) -> String {
@@ -11647,6 +11781,98 @@ mod export_tests {
     }
 
     #[test]
+    fn transcript_coaching_md_interleaves_nudges_and_cards_at_anchor() {
+        let mut session = session_detail();
+        session.utterances = vec![
+            store::UtteranceRow {
+                id: 1,
+                speaker: "founder".into(),
+                text: "Would you say this is useful?".into(),
+                t_start: 10.0,
+                t_end: 13.0,
+                is_final: true,
+                remote_label: None,
+            },
+            store::UtteranceRow {
+                id: 2,
+                speaker: "prospect".into(),
+                text: "I would totally use it.".into(),
+                t_start: 14.0,
+                t_end: 16.0,
+                is_final: true,
+                remote_label: None,
+            },
+            store::UtteranceRow {
+                id: 3,
+                speaker: "founder".into(),
+                text: "When did you last need it?".into(),
+                t_start: 20.0,
+                t_end: 22.0,
+                is_final: true,
+                remote_label: None,
+            },
+        ];
+        session.nudges = vec![store::NudgeRow {
+            id: 7,
+            emoji: "🎯".into(),
+            label: "Hypothetical".into(),
+            text: "Ask when they last needed that on a call.".into(),
+            severity: "critical".into(),
+            rule: "Accepting hypotheticals".into(),
+            evidence_quote: "I would totally use it.".into(),
+            t_anchor: 15.0,
+        }];
+        session.guidance = vec![store::GuidanceCardRow {
+            id: 9,
+            kind: "follow_up".into(),
+            priority: "high".into(),
+            emoji: "🔍".into(),
+            text: "Tell me about the last time that happened.".into(),
+            evidence_quote: "I would totally use it.".into(),
+            t_anchor: 15.5,
+            created_at: "2026-06-01T10:00:20Z".into(),
+            dismissed: false,
+        }];
+
+        let out = md(render_export_content(&session, None, "transcript_coaching_md"));
+
+        // Both coaching items land AFTER the utterance containing their
+        // anchor (t=15/15.5 falls in the prospect line) and BEFORE the next
+        // utterance — the inline placement the review view shows.
+        let prospect_at = out.find("I would totally use it.").expect("prospect line");
+        let nudge_at = out
+            .find("Ask when they last needed that on a call.")
+            .expect("nudge text");
+        let card_at = out
+            .find("Tell me about the last time that happened.")
+            .expect("card text");
+        let next_at = out.find("When did you last need it?").expect("next line");
+        assert!(prospect_at < nudge_at && nudge_at < card_at && card_at < next_at);
+
+        // Each item carries its coaching metadata, evidence, and an empty
+        // Rating scaffold for the annotation workflow.
+        assert!(out.contains("**Nudge — Hypothetical**"), "out: {out}");
+        assert!(out.contains("(critical)"));
+        assert!(out.contains("**Guidance — follow_up**"));
+        assert!(out.contains("Evidence: \"I would totally use it.\""));
+        assert!(out.contains("Rating:"));
+        // Header advertises the coaching counts.
+        assert!(out.contains("1 nudge"));
+        assert!(out.contains("1 guidance card"));
+    }
+
+    #[test]
+    fn transcript_coaching_md_without_coaching_is_a_plain_transcript() {
+        let out = md(render_export_content(
+            &session_detail(),
+            None,
+            "transcript_coaching_md",
+        ));
+        assert!(out.contains("Walk me through the last time that happened."));
+        assert!(!out.contains("Rating:"));
+    }
+
+    #[test]
     fn audit_pdf_renders_for_every_mode() {
         for json in [
             discovery_audit_json(),
@@ -11698,7 +11924,7 @@ mod export_tests {
     #[test]
     fn transcript_formats_ignore_broken_audit() {
         let broken = r#"{"mode":"sales","headline":"only this"}"#;
-        for format in ["transcript_md", "transcript_txt"] {
+        for format in ["transcript_md", "transcript_txt", "transcript_coaching_md"] {
             let bytes = render_export_content(&session_detail(), Some(broken), format)
                 .expect("transcript export should not depend on the audit");
             assert!(!bytes.is_empty());
