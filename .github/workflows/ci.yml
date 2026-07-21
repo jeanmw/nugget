@@ -59,7 +59,10 @@ jobs:
 
   rust:
     name: Rust + Swift helper (macOS)
-    runs-on: macos-14
+    # macos-15, matching release.yml: the synced-capture helper uses SCStream's
+    # `.microphone` output (macOS 15 SDK) — the macos-14 image can't compile it,
+    # which is why this job was red on every branch from 2026-07-17 to -21.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
