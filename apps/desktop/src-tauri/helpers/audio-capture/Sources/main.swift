@@ -1,4 +1,5 @@
 import Cocoa
+import CoreAudio
 import ScreenCaptureKit
 import AVFoundation
 
@@ -246,7 +247,7 @@ class MicCapture {
 /// sources are resampled to a canonical 16 kHz mono Float32 grid and written as
 /// an L=mic / R=system stereo WAV so the pair can be inspected/aligned later.
 @available(macOS 15.0, *)
-final class SyncedCapture: NSObject, SCStreamOutput {
+final class SyncedCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let outputPath: String?
     private let streamToStdout: Bool
     private let targetRate: Double = 16000
@@ -272,6 +273,27 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     private var baseOffset: Int = 0
     private var didFinish = false
 
+    // Route-change / stream-death recovery (streaming mode only).
+    //
+    // An SCStream binds its `.microphone` source to the default input device
+    // present AT START and never re-binds. If that device later disappears
+    // (headphones unplugged / AirPods off), the whole stream — both outputs —
+    // dies, silently when no delegate is set. Dogfood 2026-07-21: a session
+    // started on AirPods lost ALL transcription ~26s after taking them off,
+    // with zero errors logged; a session started on the built-in mic survived
+    // four route flips because its bound device never vanished (and kept
+    // capturing from the built-in mic even with AirPods in). So: rebuild the
+    // stream against the CURRENT default input on (a) a default-input route
+    // change, (b) `didStopWithError`, (c) a >10s buffer gap the other two
+    // didn't catch. `epochFrames` splices the new stream's PTS timeline (its
+    // clock restarts at zero) onto the end of the old one so mic/sys stay
+    // aligned to each other and stdout framing is continuous.
+    private var epochFrames: Int = 0
+    private var lastAnyBufferAt: DispatchTime?
+    private var lastMicBufferAt: DispatchTime?
+    private var rebuildScheduled = false
+    private var rebuildInProgress = false
+
     // Mic and system may arrive at different rates/channel layouts, so each
     // source keeps its own converter; reusing it preserves resampler continuity
     // across buffers of the same stream. Only ever touched on the handler queue.
@@ -294,6 +316,38 @@ final class SyncedCapture: NSObject, SCStreamOutput {
     }
 
     func start() async throws {
+        // Handshake the Rust parent reads off stderr before trusting stdout,
+        // same contract as AudioCapture/MicCapture's mono modes.
+        if streamToStdout {
+            log("SAMPLE_RATE:\(Int(targetRate))")
+        }
+
+        try await createAndStartStream()
+
+        if streamToStdout {
+            // pumpTimer is assigned once here and read once in finishStreaming;
+            // not lock-guarded because NSLock is unavailable in this async
+            // context (Swift 6 errors on it), and the flush ORDER — the race
+            // that mattered — is already handled by serializing every flush on
+            // pumpQueue.
+            let timer = DispatchSource.makeTimerSource(queue: pumpQueue)
+            timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
+            timer.setEventHandler { [weak self] in
+                self?.flushReady()
+                self?.checkStall()
+            }
+            timer.resume()
+            pumpTimer = timer
+
+            installDefaultInputListener()
+        }
+    }
+
+    /// Build (or rebuild) the SCStream against the CURRENT default devices.
+    /// Shared by first start and route-change recovery; the delegate is `self`
+    /// so a mid-session stream death reaches `didStopWithError` instead of
+    /// dying silently.
+    private func createAndStartStream() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first else {
             log("ERROR: no displays found")
@@ -316,13 +370,7 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         config.height = 2
         config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 
-        // Handshake the Rust parent reads off stderr before trusting stdout,
-        // same contract as AudioCapture/MicCapture's mono modes.
-        if streamToStdout {
-            log("SAMPLE_RATE:\(Int(targetRate))")
-        }
-
-        let stream = SCStream(filter: filter, configuration: config, delegate: nil)
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
         self.stream = stream
 
         // One serial queue for both outputs so system + mic buffers (and the
@@ -331,19 +379,147 @@ final class SyncedCapture: NSObject, SCStreamOutput {
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
         try await stream.startCapture()
-        log("STATUS:capturing")
 
-        if streamToStdout {
-            // pumpTimer is assigned once here and read once in finishStreaming;
-            // not lock-guarded because NSLock is unavailable in this async
-            // context (Swift 6 errors on it), and the flush ORDER — the race
-            // that mattered — is already handled by serializing every flush on
-            // pumpQueue.
-            let timer = DispatchSource.makeTimerSource(queue: pumpQueue)
-            timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
-            timer.setEventHandler { [weak self] in self?.flushReady() }
-            timer.resume()
-            pumpTimer = timer
+        // Arm the stall watchdog from "capture started", so a stream that
+        // never delivers (not just one that stops) also trips it.
+        armStallWatchdog()
+
+        log("STATUS:capturing")
+    }
+
+    // Synchronous lock-touching helpers for the async start/rebuild paths —
+    // NSLock methods are unavailable (Swift 6: error) directly inside async
+    // functions, same constraint that shaped start()'s pumpTimer handling.
+    private func armStallWatchdog() {
+        lock.lock()
+        lastAnyBufferAt = DispatchTime.now()
+        lastMicBufferAt = DispatchTime.now()
+        lock.unlock()
+    }
+
+    // MARK: - Route-change / stream-death recovery
+
+    private func installDefaultInputListener() {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            pumpQueue
+        ) { [weak self] _, _ in
+            self?.scheduleRebuild(reason: "default-input route change")
+        }
+        if status != noErr {
+            log("WARN: default-input listener install failed (status \(status)); relying on stall watchdog for route changes")
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        lock.lock()
+        let finished = didFinish
+        lock.unlock()
+        if finished || !streamToStdout { return }
+        log("WARN: SCStream stopped mid-session: \(error.localizedDescription); rebuilding")
+        scheduleRebuild(reason: "stream stopped")
+    }
+
+    /// Debounced (500 ms): plugging/unplugging fires several route events
+    /// back-to-back, and rebuilding once against the settled device is both
+    /// faster and avoids churning SCK.
+    private func scheduleRebuild(reason: String) {
+        lock.lock()
+        if didFinish || rebuildScheduled || !streamToStdout {
+            lock.unlock()
+            return
+        }
+        rebuildScheduled = true
+        lock.unlock()
+        pumpQueue.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+            self?.beginRebuild(reason: reason)
+        }
+    }
+
+    private func beginRebuild(reason: String) {
+        lock.lock()
+        rebuildScheduled = false
+        if didFinish || rebuildInProgress {
+            lock.unlock()
+            return
+        }
+        rebuildInProgress = true
+        lock.unlock()
+        Task { await self.performRebuild(reason: reason) }
+    }
+
+    private func performRebuild(reason: String) async {
+        let old = stream
+        stream = nil
+        if let old { try? await old.stopCapture() }
+
+        rebaseTimelineForRebuild()
+
+        do {
+            try await createAndStartStream()
+            log("STATUS:rebuilt_after_\(reason.replacingOccurrences(of: " ", with: "_"))")
+            finishRebuild()
+        } catch {
+            // Exit loudly: the Rust parent's supervisor respawns a fresh
+            // helper, which binds to whatever default input exists now.
+            log("ERROR: stream rebuild after \(reason) failed: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    /// Rebase the shared timeline: the new stream's PTS clock restarts at
+    /// zero, so `epochFrames` pins its samples to continue immediately after
+    /// everything captured so far (t0 re-latches on the first new buffer).
+    /// Converters reset because the new default device may have a different
+    /// native format. The old stream is stopped before this runs, so nothing
+    /// races these on the handler queue.
+    private func rebaseTimelineForRebuild() {
+        lock.lock()
+        epochFrames = baseOffset + max(micSamples.count, sysSamples.count)
+        t0 = nil
+        micConverter = nil
+        micInputFormat = nil
+        sysConverter = nil
+        sysInputFormat = nil
+        lock.unlock()
+    }
+
+    private func finishRebuild() {
+        lock.lock()
+        rebuildInProgress = false
+        lock.unlock()
+    }
+
+    /// Backstop for deaths the route listener and delegate both miss: no
+    /// buffers at all, or no MIC buffers (the vanished-device signature),
+    /// for >10s. Runs on the 100 ms pump tick.
+    private func checkStall() {
+        let threshold: UInt64 = 10_000_000_000
+        var stalledSide: String?
+        lock.lock()
+        if !didFinish && !rebuildInProgress && !rebuildScheduled {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if let last = lastAnyBufferAt, now - last.uptimeNanoseconds > threshold {
+                stalledSide = "capture"
+            } else if let last = lastMicBufferAt, now - last.uptimeNanoseconds > threshold {
+                stalledSide = "mic"
+            }
+            if stalledSide != nil {
+                // Re-arm so a failed/slow rebuild retriggers at most every 10s.
+                lastAnyBufferAt = DispatchTime.now()
+                lastMicBufferAt = DispatchTime.now()
+            }
+        }
+        lock.unlock()
+        if let side = stalledSide {
+            log("WARN: no \(side) buffers for >10s; rebuilding stream")
+            scheduleRebuild(reason: "stall watchdog")
         }
     }
 
@@ -359,10 +535,14 @@ final class SyncedCapture: NSObject, SCStreamOutput {
             t0 = pts
             log("STATUS:first_audio")
         }
+        lastAnyBufferAt = DispatchTime.now()
+        if type == .microphone { lastMicBufferAt = DispatchTime.now() }
         let offset = CMTimeGetSeconds(CMTimeSubtract(pts, t0!))
         // Clamp: a source whose first buffer is stamped slightly before the
-        // other's (which set t0) would otherwise index negative.
-        let index = max(0, Int((offset * targetRate).rounded()))
+        // other's (which set t0) would otherwise index negative. epochFrames
+        // splices post-rebuild streams (whose PTS clock restarts) onto the
+        // end of the pre-rebuild timeline.
+        let index = epochFrames + max(0, Int((offset * targetRate).rounded()))
         if type == .microphone {
             place(samples, at: index, into: &micSamples)
         } else {
