@@ -59,7 +59,10 @@ jobs:
 
   rust:
     name: Rust + Swift helper (macOS)
-    runs-on: macos-14
+    # macos-15, matching release.yml: the synced-capture helper uses SCStream's
+    # `.microphone` output (macOS 15 SDK) — the macos-14 image can't compile it,
+    # which is why this job was red on every branch from 2026-07-17 to -21.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -84,6 +87,12 @@ jobs:
       # past `cargo`. Build the helper explicitly here to actually gate it.
       - name: Build Swift audio helper
         run: swift build -c release --arch arm64 --arch x86_64 --package-path apps/desktop/src-tauri/helpers/audio-capture
+
+      # Same as release.yml: the arm64 slice links bundled libwebrtc AEC3
+      # (webrtc-audio-processing, `bundled`), whose build.rs compiles the C++
+      # from source via meson + ninja — neither is preinstalled on the runner.
+      - name: Install meson + ninja (bundled libwebrtc AEC3 C++ build)
+        run: brew install meson ninja
 
       - name: Compile all targets
         run: cargo check -p nugget --all-targets --locked

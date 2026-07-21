@@ -13,6 +13,13 @@ pub struct MacOSAudioSource {
     /// The voice-processed mic helper subprocess (macOS AEC). None when the
     /// raw cpal mic fallback is in use.
     mic_child: Option<Child>,
+    /// Current synced-capture helper child. Shared with the supervisor thread
+    /// that respawns it if its stream dies mid-session — the slot doubles as
+    /// the shutdown protocol: whoever intends the helper to die (stop(), the
+    /// no-first-frame fallback) TAKES the child out before killing it, so a
+    /// supervisor that hits EOF and finds the slot empty knows the death was
+    /// deliberate and exits instead of respawning.
+    synced_child: std::sync::Arc<std::sync::Mutex<Option<Child>>>,
 }
 
 impl Default for MacOSAudioSource {
@@ -21,6 +28,7 @@ impl Default for MacOSAudioSource {
             child: None,
             mic_stop_tx: None,
             mic_child: None,
+            synced_child: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 }
@@ -512,20 +520,15 @@ impl MacOSAudioSource {
     /// sample-accurate reference. Emits cleaned `Microphone` + raw `SystemOutput`
     /// chunks. Fail-open throughout: any failure returns Err so `start()` falls
     /// back to the VPIO/system path, and the reader never drops founder audio.
+    /// Spawn a `--synced-capture-stream` helper and complete its stderr
+    /// handshake (SAMPLE_RATE line, 10s timeout, 16 kHz check). Used for the
+    /// session's first helper AND for supervisor respawns after a mid-session
+    /// stream death.
     #[cfg(target_arch = "aarch64")]
-    async fn start_synced_capture_into(
-        &mut self,
-        chunk_tx: Sender<AudioChunk>,
-        bypass_aec: bool,
-    ) -> Result<()> {
-        use crate::audio::aec3::Aec3;
-
-        let binary =
-            Self::find_helper_binary().context("nugget-audio-capture binary not found")?;
-
-        tracing::info!("launching synced-capture helper: {}", binary.display());
-
-        let mut child = Command::new(&binary)
+    fn spawn_synced_helper(
+        binary: &std::path::Path,
+    ) -> Result<(Child, std::process::ChildStdout)> {
+        let mut child = Command::new(binary)
             .arg("--synced-capture-stream")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -569,11 +572,19 @@ impl MacOSAudioSource {
             }
         });
 
-        let sample_rate = ready_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .map_err(|_| anyhow::anyhow!("timeout waiting for synced helper to start"))??;
-
-        tracing::info!("synced helper started, sample_rate={sample_rate}");
+        let sample_rate = match ready_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(Ok(rate)) => rate,
+            Ok(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("timeout waiting for synced helper to start");
+            }
+        };
 
         // The AEC3 canceller and the 160-sample frame grid are fixed at 16 kHz
         // (the rate the helper hardcodes). A mismatch means an incompatible
@@ -584,30 +595,69 @@ impl MacOSAudioSource {
             anyhow::bail!("synced helper reported sample_rate={sample_rate}, expected 16000");
         }
 
+        Ok((child, stdout))
+    }
+
+    /// Take the current synced helper out of the shared slot and terminate it.
+    /// Emptying the slot FIRST is load-bearing: it's how the supervisor tells
+    /// a deliberate kill (slot already empty when it goes to reap) from a
+    /// helper that died on its own (slot still holds the corpse → respawn).
+    fn terminate_synced_child(slot: &std::sync::Mutex<Option<Child>>) {
+        if let Some(mut child) = slot.lock().unwrap().take() {
+            drop(child.stdin.take());
+            match child.try_wait() {
+                Ok(Some(_)) => {}
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    async fn start_synced_capture_into(
+        &mut self,
+        chunk_tx: Sender<AudioChunk>,
+        bypass_aec: bool,
+    ) -> Result<()> {
+        use crate::audio::aec3::Aec3;
+
+        let binary =
+            Self::find_helper_binary().context("nugget-audio-capture binary not found")?;
+
+        tracing::info!("launching synced-capture helper: {}", binary.display());
+
+        let (child, stdout) = Self::spawn_synced_helper(&binary)?;
+        tracing::info!("synced helper started, sample_rate=16000");
+        *self.synced_child.lock().unwrap() = Some(child);
+
         // First-frame readiness gate, same philosophy as start_system_audio_into:
         // the handshake proves the stream started, not that it carries audio.
         let (first_audio_tx, first_audio_rx) = std_mpsc::channel::<()>();
 
-        std::thread::spawn(move || {
+        /// Why one helper's stdout stream ended.
+        enum StreamEnd {
+            /// The session is over (chunk receiver dropped) — never respawn.
+            ReceiverClosed,
+            /// EOF/read error: the helper died or was killed.
+            Ended,
+        }
+
+        /// Drain one helper's stdout into paired 10 ms mic/sys frames until it
+        /// ends. Returns why it ended and how many frames it emitted (the
+        /// supervisor uses the count to reset its respawn budget after a
+        /// healthy run).
+        fn read_stream(
+            stdout: &mut std::process::ChildStdout,
+            aec: &mut Option<Aec3>,
+            chunk_tx: &Sender<AudioChunk>,
+            first_audio_tx: &mut Option<std_mpsc::Sender<()>>,
+            dropped_frames: &mut u64,
+        ) -> (StreamEnd, u64) {
             const SUB: usize = 160; // 16_000 / 100 -> one 10 ms sub-frame
 
-            // One persistent adaptive canceller for the whole session,
-            // constructed inside the reader thread so its non-Send processor
-            // never crosses a thread boundary. Fail-open: if init fails, forward
-            // the raw mic (bypass) rather than losing the founder channel.
-            let mut aec = if bypass_aec {
-                None
-            } else {
-                match Aec3::new(16_000) {
-                    Ok(a) => Some(a),
-                    Err(e) => {
-                        tracing::warn!("AEC3 init failed ({e}); forwarding raw mic (bypass)");
-                        None
-                    }
-                }
-            };
-
-            let mut reader = std::io::BufReader::with_capacity(16 * 1024, stdout);
+            let mut reader = std::io::BufReader::with_capacity(16 * 1024, &mut *stdout);
             let mut buf = [0u8; 4 * 1024];
             // Bytes that didn't complete an interleaved stereo pair on the last
             // read (chunks arrive at arbitrary byte boundaries).
@@ -616,16 +666,15 @@ impl MacOSAudioSource {
             // always has its paired system frame.
             let mut mic_acc: Vec<f32> = Vec::with_capacity(SUB * 8);
             let mut sys_acc: Vec<f32> = Vec::with_capacity(SUB * 8);
-            let mut signaled_first = false;
-            let mut dropped_frames: u64 = 0;
+            let mut frames_emitted: u64 = 0;
 
-            'read: loop {
+            loop {
                 let n = match reader.read(&mut buf) {
-                    Ok(0) => break, // EOF
+                    Ok(0) => return (StreamEnd::Ended, frames_emitted), // EOF
                     Ok(n) => n,
                     Err(e) => {
                         tracing::debug!("synced helper stdout read error: {e}");
-                        break;
+                        return (StreamEnd::Ended, frames_emitted);
                     }
                 };
 
@@ -647,9 +696,9 @@ impl MacOSAudioSource {
                         None => mic_frame,
                     };
 
-                    if !signaled_first {
-                        signaled_first = true;
-                        let _ = first_audio_tx.send(());
+                    frames_emitted += 1;
+                    if let Some(tx) = first_audio_tx.take() {
+                        let _ = tx.send(());
                     }
 
                     // Cleaned founder mic. Full != dead (see the note in
@@ -663,15 +712,17 @@ impl MacOSAudioSource {
                     }) {
                         Ok(()) => {}
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                            dropped_frames += 1;
-                            if dropped_frames == 1 || dropped_frames % 100 == 0 {
+                            *dropped_frames += 1;
+                            if *dropped_frames == 1 || *dropped_frames % 100 == 0 {
                                 tracing::warn!(
-                                    dropped_frames,
+                                    dropped_frames = *dropped_frames,
                                     "synced mic channel full; dropping frame (receiver still alive)"
                                 );
                             }
                         }
-                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break 'read,
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                            return (StreamEnd::ReceiverClosed, frames_emitted)
+                        }
                     }
 
                     // Raw system (prospect) frame — attribution is channel-based,
@@ -683,18 +734,120 @@ impl MacOSAudioSource {
                     }) {
                         Ok(()) => {}
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
-                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break 'read,
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                            return (StreamEnd::ReceiverClosed, frames_emitted)
+                        }
                     }
                 }
             }
-            tracing::info!("synced capture stdout reader exited");
+        }
+
+        // Supervisor: reads the current helper until its stream ends, and
+        // respawns it if it died mid-session (the helper self-heals route
+        // changes by rebuilding its SCStream, but exits(1) if that rebuild
+        // fails — a fresh process binding to the new default input is the
+        // second line of defense). Dogfood 2026-07-21: without this, a helper
+        // whose bound input device disappeared went silent forever with the
+        // session still looking alive.
+        let slot = self.synced_child.clone();
+        let supervisor_binary = binary.clone();
+        std::thread::spawn(move || {
+            // One persistent adaptive canceller for the whole session,
+            // constructed inside this thread so its non-Send processor never
+            // crosses a thread boundary; reused across respawns. Fail-open: if
+            // init fails, forward the raw mic (bypass) rather than losing the
+            // founder channel.
+            let mut aec = if bypass_aec {
+                None
+            } else {
+                match Aec3::new(16_000) {
+                    Ok(a) => Some(a),
+                    Err(e) => {
+                        tracing::warn!("AEC3 init failed ({e}); forwarding raw mic (bypass)");
+                        None
+                    }
+                }
+            };
+
+            let mut stdout = stdout;
+            let mut first_audio_tx = Some(first_audio_tx);
+            let mut dropped_frames: u64 = 0;
+            let mut failed_attempts: u32 = 0;
+
+            loop {
+                let (end, frames) = read_stream(
+                    &mut stdout,
+                    &mut aec,
+                    &chunk_tx,
+                    &mut first_audio_tx,
+                    &mut dropped_frames,
+                );
+
+                match end {
+                    StreamEnd::ReceiverClosed => {
+                        Self::terminate_synced_child(&slot);
+                        break;
+                    }
+                    StreamEnd::Ended => {
+                        if chunk_tx.is_closed() {
+                            Self::terminate_synced_child(&slot);
+                            break;
+                        }
+                        // A deliberate kill (stop(), no-first-frame fallback)
+                        // empties the slot before terminating — an empty slot
+                        // means this EOF was intended, so exit quietly instead
+                        // of resurrecting a helper nobody wants.
+                        let Some(mut dead) = slot.lock().unwrap().take() else {
+                            break;
+                        };
+                        let _ = dead.kill();
+                        let _ = dead.wait();
+
+                        // ≥5s of delivered audio counts as a healthy run —
+                        // reset the budget so a long call surviving several
+                        // isolated deaths doesn't exhaust it.
+                        if frames >= 500 {
+                            failed_attempts = 0;
+                        }
+                        failed_attempts += 1;
+                        if failed_attempts > 3 {
+                            tracing::error!(
+                                event = "audio.mac.synced_capture.respawn_exhausted",
+                                attempts = failed_attempts - 1,
+                                "synced helper kept dying; giving up on capture for this session"
+                            );
+                            break;
+                        }
+                        tracing::warn!(
+                            event = "audio.mac.synced_capture.respawn",
+                            attempt = failed_attempts,
+                            frames_last_stream = frames,
+                            "synced helper stream ended mid-session; respawning"
+                        );
+                        match Self::spawn_synced_helper(&supervisor_binary) {
+                            Ok((child, new_stdout)) => {
+                                *slot.lock().unwrap() = Some(child);
+                                stdout = new_stdout;
+                            }
+                            Err(e) => {
+                                tracing::error!(
+                                    event = "audio.mac.synced_capture.respawn_failed",
+                                    error = %e,
+                                    "synced helper respawn failed; capture is down for this session"
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            tracing::info!("synced capture supervisor exited");
         });
 
         const FIRST_AUDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
         match first_audio_rx.recv_timeout(FIRST_AUDIO_TIMEOUT) {
             Ok(()) => {
                 tracing::info!("synced capture confirmed flowing");
-                self.child = Some(child);
                 Ok(())
             }
             Err(_) => {
@@ -703,8 +856,12 @@ impl MacOSAudioSource {
                     timeout_secs = FIRST_AUDIO_TIMEOUT.as_secs(),
                     "synced capture started but delivered no frames — falling back to VPIO/system path"
                 );
-                let _ = child.kill();
-                let _ = child.wait();
+                // Taking the child out of the slot BEFORE the supervisor reaps
+                // it tells the supervisor this death is deliberate (no respawn)
+                // — critical here, since the caller falls back to the VPIO path
+                // on the same chunk channel and a respawned helper would mean
+                // two capture paths feeding one session.
+                Self::terminate_synced_child(&self.synced_child);
                 anyhow::bail!("synced capture delivered no frames within {FIRST_AUDIO_TIMEOUT:?}")
             }
         }
@@ -1043,6 +1200,16 @@ impl AudioSource for MacOSAudioSource {
     }
 
     async fn stop(&mut self) {
+        // Stop the synced-capture helper if active. Taking it out of the
+        // shared slot before killing is what tells the supervisor thread this
+        // is a deliberate stop (exit) rather than a mid-session death
+        // (respawn) — see terminate_synced_child.
+        let had_synced = self.synced_child.lock().unwrap().is_some();
+        Self::terminate_synced_child(&self.synced_child);
+        if had_synced {
+            tracing::info!("audio helper process stopped");
+        }
+
         // Stop the Swift helper subprocess
         if let Some(mut child) = self.child.take() {
             // Drop stdin to signal the helper to exit
