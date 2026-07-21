@@ -7800,11 +7800,10 @@ impl CoachingItem<'_> {
 }
 
 /// Markdown transcript with the live coaching interleaved: each nudge and
-/// guidance card renders as a blockquote right after the utterance its
-/// t_anchor falls in — the placement the review view shows — plus an empty
-/// `Rating:` scaffold line, because the observed use of this export is
-/// post-call nudge-quality annotation (previously done by copy-pasting the
-/// review screen, which loses timestamps and metadata).
+/// guidance card renders as a one-line blockquote (anchor + emoji + text)
+/// right after the utterance its t_anchor falls in — deliberately the same
+/// minimal shape copying the review view gives you, per dogfood feedback;
+/// no evidence quotes, severity metadata, or annotation scaffolding.
 fn render_transcript_coaching_md(
     session: &store::SessionDetail,
     user_label: &str,
@@ -7871,42 +7870,16 @@ fn render_transcript_coaching_md(
 }
 
 fn push_coaching_item_md(out: &mut String, item: &CoachingItem) {
-    match item {
-        CoachingItem::Nudge(n) => {
-            let label = if n.label.is_empty() {
-                "Nudge".to_string()
-            } else {
-                format!("Nudge — {}", n.label)
-            };
-            out.push_str(&format!(
-                "> [{}] {} **{}** ({}) — {}\n",
-                format_mmss(n.t_anchor),
-                n.emoji,
-                label,
-                n.severity,
-                n.text.trim()
-            ));
-            if !n.evidence_quote.trim().is_empty() {
-                out.push_str(&format!("> Evidence: \"{}\"\n", n.evidence_quote.trim()));
-            }
-        }
-        CoachingItem::Card(c) => {
-            let dismissed = if c.dismissed { ", dismissed" } else { "" };
-            out.push_str(&format!(
-                "> [{}] {} **Guidance — {}** ({}{}) — {}\n",
-                format_mmss(c.t_anchor),
-                c.emoji,
-                c.kind,
-                c.priority,
-                dismissed,
-                c.text.trim()
-            ));
-            if !c.evidence_quote.trim().is_empty() {
-                out.push_str(&format!("> Evidence: \"{}\"\n", c.evidence_quote.trim()));
-            }
-        }
-    }
-    out.push_str("> Rating:\n\n");
+    let (t_anchor, emoji, text) = match item {
+        CoachingItem::Nudge(n) => (n.t_anchor, &n.emoji, n.text.trim()),
+        CoachingItem::Card(c) => (c.t_anchor, &c.emoji, c.text.trim()),
+    };
+    out.push_str(&format!(
+        "> [{}] {} {}\n\n",
+        format_mmss(t_anchor),
+        emoji,
+        text
+    ));
 }
 
 fn render_audit_md(audit: &MethodologyAudit) -> String {
@@ -11849,13 +11822,14 @@ mod export_tests {
         let next_at = out.find("When did you last need it?").expect("next line");
         assert!(prospect_at < nudge_at && nudge_at < card_at && card_at < next_at);
 
-        // Each item carries its coaching metadata, evidence, and an empty
-        // Rating scaffold for the annotation workflow.
-        assert!(out.contains("**Nudge — Hypothetical**"), "out: {out}");
-        assert!(out.contains("(critical)"));
-        assert!(out.contains("**Guidance — follow_up**"));
-        assert!(out.contains("Evidence: \"I would totally use it.\""));
-        assert!(out.contains("Rating:"));
+        // Items render app-style: anchor + emoji + text only — no evidence
+        // quote, no severity/rule metadata, no rating scaffold (matches what
+        // copying the review view gives you).
+        assert!(out.contains("🎯 Ask when they last needed that on a call."), "out: {out}");
+        assert!(out.contains("🔍 Tell me about the last time that happened."));
+        assert!(!out.contains("Rating:"));
+        assert!(!out.contains("Evidence:"));
+        assert!(!out.contains("critical"));
         // Header advertises the coaching counts.
         assert!(out.contains("1 nudge"));
         assert!(out.contains("1 guidance card"));
