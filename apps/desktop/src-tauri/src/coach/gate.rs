@@ -53,6 +53,21 @@ pub enum GateVerdict {
 const CONTENT_MEMORY_ITEMS: usize = 10;
 const CONTENT_MEMORY_WINDOW: Duration = Duration::from_secs(240);
 
+// Rolling volume caps (Phase 1 item 7). The strategy's push target is a
+// RATE — ~3–6 items per 30 min sustained over the whole call — and the
+// interrupt tier must stay rare enough to keep earning attention (~2 per
+// 15 min). Both are rolling windows, never per-call budgets, so a 60-min
+// call is coached in its second half exactly like its first. The total
+// cap sits slightly above the target band as a backstop (the primary
+// volume control is upstream precision); critical overflow DEMOTES to the
+// Normal floor rather than dropping — the item still matters, it just
+// stops jumping the queue once interrupts are frequent enough to stop
+// reading as interrupts.
+const CRITICAL_CAP: usize = 2;
+const CRITICAL_CAP_WINDOW: Duration = Duration::from_secs(900);
+const TOTAL_CAP: usize = 8;
+const TOTAL_CAP_WINDOW: Duration = Duration::from_secs(1800);
+
 /// Per-mode floors. Hardcoded aggressive Phase-1 values; Phase 3 will derive
 /// these from the persisted nudge-volume level instead.
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +130,8 @@ pub struct SurfaceGate {
     /// Texts of recently-admitted items (both streams) — the content
     /// memory that rejects near-verbatim repeats regardless of tier.
     recent_texts: VecDeque<(String, Instant)>,
+    /// Admission history for the rolling volume caps.
+    admitted: VecDeque<(Instant, SurfaceTier)>,
 }
 
 impl SurfaceGate {
@@ -123,6 +140,29 @@ impl SurfaceGate {
             config,
             last_surfaced: None,
             recent_texts: VecDeque::new(),
+            admitted: VecDeque::new(),
+        }
+    }
+
+    fn admitted_within(&self, window: Duration, now: Instant, tier: Option<SurfaceTier>) -> usize {
+        self.admitted
+            .iter()
+            .filter(|(at, t)| {
+                now.saturating_duration_since(*at) < window && tier.is_none_or(|want| *t == want)
+            })
+            .count()
+    }
+
+    /// The tier an item actually competes at: critical overflow demotes
+    /// to Normal once the interrupt budget for the window is spent.
+    fn effective_tier(&self, tier: SurfaceTier, now: Instant) -> SurfaceTier {
+        if tier == SurfaceTier::CriticalNudge
+            && self.admitted_within(CRITICAL_CAP_WINDOW, now, Some(SurfaceTier::CriticalNudge))
+                >= CRITICAL_CAP
+        {
+            SurfaceTier::Normal
+        } else {
+            tier
         }
     }
 
@@ -154,14 +194,42 @@ impl SurfaceGate {
     /// *normal* item — but a critical nudge only ever waits the short
     /// critical floor. Content similarity outranks tier: a repeat is a
     /// repeat even when the cadence floor is clear.
-    pub fn admit_at(&mut self, tier: SurfaceTier, text: &str, now: Instant) -> GateVerdict {
+    /// `source_rationed`: the item comes from a deterministic source that
+    /// is already rationed at its origin (lexical count-updates, General
+    /// observations) — it neither consumes nor is blocked by the rolling
+    /// volume caps, only the cadence floors. Without this, a filler-word
+    /// coach's count-updates would eat the whole 8/30min budget and
+    /// freeze the semantic coach (and a General call could lose fire-once
+    /// GEN-05/06 to cap saturation at the close).
+    pub fn admit_at(
+        &mut self,
+        tier: SurfaceTier,
+        text: &str,
+        source_rationed: bool,
+        now: Instant,
+    ) -> GateVerdict {
         if self.is_similar_to_recent(text, now) {
             return GateVerdict::Similar;
         }
-        if !self.would_admit(tier, now) {
+        if !self.would_admit_inner(tier, !source_rationed, now) {
             return GateVerdict::Cadence;
         }
         self.last_surfaced = Some(now);
+        // Record the EFFECTIVE tier: a demoted critical surfaced at ambient
+        // cadence, so it must not consume the interrupt budget (recording
+        // the original tier would keep the budget pinned at the cap until
+        // the window empties).
+        if !source_rationed {
+            let effective = self.effective_tier(tier, now);
+            self.admitted.push_back((now, effective));
+        }
+        while self
+            .admitted
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= TOTAL_CAP_WINDOW)
+        {
+            self.admitted.pop_front();
+        }
         // Empty text = the caller opted this item out of the content
         // memory (deterministic sources); don't burn a memory slot on it.
         if !text.trim().is_empty() {
@@ -174,11 +242,32 @@ impl SurfaceGate {
     }
 
     /// Non-mutating peek: whether an item of `tier` WOULD be admitted at
-    /// `now`, without recording a surface. The General observer checks this
-    /// before consuming a one-shot episode (GEN-05/06 fire once per call) so
-    /// it can defer to its next tick instead of emitting into a drop — the
+    /// `now`, without recording a surface. The General observer and the
+    /// timer observer check this before consuming fire state so they can
+    /// defer to their next tick instead of emitting into a drop — the
     /// forwarder's `admit_at` stays the single authoritative admission.
+    /// Evaluates the SAME policy as `admit_at` minus content similarity
+    /// (the peekers' texts are deterministic and exempted there anyway).
+    /// The General observer peeks with `capped=false` (its items are
+    /// source-rationed); the timer observer peeks `capped=true` (PACE
+    /// fires are push volume like any interrupt).
     pub fn would_admit(&self, tier: SurfaceTier, now: Instant) -> bool {
+        self.would_admit_inner(tier, true, now)
+    }
+
+    pub fn would_admit_uncapped(&self, tier: SurfaceTier, now: Instant) -> bool {
+        self.would_admit_inner(tier, false, now)
+    }
+
+    fn would_admit_inner(&self, tier: SurfaceTier, capped: bool, now: Instant) -> bool {
+        if capped && self.admitted_within(TOTAL_CAP_WINDOW, now, None) >= TOTAL_CAP {
+            return false;
+        }
+        let tier = if capped {
+            self.effective_tier(tier, now)
+        } else {
+            tier
+        };
         match self.last_surfaced {
             None => true,
             Some(prev) => now.saturating_duration_since(prev) >= self.config.floor(tier),
@@ -197,7 +286,7 @@ mod tests {
     /// Admission helper: distinct texts per call so the content memory
     /// never interferes with cadence-focused tests.
     fn admit(g: &mut SurfaceGate, tier: SurfaceTier, text: &str, at: Instant) -> bool {
-        g.admit_at(tier, text, at) == GateVerdict::Admitted
+        g.admit_at(tier, text, false, at) == GateVerdict::Admitted
     }
 
     #[test]
@@ -230,6 +319,7 @@ mod tests {
             g.admit_at(
                 SurfaceTier::HighGuidance,
                 "what broke last week",
+                false,
                 t0 + Duration::from_secs(5)
             ),
             GateVerdict::Cadence
@@ -251,6 +341,7 @@ mod tests {
             g.admit_at(
                 SurfaceTier::Normal,
                 "what broke last week",
+                false,
                 t0 + Duration::from_secs(40)
             ),
             GateVerdict::Cadence
@@ -327,6 +418,7 @@ mod tests {
             g.admit_at(
                 SurfaceTier::Normal,
                 "before you wrap: pricing is open",
+                false,
                 t0 + Duration::from_secs(5)
             ),
             GateVerdict::Cadence,
@@ -357,6 +449,7 @@ mod tests {
             g.admit_at(
                 SurfaceTier::CriticalNudge,
                 "Ask when that last happened.",
+                false,
                 t0 + Duration::from_secs(120)
             ),
             GateVerdict::Similar,
@@ -395,7 +488,7 @@ mod tests {
         assert!(admit(&mut g, SurfaceTier::Normal, "Ask when that last happened", t0));
         let mid = t0 + Duration::from_secs(200);
         assert_eq!(
-            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", mid),
+            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", false, mid),
             GateVerdict::Similar
         );
         // Past the window from the ORIGINAL admit, the advice may recur —
@@ -426,7 +519,7 @@ mod tests {
         // Distinct text inside the floor: Cadence, and NOT recorded — a
         // never-surfaced text must not poison the memory.
         assert_eq!(
-            g.admit_at(SurfaceTier::Normal, "Pin down the budget owner", t0 + Duration::from_secs(10)),
+            g.admit_at(SurfaceTier::Normal, "Pin down the budget owner", false, t0 + Duration::from_secs(10)),
             GateVerdict::Cadence
         );
         assert!(
@@ -439,10 +532,89 @@ mod tests {
             g.admit_at(
                 SurfaceTier::Normal,
                 "Pin down the budget owner",
+                false,
                 t0 + Duration::from_secs(80)
             ),
             GateVerdict::Similar
         );
+    }
+
+    // ── Rolling volume caps ──
+
+    #[test]
+    fn third_critical_in_the_window_demotes_to_the_normal_floor() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::CriticalNudge, "pin the date down now", t0));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "they asked for a number",
+            t0 + Duration::from_secs(60)
+        ));
+        // Interrupt budget (2/15min) spent: a third critical no longer
+        // clears the 4s critical floor — it waits the 75s Normal interval.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "stop selling and ask them",
+                false,
+                t0 + Duration::from_secs(70)
+            ),
+            GateVerdict::Cadence,
+            "demoted critical must wait the normal interval"
+        );
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "stop selling and ask them",
+            t0 + Duration::from_secs(135)
+        ));
+        // Past the 15-min window the interrupt budget refills.
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "circle back to their churn worry",
+            t0 + Duration::from_secs(1000)
+        ));
+    }
+
+    #[test]
+    fn total_rolling_cap_bounds_push_volume() {
+        let texts = [
+            "ask about the budget owner",
+            "pin the rollout date down",
+            "what broke last tuesday",
+            "who signs the contract",
+            "how long onboarding took",
+            "what the workaround costs",
+            "when the outage happened",
+            "which vendor they replaced",
+        ];
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        let mut t = t0;
+        // 8 items over ~10 minutes (alternating tiers to clear floors).
+        for (i, text) in texts.iter().enumerate() {
+            let tier = if i % 2 == 0 {
+                SurfaceTier::CriticalNudge
+            } else {
+                SurfaceTier::Normal
+            };
+            t += Duration::from_secs(80);
+            assert!(admit(&mut g, tier, text, t), "{text}");
+        }
+        // 9th item inside the 30-min window: over the rate cap — and the
+        // peek agrees, so observers defer instead of consuming episodes.
+        let over = t + Duration::from_secs(80);
+        assert!(!g.would_admit(SurfaceTier::CriticalNudge, over));
+        assert_eq!(
+            g.admit_at(SurfaceTier::CriticalNudge, "why the pilot stalled out", false, over),
+            GateVerdict::Cadence
+        );
+        // Once the oldest admissions age out of the window, flow resumes.
+        let later = t0 + TOTAL_CAP_WINDOW + Duration::from_secs(81);
+        assert!(admit(&mut g, SurfaceTier::Normal, "why the pilot stalled out", later));
     }
 
     #[test]
@@ -463,8 +635,10 @@ mod tests {
         let mut g = SurfaceGate::new(discovery());
         let mut t = Instant::now();
         for text in topics {
+            // Spaced past every floor/cap so all 11 admit; the assertion
+            // is purely about the memory's size bound.
             assert!(admit(&mut g, SurfaceTier::CriticalNudge, text, t), "{text}");
-            t += Duration::from_secs(5);
+            t += Duration::from_secs(500);
         }
         assert!(g.recent_texts.len() <= CONTENT_MEMORY_ITEMS);
     }

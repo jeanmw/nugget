@@ -23,6 +23,19 @@ pub struct ReplayTick {
     pub tick_t: f64,
 }
 
+/// Where replayed nudges were suppressed, mirroring the live loop's drop
+/// counters — per-session attribution for Study 4's before/after diffs
+/// (a volume change with no drop attribution is undiagnosable).
+/// `pub` for the nugget-eval harness bin.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReplayDrops {
+    pub hygiene: u32,
+    pub dwell: u32,
+    pub answer_grace: u32,
+    pub debounce: u32,
+    pub probe_dropped: u32,
+}
+
 /// A nudge the live debounce would have suppressed because the same
 /// normalized rule (or near-verbatim same advice) fired within
 /// `DEBOUNCE_SECS`.
@@ -56,12 +69,26 @@ struct RecentNudge {
 pub async fn drive_replay<F, Fut>(
     utterances: Vec<Utterance>,
     precheck: &PrecheckCfg,
-    mut run_tick: F,
+    run_tick: F,
 ) -> Vec<Nudge>
 where
     F: FnMut(ReplayTick) -> Fut,
     Fut: Future<Output = Option<Nudge>>,
 {
+    drive_replay_counted(utterances, precheck, run_tick).await.0
+}
+
+/// `drive_replay` plus per-run drop attribution.
+pub async fn drive_replay_counted<F, Fut>(
+    utterances: Vec<Utterance>,
+    precheck: &PrecheckCfg,
+    mut run_tick: F,
+) -> (Vec<Nudge>, ReplayDrops)
+where
+    F: FnMut(ReplayTick) -> Fut,
+    Fut: Future<Output = Option<Nudge>>,
+{
+    let mut drops = ReplayDrops::default();
     let mut finals: Vec<Utterance> = utterances.into_iter().filter(|u| u.is_final).collect();
     finals.sort_by(|a, b| {
         a.t_end
@@ -71,7 +98,7 @@ where
 
     let mut out: Vec<Nudge> = Vec::new();
     if finals.is_empty() {
-        return out;
+        return (out, drops);
     }
 
     let last_t = finals.last().map(|u| u.t_end).unwrap_or(0.0);
@@ -94,7 +121,8 @@ where
         let recency = buffer.question_recency();
         match probe_hold.tick(&recency) {
             ProbeTickOutcome::Emit(nudge) => out.push(nudge),
-            ProbeTickOutcome::None | ProbeTickOutcome::DroppedAlreadyProbing => {}
+            ProbeTickOutcome::DroppedAlreadyProbing => drops.probe_dropped += 1,
+            ProbeTickOutcome::None => {}
         }
 
         if !buffer.has_new_content() {
@@ -130,11 +158,28 @@ where
             let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances);
             let anchored_on_counterpart =
                 anchor_u.is_some_and(|u| u.speaker == SpeakerId::Prospect);
+            let quote_matched = anchor_u.is_some();
             nudge.t_anchor = anchor_u.map(|u| u.t_end).unwrap_or(fallback_anchor);
 
-            if !crate::coach::general::dwell_backstop_ok(&nudge.rule, &recency)
-                || precheck.answer_grace_blocked(&nudge, &recency)
+            if crate::coach::suppress::hygiene_rejection(
+                &nudge.rule,
+                &nudge.text,
+                &nudge.evidence_quote,
+                quote_matched,
+            )
+            .is_some()
             {
+                drops.hygiene += 1;
+                tick_t += tick_step;
+                continue;
+            }
+            if !crate::coach::general::dwell_backstop_ok(&nudge.rule, &recency) {
+                drops.dwell += 1;
+                tick_t += tick_step;
+                continue;
+            }
+            if precheck.answer_grace_blocked(&nudge, &recency) {
+                drops.answer_grace += 1;
                 tick_t += tick_step;
                 continue;
             }
@@ -144,6 +189,9 @@ where
                     || crate::coach::suppress::text_similarity(&n.text, &nudge.text)
                         >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
             });
+            if dominated {
+                drops.debounce += 1;
+            }
             if !dominated {
                 recent.push(RecentNudge {
                     rule: nudge.rule.clone(),
@@ -161,7 +209,7 @@ where
         tick_t += tick_step;
     }
 
-    out
+    (out, drops)
 }
 
 /// Resolve a session-mode wire string to the composed coach system prompt,
@@ -369,10 +417,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn falls_back_to_anchor_when_quote_unmatched() {
+    async fn unmatched_quote_is_rejected_but_empty_quote_falls_back() {
+        // Evidence hygiene (item 8): a non-empty quote that matches no
+        // NEW-section line is fabricated or cites Context — dropped. An
+        // EMPTY quote (state-dependent rules cite absence) still passes
+        // and takes the fallback anchor.
         let utts = vec![u(0.0, 4.0, SpeakerId::Founder, "we built a platform")];
-        let nudges = drive_replay(utts, &PrecheckCfg::default(), |_t| async {
+        let nudges = drive_replay(utts.clone(), &PrecheckCfg::default(), |_t| async {
             Some(dummy_nudge("pitching", "a quote that does not appear"))
+        })
+        .await;
+        assert!(nudges.is_empty(), "unverifiable evidence must be rejected");
+
+        let nudges = drive_replay(utts, &PrecheckCfg::default(), |_t| async {
+            Some(dummy_nudge("pitching", ""))
         })
         .await;
         assert_eq!(nudges.len(), 1);

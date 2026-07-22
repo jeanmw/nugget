@@ -331,6 +331,150 @@ impl PrecheckCfg {
     }
 }
 
+// ── Exclusion-list enforcement + evidence hygiene (Phase 1 item 8) ───
+//
+// The review's exclusion-list false positives (~8% of noise) and leaked
+// internals (9 items in Jean's corpus) are lexically checkable in Rust —
+// the prompt already states these exclusions, but the model violates
+// them under exactly the agreeability pressure the prompt warns about.
+
+/// The de-biasing permission slip: softening a commitment ask with "if
+/// no, that's fine" is GOOD technique the pitching/leading rules flagged
+/// on three separate review calls. Conditional forms only ("that's fine"
+/// alone is filler), and never when the same quote carries an actual
+/// leading marker — "that's fine, but don't you think…" is still leading.
+fn is_permission_slip(quote: &str) -> bool {
+    const SLIPS: &[&str] = &[
+        "if no",
+        "if not, that",
+        "fine if not",
+        "totally fine if",
+        "that's totally fine",
+        "no worries if",
+        "no pressure",
+        "feel free to say no",
+        "okay to say no",
+        "okay if not",
+    ];
+    const LEADING_MARKERS: &[&str] = &[
+        "don't you think",
+        "wouldn't you",
+        "isn't it",
+        "doesn't that",
+        "right?",
+        "i'm assuming",
+        "you probably",
+    ];
+    let lower = quote.to_lowercase();
+    SLIPS.iter().any(|p| lower.contains(p)) && !LEADING_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// An honest plain "no" — a real, high-signal answer the vague-answer
+/// rule kept flagging as hedging. The negative must LEAD the (short)
+/// answer, and hedging markers anywhere disqualify — "no, it depends,
+/// hard to say" is still vague.
+fn is_honest_negative(quote: &str) -> bool {
+    let lower = quote.to_lowercase();
+    let trimmed = lower.trim();
+    if trimmed.split_whitespace().count() > 6 {
+        return false;
+    }
+    const HEDGES: &[&str] = &["depends", "hard to say", "maybe", "kind of", "sort of", "i guess"];
+    if HEDGES.iter().any(|h| trimmed.contains(h)) {
+        return false;
+    }
+    const OPENERS: &[&str] = &[
+        "no.",
+        "no,",
+        "no ",
+        "nope",
+        "not really",
+        "we don't",
+        "we haven't",
+        "i don't think so",
+        "that hasn't",
+        "hasn't happened",
+        "can't say it has",
+    ];
+    trimmed == "no" || OPENERS.iter().any(|p| trimmed.starts_with(p))
+}
+
+/// A recapping / confirming-understanding move — good active listening
+/// the pitching/leading rules misread (pitching-family precision was 25%).
+fn is_recap(quote: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "so it sounds like",
+        "sounds like the",
+        "if i'm hearing you",
+        "if i heard you",
+        "what i'm hearing",
+        "just to make sure i understand",
+        "just to confirm",
+        "to recap",
+        "to summarize",
+        "so you're saying",
+        "am i understanding",
+        "let me play that back",
+    ];
+    let lower = quote.to_lowercase();
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+/// Nudge text that leaks pipeline internals at the founder — seat tokens,
+/// prompt headers, stat lines (9 leaked items in Jean's corpus).
+pub(crate) fn leaks_internals(text: &str) -> bool {
+    const SEATS: &[&str] = &[
+        "FOUNDER", "PROSPECT", "INVESTOR", "CUSTOMER", "CANDIDATE", "SOURCE", "CLIENT", "TEAM",
+    ];
+    if SEATS.iter().any(|s| {
+        [format!("{s}:"), format!("{s} 1"), format!("{s} 2")]
+            .iter()
+            .any(|tok| text.contains(tok.as_str()))
+    }) {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower.contains("##")
+        || lower.contains("speaker stats")
+        || lower.contains("new utterances")
+        || lower.contains("evidence_quote")
+        || lower.contains("rolling window")
+        || lower.contains("t_anchor")
+}
+
+/// Why an LLM nudge was rejected by the hygiene pass, or None to keep it.
+pub(crate) fn hygiene_rejection(
+    rule: &str,
+    text: &str,
+    evidence_quote: &str,
+    quote_matched_new_section: bool,
+) -> Option<&'static str> {
+    if leaks_internals(text) {
+        return Some("nudge text leaks pipeline internals");
+    }
+    // A non-empty quote that matches nothing in the NEW section is
+    // fabricated or cites Context — either way the anchor is a guess and
+    // the flag untrustworthy. (Empty quotes pass: state-dependent rules
+    // legitimately cite absence. Matching tolerates a trimmed tail — the
+    // anchor matcher compares the first ~40 chars verbatim — so this
+    // guards the ANCHOR's authenticity, not every character of the tail.)
+    if !evidence_quote.trim().is_empty() && !quote_matched_new_section {
+        return Some("evidence quote is not a verbatim NEW-section substring");
+    }
+    match rule {
+        "leading" | "approval_seeking" if is_permission_slip(evidence_quote) => {
+            Some("permission slip misread as leading")
+        }
+        "pitching" | "leading" if is_recap(evidence_quote) => {
+            Some("recap/confirming-understanding misread as a violation")
+        }
+        "vague_answer" if is_honest_negative(evidence_quote) => {
+            Some("honest plain 'no' misread as hedging")
+        }
+        _ => None,
+    }
+}
+
 /// Item 5: thread-settling for probe nudges. A probe (counterpart-anchored
 /// dig/verify advice) waits ~one tick for the counterpart's thread to
 /// close before surfacing — "premature fires" (the counterpart answers the
@@ -553,6 +697,60 @@ mod tests {
             last_counterpart_question_t: counterpart_q,
             last_user_question_t: user_q,
         }
+    }
+
+    #[test]
+    fn hygiene_rejects_the_review_exclusion_classes() {
+        // Permission slip flagged as leading (three separate review calls).
+        assert!(hygiene_rejection(
+            "leading",
+            "Ask it neutrally",
+            "and if no, that's totally fine, but would you intro us?",
+            true
+        )
+        .is_some());
+        // Honest plain "no" flagged as vague.
+        assert!(hygiene_rejection("vague_answer", "Pin it down", "No, not really.", true).is_some());
+        // But a LONG hedging answer containing "not really" is still vague.
+        assert!(hygiene_rejection(
+            "vague_answer",
+            "Pin it down",
+            "not really sure, I mean it kind of depends on the week and who's asking honestly",
+            true
+        )
+        .is_none());
+        // Recap flagged as pitching.
+        assert!(hygiene_rejection(
+            "pitching",
+            "Stop pitching",
+            "so it sounds like capacity is the main bottleneck for you",
+            true
+        )
+        .is_some());
+        // Leaked internals in the nudge text.
+        assert!(hygiene_rejection(
+            "compliment",
+            "PROSPECT 2: sounds great — ask for specifics",
+            "sounds great",
+            true
+        )
+        .is_some());
+        assert!(leaks_internals("founder 62% | prospect 38% ## Speaker stats"));
+        // Fabricated quote (non-empty, unmatched).
+        assert!(
+            hygiene_rejection("pitching", "Stop pitching", "we can 10x your revenue", false)
+                .is_some()
+        );
+        // Empty quote passes (state-dependent rules cite absence)…
+        assert!(hygiene_rejection("S-09", "Name what's missing", "", false).is_none());
+        // …and a clean flag passes untouched.
+        assert!(hygiene_rejection(
+            "pitching",
+            "Ask about their world",
+            "we built a platform that does everything",
+            true
+        )
+        .is_none());
     }
 
     #[test]

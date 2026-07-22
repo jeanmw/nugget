@@ -353,7 +353,7 @@ pub async fn run_general_observer(
         let gate_open = surface_gate
             .lock()
             .expect("surface gate mutex poisoned")
-            .would_admit(SurfaceTier::Normal, Instant::now());
+            .would_admit_uncapped(SurfaceTier::Normal, Instant::now());
         if !gate_open {
             continue;
         }
@@ -429,7 +429,8 @@ fn has_question_since(recent: &[Utterance], from_t: f64) -> bool {
         .any(|u| u.t_end > from_t && u.text.contains('?'))
 }
 
-fn matches_wrap_cue(text: &str) -> bool {
+/// Shared with the phase detector (`coach::suppress` — wind-down masks).
+pub(crate) fn matches_wrap_cue(text: &str) -> bool {
     let lower = text.to_lowercase();
     WRAP_CUE_PATTERNS.iter().any(|p| lower.contains(p))
 }

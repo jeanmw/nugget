@@ -197,9 +197,18 @@ fn write_rule(
     };
     let _ = writeln!(out, "Label: \"{}\"", label);
 
+    // Severity IS the gate tier (critical = interrupt, jumps the queue).
+    // Only the two act-NOW families earn it: a redirect while the user is
+    // mid-mistake, and a commercial moment about to evaporate. The
+    // observe-and-probe families (test-the-signal, pin-to-past, re-anchor)
+    // lose nothing surfacing at ambient cadence — 96% of nudges
+    // self-labelling critical is what flooded the gate (2026-07 review).
     let severity = match rule.family {
-        RuleFamily::Proactive => "suggestion",
-        _ => "critical",
+        RuleFamily::StopAndRedirect | RuleFamily::CommercialAction => "critical",
+        RuleFamily::TestTheSignal
+        | RuleFamily::PinToPast
+        | RuleFamily::Proactive
+        | RuleFamily::ReAnchor => "suggestion",
     };
     let _ = writeln!(out, "Severity: \"{}\"", severity);
 
@@ -480,6 +489,27 @@ mod tests {
             after.contains("\"suggestion\""),
             "proactive rule should be marked severity: suggestion"
         );
+    }
+
+    #[test]
+    fn severity_maps_families_to_interrupt_vs_ambient() {
+        // Phase 1 item 7: only the act-NOW families render critical.
+        // 96% self-labelled-critical was what flooded the gate; this
+        // mapping is a deliberate behavior change for shipped modes
+        // (noted in the commit) and must not silently drift back.
+        let mut m = vc_mode();
+        m.coach_rules[0].family = RuleFamily::StopAndRedirect;
+        m.coach_rules[1].family = RuleFamily::TestTheSignal;
+        m.coach_rules[2].family = RuleFamily::CommercialAction;
+        let p = coach_system_prompt(&m);
+        let seg = |id: &str| {
+            let start = p.find(id).unwrap();
+            let end = p[start..].find("\n\n").map(|e| start + e).unwrap_or(p.len());
+            p[start..end].to_string()
+        };
+        assert!(seg("VC-01").contains("Severity: \"critical\""));
+        assert!(seg("VC-02").contains("Severity: \"suggestion\""));
+        assert!(seg("VC-03").contains("Severity: \"critical\""));
     }
 
     #[test]

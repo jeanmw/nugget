@@ -799,7 +799,7 @@ fn spawn_guidance_pipeline(
             };
             let verdict = {
                 let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-                gate.admit_at(tier, &card.text, std::time::Instant::now())
+                gate.admit_at(tier, &card.text, false, std::time::Instant::now())
             };
             match verdict {
                 crate::coach::gate::GateVerdict::Admitted => {}
@@ -910,14 +910,11 @@ fn gate_admit_nudge(
     // whole call (the observer's would_admit peek can't see similarity).
     // The memory targets the LLM redundancy class; both deterministic
     // sources are already quieted at their source.
-    let dedup_text = if nudge.severity == "warn" || nudge.severity == "info" {
-        ""
-    } else {
-        nudge.text.as_str()
-    };
+    let source_rationed = nudge.severity == "warn" || nudge.severity == "info";
+    let dedup_text = if source_rationed { "" } else { nudge.text.as_str() };
     let verdict = {
         let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-        gate.admit_at(tier, dedup_text, std::time::Instant::now())
+        gate.admit_at(tier, dedup_text, source_rationed, std::time::Instant::now())
     };
     match verdict {
         crate::coach::gate::GateVerdict::Admitted => true,
@@ -3888,6 +3885,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
                 coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
                 coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
+                coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4515,6 +4513,7 @@ pub async fn stop_practice_session(
                 coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
                 coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
                 coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
+                coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -6195,6 +6194,7 @@ pub async fn stop_live_session(
                 coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
                 coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
                 coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
+                coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,

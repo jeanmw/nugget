@@ -753,7 +753,31 @@ pub async fn run_coach_loop(
                 let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances);
                 let anchored_on_counterpart =
                     anchor_u.is_some_and(|u| u.speaker == SpeakerId::Prospect);
+                let quote_matched = anchor_u.is_some();
                 nudge.t_anchor = anchor_u.map(|u| u.t_end).unwrap_or(fallback_anchor);
+
+                // Exclusion enforcement + evidence hygiene: the prompt
+                // states these exclusions, but the model violates them
+                // under agreeability pressure — enforce lexically. Dropped
+                // without being recorded (a hygiene reject isn't advice
+                // the founder saw).
+                if let Some(reason) = suppress::hygiene_rejection(
+                    &nudge.rule,
+                    &nudge.text,
+                    &nudge.evidence_quote,
+                    quote_matched,
+                ) {
+                    drop_counters
+                        .exclusion
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        text = %nudge.text,
+                        reason,
+                        "hygiene: dropped nudge"
+                    );
+                    continue;
+                }
 
                 // Answer-grace: a "stop pitching"-shaped flag inside the
                 // grace window after a direct counterpart question is the
@@ -857,15 +881,39 @@ pub(crate) fn anchor_utterance<'a>(
     quote: &str,
     new_utterances: &'a [Utterance],
 ) -> Option<&'a Utterance> {
-    let q = quote.trim().to_lowercase();
+    let mut q = quote.trim().to_lowercase();
+    // Models sometimes include the transcript's seat prefix in the quote
+    // ("prospect: we just use…") — strip one leading `word[ n]:` token so
+    // the quote compares against the utterance TEXT.
+    if let Some((head, rest)) = q.split_once(':') {
+        let head = head.trim();
+        if !head.is_empty()
+            && head.len() <= 14
+            && head
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ' ')
+        {
+            q = rest.trim_start().to_string();
+        }
+    }
     if q.is_empty() {
         return None;
     }
     // Slice by char count, not byte count, so non-ASCII doesn't panic.
-    let needle: String = q.chars().take(40).collect();
-    new_utterances
-        .iter()
-        .find(|u| u.text.to_lowercase().contains(&needle))
+    // 40 chars pins the anchor precisely; the 20-char fallback tolerates
+    // quotes that span an utterance boundary (Deepgram splits lines finer
+    // than the model perceives them) without opening the door to
+    // fabrication — a Context-cited or invented quote matches neither.
+    for take in [40usize, 20] {
+        let needle: String = q.chars().take(take).collect();
+        if let Some(u) = new_utterances
+            .iter()
+            .find(|u| u.text.to_lowercase().contains(&needle))
+        {
+            return Some(u);
+        }
+    }
+    None
 }
 
 /// The anchored utterance's t_end, for landing the nudge on the right line.

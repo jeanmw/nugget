@@ -25,7 +25,7 @@ use nugget_lib::coach::suppress::{
 use nugget_lib::coach::compose_system_prompt;
 use nugget_lib::coach::custom_mode::CustomMode;
 use nugget_lib::coach::prompts;
-use nugget_lib::coach::replay::drive_replay;
+use nugget_lib::coach::replay::drive_replay_counted;
 
 use crate::corpus;
 use crate::model::AnthropicClient;
@@ -1161,7 +1161,7 @@ async fn replay(cfg: &S4Config) -> Result<()> {
         );
         let errors = std::sync::atomic::AtomicUsize::new(0);
         let prompt = p.prompt.clone();
-        let nudges = drive_replay(to_utterances(&p.rows), &p.precheck, |tick| {
+        let (nudges, drops) = drive_replay_counted(to_utterances(&p.rows), &p.precheck, |tick| {
             let errors = &errors;
             let prompt = prompt.clone();
             async move {
@@ -1189,6 +1189,10 @@ async fn replay(cfg: &S4Config) -> Result<()> {
                 text: n.text,
             })
             .collect();
+        eprintln!(
+            "  [study4] {} drops: hygiene={} dwell={} grace={} debounce={} probe={}",
+            id8(&p.sid), drops.hygiene, drops.dwell, drops.answer_grace, drops.debounce, drops.probe_dropped,
+        );
         let matches = match_fuzzy(&fired, &p.labels);
         SessionResult {
             session_id: p.sid,

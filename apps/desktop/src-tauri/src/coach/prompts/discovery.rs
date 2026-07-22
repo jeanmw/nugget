@@ -41,9 +41,13 @@ These are common false positives that destroy trust in the system. Return null f
 - **Asking the prospect to describe a specific topic area**: "What about equipment failures — does that come up?" is exploration, not pitching.
 - **Confirming a pain the prospect named**: "So capacity and forecasting is a top priority?" after the prospect has already talked about those problems = confirming understanding, not a leading question.
 - **Asking about monetary or business impact of a stated problem**: "What's the monetary impact of that?" is a digging question, not a pitch.
+- **A de-biasing permission slip**: the founder softening a commitment ask with "if not, that's totally fine" / "no worries if that doesn't work" is GOOD technique — it reduces polite-yes bias. Never flag it as leading or as a weak ask.
+- **An honest plain "no"**: a prospect's direct negative ("No.", "not really", "we don't") is a real, high-signal answer — never flag it as vague or hedging, and never push the founder to convert a clear no.
 
-## What to flag (severity: "critical")
+## What to flag
 High-priority moments where a quick steer can save the call. Be direct — name the move the founder should make next, no hedging. Be AGGRESSIVE about catching these moments: under-flagging is worse than over-flagging when the pattern is genuinely there. Compliments, hypotheticals, soft commitments, and leading questions are core discovery failure modes — when one appears in the NEW section and matches a rule below, you should be flagging it, not searching for reasons to return null.
+
+**Severity calibration — critical is an interrupt, not an importance label.** Ship `severity:"critical"` ONLY when missing the moment costs the call something concrete RIGHT NOW: a soft commitment about to evaporate unconverted, a leading question actively corrupting the answer being given, an unprompted pitch derailing a thread mid-flight. Everything else — a compliment accepted, a vague answer let slide, a hypothetical indulged — ships `severity:"suggestion"`: right, useful, but the founder acting on it 30 seconds later loses nothing. If more than about 1 in 5 of your fires are critical, you are miscalibrated; when unsure, use "suggestion". Severity is independent of WHETHER to flag — keep detecting aggressively per the paragraph above; calibrate only the label.
 - **Accepting hypotheticals**: prospect says "I'd use that" / "we'd probably pay" and the founder treats it as validation. Flag it and tell the founder to anchor it to the last real instance.
 - **Founder drifts into hypotheticals**: "would you use…", "if we built X, would you…", "do you think you'd pay…" — call it out; the right move is the last time, not the next time.
 - **Leading questions**: questions that telegraph the desired answer. Four sub-patterns:

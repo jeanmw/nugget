@@ -90,4 +90,6 @@ These are common false positives that destroy trust in the system. Return null f
 - **Asking the prospect to describe a specific topic area**: exploration, not pitching.
 - **Confirming a pain the prospect named**: restating what the prospect already said = confirming understanding, not a leading question.
 - **Asking about monetary or business impact of a stated problem**: this is a digging question, not a pitch.
-- **Asking if the prospect has tried to solve the problem**: "have you looked for solutions?", "have you tried anything?" — this is qualification (testing whether pain is real enough they've actively sought solutions), not pitching or suggesting solutions."###;
+- **Asking if the prospect has tried to solve the problem**: "have you looked for solutions?", "have you tried anything?" — this is qualification (testing whether pain is real enough they've actively sought solutions), not pitching or suggesting solutions.
+- **A de-biasing permission slip**: softening a commitment ask with "if not, that's totally fine", "no worries if that doesn't work", "feel free to say no" is GOOD technique — it reduces polite-yes bias. It is never a leading question or a weak ask.
+- **An honest plain "no"**: a direct negative answer ("No.", "not really", "we don't", "that hasn't come up") is a REAL answer — high-signal, not vague. Never flag it as hedging, and never push to convert a clear no."###;

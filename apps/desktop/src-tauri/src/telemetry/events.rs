@@ -182,6 +182,9 @@ pub struct SessionEndedAttrs {
     /// Probe nudges dropped at thread-settling maturation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coach_probe_settle_dropped: Option<u32>,
+    /// Exclusion enforcement / evidence hygiene drops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_exclusion_dropped: Option<u32>,
     pub completed: bool,
     /// Live stereo (mic + system) sessions only: `true` when the system-audio
     /// channel (the remote party) never carried audio while the founder's mic
@@ -966,6 +969,7 @@ mod tests {
             coach_similar_dropped_cards: None,
             coach_answer_grace_dropped: None,
             coach_probe_settle_dropped: None,
+            coach_exclusion_dropped: None,
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1001,6 +1005,7 @@ mod tests {
             coach_similar_dropped_cards: None,
             coach_answer_grace_dropped: None,
             coach_probe_settle_dropped: None,
+            coach_exclusion_dropped: None,
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
@@ -1034,6 +1039,7 @@ mod tests {
             coach_similar_dropped_cards: Some(1),
             coach_answer_grace_dropped: Some(3),
             coach_probe_settle_dropped: Some(4),
+            coach_exclusion_dropped: Some(5),
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1055,6 +1061,7 @@ mod tests {
         assert_eq!(v["attrs"]["coach_similar_dropped_cards"], 1);
         assert_eq!(v["attrs"]["coach_answer_grace_dropped"], 3);
         assert_eq!(v["attrs"]["coach_probe_settle_dropped"], 4);
+        assert_eq!(v["attrs"]["coach_exclusion_dropped"], 5);
     }
 
     #[test]
@@ -1079,6 +1086,7 @@ mod tests {
                 coach_similar_dropped_cards: None,
                 coach_answer_grace_dropped: None,
                 coach_probe_settle_dropped: None,
+                coach_exclusion_dropped: None,
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,

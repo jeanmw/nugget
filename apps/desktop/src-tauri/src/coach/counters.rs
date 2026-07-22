@@ -33,8 +33,12 @@ pub struct CoachDropCounters {
     /// a direct counterpart question (answer-grace window).
     pub answer_grace: AtomicU32,
     /// Held probe nudges dropped at maturation (founder already probing,
-    /// or the counterpart's thread stayed open past the max hold).
+    /// or superseded by a newer probe).
     pub probe_settle: AtomicU32,
+    /// Nudges dropped by exclusion enforcement / evidence hygiene
+    /// (permission slips, honest negatives, recaps, leaked internals,
+    /// unverifiable evidence quotes).
+    pub exclusion: AtomicU32,
 }
 
 impl CoachDropCounters {
@@ -48,6 +52,7 @@ impl CoachDropCounters {
             dwell: self.dwell.load(Ordering::Relaxed),
             answer_grace: self.answer_grace.load(Ordering::Relaxed),
             probe_settle: self.probe_settle.load(Ordering::Relaxed),
+            exclusion: self.exclusion.load(Ordering::Relaxed),
         }
     }
 }
@@ -64,6 +69,7 @@ pub struct CoachDropSnapshot {
     pub dwell: u32,
     pub answer_grace: u32,
     pub probe_settle: u32,
+    pub exclusion: u32,
 }
 
 #[cfg(test)]
@@ -91,7 +97,7 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize snapshot");
         assert_eq!(
             json,
-            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0}"
+            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0}"
         );
     }
 }
