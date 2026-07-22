@@ -205,6 +205,34 @@ pub fn specs_for_mode(
     specs
 }
 
+/// Fire-anchor discipline for the observer's tick loop: fires must be
+/// grounded in speech observed on THIS observer's watch AND outside any
+/// sanctioned demo segment. While a demo is live the origin ADVANCES
+/// with the transcript head, so when the demo window lapses the trailing
+/// speech window has to refill with POST-demo monologue before anything
+/// may fire — without this, deferral turns into deferred misfire (the
+/// 2026-07-22 sales PACE-01 fired at 4:38 anchored in the very demo
+/// monologue it had just deferred through).
+#[derive(Debug, Default)]
+struct TickAnchors {
+    origin_t: Option<f64>,
+}
+
+impl TickAnchors {
+    /// The fire-anchor origin for this tick, or `None` when the tick must
+    /// not evaluate at all (no content yet, or a demo in progress).
+    fn on_tick(&mut self, latest_t_end: f64, in_demo: bool) -> Option<f64> {
+        if latest_t_end <= 0.0 {
+            return None;
+        }
+        if in_demo {
+            self.origin_t = Some(latest_t_end);
+            return None;
+        }
+        Some(*self.origin_t.get_or_insert(latest_t_end))
+    }
+}
+
 /// Evaluate one spec against a snapshot. `origin_t` is the transcript
 /// time at which this observer generation came alive: fires must be
 /// anchored in speech that happened on THIS observer's watch, so a
@@ -281,7 +309,7 @@ pub async fn run_timer_observer(
         .fold(0.0f64, f64::max)
         + 60.0;
     let mut last_fired: Vec<Option<f64>> = vec![None; specs.len()];
-    let mut origin_t: Option<f64> = None;
+    let mut anchors = TickAnchors::default();
     let mut last_emit_wall: Option<Instant> = None;
 
     loop {
@@ -305,20 +333,18 @@ pub async fn run_timer_observer(
                 ),
             )
         };
-        if snap.latest_t_end <= 0.0 {
-            continue;
-        }
         // A demo segment IS a sanctioned monologue — "let them talk"
         // during an agreed screen-share is the one tester-class misread
         // ("but YOU were telling the story"). Deferral, not suppression:
-        // the window re-evaluates once the demo cues age out.
-        if in_demo {
+        // the window re-evaluates once the demo cues age out — but the
+        // origin rides the transcript head through the demo so the
+        // deferred-through speech can never anchor a later fire. On the
+        // first content tick outside a demo, everything earlier is
+        // pre-observer transcript (resume preload / pre-swap
+        // conversation), never a valid anchor either.
+        let Some(origin) = anchors.on_tick(snap.latest_t_end, in_demo) else {
             continue;
-        }
-        // First tick with content: everything before this is pre-observer
-        // transcript (resume preload / pre-swap conversation), never a
-        // valid fire anchor.
-        let origin = *origin_t.get_or_insert(snap.latest_t_end);
+        };
 
         // Deferral, not suppression: eligibility is state-derived, so a
         // closed window re-evaluates 5s later with nothing lost.
@@ -455,6 +481,39 @@ mod tests {
         // Too early in the call: window not yet elapsed.
         let early = monologue(100.0, 0.0);
         assert!(check_timer(&early, &spec, &mut None, 0.0, true).is_none());
+    }
+
+    #[test]
+    fn demo_lapse_bumps_origin_so_demo_speech_cannot_anchor() {
+        // The 2026-07-22 sales dogfood fire: PACE-01 deferred through the
+        // demo, then fired seconds after the demo window lapsed — anchored
+        // in the sanctioned monologue itself. The origin must ride the
+        // transcript head during a demo so only POST-demo speech counts.
+        let spec = universal_pacing_spec();
+        let mut anchors = TickAnchors::default();
+        // Pre-demo tick anchors at first content.
+        assert_eq!(anchors.on_tick(30.0, false), Some(30.0));
+        // Demo ticks: no evaluation, origin advances with the transcript.
+        assert_eq!(anchors.on_tick(100.0, true), None);
+        assert_eq!(anchors.on_tick(300.0, true), None);
+        // Demo lapsed: the origin is the demo's end, not the old 30.0.
+        let origin = anchors.on_tick(305.0, false).expect("tick evaluates");
+        assert_eq!(origin, 300.0);
+        // 130s of post-demo monologue: inside the window, still quiet.
+        let snap = monologue(430.0, 0.0);
+        assert!(check_timer(&snap, &spec, &mut None, origin, true).is_none());
+        // A full window of post-demo monologue: now it's a real fire.
+        let snap = monologue(300.0 + PACING_WINDOW + 30.0, 0.0);
+        assert!(check_timer(&snap, &spec, &mut None, origin, true).is_some());
+    }
+
+    #[test]
+    fn tick_anchors_skip_empty_snapshots() {
+        let mut anchors = TickAnchors::default();
+        assert_eq!(anchors.on_tick(0.0, false), None, "no content yet");
+        assert_eq!(anchors.on_tick(12.0, false), Some(12.0));
+        // Later ticks keep the original origin.
+        assert_eq!(anchors.on_tick(50.0, false), Some(12.0));
     }
 
     #[test]
