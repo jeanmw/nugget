@@ -82,6 +82,70 @@ const DEMO_CUES: &[&str] = &[
     "do a demo",
 ];
 
+/// Talking ABOUT a demo is not a demo. The 2026-07-22 sales dogfood call
+/// armed the mask at 0:29 on "I thought before we START THE DEMO," and the
+/// resulting 240s window ate 11 valid S-02 fires — announcement/offer
+/// context must leave a cue inert. A cue is an announcement when a
+/// sequencing or offer marker sits immediately before it ("before we",
+/// "I'd love to", "want me to") or a deferral marker immediately after it
+/// ("later", "at the end"). Inert means inert: an announced cue neither
+/// arms nor refreshes the demo window — when the demo actually starts,
+/// the narration itself cues it ("share my screen", "can you see my
+/// screen"). A missed demo just means normal coaching continues; a false
+/// arm silences the coach for 4 minutes, so the asymmetry favors inert.
+const DEMO_ANNOUNCE_BEFORE: &[&str] = &[
+    "before",
+    "after",
+    "until",
+    "once we",
+    "when we",
+    "love to",
+    "happy to",
+    "want me to",
+    "do you want",
+    "would you like",
+    "should i",
+];
+const DEMO_ANNOUNCE_AFTER: &[&str] = &[
+    "later",
+    "at the end",
+    "after",
+    "next week",
+    "another time",
+    "some other time",
+    "at some point",
+];
+/// How close (in bytes) a marker must sit to the cue to read as its
+/// context — "before we actually start the demo" counts, a "before" a
+/// whole clause away does not.
+const ANNOUNCE_GAP_BEFORE: usize = 20;
+const ANNOUNCE_GAP_AFTER: usize = 15;
+
+fn demo_cue_is_announced(lower: &str, cue_start: usize, cue_end: usize) -> bool {
+    let before = DEMO_ANNOUNCE_BEFORE.iter().any(|m| {
+        lower.match_indices(m).any(|(p, _)| {
+            let m_end = p + m.len();
+            m_end <= cue_start && cue_start - m_end <= ANNOUNCE_GAP_BEFORE
+        })
+    });
+    before
+        || DEMO_ANNOUNCE_AFTER.iter().any(|m| {
+            lower
+                .match_indices(m)
+                .any(|(p, _)| p >= cue_end && p - cue_end <= ANNOUNCE_GAP_AFTER)
+        })
+}
+
+/// Whether this utterance contains a demo cue in ARMING context (at least
+/// one occurrence not announcement-marked).
+fn demo_cue_arms(lower: &str) -> bool {
+    DEMO_CUES.iter().any(|c| {
+        lower
+            .match_indices(c)
+            .any(|(s, m)| !demo_cue_is_announced(lower, s, s + m.len()))
+    })
+}
+
 /// A follow-up was concretely BOOKED — date/invite/calendar language.
 /// Either speaker counts (the counterpart saying "I'll send the invite"
 /// secures the step just as well).
@@ -202,7 +266,7 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
         if contains_any(&lower, PHASE_WRAP_CUES) {
             last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
         }
-        if contains_any(&lower, DEMO_CUES) {
+        if demo_cue_arms(&lower) {
             last_demo = Some(last_demo.map_or(u.t_end, |t| t.max(u.t_end)));
         }
         if contains_any(&lower, BOOKED_CUES) {
@@ -267,6 +331,45 @@ mod tests {
         // "let me show you" is drift, not a demo — deliberately absent.
         let drift = vec![utt(0.0, 4.0, SpeakerId::Founder, "let me show you what we built")];
         assert_eq!(det_signals(&drift).phase(), CallPhase::Normal);
+    }
+
+    #[test]
+    fn announced_demo_cues_are_inert() {
+        // The 2026-07-22 sales dogfood false arm, verbatim: sequencing talk
+        // about the demo masked 11 valid fires before anything was shown.
+        let announce = vec![utt(29.0, 32.0, SpeakerId::Founder, "I thought before we start the demo,")];
+        assert_eq!(det_signals(&announce).phase(), CallPhase::Normal);
+
+        // Offer context (labeled corpus, 1805c660): proposing a demo is not
+        // giving one.
+        let offer = vec![utt(
+            0.0,
+            4.0,
+            SpeakerId::Founder,
+            "I'd love to show you a demo of it. Is there anyone else that",
+        )];
+        assert_eq!(det_signals(&offer).phase(), CallPhase::Normal);
+        let offer = vec![utt(0.0, 4.0, SpeakerId::Founder, "want me to do a quick demo?")];
+        assert_eq!(det_signals(&offer).phase(), CallPhase::Normal);
+
+        // Deferral AFTER the cue ("later"-class) is announcement context too.
+        let defer = vec![utt(0.0, 4.0, SpeakerId::Founder, "we could do a demo later if useful")];
+        assert_eq!(det_signals(&defer).phase(), CallPhase::Normal);
+
+        // A marker far from the cue is NOT its context: the demo mention is
+        // the start of the demo, the "before" belongs to another clause.
+        let far = vec![utt(
+            0.0,
+            4.0,
+            SpeakerId::Founder,
+            "before I forget, remind me about pricing. okay, sharing my screen now",
+        )];
+        assert_eq!(det_signals(&far).phase(), CallPhase::Demo);
+
+        // The actual start still arms even when an announcement preceded it.
+        let mut utts = vec![utt(29.0, 32.0, SpeakerId::Founder, "I thought before we start the demo,")];
+        utts.push(utt(120.0, 124.0, SpeakerId::Founder, "okay, can you see my screen?"));
+        assert_eq!(det_signals(&utts).phase(), CallPhase::Demo);
 
         // Wind-down outranks a recent demo cue.
         utts.push(utt(60.0, 64.0, SpeakerId::Prospect, "this was great, I need to jump"));
