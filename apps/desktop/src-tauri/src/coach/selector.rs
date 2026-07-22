@@ -340,7 +340,11 @@ pub fn build_generated_mode_description(c: &Classification) -> String {
          The person being coached is the one running the call. Compile \
          generally-applicable rules for handling a {label} call well — flag the moves \
          that typically go wrong on this kind of call. Make no company-, product-, or \
-         person-specific assumptions; nothing beyond the call type is known.",
+         person-specific assumptions; nothing beyond the call type is known. Because \
+         this coach may run on calls with several other participants, prefer rules \
+         that watch the person being coached (their own moves); when a rule reacts to \
+         what someone else said, phrase the action as a question the coached person \
+         can ask rather than a judgment about the speaker.",
         label = c.call_type_label,
         reasoning = naturalize_seat_tokens(&c.reasoning),
     )
