@@ -42,6 +42,8 @@ const DEMO_WINDOW_SECS: f64 = 240.0;
 /// there costs one early state pass), but here a false wind-down masks
 /// content rules for 150s — so mid-call-plausible phrases ("another
 /// meeting", "running late", "one last thing") are deliberately absent.
+/// These STRONG cues arm alone; the softer closing register lives in
+/// `WEAK_WRAP_GROUPS` below and needs two-cue confirmation.
 const PHASE_WRAP_CUES: &[&str] = &[
     "wrap up",
     "wrapping up",
@@ -56,6 +58,7 @@ const PHASE_WRAP_CUES: &[&str] = &[
     "need to go",
     "have to jump",
     "need to jump",
+    "hop off",
     "out of time",
     "thanks for your time",
     "thank you for your time",
@@ -63,6 +66,38 @@ const PHASE_WRAP_CUES: &[&str] = &[
     "i should go",
     "let's wrap",
 ];
+
+/// Weak wind-down cues — the "circle back" register real calls actually
+/// close with. The 2026-07-22 dogfood calls' closings carried ZERO strong
+/// cues until the literal final utterance ("we'll sync, and we can circle
+/// back" / "circle back internally... we'll let you know" — 0/4 wind-downs
+/// detected), so recall needs this register; but each phrase alone is
+/// mid-call-plausible, so a weak cue only counts when a SECOND weak cue
+/// from a DIFFERENT group lands within the pair window (same utterance
+/// counts). Grouping exists because phrasings of one thought must not
+/// confirm each other — measured on the corpus: the only mid-call weak
+/// pair in ~40 sessions was "circle back" twice, 27s apart, which the
+/// distinct-group rule correctly rejects while all four real closings
+/// pair across groups.
+const WEAK_WRAP_GROUPS: &[&[&str]] = &[
+    &["circle back"],
+    &["we'll sync", "we will sync", "we can sync", "let's sync", "sync internally"],
+    &["we'll let you know", "we will let you know"],
+    &["next steps"],
+    &["get back to you"],
+    &["be in touch"],
+    &["great chatting", "great talking", "good chatting", "good talking"],
+    &[
+        "discuss internally",
+        "review internally",
+        "discuss with my team",
+        "discuss with the team",
+        "review it with my team",
+        "take it back to the team",
+        "take this back to the team",
+    ],
+];
+const WEAK_WRAP_PAIR_WINDOW_SECS: f64 = 90.0;
 
 const DEMO_CUES: &[&str] = &[
     "share my screen",
@@ -256,6 +291,7 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
     let mut last_demo: Option<f64> = None;
     let mut last_booked: Option<f64> = None;
     let mut last_soft: Option<f64> = None;
+    let mut weak_last: [Option<f64>; WEAK_WRAP_GROUPS.len()] = Default::default();
 
     for u in utterances {
         if !u.is_final {
@@ -265,6 +301,22 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
         let lower = u.text.to_lowercase();
         if contains_any(&lower, PHASE_WRAP_CUES) {
             last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
+        }
+        for (gi, group) in WEAK_WRAP_GROUPS.iter().enumerate() {
+            if contains_any(&lower, group) {
+                // A hit confirms wind-down iff a DIFFERENT group hit inside
+                // the pair window (two phrasings of one thought never
+                // self-confirm; two distinct closing moves do — including
+                // within a single utterance, since earlier groups of this
+                // same pass are already recorded).
+                let paired = weak_last.iter().enumerate().any(|(gj, t)| {
+                    gj != gi && t.is_some_and(|t| u.t_end - t <= WEAK_WRAP_PAIR_WINDOW_SECS)
+                });
+                if paired {
+                    last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
+                }
+                weak_last[gi] = Some(weak_last[gi].map_or(u.t_end, |t| t.max(u.t_end)));
+            }
         }
         if demo_cue_arms(&lower) {
             last_demo = Some(last_demo.map_or(u.t_end, |t| t.max(u.t_end)));
@@ -374,6 +426,65 @@ mod tests {
         // Wind-down outranks a recent demo cue.
         utts.push(utt(60.0, 64.0, SpeakerId::Prospect, "this was great, I need to jump"));
         assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+    }
+
+    #[test]
+    fn weak_wrap_pair_confirms_winddown() {
+        // 2026-07-22 sales dogfood closing, verbatim: two distinct weak
+        // groups in ONE utterance ("we'll sync" + "circle back").
+        let utts = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(300.0, 305.0, SpeakerId::Prospect, "we'll we'll sync, and we can circle back."),
+        ];
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+
+        // Fundraising dogfood closing: "circle back" + "we'll let you know".
+        let utts = vec![
+            utt(0.0, 5.0, SpeakerId::Founder, "so our traction this quarter"),
+            utt(
+                400.0,
+                406.0,
+                SpeakerId::Prospect,
+                "we'll just circle back internally. We'll review your deck, and we'll let you know.",
+            ),
+        ];
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+
+        // Cross-utterance, cross-speaker pairing inside the window
+        // (0dfc3584's closing: founder "next steps" + prospect "circle back").
+        let utts = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(500.0, 503.0, SpeakerId::Founder, "So what's the concrete next steps? Like,"),
+            utt(509.0, 512.0, SpeakerId::Prospect, "circle back internally. We'll, maybe have, a donut"),
+        ];
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+    }
+
+    #[test]
+    fn weak_wrap_needs_two_distinct_groups() {
+        // A single weak cue is mid-call-plausible and must not mask.
+        let single = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(300.0, 304.0, SpeakerId::Prospect, "you circle back too, if you can get, like,"),
+        ];
+        assert_eq!(det_signals(&single).phase(), CallPhase::Normal);
+
+        // The measured mid-call repeat (e5366b7e, 27s apart): the SAME
+        // group twice is one thought rephrased, never a confirmation.
+        let repeat = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(1604.0, 1607.0, SpeakerId::Prospect, "Cool. Let me let me circle back, like,"),
+            utt(1631.0, 1635.0, SpeakerId::Prospect, "regardless. So let me let me circle back internally and then"),
+        ];
+        assert_eq!(det_signals(&repeat).phase(), CallPhase::Normal);
+
+        // Distinct groups OUTSIDE the pair window don't confirm either.
+        let stale = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(100.0, 104.0, SpeakerId::Prospect, "I'll circle back on that point"),
+            utt(300.0, 304.0, SpeakerId::Founder, "okay, so next steps on the integration side"),
+        ];
+        assert_eq!(det_signals(&stale).phase(), CallPhase::Normal);
     }
 
     #[test]
