@@ -223,6 +223,14 @@ use crate::coach::general::QuestionRecency;
 /// still monologuing past it is fair game again.
 pub const ANSWER_GRACE_SECS: f64 = 45.0;
 
+/// Fundraising's shorter grace. Its F-rules are answer-QUALITY rules, so
+/// a full 45s hold would blind them to the very thing they judge — but
+/// the 2026-07-22 dogfood showed F-01/F-04 reflex-firing seconds into an
+/// answer, before the founder could possibly have answered directly or
+/// the "tangent" could prove to be one. 20s lets the answer land; a
+/// violation still visible past it re-fires on the next tick.
+pub const FUNDRAISING_ANSWER_GRACE_SECS: f64 = 20.0;
+
 /// How many extra coach ticks (~12s each) a probe nudge may wait for the
 /// counterpart's thread to settle before it's stale.
 const PROBE_MAX_HELD_TICKS: u32 = 2;
@@ -249,6 +257,10 @@ pub struct PrecheckCfg {
     /// General — its GEN-05/06 observations ARE the wind-down feature and
     /// its rules are structural, not content coaching.
     pub phase_masks_enabled: bool,
+    /// Per-mode grace window (secs). Fundraising runs a shorter one — see
+    /// `FUNDRAISING_ANSWER_GRACE_SECS`. The derived Default is 0.0, which
+    /// is inert because the default `grace_rules` set is empty.
+    pub grace_secs: f64,
 }
 
 impl PrecheckCfg {
@@ -271,8 +283,12 @@ impl PrecheckCfg {
                 ]);
             }
             "fundraising" => {
-                // F-rules are answer-quality rules that legitimately fire
-                // mid-answer (F-01 buried answer IS about answering).
+                // F-01/F-04/F-05 judge the ANSWER, so they get only the
+                // short fundraising grace (not the full 45s, which would
+                // blind them to what they exist to judge). F-02 stays out:
+                // numbers evasion is question-anchored and time-critical
+                // by design, and it never misfired in dogfood.
+                grace.extend(["F-01".to_string(), "F-04".to_string(), "F-05".to_string()]);
                 commit.extend(["F-03a".to_string(), "F-03b".to_string(), "F-06".to_string()]);
             }
             "general" => {
@@ -314,6 +330,11 @@ impl PrecheckCfg {
             commit_rules: commit,
             hold_exempt,
             phase_masks_enabled: mode_wire != "general",
+            grace_secs: if mode_wire == "fundraising" {
+                FUNDRAISING_ANSWER_GRACE_SECS
+            } else {
+                ANSWER_GRACE_SECS
+            },
         }
     }
 
@@ -355,7 +376,7 @@ impl PrecheckCfg {
         }
         recency.last_counterpart_question_t.is_some_and(|qt| {
             nudge.t_anchor >= qt
-                && nudge.t_anchor - qt < ANSWER_GRACE_SECS
+                && nudge.t_anchor - qt < self.grace_secs
                 && recency.last_substantive_counterpart_t <= qt
         })
     }
@@ -807,10 +828,30 @@ mod tests {
         assert!(s.commit_rules.contains("S-09"));
         let g = PrecheckCfg::for_mode("general", None);
         assert!(g.grace_rules.contains("GEN-03"));
-        // Fundraising: answer-quality rules legitimately fire mid-answer.
+        // Fundraising: answer-quality rules get the SHORT grace only.
         let f = PrecheckCfg::for_mode("fundraising", None);
-        assert!(f.grace_rules.is_empty());
+        assert!(f.grace_rules.contains("F-01"));
+        assert!(f.grace_rules.contains("F-04"));
+        assert!(f.grace_rules.contains("F-05"));
+        assert!(!f.grace_rules.contains("F-02"), "numbers evasion is time-critical");
         assert!(f.commit_rules.contains("F-06"));
+        assert_eq!(f.grace_secs, FUNDRAISING_ANSWER_GRACE_SECS);
+        assert_eq!(d.grace_secs, ANSWER_GRACE_SECS);
+    }
+
+    #[test]
+    fn fundraising_grace_is_short_and_rule_scoped() {
+        // Dogfood 2026-07-22: F-01 fired 0s and F-04 12s into an answer —
+        // reflex flags on answers that hadn't had a chance to land. The
+        // 20s window holds those; past it, mid-answer critique resumes
+        // (that's what F-rules are FOR, hence not the 45s default).
+        let cfg = PrecheckCfg::for_mode("fundraising", None);
+        let r = recency(115.0, 110.0, Some(100.0), None);
+        assert!(cfg.answer_grace_blocked(&nudge("F-01", 112.0), &r));
+        assert!(cfg.answer_grace_blocked(&nudge("F-04", 119.0), &r));
+        assert!(!cfg.answer_grace_blocked(&nudge("F-04", 125.0), &r), "past 20s is fair game");
+        // F-02 is not grace-scoped even inside the window.
+        assert!(!cfg.answer_grace_blocked(&nudge("F-02", 112.0), &r));
     }
 
     #[test]
