@@ -11,9 +11,10 @@
 //! min-gap-limited fires) into parameterized specs:
 //!
 //! - a universal pacing rule (`PACE-01`, "Let them talk") for discovery,
-//!   sales and custom sessions — NOT fundraising (a pitch is a monologue
-//!   by format; its F-05 stays a turn-structure LLM rule) and NOT General
-//!   (GEN-01 already owns it there);
+//!   sales and custom sessions, and a LONG-threshold variant for
+//!   fundraising (a pitch is a monologue by format, so only a ramble past
+//!   pitch length fires; F-05 stays a turn-structure LLM rule) — NOT
+//!   General (GEN-01 already owns it there);
 //! - per-mode compiled timer rules (`MethodologyRule.timer_match`), which
 //!   are excluded from the LLM coach prompt and served here instead.
 //!
@@ -54,6 +55,16 @@ const PACING_WINDOW: f64 = 180.0;
 const PACING_SPEECH_MIN: f64 = 120.0;
 const PACING_OTHER_MAX: f64 = 10.0;
 const PACING_MIN_GAP: f64 = 300.0;
+
+// Fundraising pacing threshold. A pitch is a monologue by format, so the
+// 120s universal threshold would flag every competent pitch — but the
+// 2026-07-22 fundraising dogfood ramble ran ~5 unbroken minutes while the
+// blanket PACE-01 exclusion left no deterministic backstop (F-05 fired
+// once at 0:37; the LLM's own pacing nudge died at the 150s gate floor).
+// 240s of voiced speech with zero investor engagement is past any pitch
+// section's natural length. Window/tolerance derive from the same ratios
+// as compiled timers.
+const FUNDRAISING_SPEECH_MIN: f64 = 240.0;
 
 // Compiled-timer derivation. The compiler states only intent (who + how
 // long); the tuning ratios are derived here so they can evolve without
@@ -152,6 +163,34 @@ fn universal_pacing_spec() -> TimerSpec {
     }
 }
 
+/// The long-form variant fundraising gets: same rule id (one pacing
+/// family for debounce/dedup/telemetry), thresholds derived at 240s via
+/// the compiled-timer ratios so only past-pitch-length rambles fire.
+fn fundraising_pacing_spec() -> TimerSpec {
+    let mut spec = universal_pacing_spec();
+    spec.text = "You've had the floor ~4 min.".to_string();
+    spec.speech_min_secs = FUNDRAISING_SPEECH_MIN;
+    spec.window_secs = FUNDRAISING_SPEECH_MIN * CUSTOM_WINDOW_FACTOR;
+    spec.other_max_secs =
+        (FUNDRAISING_SPEECH_MIN * CUSTOM_OTHER_MAX_FRACTION).clamp(8.0, 20.0);
+    spec.min_gap_secs = FUNDRAISING_SPEECH_MIN.max(PACING_MIN_GAP);
+    spec
+}
+
+/// Which universal pacing spec a mode's timer observer gets. A mode's own
+/// compiled user-side timer always outranks either variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UniversalPacing {
+    /// 120s voiced — conversational modes, where a monologue is a
+    /// methodology violation in itself.
+    Standard,
+    /// 240s voiced — monologue-by-format modes (fundraising): the pitch
+    /// is sanctioned, the endless ramble is not.
+    LongForm,
+    /// No universal timer (General runs its own GEN-01 observer).
+    None,
+}
+
 /// Derive runnable specs from a compiled rule's `timer_match`. Returns an
 /// empty vec for rules without one; `Any` expands to BOTH sides (one spec
 /// each) so "either party monologuing" actually covers the counterpart.
@@ -186,12 +225,12 @@ fn specs_from_rule(rule: &MethodologyRule) -> Vec<TimerSpec> {
 }
 
 /// The spec set for one coach-layer generation: the mode's compiled timer
-/// rules, plus the universal pacing rule UNLESS the mode ships its own
-/// user-side timer (the author's threshold wins — two monologue timers
-/// would double-fire on the same stretch).
+/// rules, plus the mode's universal pacing variant UNLESS the mode ships
+/// its own user-side timer (the author's threshold wins — two monologue
+/// timers would double-fire on the same stretch).
 pub fn specs_for_mode(
     custom_rules: Option<&[MethodologyRule]>,
-    include_universal: bool,
+    pacing: UniversalPacing,
 ) -> Vec<TimerSpec> {
     let mut specs: Vec<TimerSpec> = custom_rules
         .unwrap_or(&[])
@@ -199,8 +238,15 @@ pub fn specs_for_mode(
         .flat_map(specs_from_rule)
         .collect();
     let has_user_timer = specs.iter().any(|s| s.speaker == SpeakerId::Founder);
-    if include_universal && !has_user_timer {
-        specs.insert(0, universal_pacing_spec());
+    let universal = match pacing {
+        UniversalPacing::Standard => Some(universal_pacing_spec()),
+        UniversalPacing::LongForm => Some(fundraising_pacing_spec()),
+        UniversalPacing::None => None,
+    };
+    if let Some(spec) = universal {
+        if !has_user_timer {
+            specs.insert(0, spec);
+        }
     }
     specs
 }
@@ -610,31 +656,58 @@ mod tests {
     fn specs_for_mode_prefers_the_modes_own_user_timer() {
         // A mode with its own user-side timer: no PACE-01, author's rule wins.
         let rules = vec![timer_rule(180, LexicalSpeaker::User)];
-        let specs = specs_for_mode(Some(&rules), true);
+        let specs = specs_for_mode(Some(&rules), UniversalPacing::Standard);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].rule_id, "TT-01");
 
         // A counterpart-side timer coexists with the universal user one.
         let rules = vec![timer_rule(240, LexicalSpeaker::Counterpart)];
-        let specs = specs_for_mode(Some(&rules), true);
+        let specs = specs_for_mode(Some(&rules), UniversalPacing::Standard);
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].rule_id, PACING_RULE_ID);
         assert_eq!(specs[1].rule_id, "TT-01");
 
         // An `Any` timer covers the user side, so PACE-01 stays out.
         let rules = vec![timer_rule(240, LexicalSpeaker::Any)];
-        let specs = specs_for_mode(Some(&rules), true);
+        let specs = specs_for_mode(Some(&rules), UniversalPacing::Standard);
         assert_eq!(specs.len(), 2, "founder + prospect specs from the Any rule");
         assert!(specs.iter().all(|s| s.rule_id == "TT-01"));
 
         // No custom rules: just the universal spec.
-        let specs = specs_for_mode(None, true);
+        let specs = specs_for_mode(None, UniversalPacing::Standard);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].rule_id, PACING_RULE_ID);
 
-        // Universal excluded (fundraising): nothing at all.
-        let specs = specs_for_mode(None, false);
+        // No universal (General never reaches here, but the arm exists).
+        let specs = specs_for_mode(None, UniversalPacing::None);
         assert!(specs.is_empty());
+    }
+
+    #[test]
+    fn fundraising_gets_the_long_form_pacing_spec() {
+        let specs = specs_for_mode(None, UniversalPacing::LongForm);
+        assert_eq!(specs.len(), 1);
+        let spec = &specs[0];
+        // Same family id: debounce, dedup and telemetry treat pacing as
+        // one rule regardless of mode.
+        assert_eq!(spec.rule_id, PACING_RULE_ID);
+        assert_eq!(spec.speech_min_secs, FUNDRAISING_SPEECH_MIN);
+        // Shape invariants, not exact ratios (they may be retuned): the
+        // pitch-length threshold is at least double the conversational
+        // one, with a slack window and a bounded engagement tolerance.
+        assert!(spec.speech_min_secs >= 2.0 * PACING_SPEECH_MIN);
+        assert!(spec.window_secs > spec.speech_min_secs);
+        assert!(spec.other_max_secs >= 8.0 && spec.other_max_secs <= 20.0);
+        assert!(spec.min_gap_secs >= PACING_MIN_GAP);
+
+        // A 4-minute unbroken ramble past the window fires; a 3-minute
+        // one (fine for a pitch) does not.
+        let ramble = monologue(420.0, 0.0);
+        let n = check_timer(&ramble, spec, &mut None, 0.0, true).expect("ramble fires");
+        assert_eq!(n.rule, PACING_RULE_ID);
+        assert_eq!(n.text, "You've had the floor ~7 min.");
+        let pitch = monologue(210.0, 0.0);
+        assert!(check_timer(&pitch, spec, &mut None, 0.0, true).is_none());
     }
 
     #[test]

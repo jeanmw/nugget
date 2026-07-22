@@ -1084,17 +1084,23 @@ impl CoachTarget {
         }
     }
 
-    /// Whether this mode gets the universal deterministic pacing timer
+    /// Which universal deterministic pacing timer this mode gets
     /// (`coach::timers::PACING_RULE_ID`). Mode-derived policy, kept on the
     /// target like `seat_labels` so a new mode makes this decision at the
-    /// enum, not at a buried spawn site. Fundraising is excluded — a pitch
-    /// is a monologue by format (its F-05 stays a turn-structure LLM rule);
-    /// General never reaches this (it runs GEN-01 via its own observer).
-    fn wants_universal_pacing(&self) -> bool {
-        !matches!(
+    /// enum, not at a buried spawn site. Fundraising runs the LONG-form
+    /// variant — a pitch is a monologue by format (its F-05 stays a
+    /// turn-structure LLM rule), but a past-pitch-length ramble still
+    /// deserves the deterministic backstop; General never reaches this
+    /// (it runs GEN-01 via its own observer).
+    fn universal_pacing(&self) -> crate::coach::timers::UniversalPacing {
+        if matches!(
             self,
             CoachTarget::Builtin(crate::coach::BuiltinMode::Fundraising)
-        )
+        ) {
+            crate::coach::timers::UniversalPacing::LongForm
+        } else {
+            crate::coach::timers::UniversalPacing::Standard
+        }
     }
 }
 
@@ -1341,16 +1347,16 @@ pub(crate) async fn spawn_coach_layer(
         }
     } else {
         // Every other coached mode gets the deterministic timer observer:
-        // the universal pacing rule (per `wants_universal_pacing`) plus any
-        // compiled `timer_match` rules. The LLM never asserts elapsed time
-        // (0/28 valid timer fires in the 2026-07 review); turn-taking lives
-        // here instead. General keeps its own GEN-01 observer above.
+        // the mode's universal pacing variant (per `universal_pacing`) plus
+        // any compiled `timer_match` rules. The LLM never asserts elapsed
+        // time (0/28 valid timer fires in the 2026-07 review); turn-taking
+        // lives here instead. General keeps its own GEN-01 observer above.
         let custom_rules = match &target {
             CoachTarget::Custom(cm) => Some(cm.coach_rules.as_slice()),
             _ => None,
         };
         let specs =
-            crate::coach::timers::specs_for_mode(custom_rules, target.wants_universal_pacing());
+            crate::coach::timers::specs_for_mode(custom_rules, target.universal_pacing());
         if !specs.is_empty() {
             tokio::spawn(crate::coach::timers::run_timer_observer(
                 Arc::clone(&ctx.buffer),
