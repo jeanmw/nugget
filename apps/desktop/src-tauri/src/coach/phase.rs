@@ -223,6 +223,52 @@ const SOFT_COMMIT_CUES: &[&str] = &[
     "follow up with you",
 ];
 
+/// Day/time-agreement pattern: an explicit scheduling move plus a concrete
+/// day in the SAME utterance reads as a booking ("we can set up a call
+/// maybe next Tuesday at five" — the one real booking across the
+/// 2026-07-22 dogfood calls, which the invite/calendar lexicon missed).
+/// The verb list is deliberately narrow: corpus-measured false positives
+/// killed "talk"/"meet" ("we'll talk to you tomorrow then", "Friday
+/// afternoons I'm locked in..."), and bare "schedule"/"book" tokens hit
+/// noun uses ("my schedule on Tuesday", "we're fully booked"). Day words
+/// match on token boundaries so habitual plurals ("Mondays") don't count.
+const BOOKED_SCHED_PHRASES: &[&str] = &[
+    "set up a call",
+    "set up a meeting",
+    "set up some time",
+    "set up time",
+    "schedule a",
+    "schedule it",
+    "schedule something",
+    "schedule time",
+    "book a",
+    "book us",
+    "book it",
+    "book time",
+    "put time on",
+    "put some time on",
+    "grab time",
+    "grab a slot",
+];
+const BOOKED_DAY_TOKENS: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "tomorrow",
+];
+
+fn day_time_agreement(lower: &str) -> bool {
+    if !contains_any(lower, BOOKED_SCHED_PHRASES) {
+        return false;
+    }
+    let tokens = crate::coach::suppress::token_set(lower);
+    BOOKED_DAY_TOKENS.iter().any(|d| tokens.contains(*d))
+}
+
 fn contains_any(lower: &str, cues: &[&str]) -> bool {
     cues.iter().any(|c| lower.contains(c))
 }
@@ -321,7 +367,7 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
         if demo_cue_arms(&lower) {
             last_demo = Some(last_demo.map_or(u.t_end, |t| t.max(u.t_end)));
         }
-        if contains_any(&lower, BOOKED_CUES) {
+        if contains_any(&lower, BOOKED_CUES) || day_time_agreement(&lower) {
             last_booked = Some(last_booked.map_or(u.t_end, |t| t.max(u.t_end)));
         }
         if contains_any(&lower, SOFT_COMMIT_CUES) {
@@ -513,5 +559,37 @@ mod tests {
         // Neutral scheduling talk about THEIR business doesn't count either.
         let utts = vec![utt(0.0, 5.0, SpeakerId::Prospect, "our scheduling is a mess honestly")];
         assert_eq!(det_signals(&utts).secured_t, None);
+    }
+
+    #[test]
+    fn day_time_agreement_reads_as_booked() {
+        // The one real booking in the 2026-07-22 dogfood calls, verbatim —
+        // missed by the invite/calendar lexicon.
+        let utts = vec![utt(
+            0.0,
+            5.0,
+            SpeakerId::Founder,
+            "Yeah. We can set up a call maybe next Tuesday at five.",
+        )];
+        assert_eq!(det_signals(&utts).secured_t, Some(5.0));
+        let utts = vec![utt(0.0, 4.0, SpeakerId::Prospect, "let's book a time for Thursday then")];
+        assert_eq!(det_signals(&utts).secured_t, Some(4.0));
+    }
+
+    #[test]
+    fn day_time_agreement_rejects_measured_false_positives() {
+        // Corpus-measured near-misses that must NOT read as bookings: noun
+        // "schedule", habitual plural days, day-of-week routine talk, and
+        // vague next-touch phrasing without a scheduling move.
+        for text in [
+            "my schedule on Tuesday is completely packed",
+            "we usually meet on Mondays to review the pipeline",
+            "And then Friday afternoons I'm basically locked in pulling the weekly report",
+            "we'll talk to you tomorrow then",
+            "I think tomorrow, it will be a bit more the things that we're gonna talk about",
+        ] {
+            let utts = vec![utt(0.0, 5.0, SpeakerId::Prospect, text)];
+            assert_eq!(det_signals(&utts).secured_t, None, "{text}");
+        }
     }
 }
