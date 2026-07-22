@@ -1331,6 +1331,15 @@ pub(crate) async fn spawn_coach_layer(
         }
     }
 
+    // Per-mode pre-check policy (answer-grace + probe-hold rule sets),
+    // shared verbatim with the eval replay driver via PrecheckCfg::for_mode.
+    let precheck = Arc::new(crate::coach::suppress::PrecheckCfg::for_mode(
+        &wire,
+        match &target {
+            CoachTarget::Custom(cm) => Some(cm),
+            _ => None,
+        },
+    ));
     tokio::spawn(coach_loop::run_coach_loop(
         ctx.install_id.clone(),
         ctx.coach_model.clone(),
@@ -1340,6 +1349,7 @@ pub(crate) async fn spawn_coach_layer(
         ctx.stats_tx.clone(),
         gen_rx_coach,
         call_state.clone(),
+        precheck,
         Arc::clone(&ctx.drop_counters),
     ));
 
@@ -3876,6 +3886,8 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
                 coach_similar_dropped_nudges: drop_snapshot.map(|s| s.similar_nudge),
                 coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
+                coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
+                coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4501,6 +4513,8 @@ pub async fn stop_practice_session(
                 coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
                 coach_similar_dropped_nudges: drop_snapshot.map(|s| s.similar_nudge),
                 coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
+                coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
+                coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -6179,6 +6193,8 @@ pub async fn stop_live_session(
                 coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
                 coach_similar_dropped_nudges: drop_snapshot.map(|s| s.similar_nudge),
                 coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
+                coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
+                coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,
@@ -9150,7 +9166,15 @@ pub async fn replay_session_nudges(
         .collect();
 
     let client = reqwest::Client::new();
-    let nudges = crate::coach::replay::drive_replay(utterances, |tick| {
+    // Same pre-check policy a live session of this mode would run.
+    let replay_custom = crate::coach::SessionMode::from_wire(&mode);
+    let replay_custom = match &replay_custom {
+        crate::coach::SessionMode::Custom(id) => load_custom_mode_sync(&app, id),
+        _ => None,
+    };
+    let precheck =
+        crate::coach::suppress::PrecheckCfg::for_mode(&mode, replay_custom.as_ref());
+    let nudges = crate::coach::replay::drive_replay(utterances, &precheck, |tick| {
         let client = client.clone();
         let install_id_str = install_id_str.clone();
         let coach_model = coach_model.clone();

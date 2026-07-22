@@ -176,6 +176,12 @@ pub struct SessionEndedAttrs {
     pub coach_similar_dropped_nudges: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coach_similar_dropped_cards: Option<u32>,
+    /// Founder-behavior nudges held while answering a direct question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_answer_grace_dropped: Option<u32>,
+    /// Probe nudges dropped at thread-settling maturation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_probe_settle_dropped: Option<u32>,
     pub completed: bool,
     /// Live stereo (mic + system) sessions only: `true` when the system-audio
     /// channel (the remote party) never carried audio while the founder's mic
@@ -958,6 +964,8 @@ mod tests {
             coach_dwell_dropped: None,
             coach_similar_dropped_nudges: None,
             coach_similar_dropped_cards: None,
+            coach_answer_grace_dropped: None,
+            coach_probe_settle_dropped: None,
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -991,6 +999,8 @@ mod tests {
             coach_dwell_dropped: None,
             coach_similar_dropped_nudges: None,
             coach_similar_dropped_cards: None,
+            coach_answer_grace_dropped: None,
+            coach_probe_settle_dropped: None,
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
@@ -1022,6 +1032,8 @@ mod tests {
             coach_dwell_dropped: Some(0),
             coach_similar_dropped_nudges: Some(2),
             coach_similar_dropped_cards: Some(1),
+            coach_answer_grace_dropped: Some(3),
+            coach_probe_settle_dropped: Some(4),
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1041,6 +1053,8 @@ mod tests {
         assert_eq!(v["attrs"]["coach_dwell_dropped"], 0);
         assert_eq!(v["attrs"]["coach_similar_dropped_nudges"], 2);
         assert_eq!(v["attrs"]["coach_similar_dropped_cards"], 1);
+        assert_eq!(v["attrs"]["coach_answer_grace_dropped"], 3);
+        assert_eq!(v["attrs"]["coach_probe_settle_dropped"], 4);
     }
 
     #[test]
@@ -1063,6 +1077,8 @@ mod tests {
                 coach_dwell_dropped: None,
                 coach_similar_dropped_nudges: None,
                 coach_similar_dropped_cards: None,
+                coach_answer_grace_dropped: None,
+                coach_probe_settle_dropped: None,
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,

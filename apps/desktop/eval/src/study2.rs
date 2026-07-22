@@ -89,7 +89,7 @@ pub fn to_utterances(rows: &[UtteranceRow]) -> Vec<Utterance> {
 /// dry-run cost estimator (no API calls).
 pub async fn count_ticks(rows: &[UtteranceRow]) -> usize {
     let mut n = 0usize;
-    drive_replay(to_utterances(rows), |_t| {
+    drive_replay(to_utterances(rows), &Default::default(), |_t| {
         n += 1;
         async { None }
     })
@@ -134,10 +134,11 @@ async fn run_arm(
     client: &AnthropicClient,
     model: &str,
     system_prompt: &str,
+    precheck: &nugget_lib::coach::suppress::PrecheckCfg,
     utts: Vec<Utterance>,
 ) -> ArmRun {
     let errors = AtomicUsize::new(0);
-    let nudges = drive_replay(utts, |tick| {
+    let nudges = drive_replay(utts, precheck, |tick| {
         let errors = &errors;
         async move {
             match client
@@ -449,9 +450,19 @@ async fn eval_session(
     );
 
     let utts = to_utterances(cand.rows);
+    // Each arm replays with ITS mode's pre-check policy, mirroring what
+    // spawn_coach_layer would build live.
+    let curated_precheck = nugget_lib::coach::suppress::PrecheckCfg::for_mode(
+        study1::kind_str(cand.kind),
+        None,
+    );
+    let generated_precheck = nugget_lib::coach::suppress::PrecheckCfg::for_mode(
+        &format!("custom:{}", generated_mode.id),
+        Some(&generated_mode),
+    );
     let (curated, generated) = tokio::join!(
-        run_arm(client, model, &curated_prompt, utts.clone()),
-        run_arm(client, model, &generated_prompt, utts),
+        run_arm(client, model, &curated_prompt, &curated_precheck, utts.clone()),
+        run_arm(client, model, &generated_prompt, &generated_precheck, utts),
     );
 
     for (arm_name, arm) in [("curated", &curated), ("generated", &generated)] {

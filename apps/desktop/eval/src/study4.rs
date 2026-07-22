@@ -1063,6 +1063,7 @@ async fn replay(cfg: &S4Config) -> Result<()> {
         meta: S4SessionMeta,
         last_t: f64,
         prompt: String,
+        precheck: nugget_lib::coach::suppress::PrecheckCfg,
         rows: Vec<nugget_lib::store::UtteranceRow>,
     }
 
@@ -1088,6 +1089,13 @@ async fn replay(cfg: &S4Config) -> Result<()> {
                 continue;
             }
         };
+        // Same pre-check policy spawn_coach_layer builds live for this mode.
+        let custom_ref = meta
+            .mode
+            .strip_prefix("custom:")
+            .and_then(|id| modes.iter().find(|m| m.id == id));
+        let precheck =
+            nugget_lib::coach::suppress::PrecheckCfg::for_mode(&meta.mode, custom_ref);
         if let Some(label) = &meta.auto_coach_label {
             notes.push(format!(
                 "`{}` was live auto-coach-swapped (\"{label}\") — replaying its ORIGINAL mode `{}` diverges from what actually coached the call",
@@ -1107,6 +1115,7 @@ async fn replay(cfg: &S4Config) -> Result<()> {
             meta,
             last_t,
             prompt,
+            precheck,
             rows,
         });
     }
@@ -1152,7 +1161,7 @@ async fn replay(cfg: &S4Config) -> Result<()> {
         );
         let errors = std::sync::atomic::AtomicUsize::new(0);
         let prompt = p.prompt.clone();
-        let nudges = drive_replay(to_utterances(&p.rows), |tick| {
+        let nudges = drive_replay(to_utterances(&p.rows), &p.precheck, |tick| {
             let errors = &errors;
             let prompt = prompt.clone();
             async move {

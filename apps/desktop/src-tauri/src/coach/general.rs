@@ -166,6 +166,14 @@ pub(crate) fn utterance_asks_question(text: &str) -> bool {
 pub(crate) struct QuestionRecency {
     /// t_end of the latest finalized utterance.
     pub latest_t_end: f64,
+    /// t_end of the newest finalized counterpart utterance (any content) —
+    /// the probe-hold's "is their thread still open" cursor.
+    pub last_counterpart_utt_t: f64,
+    /// t_end of the newest SUBSTANTIVE counterpart utterance (long enough
+    /// to be a turn, not backchannel). The answer-grace check uses it to
+    /// distinguish "founder still answering the question" from "the Q&A
+    /// completed and the founder launched something new".
+    pub last_substantive_counterpart_t: f64,
     /// t_end of the newest finalized counterpart utterance containing '?'.
     pub last_counterpart_question_t: Option<f64>,
     /// t_end of the newest finalized user utterance containing '?'.
@@ -1097,6 +1105,8 @@ mod tests {
         // question — zero elapsed. Must be dropped.
         let fresh = QuestionRecency {
             latest_t_end: 302.0,
+            last_counterpart_utt_t: 302.0,
+            last_substantive_counterpart_t: 302.0,
             last_counterpart_question_t: Some(300.0),
             last_user_question_t: Some(100.0),
         };
@@ -1104,12 +1114,16 @@ mod tests {
         // Just under the 30s floor: still dropped. At the floor: allowed.
         let almost = QuestionRecency {
             latest_t_end: 329.0,
+            last_counterpart_utt_t: 329.0,
+            last_substantive_counterpart_t: 329.0,
             last_counterpart_question_t: Some(300.0),
             last_user_question_t: Some(100.0),
         };
         assert!(!dwell_backstop_ok("GEN-02", &almost));
         let aged = QuestionRecency {
             latest_t_end: 330.0,
+            last_counterpart_utt_t: 330.0,
+            last_substantive_counterpart_t: 330.0,
             last_counterpart_question_t: Some(300.0),
             last_user_question_t: Some(100.0),
         };
@@ -1118,12 +1132,16 @@ mod tests {
         // GEN-03 keys on the USER's newest question with a 15s floor.
         let fresh_user = QuestionRecency {
             latest_t_end: 110.0,
+            last_counterpart_utt_t: 110.0,
+            last_substantive_counterpart_t: 110.0,
             last_counterpart_question_t: None,
             last_user_question_t: Some(100.0),
         };
         assert!(!dwell_backstop_ok("GEN-03", &fresh_user));
         let aged_user = QuestionRecency {
             latest_t_end: 115.0,
+            last_counterpart_utt_t: 115.0,
+            last_substantive_counterpart_t: 115.0,
             last_counterpart_question_t: None,
             last_user_question_t: Some(100.0),
         };
@@ -1134,6 +1152,8 @@ mod tests {
     fn dwell_backstop_drops_unverifiable_and_ignores_other_rules() {
         let no_questions = QuestionRecency {
             latest_t_end: 500.0,
+            last_counterpart_utt_t: 500.0,
+            last_substantive_counterpart_t: 500.0,
             last_counterpart_question_t: None,
             last_user_question_t: None,
         };

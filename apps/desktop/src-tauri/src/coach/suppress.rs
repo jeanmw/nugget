@@ -210,6 +210,229 @@ pub fn text_similarity(a: &str, b: &str) -> f64 {
 /// is high. Tune against Study 4 before loosening.
 pub const CONTENT_SIM_THRESHOLD: f64 = 0.8;
 
+// ── Answer-grace + probe-hold pre-checks (Phase 1 items 3 & 5) ───────
+
+use crate::coach::coach_loop::Nudge;
+use crate::coach::custom_mode::{CustomMode, RuleFamily, RuleTarget};
+use crate::coach::general::QuestionRecency;
+
+/// How long after a counterpart question the founder's talking is treated
+/// as ANSWERING it. "Flagged mid-answer" was ~15% of review noise —
+/// "stop pitching" while answering "so what does your product do?" is the
+/// canonical trust-killer. 45s covers a substantive answer; a founder
+/// still monologuing past it is fair game again.
+pub const ANSWER_GRACE_SECS: f64 = 45.0;
+
+/// How many extra coach ticks (~12s each) a probe nudge may wait for the
+/// counterpart's thread to settle before it's stale.
+const PROBE_MAX_HELD_TICKS: u32 = 2;
+
+/// Per-mode rule sets driving the pre-checks. Built once per coach-layer
+/// generation (and per replayed session in the eval) so the live loop and
+/// the replay driver share one policy.
+#[derive(Debug, Clone, Default)]
+pub struct PrecheckCfg {
+    /// Normalized ids held during the answer-grace window: rules that
+    /// flag the FOUNDER for talking/pitching, which misfire while the
+    /// founder is answering a direct question.
+    pub grace_rules: HashSet<String>,
+    /// Normalized ids of momentum-critical conversion rules — NEVER held
+    /// or grace-suppressed (a soft commitment evaporates in seconds).
+    pub commit_rules: HashSet<String>,
+    /// Normalized ids that are counterpart-anchored but NOT dig-deeper
+    /// probes, so the probe-hold must not touch them. GEN-02 ("you
+    /// haven't addressed their question") anchors on the counterpart's
+    /// question, and its "already probing" drop would fire exactly when
+    /// the founder dodges by asking their own question.
+    pub hold_exempt: HashSet<String>,
+}
+
+impl PrecheckCfg {
+    pub fn for_mode(mode_wire: &str, custom: Option<&CustomMode>) -> Self {
+        let mut grace: HashSet<String> = HashSet::new();
+        let mut commit: HashSet<String> = HashSet::new();
+        let mut hold_exempt: HashSet<String> = HashSet::new();
+        match mode_wire {
+            "discovery" => {
+                grace.insert("pitching".into());
+                commit.insert("soft_commit".into());
+            }
+            "sales" => {
+                grace.extend(["S-02".to_string(), "S-03".to_string()]);
+                commit.extend([
+                    "S-05".to_string(),
+                    "S-09".to_string(),
+                    "S-11".to_string(),
+                    "S-12b".to_string(),
+                ]);
+            }
+            "fundraising" => {
+                // F-rules are answer-quality rules that legitimately fire
+                // mid-answer (F-01 buried answer IS about answering).
+                commit.extend(["F-03a".to_string(), "F-03b".to_string(), "F-06".to_string()]);
+            }
+            "general" => {
+                // The inverted misfire from Jean's corpus: "ask them a
+                // question" while she was answering THEIR question.
+                grace.insert("GEN-03".into());
+                hold_exempt.insert("GEN-02".into());
+            }
+            _ => {}
+        }
+        if let Some(cm) = custom {
+            // The built-in sets are hand-picked talking/pitching rules; the
+            // custom equivalent needs a semantic filter on top of the
+            // family/target sweep — a StopAndRedirect rule like "stop
+            // reading your notes" has nothing to do with answering and must
+            // not be grace-held.
+            const TALKING_HINTS: &[&str] = &[
+                "pitch", "talk", "monolog", "lectur", "sell", "explain", "story",
+                "ramble", "dominat", "floor",
+            ];
+            for r in &cm.coach_rules {
+                let id = normalize_rule(&r.id);
+                match r.family {
+                    RuleFamily::StopAndRedirect if r.target == RuleTarget::User => {
+                        let hay = format!("{} {}", r.name, r.trigger).to_lowercase();
+                        if TALKING_HINTS.iter().any(|h| hay.contains(h)) {
+                            grace.insert(id);
+                        }
+                    }
+                    RuleFamily::CommercialAction => {
+                        commit.insert(id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            grace_rules: grace,
+            commit_rules: commit,
+            hold_exempt,
+        }
+    }
+
+    /// Item 3: hold "stop pitching"-shaped fires while the founder is
+    /// inside the grace window after a direct counterpart question — the
+    /// flagged moment is (part of) the answer, not a violation. The
+    /// question must also be the counterpart's newest SUBSTANTIVE turn:
+    /// once they've taken a real turn after it (not backchannel), the Q&A
+    /// completed and a fresh founder monologue is fair game — otherwise a
+    /// stray "what do you mean?" grants 45s of blanket pitching immunity.
+    pub(crate) fn answer_grace_blocked(&self, nudge: &Nudge, recency: &QuestionRecency) -> bool {
+        if !self.grace_rules.contains(&nudge.rule) {
+            return false;
+        }
+        recency.last_counterpart_question_t.is_some_and(|qt| {
+            nudge.t_anchor >= qt
+                && nudge.t_anchor - qt < ANSWER_GRACE_SECS
+                && recency.last_substantive_counterpart_t <= qt
+        })
+    }
+}
+
+/// Item 5: thread-settling for probe nudges. A probe (counterpart-anchored
+/// dig/verify advice) waits ~one tick for the counterpart's thread to
+/// close before surfacing — "premature fires" (the counterpart answers the
+/// probe unprompted seconds later) were ~12% of review noise, and the
+/// uptake data says ~10s of latency on this class is free. Founder-behavior
+/// violations and commit-family conversions are never held.
+#[derive(Default)]
+pub(crate) struct ProbeHold {
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    nudge: Nudge,
+    /// Newest counterpart utterance t_end when last checked — "the thread
+    /// is still open" = this advanced since.
+    counterpart_t: f64,
+    held_ticks: u32,
+}
+
+pub(crate) enum OfferOutcome {
+    Fire(Nudge),
+    Held {
+        /// A previously pending probe was replaced (never shown) — the
+        /// caller counts it as a settle drop so telemetry sees the class.
+        superseded: bool,
+    },
+}
+
+pub(crate) enum ProbeTickOutcome {
+    /// Nothing pending (or still held).
+    None,
+    /// The thread settled (or the max hold elapsed) — surface the held
+    /// nudge now. At max hold we EMIT rather than drop: a probe about a
+    /// long counterpart story is the advice the founder most needs, and
+    /// the plan's intent was ~10s of latency, never suppression.
+    Emit(Nudge),
+    /// The founder asked a question after the anchor — they're already
+    /// executing the probe; surfacing it now flags them mid-compliance.
+    /// (Deliberately topic-blind: conversations are locally coherent, so
+    /// a founder question right after the moment is usually the follow-up.
+    /// The probe_settle counter watches this trade-off in dogfood.)
+    DroppedAlreadyProbing,
+}
+
+impl ProbeHold {
+    /// Offer a fresh nudge. `Fire` = surface it NOW; `Held` = it's
+    /// probe-shaped and waits a tick. A newer probe replaces an older
+    /// pending one (the newer moment supersedes) but INHERITS its hold
+    /// clock — otherwise a sustained counterpart monologue producing a
+    /// fresh probe every tick would reset the cap forever and nothing
+    /// would ever surface.
+    pub(crate) fn offer(
+        &mut self,
+        nudge: Nudge,
+        anchored_on_counterpart: bool,
+        cfg: &PrecheckCfg,
+        recency: &QuestionRecency,
+    ) -> OfferOutcome {
+        let is_probe = anchored_on_counterpart
+            && !cfg.commit_rules.contains(&nudge.rule)
+            && !cfg.hold_exempt.contains(&nudge.rule);
+        if !is_probe {
+            return OfferOutcome::Fire(nudge);
+        }
+        let (superseded, inherited_ticks) = match self.pending.take() {
+            Some(old) => (true, old.held_ticks),
+            None => (false, 0),
+        };
+        self.pending = Some(Pending {
+            nudge,
+            counterpart_t: recency.last_counterpart_utt_t,
+            held_ticks: inherited_ticks,
+        });
+        OfferOutcome::Held { superseded }
+    }
+
+    /// Run once per coach tick BEFORE processing the model's new output,
+    /// with fresh transcript facts. At most one outcome per tick.
+    pub(crate) fn tick(&mut self, recency: &QuestionRecency) -> ProbeTickOutcome {
+        let Some(mut p) = self.pending.take() else {
+            return ProbeTickOutcome::None;
+        };
+        if recency
+            .last_user_question_t
+            .is_some_and(|qt| qt > p.nudge.t_anchor)
+        {
+            return ProbeTickOutcome::DroppedAlreadyProbing;
+        }
+        if recency.last_counterpart_utt_t > p.counterpart_t
+            && p.held_ticks < PROBE_MAX_HELD_TICKS
+        {
+            // Thread still open: they kept talking since we last looked.
+            p.held_ticks += 1;
+            p.counterpart_t = recency.last_counterpart_utt_t;
+            self.pending = Some(p);
+            return ProbeTickOutcome::None;
+        }
+        // Settled, or max hold reached — surface it (late beats never).
+        ProbeTickOutcome::Emit(p.nudge)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +529,265 @@ mod tests {
                 "Pin down a date for that follow-up"
             ) >= CONTENT_SIM_THRESHOLD
         );
+    }
+
+    fn nudge(rule: &str, t_anchor: f64) -> Nudge {
+        Nudge {
+            emoji: "🎯".into(),
+            label: "Test".into(),
+            text: format!("advice for {rule}"),
+            severity: "critical".into(),
+            rule: rule.into(),
+            evidence_quote: String::new(),
+            t_anchor,
+        }
+    }
+
+    fn recency(latest: f64, counterpart_utt: f64, counterpart_q: Option<f64>, user_q: Option<f64>) -> QuestionRecency {
+        QuestionRecency {
+            latest_t_end: latest,
+            last_counterpart_utt_t: counterpart_utt,
+            // Tests treat the question itself as the newest substantive
+            // counterpart turn unless they say otherwise.
+            last_substantive_counterpart_t: counterpart_q.unwrap_or(0.0),
+            last_counterpart_question_t: counterpart_q,
+            last_user_question_t: user_q,
+        }
+    }
+
+    #[test]
+    fn answer_grace_holds_pitching_inside_the_window_only() {
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        // Counterpart asked at t=100; founder flagged for pitching at t=120
+        // — they're answering. Same flag at t=160 (past 45s) is fair game.
+        let r = recency(125.0, 110.0, Some(100.0), None);
+        assert!(cfg.answer_grace_blocked(&nudge("pitching", 120.0), &r));
+        assert!(!cfg.answer_grace_blocked(&nudge("pitching", 160.0), &r));
+        // A flag anchored BEFORE the question isn't an answer to it.
+        assert!(!cfg.answer_grace_blocked(&nudge("pitching", 90.0), &r));
+        // Non-grace rules pass through; no counterpart question ever = pass.
+        assert!(!cfg.answer_grace_blocked(&nudge("compliment", 120.0), &r));
+        let no_q = recency(125.0, 110.0, None, None);
+        assert!(!cfg.answer_grace_blocked(&nudge("pitching", 120.0), &no_q));
+    }
+
+    #[test]
+    fn precheck_cfg_builds_per_mode_sets() {
+        let d = PrecheckCfg::for_mode("discovery", None);
+        assert!(d.grace_rules.contains("pitching"));
+        assert!(d.commit_rules.contains("soft_commit"));
+        let s = PrecheckCfg::for_mode("sales", None);
+        assert!(s.grace_rules.contains("S-02"));
+        assert!(s.commit_rules.contains("S-09"));
+        let g = PrecheckCfg::for_mode("general", None);
+        assert!(g.grace_rules.contains("GEN-03"));
+        // Fundraising: answer-quality rules legitimately fire mid-answer.
+        let f = PrecheckCfg::for_mode("fundraising", None);
+        assert!(f.grace_rules.is_empty());
+        assert!(f.commit_rules.contains("F-06"));
+    }
+
+    #[test]
+    fn probe_hold_emits_once_the_thread_settles() {
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        let mut hold = ProbeHold::default();
+        // Counterpart-anchored probe: held.
+        let r0 = recency(100.0, 100.0, None, None);
+        assert!(matches!(
+            hold.offer(nudge("vague_answer", 100.0), true, &cfg, &r0),
+            OfferOutcome::Held { superseded: false }
+        ));
+        // Next tick: counterpart said nothing new → thread settled → emit.
+        let r1 = recency(102.0, 100.0, None, None);
+        match hold.tick(&r1) {
+            ProbeTickOutcome::Emit(n) => assert_eq!(n.rule, "vague_answer"),
+            _ => panic!("expected Emit"),
+        }
+        // Nothing pending afterwards.
+        assert!(matches!(hold.tick(&r1), ProbeTickOutcome::None));
+    }
+
+    #[test]
+    fn probe_hold_drops_when_founder_already_probing() {
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        let mut hold = ProbeHold::default();
+        let r0 = recency(100.0, 100.0, None, None);
+        assert!(matches!(
+            hold.offer(nudge("compliment", 100.0), true, &cfg, &r0),
+            OfferOutcome::Held { .. }
+        ));
+        // The founder asked a question AFTER the anchor — mid-compliance.
+        let r1 = recency(110.0, 100.0, None, Some(108.0));
+        assert!(matches!(hold.tick(&r1), ProbeTickOutcome::DroppedAlreadyProbing));
+    }
+
+    #[test]
+    fn probe_hold_emits_at_max_hold_even_if_thread_stays_open() {
+        // A probe about a LONG counterpart story is the advice the founder
+        // most needs — max hold surfaces it late rather than dropping it.
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        let mut hold = ProbeHold::default();
+        let r0 = recency(100.0, 100.0, None, None);
+        assert!(matches!(
+            hold.offer(nudge("no_past_example", 100.0), true, &cfg, &r0),
+            OfferOutcome::Held { .. }
+        ));
+        // Ticks 1 and 2: counterpart keeps elaborating — still held.
+        assert!(matches!(
+            hold.tick(&recency(112.0, 111.0, None, None)),
+            ProbeTickOutcome::None
+        ));
+        assert!(matches!(
+            hold.tick(&recency(124.0, 123.0, None, None)),
+            ProbeTickOutcome::None
+        ));
+        // Tick 3: still talking — max hold reached, surfaces anyway.
+        match hold.tick(&recency(136.0, 135.0, None, None)) {
+            ProbeTickOutcome::Emit(n) => assert_eq!(n.rule, "no_past_example"),
+            _ => panic!("expected Emit at max hold"),
+        }
+    }
+
+    #[test]
+    fn answer_grace_closes_once_counterpart_takes_a_substantive_turn() {
+        // "what do you mean?" at t=100, founder answers, counterpart takes
+        // a real 5s turn at t=115-120, founder then launches an unprompted
+        // pitch at t=130 — the Q&A completed; no immunity.
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        let mut r = recency(132.0, 120.0, Some(100.0), None);
+        r.last_substantive_counterpart_t = 120.0;
+        assert!(!cfg.answer_grace_blocked(&nudge("pitching", 130.0), &r));
+        // Backchannel after the question (not substantive) keeps the
+        // grace window open.
+        let mut r = recency(132.0, 120.0, Some(100.0), None);
+        r.last_substantive_counterpart_t = 100.0;
+        assert!(cfg.answer_grace_blocked(&nudge("pitching", 130.0), &r));
+    }
+
+    #[test]
+    fn custom_grace_rules_require_a_talking_shaped_trigger() {
+        use crate::coach::custom_mode::{
+            MethodologyRule, ModeSource, RuleExample,
+        };
+        fn rule(id: &str, name: &str, trigger: &str, family: RuleFamily) -> MethodologyRule {
+            MethodologyRule {
+                id: id.into(),
+                name: name.into(),
+                family,
+                trigger: trigger.into(),
+                examples: Vec::<RuleExample>::new(),
+                nudge_action: "do the thing".into(),
+                emoji_default: "X".into(),
+                target: RuleTarget::User,
+                lexical_match: None,
+                timer_match: None,
+            }
+        }
+        let cm = CustomMode {
+            id: "cm_x".into(),
+            slug: "x".into(),
+            label: "X".into(),
+            emoji: "X".into(),
+            accent_color: "#000".into(),
+            persona: "p".into(),
+            one_liner: "o".into(),
+            coach_rules: vec![
+                rule("CX-01", "Pitching mid-interview", "USER shifts to selling their product.", RuleFamily::StopAndRedirect),
+                rule("CX-02", "Notes crutch", "USER reads their notes verbatim.", RuleFamily::StopAndRedirect),
+                rule("CX-03", "Close it", "A concrete next step is overdue.", RuleFamily::CommercialAction),
+            ],
+            guidance_focus: vec![],
+            shared_triggers: vec![],
+            nudge_level: 3,
+            user_label: None,
+            counterpart_label: None,
+            source: ModeSource {
+                free_form_description: "d".into(),
+                ingested_urls: vec![],
+                compiled_at: 0,
+                compiler_model: "t".into(),
+            },
+            version: 1,
+        };
+        let cfg = PrecheckCfg::for_mode("custom:cm_x", Some(&cm));
+        assert!(cfg.grace_rules.contains("CX-01"), "talking-shaped rule is grace-held");
+        assert!(!cfg.grace_rules.contains("CX-02"), "notes rule has nothing to do with answering");
+        assert!(cfg.commit_rules.contains("CX-03"));
+    }
+
+    #[test]
+    fn probe_hold_never_holds_founder_anchored_or_commit_rules() {
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        let mut hold = ProbeHold::default();
+        let r = recency(100.0, 100.0, None, None);
+        // Founder-anchored: instant.
+        assert!(matches!(
+            hold.offer(nudge("leading", 100.0), false, &cfg, &r),
+            OfferOutcome::Fire(_)
+        ));
+        // Commit-family, even counterpart-anchored: instant (the moment
+        // evaporates in seconds).
+        assert!(matches!(
+            hold.offer(nudge("soft_commit", 100.0), true, &cfg, &r),
+            OfferOutcome::Fire(_)
+        ));
+        // Hold-exempt (GEN-02 in general mode): counterpart-anchored but
+        // never a probe — instant.
+        let g = PrecheckCfg::for_mode("general", None);
+        assert!(matches!(
+            hold.offer(nudge("GEN-02", 100.0), true, &g, &r),
+            OfferOutcome::Fire(_)
+        ));
+    }
+
+    #[test]
+    fn newer_probe_supersedes_but_inherits_the_hold_clock() {
+        let cfg = PrecheckCfg::for_mode("discovery", None);
+        let mut hold = ProbeHold::default();
+        let r = recency(100.0, 100.0, None, None);
+        assert!(matches!(
+            hold.offer(nudge("compliment", 100.0), true, &cfg, &r),
+            OfferOutcome::Held { superseded: false }
+        ));
+        let r2 = recency(112.0, 112.0, None, None);
+        assert!(matches!(
+            hold.offer(nudge("vague_answer", 112.0), true, &cfg, &r2),
+            OfferOutcome::Held { superseded: true }
+        ));
+        // Settles → the NEWER one emits.
+        let r3 = recency(114.0, 112.0, None, None);
+        match hold.tick(&r3) {
+            ProbeTickOutcome::Emit(n) => assert_eq!(n.rule, "vague_answer"),
+            _ => panic!("expected Emit of the superseding probe"),
+        }
+
+        // Clock inheritance: a sustained monologue producing a fresh probe
+        // every tick must still hit the max-hold cap and surface something.
+        let mut hold = ProbeHold::default();
+        let mut t = 100.0;
+        assert!(matches!(
+            hold.offer(nudge("compliment", t), true, &cfg, &recency(t, t, None, None)),
+            OfferOutcome::Held { .. }
+        ));
+        for i in 0..PROBE_MAX_HELD_TICKS {
+            t += 12.0;
+            // Thread still open each tick…
+            assert!(matches!(
+                hold.tick(&recency(t, t, None, None)),
+                ProbeTickOutcome::None
+            ), "tick {i} should still hold");
+            // …and a fresh probe replaces the pending one, inheriting ticks.
+            assert!(matches!(
+                hold.offer(nudge("vague_answer", t), true, &cfg, &recency(t, t, None, None)),
+                OfferOutcome::Held { superseded: true }
+            ));
+        }
+        // Next tick: cap reached — surfaces despite the open thread.
+        t += 12.0;
+        assert!(matches!(
+            hold.tick(&recency(t, t, None, None)),
+            ProbeTickOutcome::Emit(_)
+        ));
     }
 
     #[test]

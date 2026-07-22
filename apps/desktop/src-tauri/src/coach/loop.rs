@@ -447,6 +447,8 @@ impl TranscriptBuffer {
     /// as `build_coach_prompt` so "now" matches what the model evaluated.
     pub(crate) fn question_recency(&self) -> crate::coach::general::QuestionRecency {
         let mut latest_t_end = 0.0_f64;
+        let mut counterpart_t = 0.0_f64;
+        let mut counterpart_substantive_t = 0.0_f64;
         let mut counterpart_q: Option<f64> = None;
         let mut user_q: Option<f64> = None;
         for u in &self.utterances {
@@ -454,6 +456,14 @@ impl TranscriptBuffer {
                 continue;
             }
             latest_t_end = latest_t_end.max(u.t_end);
+            if u.speaker == SpeakerId::Prospect {
+                counterpart_t = counterpart_t.max(u.t_end);
+                // ≥3s voiced reads as a real turn; shorter is backchannel
+                // ("mm-hmm", "right") that must not close the grace window.
+                if u.t_end - u.t_start >= 3.0 {
+                    counterpart_substantive_t = counterpart_substantive_t.max(u.t_end);
+                }
+            }
             // Lexical detection too, not just '?' — Deepgram drops the
             // question mark often enough that a '?'-only anchor lets the
             // dwell gate measure the wrong (older) question.
@@ -471,6 +481,8 @@ impl TranscriptBuffer {
         }
         crate::coach::general::QuestionRecency {
             latest_t_end,
+            last_counterpart_utt_t: counterpart_t,
+            last_substantive_counterpart_t: counterpart_substantive_t,
             last_counterpart_question_t: counterpart_q,
             last_user_question_t: user_q,
         }
@@ -603,10 +615,14 @@ pub async fn run_coach_loop(
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
+    precheck: Arc<crate::coach::suppress::PrecheckCfg>,
     drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
 ) {
+    use crate::coach::suppress::{self, ProbeTickOutcome};
+
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
+    let mut probe_hold = suppress::ProbeHold::default();
     // Poll faster until the first nudge surfaces (or the opening window closes),
     // so the first nudge isn't held back by the full tick. See FIRST_NUDGE_TICK.
     let mut first_nudge_fired = false;
@@ -636,48 +652,69 @@ pub async fn run_coach_loop(
         let now = std::time::Instant::now();
         recent_nudges.retain(|n| now.duration_since(n.timestamp).as_secs_f64() < DEBOUNCE_SECS);
 
-        let (user_prompt, stats, new_utterances, fallback_anchor, question_recency) = {
+        // Facts first: the probe-hold matures on EVERY tick (a settled
+        // thread is precisely the no-new-content case), so recency is
+        // computed even when there's nothing new to coach.
+        let (prompt_data, question_recency) = {
             let mut buf = buffer.lock().await;
+            let recency = buf.question_recency();
             if !buf.has_new_content() {
-                continue;
-            }
-            let split = buf.build_coach_prompt();
-            let mut prompt = split.user_prompt;
+                (None, recency)
+            } else {
+                let split = buf.build_coach_prompt();
+                let mut prompt = split.user_prompt;
 
-            if let Some(ref cs) = call_state {
-                let state = cs.read().await;
-                let elapsed = buf
-                    .context
-                    .session_start
-                    .map(|s| s.elapsed().as_secs() as f64 / 60.0)
-                    .unwrap_or(0.0);
-                let planned = buf
-                    .context
-                    .planned_duration
-                    .map(|d| d.as_secs() as f64 / 60.0);
-                prompt.push_str("\n\n");
-                prompt.push_str(&state.format_block(elapsed, planned));
-            }
-
-            // Append recent nudges so the model knows what it already flagged
-            if !recent_nudges.is_empty() {
-                prompt.push_str("\n\n## Recent nudges (DO NOT REPEAT these):\n");
-                for n in &recent_nudges {
-                    prompt.push_str(&format!("- [{}] {}\n", n.rule, n.text));
+                if let Some(ref cs) = call_state {
+                    let state = cs.read().await;
+                    let elapsed = buf
+                        .context
+                        .session_start
+                        .map(|s| s.elapsed().as_secs() as f64 / 60.0)
+                        .unwrap_or(0.0);
+                    let planned = buf
+                        .context
+                        .planned_duration
+                        .map(|d| d.as_secs() as f64 / 60.0);
+                    prompt.push_str("\n\n");
+                    prompt.push_str(&state.format_block(elapsed, planned));
                 }
-            }
 
-            let stats = buf.compute_stats();
-            buf.mark_coached();
-            (
-                prompt,
-                stats,
-                split.new_utterances,
-                split.anchor_t_end,
-                buf.question_recency(),
-            )
+                // Append recent nudges so the model knows what it already flagged
+                if !recent_nudges.is_empty() {
+                    prompt.push_str("\n\n## Recent nudges (DO NOT REPEAT these):\n");
+                    for n in &recent_nudges {
+                        prompt.push_str(&format!("- [{}] {}\n", n.rule, n.text));
+                    }
+                }
+
+                let stats = buf.compute_stats();
+                buf.mark_coached();
+                (
+                    Some((prompt, stats, split.new_utterances, split.anchor_t_end)),
+                    recency,
+                )
+            }
         };
 
+        // Item 5 maturation: a held probe resolves against this tick's facts.
+        match probe_hold.tick(&question_recency) {
+            ProbeTickOutcome::None => {}
+            ProbeTickOutcome::Emit(nudge) => {
+                tracing::info!(rule = %nudge.rule, text = %nudge.text, "probe nudge released (thread settled)");
+                let _ = nudge_tx.send(nudge);
+                first_nudge_fired = true;
+            }
+            ProbeTickOutcome::DroppedAlreadyProbing => {
+                drop_counters
+                    .probe_settle
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::info!("probe hold: dropped — founder is already probing this thread");
+            }
+        }
+
+        let Some((user_prompt, stats, new_utterances, fallback_anchor)) = prompt_data else {
+            continue;
+        };
         if user_prompt.is_empty() {
             continue;
         }
@@ -713,8 +750,27 @@ pub async fn run_coach_loop(
                 // the utterance whose text contains the evidence_quote (case-
                 // insensitive); fall back to the latest new-section utterance
                 // if the model's quote doesn't match any line verbatim.
-                nudge.t_anchor = anchor_for_quote(&nudge.evidence_quote, &new_utterances)
-                    .unwrap_or(fallback_anchor);
+                let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances);
+                let anchored_on_counterpart =
+                    anchor_u.is_some_and(|u| u.speaker == SpeakerId::Prospect);
+                nudge.t_anchor = anchor_u.map(|u| u.t_end).unwrap_or(fallback_anchor);
+
+                // Answer-grace: a "stop pitching"-shaped flag inside the
+                // grace window after a direct counterpart question is the
+                // founder ANSWERING, not violating. Dropped without being
+                // recorded, so it may legitimately re-fire once the answer
+                // has run long past the window.
+                if precheck.answer_grace_blocked(&nudge, &question_recency) {
+                    drop_counters
+                        .answer_grace
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        text = %nudge.text,
+                        "answer grace: dropped — founder is answering a direct question"
+                    );
+                    continue;
+                }
 
                 // Debounce: same normalized rule OR near-verbatim same advice
                 // under a different rule name (cross-rule redundancy was ~35%
@@ -727,20 +783,50 @@ pub async fn run_coach_loop(
                     });
 
                 if !same_rule && !same_text {
-                    tracing::info!(
-                        rule = %nudge.rule,
-                        text = %nudge.text,
-                        severity = %nudge.severity,
-                        t_anchor = nudge.t_anchor,
-                        "coach nudge"
-                    );
+                    // Recorded at OFFER time (not emit) so the model's
+                    // "recent nudges" block and the debounce cover a held
+                    // probe too.
                     recent_nudges.push(RecentNudge {
                         rule: nudge.rule.clone(),
                         text: nudge.text.clone(),
                         timestamp: std::time::Instant::now(),
                     });
-                    let _ = nudge_tx.send(nudge);
-                    first_nudge_fired = true;
+                    match probe_hold.offer(
+                        nudge,
+                        anchored_on_counterpart,
+                        &precheck,
+                        &question_recency,
+                    ) {
+                        suppress::OfferOutcome::Fire(nudge) => {
+                            tracing::info!(
+                                rule = %nudge.rule,
+                                text = %nudge.text,
+                                severity = %nudge.severity,
+                                t_anchor = nudge.t_anchor,
+                                "coach nudge"
+                            );
+                            let _ = nudge_tx.send(nudge);
+                            first_nudge_fired = true;
+                        }
+                        suppress::OfferOutcome::Held { superseded } => {
+                            // A held probe counts as the first nudge: the
+                            // fast opening cadence exists to surface the
+                            // first moment promptly, and it has — keeping
+                            // 5s ticks would also shrink the hold budget.
+                            first_nudge_fired = true;
+                            if superseded {
+                                drop_counters
+                                    .probe_settle
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                tracing::info!(
+                                    "probe hold: pending probe superseded by a newer one"
+                                );
+                            }
+                            tracing::debug!(
+                                "coach: probe held one tick for the thread to settle"
+                            );
+                        }
+                    }
                 } else {
                     drop_counters
                         .debounce
@@ -762,11 +848,15 @@ pub async fn run_coach_loop(
     }
 }
 
-/// Find the utterance whose text contains the model-returned evidence quote,
-/// case-insensitively. Returns that utterance's t_end so the UI can land the
-/// nudge on the right line. A shortened match is tolerated (first ~40 chars)
-/// because models occasionally trim trailing punctuation from the quote.
-pub(crate) fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
+/// Find the utterance whose text contains the model-returned evidence
+/// quote, case-insensitively. A shortened match is tolerated (first ~40
+/// chars) because models occasionally trim trailing punctuation from the
+/// quote. The matched utterance also tells the pre-checks WHO the nudge
+/// is anchored on (probe-hold only holds counterpart-anchored advice).
+pub(crate) fn anchor_utterance<'a>(
+    quote: &str,
+    new_utterances: &'a [Utterance],
+) -> Option<&'a Utterance> {
     let q = quote.trim().to_lowercase();
     if q.is_empty() {
         return None;
@@ -776,7 +866,11 @@ pub(crate) fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Opt
     new_utterances
         .iter()
         .find(|u| u.text.to_lowercase().contains(&needle))
-        .map(|u| u.t_end)
+}
+
+/// The anchored utterance's t_end, for landing the nudge on the right line.
+pub(crate) fn anchor_for_quote(quote: &str, new_utterances: &[Utterance]) -> Option<f64> {
+    anchor_utterance(quote, new_utterances).map(|u| u.t_end)
 }
 
 pub(crate) async fn call_anthropic(

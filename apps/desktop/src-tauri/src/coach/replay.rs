@@ -1,9 +1,10 @@
 use std::future::Future;
 
 use crate::coach::coach_loop::{
-    self, anchor_for_quote, Nudge, TranscriptBuffer, COACH_TICK, DEBOUNCE_SECS,
+    self, anchor_utterance, Nudge, TranscriptBuffer, COACH_TICK, DEBOUNCE_SECS,
 };
-use crate::transcribe::Utterance;
+use crate::coach::suppress::{OfferOutcome, PrecheckCfg, ProbeHold, ProbeTickOutcome};
+use crate::transcribe::{SpeakerId, Utterance};
 
 /// One coach tick the driver wants the caller to evaluate. Mirrors the
 /// per-tick payload the live loop hands to `call_anthropic`: the rolling
@@ -52,7 +53,11 @@ struct RecentNudge {
 /// by design — replay isn't latency-sensitive and sequential avoids proxy
 /// rate limits.
 /// `pub` (not `pub(crate)`) for the nugget-eval harness bin.
-pub async fn drive_replay<F, Fut>(utterances: Vec<Utterance>, mut run_tick: F) -> Vec<Nudge>
+pub async fn drive_replay<F, Fut>(
+    utterances: Vec<Utterance>,
+    precheck: &PrecheckCfg,
+    mut run_tick: F,
+) -> Vec<Nudge>
 where
     F: FnMut(ReplayTick) -> Fut,
     Fut: Future<Output = Option<Nudge>>,
@@ -75,12 +80,21 @@ where
     let mut buffer = TranscriptBuffer::new();
     let mut next_idx = 0usize;
     let mut recent: Vec<RecentNudge> = Vec::new();
+    let mut probe_hold = ProbeHold::default();
 
     let mut tick_t = tick_step;
     while tick_t <= last_t + tick_step {
         while next_idx < finals.len() && finals[next_idx].t_end <= tick_t {
             buffer.push(finals[next_idx].clone());
             next_idx += 1;
+        }
+
+        // Probe-hold maturation runs on EVERY tick (like the live loop) —
+        // a settled thread is precisely the no-new-content case.
+        let recency = buffer.question_recency();
+        match probe_hold.tick(&recency) {
+            ProbeTickOutcome::Emit(nudge) => out.push(nudge),
+            ProbeTickOutcome::None | ProbeTickOutcome::DroppedAlreadyProbing => {}
         }
 
         if !buffer.has_new_content() {
@@ -108,11 +122,22 @@ where
         let fallback_anchor = tick.fallback_anchor;
 
         if let Some(mut nudge) = run_tick(tick).await {
-            // Mirror the live loop exactly: normalize the rule id, then
-            // debounce on same-rule OR near-verbatim same advice.
+            // Mirror the live loop exactly: normalize the rule id, apply
+            // the dwell backstop and answer-grace pre-checks, debounce on
+            // same-rule OR near-verbatim same advice, then run the
+            // probe-hold.
             nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
-            nudge.t_anchor =
-                anchor_for_quote(&nudge.evidence_quote, &new_utterances).unwrap_or(fallback_anchor);
+            let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances);
+            let anchored_on_counterpart =
+                anchor_u.is_some_and(|u| u.speaker == SpeakerId::Prospect);
+            nudge.t_anchor = anchor_u.map(|u| u.t_end).unwrap_or(fallback_anchor);
+
+            if !crate::coach::general::dwell_backstop_ok(&nudge.rule, &recency)
+                || precheck.answer_grace_blocked(&nudge, &recency)
+            {
+                tick_t += tick_step;
+                continue;
+            }
 
             let dominated = recent.iter().any(|n| {
                 n.rule == nudge.rule
@@ -125,7 +150,11 @@ where
                     text: nudge.text.clone(),
                     tick_t,
                 });
-                out.push(nudge);
+                if let OfferOutcome::Fire(nudge) =
+                    probe_hold.offer(nudge, anchored_on_counterpart, precheck, &recency)
+                {
+                    out.push(nudge);
+                }
             }
         }
 
@@ -208,7 +237,7 @@ mod tests {
     #[tokio::test]
     async fn empty_transcript_yields_no_ticks() {
         let mut ticks = 0usize;
-        let nudges = drive_replay(vec![], |_t| {
+        let nudges = drive_replay(vec![], &PrecheckCfg::default(), |_t| {
             ticks += 1;
             async { None }
         })
@@ -227,7 +256,7 @@ mod tests {
             u(3.0, 6.0, SpeakerId::Founder, "tell me about last time"),
         ];
         let mut tick_times: Vec<f64> = Vec::new();
-        let _ = drive_replay(utts, |t| {
+        let _ = drive_replay(utts, &PrecheckCfg::default(), |t| {
             tick_times.push(t.tick_t);
             async { None }
         })
@@ -249,7 +278,7 @@ mod tests {
             u(90.0, 94.0, SpeakerId::Prospect, "gamma line here"),
         ];
         let mut tick_times: Vec<f64> = Vec::new();
-        let _ = drive_replay(utts, |t| {
+        let _ = drive_replay(utts, &PrecheckCfg::default(), |t| {
             tick_times.push(t.tick_t);
             async { None }
         })
@@ -265,7 +294,7 @@ mod tests {
             u(30.0, 34.0, SpeakerId::Founder, "beta line here"),
         ];
         let mut seen_new: Vec<Vec<String>> = Vec::new();
-        let _ = drive_replay(utts, |t| {
+        let _ = drive_replay(utts, &PrecheckCfg::default(), |t| {
             seen_new.push(t.new_utterances.iter().map(|u| u.text.clone()).collect());
             async { None }
         })
@@ -284,7 +313,7 @@ mod tests {
             u(0.0, 4.0, SpeakerId::Founder, "we built a platform"),
             u(30.0, 34.0, SpeakerId::Founder, "we built a platform again"),
         ];
-        let nudges = drive_replay(utts, |t| {
+        let nudges = drive_replay(utts, &PrecheckCfg::default(), |t| {
             let quote = t
                 .new_utterances
                 .first()
@@ -307,7 +336,7 @@ mod tests {
             u(0.0, 4.0, SpeakerId::Founder, "we built a platform"),
             u(30.0, 34.0, SpeakerId::Founder, "dont you think thats great"),
         ];
-        let nudges = drive_replay(utts, |t| {
+        let nudges = drive_replay(utts, &PrecheckCfg::default(), |t| {
             let txt = t
                 .new_utterances
                 .first()
@@ -331,7 +360,7 @@ mod tests {
     #[tokio::test]
     async fn anchors_nudge_to_evidence_quote() {
         let utts = vec![u(0.0, 4.0, SpeakerId::Founder, "we built a platform")];
-        let nudges = drive_replay(utts, |_t| async {
+        let nudges = drive_replay(utts, &PrecheckCfg::default(), |_t| async {
             Some(dummy_nudge("pitching", "we built a platform"))
         })
         .await;
@@ -342,7 +371,7 @@ mod tests {
     #[tokio::test]
     async fn falls_back_to_anchor_when_quote_unmatched() {
         let utts = vec![u(0.0, 4.0, SpeakerId::Founder, "we built a platform")];
-        let nudges = drive_replay(utts, |_t| async {
+        let nudges = drive_replay(utts, &PrecheckCfg::default(), |_t| async {
             Some(dummy_nudge("pitching", "a quote that does not appear"))
         })
         .await;
@@ -362,7 +391,7 @@ mod tests {
                 "we built a platform once more",
             ),
         ];
-        let nudges = drive_replay(utts, |t| {
+        let nudges = drive_replay(utts, &PrecheckCfg::default(), |t| {
             let quote = t
                 .new_utterances
                 .first()
