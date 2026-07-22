@@ -174,6 +174,7 @@ export default function ReviewSession(): JSX.Element {
       setLines(annotateNudgedLines(data));
       setReviewNudges(
         data.nudges.map((n) => ({
+          id: n.id,
           emoji: n.emoji,
           label: n.label ?? "",
           text: n.text,

@@ -108,6 +108,16 @@ export async function dismissGuidanceCard(cardId: number): Promise<void> {
   await invoke("dismiss_guidance_card", { cardId });
 }
 
+export async function dismissNudge(nudgeId: number): Promise<void> {
+  await invoke("dismiss_nudge", { nudgeId });
+}
+
+/** Records that the founder expanded a nudge's transcript context —
+ *  the "acted-on" proxy for nudge measurement. Idempotent server-side. */
+export async function markNudgeExpanded(nudgeId: number): Promise<void> {
+  await invoke("mark_nudge_expanded", { nudgeId });
+}
+
 /** Tell the backend the user handled this detected meeting ("Not now" or
  *  started a session) so it stops re-prompting (event + native banner)
  *  until the meeting ends. `app` is the meeting slug: "zoom"|"teams"|"meet". */

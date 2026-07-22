@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { markNudgeExpanded } from "@/lib/ipc";
 import type { GuidanceCardRow } from "@/lib/types";
 import {
   hasMultipleRemotes,
@@ -47,10 +48,22 @@ export function LiveNudgeCard({
   getContext?: (tAnchor: number) => TranscriptLine[];
 }): JSX.Element {
   const [expanded, setExpanded] = useState(false);
+  // Fire the expand signal once per card, not per toggle — repeated
+  // open/close is reading behavior, not additional engagement.
+  const expandReportedRef = useRef(false);
   const canExpand = Boolean(getContext);
   const contextLines = expanded && getContext ? getContext(nudge.tAnchor) : [];
   const multiRemote = hasMultipleRemotes(contextLines);
   const headline = headlineFor(nudge);
+
+  function toggleExpanded(): void {
+    if (!expanded && !expandReportedRef.current && nudge.id != null) {
+      expandReportedRef.current = true;
+      // Fire-and-forget instrumentation — never disturb the card.
+      markNudgeExpanded(nudge.id).catch(() => undefined);
+    }
+    setExpanded((v) => !v);
+  }
 
   return (
     <motion.div
@@ -61,7 +74,7 @@ export function LiveNudgeCard({
       className={`rounded-xl border border-border-subtle bg-surface-1 px-4 py-3 shadow-sm ${
         canExpand ? "cursor-pointer transition-colors hover:bg-surface-2/60" : ""
       }`}
-      onClick={canExpand ? () => setExpanded((v) => !v) : undefined}
+      onClick={canExpand ? toggleExpanded : undefined}
       role={canExpand ? "button" : undefined}
       tabIndex={canExpand ? 0 : undefined}
       onKeyDown={
@@ -69,7 +82,7 @@ export function LiveNudgeCard({
           ? (e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                setExpanded((v) => !v);
+                toggleExpanded();
               }
             }
           : undefined

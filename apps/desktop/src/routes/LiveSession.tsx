@@ -744,6 +744,7 @@ export default function LiveSession(): JSX.Element {
       setReviewNudges((prev) => [
         ...prev,
         {
+          id: nudge.id ?? null,
           emoji: nudge.emoji,
           label: nudge.label ?? "",
           text: nudge.text,
@@ -893,12 +894,12 @@ export default function LiveSession(): JSX.Element {
           hydratedSidRef.current = sessionId;
           setLines((prev) => mergeTranscript(prev, annotateNudgedLines(data)));
 
-          // ReviewNudge (unlike TranscriptLine/GuidanceCardRow) carries no
-          // persisted id — nudges.rs never sends one down over coach:nudge
-          // either — so there's no id to de-dupe against a live arrival by.
-          // Fall back to a (rule, tAnchor) match, which is the same anchor
-          // pairing findLineForNudge already treats as "the same nudge".
+          // De-dupe by (rule, tAnchor) rather than id: a live arrival whose
+          // DB insert failed has no id (ReviewNudge.id is optional), and the
+          // pairing matches what findLineForNudge already treats as "the
+          // same nudge".
           const hydrated = data.nudges.map((n) => ({
+            id: n.id,
             emoji: n.emoji,
             label: n.label ?? "",
             text: n.text,

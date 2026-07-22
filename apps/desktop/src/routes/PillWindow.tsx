@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   activeSessionId,
   askSession,
+  dismissGuidanceCard,
+  dismissNudge,
   expandToFull,
   resizeOverlay,
 } from "@/lib/ipc";
@@ -40,6 +42,13 @@ const PILL_HEIGHT_EXPANDED = 520;
 
 type FeedItem = {
   key: string;
+  /** Monotonic arrival number — lets the stick-to-bottom logic tell a
+   *  genuinely new arrival from a dismissal changing the feed's tail. */
+  seq: number;
+  /** Which table the item's dbId points at (dismiss routing). */
+  kind: "nudge" | "guidance";
+  /** Persisted row id for dismiss; absent when the Rust insert failed. */
+  dbId?: number;
   emoji: string;
   text: string;
   /** "critical" | "warn" | "info" for nudges; guidance is always "info". */
@@ -110,7 +119,7 @@ export default function PillWindow(): JSX.Element {
   // surface them without yanking the view.
   const feedRef = useRef<HTMLDivElement>(null);
   const stuckToBottomRef = useRef(true);
-  const lastKeyRef = useRef<string | null>(null);
+  const lastSeqRef = useRef<number | null>(null);
   const answerScrollRef = useRef<HTMLDivElement>(null);
   const [unseen, setUnseen] = useState(0);
 
@@ -208,20 +217,35 @@ export default function PillWindow(): JSX.Element {
 
   // When a new nudge arrives: if we're stuck to the bottom, keep the newest
   // in view; if the user has scrolled up, leave their position alone and tally
-  // the unseen arrival. Keyed on the newest item's identity (not length) so it
-  // still fires once the feed plateaus at MAX_ITEMS. Runs before paint so
+  // the unseen arrival. Keyed on the newest item's monotonic seq (not length,
+  // not key) so it still fires once the feed plateaus at MAX_ITEMS AND so a
+  // dismissal — which changes the tail without anything arriving — never
+  // scrolls the view or inflates the unseen count. Runs before paint so
   // there's no flicker.
   useLayoutEffect(() => {
-    const lastKey = items.length > 0 ? items[items.length - 1]!.key : null;
-    const prevKey = lastKeyRef.current;
-    lastKeyRef.current = lastKey;
-    if (!lastKey || lastKey === prevKey) return; // reset or no new arrival
+    const lastSeq = items.length > 0 ? items[items.length - 1]!.seq : null;
+    const prevSeq = lastSeqRef.current;
+    lastSeqRef.current = lastSeq;
+    if (lastSeq == null) return; // reset
+    if (prevSeq != null && lastSeq <= prevSeq) return; // dismissal, not arrival
     if (stuckToBottomRef.current) {
       scrollFeedToBottom();
     } else {
       setUnseen((n) => n + 1);
     }
   }, [items]);
+
+  /** Remove one feed item locally and record the dismissal. Dismissing a
+   *  feed ITEM only — the pill window itself stays non-dismissible
+   *  mid-call. Optimistic and fire-and-forget: the item never comes back
+   *  on IPC failure (it's an instrumentation write, not user data). */
+  function dismissItem(item: FeedItem): void {
+    setItems((prev) => prev.filter((i) => i.key !== item.key));
+    if (item.dbId != null) {
+      const record = item.kind === "nudge" ? dismissNudge : dismissGuidanceCard;
+      record(item.dbId).catch(() => undefined);
+    }
+  }
 
   function onHeaderMouseDown(e: React.MouseEvent): void {
     if (e.button !== 0) return;
@@ -319,6 +343,9 @@ export default function PillWindow(): JSX.Element {
         seqRef.current += 1;
         const item: FeedItem = {
           key: `n-${seqRef.current}`,
+          seq: seqRef.current,
+          kind: "nudge",
+          dbId: n.id ?? undefined,
           emoji: n.emoji,
           text: n.text,
           severity: n.severity,
@@ -335,6 +362,9 @@ export default function PillWindow(): JSX.Element {
         seqRef.current += 1;
         const item: FeedItem = {
           key: `g-${seqRef.current}`,
+          seq: seqRef.current,
+          kind: "guidance",
+          dbId: g.id,
           emoji: g.emoji,
           text: g.text,
           // High-priority guidance stands out from normal "info" cards.
@@ -474,11 +504,41 @@ export default function PillWindow(): JSX.Element {
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.18 }}
-                      className={`mb-1.5 rounded-lg border-l-[3px] bg-surface-2 px-3 py-2.5 ${
+                      className={`group relative mb-1.5 rounded-lg border-l-[3px] bg-surface-2 px-3 py-2.5 ${
                         isNewest ? "" : "opacity-80"
                       }`}
                       style={{ borderLeftColor: dotColor(item.severity) }}
                     >
+                      {/* Per-item dismiss — absolutely positioned so the
+                          nudge text never reflows, hover-only so the feed
+                          stays glanceable. stopPropagation keeps the click
+                          off the feed's open-full-window handler; the feed
+                          isn't a drag region (drag lives on the header). */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          dismissItem(item);
+                        }}
+                        aria-label="Dismiss"
+                        title="Dismiss"
+                        className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded text-text-faint opacity-0 transition-opacity hover:bg-surface-1 hover:text-text-primary group-hover:opacity-100"
+                      >
+                        <svg
+                          width="10"
+                          height="10"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4 4l8 8M12 4l-8 8"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
                       <div
                         className={`leading-snug text-text-primary ${
                           isNewest

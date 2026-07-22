@@ -22,6 +22,10 @@ export interface TranscriptLine {
 /** Nudge shape used by the gutter + history list (review side derived
  *  from persisted rows; live side derived from live coach events). */
 export interface ReviewNudge {
+  /** Persisted nudges.id, used for dismiss/expand instrumentation.
+   *  Absent when the Rust-side insert failed (the event then carries
+   *  no id) — such a nudge renders but isn't interaction-tracked. */
+  id?: number | null;
   emoji: string;
   /** Short 1–3 word category prefix shown ahead of `text` (e.g.
    *  "Pitching", "Compliment", "Dig deeper"). May be empty for nudges
@@ -133,6 +137,9 @@ export interface CoachAutoSelectedEvent {
 }
 
 export interface NudgeEvent {
+  /** Persisted nudges.id — the Rust forwarder inserts before emitting.
+   *  Null only when that insert failed. */
+  id?: number | null;
   emoji: string;
   /** 1–3 word category prefix; may be empty. */
   label?: string;
