@@ -774,6 +774,7 @@ fn spawn_guidance_pipeline(
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
+    let buffer_for_card_masks = Arc::clone(&buffer_for_guidance);
     tokio::spawn(guidance::run_guidance_loop(
         install_id,
         guidance_model,
@@ -788,6 +789,40 @@ fn spawn_guidance_pipeline(
     let app_for_cards = app.clone();
     tokio::spawn(async move {
         while let Some(card) = card_rx.recv().await {
+            // Deterministic-state masks (items 4+6), mirroring the nudge
+            // path: cards are content coaching, so Demo/WindDown segments
+            // mask them — except a conversion-shaped card during
+            // wind-down, which is the one thing that phase is FOR (and
+            // which the secured guard still governs).
+            let signals = { buffer_for_card_masks.lock().await.det_signals() };
+            let conversion = crate::coach::phase::is_conversion_card(&card.text);
+            let masked = match signals.phase() {
+                crate::coach::phase::CallPhase::Normal => {
+                    conversion && signals.commit_already_secured(card.t_anchor)
+                }
+                // Symmetric with the nudge path: a non-Normal phase masks
+                // content but admits conversion asks (secured-governed) —
+                // a soft commitment mid-demo is still momentum-critical.
+                crate::coach::phase::CallPhase::Demo
+                | crate::coach::phase::CallPhase::WindDown => {
+                    !conversion || signals.commit_already_secured(card.t_anchor)
+                }
+            };
+            if masked {
+                let counter = if conversion && signals.commit_already_secured(card.t_anchor) {
+                    &drop_counters.secured
+                } else {
+                    &drop_counters.phase_mask
+                };
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::info!(
+                    kind = %card.kind,
+                    text = %card.text,
+                    phase = ?signals.phase(),
+                    "state mask: guidance card dropped"
+                );
+                continue;
+            }
             // Cross-stream surface gate (see coach::gate). High-priority
             // guidance clears a shorter floor; normal waits the per-mode
             // interval. Dropped cards are logged so the silent drought is
@@ -3886,6 +3921,8 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
                 coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
+                coach_secured_dropped: drop_snapshot.map(|s| s.secured),
+                coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4514,6 +4551,8 @@ pub async fn stop_practice_session(
                 coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
                 coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
+                coach_secured_dropped: drop_snapshot.map(|s| s.secured),
+                coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -6195,6 +6234,8 @@ pub async fn stop_live_session(
                 coach_answer_grace_dropped: drop_snapshot.map(|s| s.answer_grace),
                 coach_probe_settle_dropped: drop_snapshot.map(|s| s.probe_settle),
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
+                coach_secured_dropped: drop_snapshot.map(|s| s.secured),
+                coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,

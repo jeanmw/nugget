@@ -39,6 +39,11 @@ pub struct CoachDropCounters {
     /// (permission slips, honest negatives, recaps, leaked internals,
     /// unverifiable evidence quotes).
     pub exclusion: AtomicU32,
+    /// Commit-family items dropped because a concrete next step was
+    /// already secured this call (nudges + booking-shaped cards).
+    pub secured: AtomicU32,
+    /// Items masked during Demo/WindDown phases (nudges + cards).
+    pub phase_mask: AtomicU32,
 }
 
 impl CoachDropCounters {
@@ -53,6 +58,8 @@ impl CoachDropCounters {
             answer_grace: self.answer_grace.load(Ordering::Relaxed),
             probe_settle: self.probe_settle.load(Ordering::Relaxed),
             exclusion: self.exclusion.load(Ordering::Relaxed),
+            secured: self.secured.load(Ordering::Relaxed),
+            phase_mask: self.phase_mask.load(Ordering::Relaxed),
         }
     }
 }
@@ -70,6 +77,8 @@ pub struct CoachDropSnapshot {
     pub answer_grace: u32,
     pub probe_settle: u32,
     pub exclusion: u32,
+    pub secured: u32,
+    pub phase_mask: u32,
 }
 
 #[cfg(test)]
@@ -97,7 +106,7 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize snapshot");
         assert_eq!(
             json,
-            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0}"
+            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0,\"secured\":0,\"phase_mask\":0}"
         );
     }
 }

@@ -34,6 +34,8 @@ pub struct ReplayDrops {
     pub answer_grace: u32,
     pub debounce: u32,
     pub probe_dropped: u32,
+    pub secured: u32,
+    pub phase_mask: u32,
 }
 
 /// A nudge the live debounce would have suppressed because the same
@@ -108,6 +110,7 @@ where
     let mut next_idx = 0usize;
     let mut recent: Vec<RecentNudge> = Vec::new();
     let mut probe_hold = ProbeHold::default();
+    let mut phase_commit_fired = false;
 
     let mut tick_t = tick_step;
     while tick_t <= last_t + tick_step {
@@ -119,9 +122,12 @@ where
         // Probe-hold maturation runs on EVERY tick (like the live loop) —
         // a settled thread is precisely the no-new-content case.
         let recency = buffer.question_recency();
+        let det_signals = buffer.det_signals();
+        if matches!(det_signals.phase(), crate::coach::phase::CallPhase::Normal) {
+            phase_commit_fired = false;
+        }
         match probe_hold.tick(&recency) {
             ProbeTickOutcome::Emit(nudge) => out.push(nudge),
-            ProbeTickOutcome::DroppedAlreadyProbing => drops.probe_dropped += 1,
             ProbeTickOutcome::None => {}
         }
 
@@ -147,6 +153,7 @@ where
             tick_t,
         };
         let new_utterances = tick.new_utterances.clone();
+        let window_utterances = split.window_utterances;
         let fallback_anchor = tick.fallback_anchor;
 
         if let Some(mut nudge) = run_tick(tick).await {
@@ -155,7 +162,8 @@ where
             // same-rule OR near-verbatim same advice, then run the
             // probe-hold.
             nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
-            let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances);
+            let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances)
+                .or_else(|| anchor_utterance(&nudge.evidence_quote, &window_utterances));
             let anchored_on_counterpart =
                 anchor_u.is_some_and(|u| u.speaker == SpeakerId::Prospect);
             let quote_matched = anchor_u.is_some();
@@ -183,6 +191,29 @@ where
                 tick_t += tick_step;
                 continue;
             }
+            match precheck.state_mask(&nudge, &det_signals) {
+                crate::coach::suppress::StateMaskVerdict::Pass => {}
+                crate::coach::suppress::StateMaskVerdict::DropSecured => {
+                    drops.secured += 1;
+                    tick_t += tick_step;
+                    continue;
+                }
+                crate::coach::suppress::StateMaskVerdict::DropPhase => {
+                    drops.phase_mask += 1;
+                    tick_t += tick_step;
+                    continue;
+                }
+            }
+            let commit_in_phase = precheck.commit_rules.contains(&nudge.rule)
+                && !matches!(
+                    det_signals.phase(),
+                    crate::coach::phase::CallPhase::Normal
+                );
+            if commit_in_phase && phase_commit_fired {
+                drops.phase_mask += 1;
+                tick_t += tick_step;
+                continue;
+            }
 
             let dominated = recent.iter().any(|n| {
                 n.rule == nudge.rule
@@ -201,6 +232,9 @@ where
                 if let OfferOutcome::Fire(nudge) =
                     probe_hold.offer(nudge, anchored_on_counterpart, precheck, &recency)
                 {
+                    if commit_in_phase {
+                        phase_commit_fired = true;
+                    }
                     out.push(nudge);
                 }
             }

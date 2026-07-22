@@ -140,6 +140,8 @@ const eventSchema = z.discriminatedUnion('type', [
       coach_answer_grace_dropped: z.number().int().nonnegative().max(10_000).optional(),
       coach_probe_settle_dropped: z.number().int().nonnegative().max(10_000).optional(),
       coach_exclusion_dropped: z.number().int().nonnegative().max(10_000).optional(),
+      coach_secured_dropped: z.number().int().nonnegative().max(10_000).optional(),
+      coach_phase_dropped: z.number().int().nonnegative().max(10_000).optional(),
       completed: z.boolean(),
       // Added later — optional so clients predating audio-channel health
       // still validate. Live stereo sessions only: sys_channel_silent=true

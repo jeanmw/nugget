@@ -248,8 +248,24 @@ pub async fn run_timer_observer(
             }
         }
 
-        let snap = { buffer.lock().await.snapshot_for_general(lookback) };
+        let (snap, in_demo) = {
+            let buf = buffer.lock().await;
+            (
+                buf.snapshot_for_general(lookback),
+                matches!(
+                    buf.det_signals().phase(),
+                    crate::coach::phase::CallPhase::Demo
+                ),
+            )
+        };
         if snap.latest_t_end <= 0.0 {
+            continue;
+        }
+        // A demo segment IS a sanctioned monologue — "let them talk"
+        // during an agreed screen-share is the one tester-class misread
+        // ("but YOU were telling the story"). Deferral, not suppression:
+        // the window re-evaluates once the demo cues age out.
+        if in_demo {
             continue;
         }
         // First tick with content: everything before this is pre-observer

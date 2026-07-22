@@ -429,8 +429,7 @@ fn has_question_since(recent: &[Utterance], from_t: f64) -> bool {
         .any(|u| u.t_end > from_t && u.text.contains('?'))
 }
 
-/// Shared with the phase detector (`coach::suppress` — wind-down masks).
-pub(crate) fn matches_wrap_cue(text: &str) -> bool {
+fn matches_wrap_cue(text: &str) -> bool {
     let lower = text.to_lowercase();
     WRAP_CUE_PATTERNS.iter().any(|p| lower.contains(p))
 }

@@ -245,6 +245,10 @@ pub struct PrecheckCfg {
     /// question, and its "already probing" drop would fire exactly when
     /// the founder dodges by asking their own question.
     pub hold_exempt: HashSet<String>,
+    /// Whether the Demo/WindDown phase masks apply (item 6). False for
+    /// General — its GEN-05/06 observations ARE the wind-down feature and
+    /// its rules are structural, not content coaching.
+    pub phase_masks_enabled: bool,
 }
 
 impl PrecheckCfg {
@@ -309,7 +313,33 @@ impl PrecheckCfg {
             grace_rules: grace,
             commit_rules: commit,
             hold_exempt,
+            phase_masks_enabled: mode_wire != "general",
         }
+    }
+
+    /// Items 4+6: deterministic-state masks, applied after hygiene and
+    /// answer-grace. Commit-family rules pass phases freely (a wind-down
+    /// unlocks exactly one — enforced by the caller's flag) but are
+    /// dropped once a concrete follow-up is ALREADY secured and no new
+    /// soft commitment re-armed the family; content rules are masked
+    /// during Demo and WindDown segments.
+    pub(crate) fn state_mask(
+        &self,
+        nudge: &Nudge,
+        signals: &crate::coach::phase::DetSignals,
+    ) -> StateMaskVerdict {
+        if self.commit_rules.contains(&nudge.rule) {
+            if signals.commit_already_secured(nudge.t_anchor) {
+                return StateMaskVerdict::DropSecured;
+            }
+            return StateMaskVerdict::Pass;
+        }
+        if self.phase_masks_enabled
+            && !matches!(signals.phase(), crate::coach::phase::CallPhase::Normal)
+        {
+            return StateMaskVerdict::DropPhase;
+        }
+        StateMaskVerdict::Pass
     }
 
     /// Item 3: hold "stop pitching"-shaped fires while the founder is
@@ -494,6 +524,14 @@ struct Pending {
     held_ticks: u32,
 }
 
+pub(crate) enum StateMaskVerdict {
+    Pass,
+    /// A concrete next step is already secured — the ask is redundant.
+    DropSecured,
+    /// The call is in a Demo/WindDown segment — content rules are masked.
+    DropPhase,
+}
+
 pub(crate) enum OfferOutcome {
     Fire(Nudge),
     Held {
@@ -507,16 +545,12 @@ pub(crate) enum ProbeTickOutcome {
     /// Nothing pending (or still held).
     None,
     /// The thread settled (or the max hold elapsed) — surface the held
-    /// nudge now. At max hold we EMIT rather than drop: a probe about a
-    /// long counterpart story is the advice the founder most needs, and
-    /// the plan's intent was ~10s of latency, never suppression.
+    /// nudge now. The hold is PURE DELAY, never suppression: an earlier
+    /// already-probing drop (founder asked a question after the anchor)
+    /// cost a gold rating-1 in four straight replay runs, because after a
+    /// vague answer the founder's next question is usually MOVING ON, not
+    /// probing — the exact moment the accept-class rules exist to catch.
     Emit(Nudge),
-    /// The founder asked a question after the anchor — they're already
-    /// executing the probe; surfacing it now flags them mid-compliance.
-    /// (Deliberately topic-blind: conversations are locally coherent, so
-    /// a founder question right after the moment is usually the follow-up.
-    /// The probe_settle counter watches this trade-off in dogfood.)
-    DroppedAlreadyProbing,
 }
 
 impl ProbeHold {
@@ -557,12 +591,6 @@ impl ProbeHold {
         let Some(mut p) = self.pending.take() else {
             return ProbeTickOutcome::None;
         };
-        if recency
-            .last_user_question_t
-            .is_some_and(|qt| qt > p.nudge.t_anchor)
-        {
-            return ProbeTickOutcome::DroppedAlreadyProbing;
-        }
         if recency.last_counterpart_utt_t > p.counterpart_t
             && p.held_ticks < PROBE_MAX_HELD_TICKS
         {
@@ -806,7 +834,11 @@ mod tests {
     }
 
     #[test]
-    fn probe_hold_drops_when_founder_already_probing() {
+    fn probe_hold_is_pure_delay_even_when_founder_asks_a_question() {
+        // A founder question after the anchor used to drop the held probe
+        // ("already probing") — but after a vague answer the founder's
+        // next question is usually MOVING ON, and the drop cost a gold
+        // rating-1 in four straight replay runs. The hold now only delays.
         let cfg = PrecheckCfg::for_mode("discovery", None);
         let mut hold = ProbeHold::default();
         let r0 = recency(100.0, 100.0, None, None);
@@ -814,9 +846,12 @@ mod tests {
             hold.offer(nudge("compliment", 100.0), true, &cfg, &r0),
             OfferOutcome::Held { .. }
         ));
-        // The founder asked a question AFTER the anchor — mid-compliance.
+        // Founder asked a question after the anchor; thread settled.
         let r1 = recency(110.0, 100.0, None, Some(108.0));
-        assert!(matches!(hold.tick(&r1), ProbeTickOutcome::DroppedAlreadyProbing));
+        match hold.tick(&r1) {
+            ProbeTickOutcome::Emit(n) => assert_eq!(n.rule, "compliment"),
+            _ => panic!("expected Emit — the hold never drops"),
+        }
     }
 
     #[test]

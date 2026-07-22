@@ -1,0 +1,303 @@
+//! Deterministic call-phase + secured-commitment signals (Phase 1 items
+//! 4 & 6).
+//!
+//! Two review noise classes are checkable from lexical cues alone:
+//! phase/call-type blindness (~12% — demos coached as interviews,
+//! wind-downs coached mid-flight) and known-answer re-asks (the "7
+//! booking cards after the debrief was locked" class). This module owns
+//! the pure detectors; the coach loop, replay driver and guidance
+//! forwarder consume them each tick. Everything is keyed to TRANSCRIPT
+//! time so file replays behave identically to live sessions.
+//!
+//! Precision-first lexicons: a false BOOKED match suppresses the single
+//! best nudge family (commitment conversion), so the booked list is
+//! deliberately narrow — false negatives just mean the guard doesn't
+//! engage. Demo cues are screen/deck/demo-explicit only ("let me show
+//! you" is exactly the drift the pitching rule should catch, so it is
+//! NOT a demo cue).
+
+use crate::transcribe::Utterance;
+
+/// What segment of the call the conversation is in right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallPhase {
+    Normal,
+    /// A screen-share / demo segment is (recently) in progress.
+    Demo,
+    /// The call is wrapping up.
+    WindDown,
+}
+
+/// Wind-down stays hot this long after the newest wrap cue. Calls end
+/// 20–40s after a closing cue in the corpus; the slack covers the "one
+/// last thing" pattern without letting a mid-call false cue mask minutes
+/// of real conversation.
+const WINDDOWN_WINDOW_SECS: f64 = 150.0;
+/// Demo stays hot this long after the newest demo cue; a live demo keeps
+/// re-arming it ("can you see my screen", "on this next screen…").
+const DEMO_WINDOW_SECS: f64 = 240.0;
+
+/// High-precision subset of the wrap cues. general.rs's broad
+/// `WRAP_CUE_PATTERNS` is fine as an extraction TRIGGER (a false positive
+/// there costs one early state pass), but here a false wind-down masks
+/// content rules for 150s — so mid-call-plausible phrases ("another
+/// meeting", "running late", "one last thing") are deliberately absent.
+const PHASE_WRAP_CUES: &[&str] = &[
+    "wrap up",
+    "wrapping up",
+    "let you go",
+    "hard stop",
+    "gotta run",
+    "got to run",
+    "have to run",
+    "have to go",
+    "got to go",
+    "gotta go",
+    "need to go",
+    "have to jump",
+    "need to jump",
+    "out of time",
+    "thanks for your time",
+    "thank you for your time",
+    "before we go",
+    "i should go",
+    "let's wrap",
+];
+
+const DEMO_CUES: &[&str] = &[
+    "share my screen",
+    "sharing my screen",
+    "see my screen",
+    "screen share",
+    "screenshare",
+    "share your screen",
+    "pull up the deck",
+    "walk you through the deck",
+    "show you a demo",
+    "give you a demo",
+    "quick demo",
+    "start the demo",
+    "switch to the demo",
+    "the demo real quick",
+    "do a demo",
+];
+
+/// A follow-up was concretely BOOKED — date/invite/calendar language.
+/// Either speaker counts (the counterpart saying "I'll send the invite"
+/// secures the step just as well).
+const BOOKED_CUES: &[&str] = &[
+    "calendar invite",
+    "send you an invite",
+    "send an invite",
+    "send the invite",
+    "send over an invite",
+    "i'll send the invite",
+    "put it on the calendar",
+    "put some time on your calendar",
+    "put it on our calendars",
+    "booked a time",
+    "booked a call",
+    "booked a meeting",
+    "scheduled a call",
+    "scheduled a meeting",
+    "scheduled a follow",
+    "i'll schedule it",
+    "we'll schedule it",
+    "meeting is set",
+];
+
+/// A NEW soft commitment appeared — re-arms the conversion family after
+/// something was already secured ("one per call unless a new soft
+/// commitment appears", strategy §8.4).
+// "i'll send"/"we'll send" are deliberately ABSENT: "I'll send you the
+// recap" is routine post-booking chatter and would permanently re-arm
+// (latch) the conversion family after every real booking.
+const SOFT_COMMIT_CUES: &[&str] = &[
+    "circle back",
+    "keep me posted",
+    "keep in touch",
+    "stay in touch",
+    "get back to you",
+    "let's find time",
+    "let's find a time",
+    "touch base",
+    "follow up with you",
+];
+
+fn contains_any(lower: &str, cues: &[&str]) -> bool {
+    cues.iter().any(|c| lower.contains(c))
+}
+
+/// Deterministic per-tick signals, scanned from the finalized transcript.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DetSignals {
+    /// Current phase; `None`-equivalent is `Normal`.
+    pub phase_is_demo: bool,
+    pub phase_is_winddown: bool,
+    /// t_end of the newest BOOKED cue, if any.
+    pub secured_t: Option<f64>,
+    /// A soft-commit cue appeared AFTER the newest BOOKED cue — the
+    /// conversion family re-arms.
+    pub soft_commit_after_secured: bool,
+}
+
+impl DetSignals {
+    pub(crate) fn phase(&self) -> CallPhase {
+        if self.phase_is_winddown {
+            CallPhase::WindDown
+        } else if self.phase_is_demo {
+            CallPhase::Demo
+        } else {
+            CallPhase::Normal
+        }
+    }
+
+    /// Item 4: whether a commit-family ask is redundant right now — a
+    /// concrete follow-up was already secured and no NEW soft commitment
+    /// has appeared since.
+    pub(crate) fn commit_already_secured(&self, t_anchor: f64) -> bool {
+        match self.secured_t {
+            Some(st) => t_anchor > st && !self.soft_commit_after_secured,
+            None => false,
+        }
+    }
+}
+
+/// Whether a guidance card is a commitment-conversion ask (the class a
+/// non-Normal phase deliberately admits, and the secured guard governs).
+/// Single words match on TOKEN boundaries ("book" must not hit
+/// "playbook"); phrases match as substrings.
+pub(crate) fn is_conversion_card(text: &str) -> bool {
+    const WORD_CUES: &[&str] = &["book", "schedule", "calendar", "invite", "booking"];
+    const PHRASE_CUES: &[&str] = &[
+        "next step",
+        "follow-up",
+        "follow up",
+        "minutes next",
+        "minutes on",
+        "sign off",
+        "intro me",
+        "intro us",
+        "introduce me",
+    ];
+    let lower = text.to_lowercase();
+    let tokens = crate::coach::suppress::token_set(&lower);
+    WORD_CUES.iter().any(|w| tokens.contains(*w))
+        || PHRASE_CUES.iter().any(|c| lower.contains(c))
+}
+
+pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
+    let mut latest_t = 0.0f64;
+    let mut last_wrap: Option<f64> = None;
+    let mut last_demo: Option<f64> = None;
+    let mut last_booked: Option<f64> = None;
+    let mut last_soft: Option<f64> = None;
+
+    for u in utterances {
+        if !u.is_final {
+            continue;
+        }
+        latest_t = latest_t.max(u.t_end);
+        let lower = u.text.to_lowercase();
+        if contains_any(&lower, PHASE_WRAP_CUES) {
+            last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
+        }
+        if contains_any(&lower, DEMO_CUES) {
+            last_demo = Some(last_demo.map_or(u.t_end, |t| t.max(u.t_end)));
+        }
+        if contains_any(&lower, BOOKED_CUES) {
+            last_booked = Some(last_booked.map_or(u.t_end, |t| t.max(u.t_end)));
+        }
+        if contains_any(&lower, SOFT_COMMIT_CUES) {
+            last_soft = Some(last_soft.map_or(u.t_end, |t| t.max(u.t_end)));
+        }
+    }
+
+    DetSignals {
+        phase_is_winddown: last_wrap.is_some_and(|t| latest_t - t < WINDDOWN_WINDOW_SECS),
+        phase_is_demo: last_demo.is_some_and(|t| latest_t - t < DEMO_WINDOW_SECS),
+        secured_t: last_booked,
+        soft_commit_after_secured: match (last_booked, last_soft) {
+            (Some(b), Some(s)) => s > b,
+            _ => false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcribe::SpeakerId;
+
+    fn utt(t_start: f64, t_end: f64, speaker: SpeakerId, text: &str) -> Utterance {
+        Utterance {
+            speaker,
+            text: text.into(),
+            t_start,
+            t_end,
+            is_final: true,
+            remote_label: None,
+        }
+    }
+
+    #[test]
+    fn winddown_engages_on_wrap_cue_and_expires() {
+        let mut utts = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(100.0, 104.0, SpeakerId::Prospect, "I've got a hard stop in a few"),
+        ];
+        utts.push(utt(160.0, 165.0, SpeakerId::Founder, "quick last question"));
+        let s = det_signals(&utts);
+        assert_eq!(s.phase(), CallPhase::WindDown, "cue 61s ago is inside the window");
+
+        // The window expires if the call keeps going.
+        utts.push(utt(300.0, 305.0, SpeakerId::Prospect, "actually let me explain more"));
+        let s = det_signals(&utts);
+        assert_eq!(s.phase(), CallPhase::Normal);
+    }
+
+    #[test]
+    fn demo_engages_on_screen_cues_only_and_winddown_wins() {
+        let mut utts = vec![
+            utt(0.0, 4.0, SpeakerId::Founder, "let me share my screen real quick"),
+            utt(30.0, 36.0, SpeakerId::Founder, "so this dashboard shows the pipeline"),
+        ];
+        assert_eq!(det_signals(&utts).phase(), CallPhase::Demo);
+
+        // "let me show you" is drift, not a demo — deliberately absent.
+        let drift = vec![utt(0.0, 4.0, SpeakerId::Founder, "let me show you what we built")];
+        assert_eq!(det_signals(&drift).phase(), CallPhase::Normal);
+
+        // Wind-down outranks a recent demo cue.
+        utts.push(utt(60.0, 64.0, SpeakerId::Prospect, "this was great, I need to jump"));
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+    }
+
+    #[test]
+    fn secured_commitment_suppresses_until_a_new_soft_commit() {
+        let mut utts = vec![
+            utt(0.0, 4.0, SpeakerId::Founder, "can we do 15 minutes thursday?"),
+            utt(5.0, 9.0, SpeakerId::Prospect, "sure, send me a calendar invite"),
+        ];
+        let s = det_signals(&utts);
+        assert_eq!(s.secured_t, Some(9.0));
+        assert!(s.commit_already_secured(30.0), "a later commit ask is redundant");
+        assert!(!s.commit_already_secured(5.0), "asks BEFORE the booking are not");
+
+        // A NEW soft commitment after the booking re-arms the family.
+        utts.push(utt(60.0, 65.0, SpeakerId::Prospect, "and I'll circle back on the pricing doc"));
+        let s = det_signals(&utts);
+        assert!(s.soft_commit_after_secured);
+        assert!(!s.commit_already_secured(70.0));
+    }
+
+    #[test]
+    fn booked_lexicon_is_precision_first() {
+        // "we're fully booked this quarter" must not read as a booking.
+        let utts = vec![utt(0.0, 5.0, SpeakerId::Prospect, "we're fully booked this quarter")];
+        assert_eq!(det_signals(&utts).secured_t, None);
+        // Neutral scheduling talk about THEIR business doesn't count either.
+        let utts = vec![utt(0.0, 5.0, SpeakerId::Prospect, "our scheduling is a mess honestly")];
+        assert_eq!(det_signals(&utts).secured_t, None);
+    }
+}

@@ -346,6 +346,7 @@ impl TranscriptBuffer {
         let mut context_lines: Vec<String> = Vec::new();
         let mut new_lines: Vec<String> = Vec::new();
         let mut new_utterances: Vec<Utterance> = Vec::new();
+        let mut window_utterances: Vec<Utterance> = Vec::new();
         let mut founder_duration = 0.0_f64;
         let mut prospect_duration = 0.0_f64;
         let mut anchor = 0.0_f64;
@@ -358,6 +359,7 @@ impl TranscriptBuffer {
             let label = self.speaker_label(u, multi_remote);
             let line = format!("[{:.1}s-{:.1}s] {}: {}", u.t_start, u.t_end, label, u.text);
 
+            window_utterances.push(u.clone());
             if idx < new_after {
                 context_lines.push(line);
             } else {
@@ -412,6 +414,7 @@ impl TranscriptBuffer {
         CoachPromptSplit {
             user_prompt: sections.join("\n"),
             new_utterances,
+            window_utterances,
             anchor_t_end: anchor,
         }
     }
@@ -440,6 +443,13 @@ impl TranscriptBuffer {
             elapsed_min: elapsed,
             planned_min: planned,
         }
+    }
+
+    /// Deterministic phase + secured-commitment signals (see
+    /// `coach::phase`), computed under the same lock as the coach prompt
+    /// build so they describe exactly what the model evaluated.
+    pub(crate) fn det_signals(&self) -> crate::coach::phase::DetSignals {
+        crate::coach::phase::det_signals(&self.utterances)
     }
 
     /// Question-age facts for the General-mode dwell backstop
@@ -590,6 +600,11 @@ pub struct GuidanceSnapshot {
 pub(crate) struct CoachPromptSplit {
     pub(crate) user_prompt: String,
     pub(crate) new_utterances: Vec<Utterance>,
+    /// Every finalized utterance in the rolling window (Context + New) —
+    /// the evidence-hygiene search space. A quote citing a Context line
+    /// is a LATE catch of a real moment (keep, with an accurate anchor),
+    /// not a fabrication (matches nothing anywhere).
+    pub(crate) window_utterances: Vec<Utterance>,
     pub(crate) anchor_t_end: f64,
 }
 
@@ -623,6 +638,11 @@ pub async fn run_coach_loop(
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
     let mut probe_hold = suppress::ProbeHold::default();
+    // Item 6: a non-Normal phase (demo / wind-down) admits exactly ONE
+    // commitment-conversion nudge per segment (resets when the phase
+    // clears). Consumed at FIRE time, never at mask time — a nudge the
+    // debounce or probe-hold later drops must not burn the slot.
+    let mut phase_commit_fired = false;
     // Poll faster until the first nudge surfaces (or the opening window closes),
     // so the first nudge isn't held back by the full tick. See FIRST_NUDGE_TICK.
     let mut first_nudge_fired = false;
@@ -655,11 +675,12 @@ pub async fn run_coach_loop(
         // Facts first: the probe-hold matures on EVERY tick (a settled
         // thread is precisely the no-new-content case), so recency is
         // computed even when there's nothing new to coach.
-        let (prompt_data, question_recency) = {
+        let (prompt_data, question_recency, det_signals) = {
             let mut buf = buffer.lock().await;
             let recency = buf.question_recency();
+            let signals = buf.det_signals();
             if !buf.has_new_content() {
-                (None, recency)
+                (None, recency, signals)
             } else {
                 let split = buf.build_coach_prompt();
                 let mut prompt = split.user_prompt;
@@ -690,11 +711,21 @@ pub async fn run_coach_loop(
                 let stats = buf.compute_stats();
                 buf.mark_coached();
                 (
-                    Some((prompt, stats, split.new_utterances, split.anchor_t_end)),
+                    Some((
+                        prompt,
+                        stats,
+                        split.new_utterances,
+                        split.window_utterances,
+                        split.anchor_t_end,
+                    )),
                     recency,
+                    signals,
                 )
             }
         };
+        if matches!(det_signals.phase(), crate::coach::phase::CallPhase::Normal) {
+            phase_commit_fired = false;
+        }
 
         // Item 5 maturation: a held probe resolves against this tick's facts.
         match probe_hold.tick(&question_recency) {
@@ -704,15 +735,11 @@ pub async fn run_coach_loop(
                 let _ = nudge_tx.send(nudge);
                 first_nudge_fired = true;
             }
-            ProbeTickOutcome::DroppedAlreadyProbing => {
-                drop_counters
-                    .probe_settle
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tracing::info!("probe hold: dropped — founder is already probing this thread");
-            }
         }
 
-        let Some((user_prompt, stats, new_utterances, fallback_anchor)) = prompt_data else {
+        let Some((user_prompt, stats, new_utterances, window_utterances, fallback_anchor)) =
+            prompt_data
+        else {
             continue;
         };
         if user_prompt.is_empty() {
@@ -750,7 +777,12 @@ pub async fn run_coach_loop(
                 // the utterance whose text contains the evidence_quote (case-
                 // insensitive); fall back to the latest new-section utterance
                 // if the model's quote doesn't match any line verbatim.
-                let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances);
+                // Prefer a NEW-section anchor; fall back to the whole
+                // window — a Context-cited quote is a late catch of a
+                // real moment, and the window match gives it an ACCURATE
+                // anchor instead of the latest-line fallback.
+                let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances)
+                    .or_else(|| anchor_utterance(&nudge.evidence_quote, &window_utterances));
                 let anchored_on_counterpart =
                     anchor_u.is_some_and(|u| u.speaker == SpeakerId::Prospect);
                 let quote_matched = anchor_u.is_some();
@@ -796,6 +828,52 @@ pub async fn run_coach_loop(
                     continue;
                 }
 
+                // Deterministic-state masks (items 4+6): a commit ask after
+                // the follow-up is already booked is a known-answer re-ask
+                // (the seven-booking-cards-after-the-debrief-was-locked
+                // class); content rules are masked during Demo/WindDown
+                // segments, and wind-down admits exactly one conversion.
+                match precheck.state_mask(&nudge, &det_signals) {
+                    suppress::StateMaskVerdict::Pass => {}
+                    suppress::StateMaskVerdict::DropSecured => {
+                        drop_counters
+                            .secured
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            rule = %nudge.rule,
+                            text = %nudge.text,
+                            "secured guard: dropped - a concrete next step is already locked"
+                        );
+                        continue;
+                    }
+                    suppress::StateMaskVerdict::DropPhase => {
+                        drop_counters
+                            .phase_mask
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            rule = %nudge.rule,
+                            text = %nudge.text,
+                            "phase mask: dropped - demo/wind-down segment"
+                        );
+                        continue;
+                    }
+                }
+                let commit_in_phase = precheck.commit_rules.contains(&nudge.rule)
+                    && !matches!(
+                        det_signals.phase(),
+                        crate::coach::phase::CallPhase::Normal
+                    );
+                if commit_in_phase && phase_commit_fired {
+                    drop_counters
+                        .phase_mask
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        rule = %nudge.rule,
+                        "phase mask: this segment's conversion already surfaced"
+                    );
+                    continue;
+                }
+
                 // Debounce: same normalized rule OR near-verbatim same advice
                 // under a different rule name (cross-rule redundancy was ~35%
                 // of all review noise) within the window.
@@ -829,6 +907,9 @@ pub async fn run_coach_loop(
                                 t_anchor = nudge.t_anchor,
                                 "coach nudge"
                             );
+                            if commit_in_phase {
+                                phase_commit_fired = true;
+                            }
                             let _ = nudge_tx.send(nudge);
                             first_nudge_fired = true;
                         }
