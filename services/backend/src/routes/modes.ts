@@ -211,6 +211,52 @@ function validateCompiledMode(value: unknown): CompiledMode | null {
   return out;
 }
 
+/// Rule ids are the debounce/dedup/analytics key downstream on the desktop —
+/// an unstable or duplicated id silently disables the live coach's repeat
+/// suppression for that rule (2026-07-20 nudge review, failure class 1c). The
+/// compiler prompt asks for short tags but nothing enforced them until now.
+/// Normalize instead of failing the compile: valid ids pass through untouched,
+/// malformed/missing/duplicate ids get a deterministic family-prefixed id.
+const RULE_ID_PATTERN = /^[A-Z][A-Z0-9]{0,4}-\d{1,2}$/;
+
+const FAMILY_ID_PREFIX: Record<string, string> = {
+  'stop-and-redirect': 'SR',
+  'test-the-signal': 'TS',
+  'pin-to-past': 'PP',
+  proactive: 'PA',
+  'commercial-action': 'CA',
+  're-anchor': 'RA',
+};
+
+export function normalizeRuleIds(rules: unknown[]): { rules: unknown[]; fixed: number } {
+  const used = new Set<string>();
+  let fixed = 0;
+  const synthesize = (family: string): string => {
+    const prefix = FAMILY_ID_PREFIX[family] ?? 'R';
+    for (let i = 1; i <= 99; i++) {
+      const candidate = `${prefix}-${String(i).padStart(2, '0')}`;
+      if (!used.has(candidate)) return candidate;
+    }
+    return `${prefix}-${used.size + 1}`;
+  };
+  const out = rules.map((rule) => {
+    if (typeof rule !== 'object' || rule === null || Array.isArray(rule)) return rule;
+    const r = rule as Record<string, unknown>;
+    const rawId = typeof r['id'] === 'string' ? r['id'].trim().toUpperCase() : '';
+    const family = typeof r['family'] === 'string' ? r['family'] : '';
+    let id = rawId;
+    if (!RULE_ID_PATTERN.test(id) || used.has(id)) {
+      id = synthesize(family);
+      fixed++;
+    }
+    used.add(id);
+    if (id === r['id']) return rule;
+    if (rawId === id && rawId !== r['id']) fixed++;
+    return { ...r, id };
+  });
+  return { rules: out, fixed };
+}
+
 function stripCodeFences(text: string): string {
   let t = text.trim();
   if (t.startsWith('```json')) t = t.slice(7);
@@ -706,6 +752,14 @@ export function createModesRoutes(
     if (!compiled) {
       log.warn({ installId }, 'compile: schema validation failed');
       return c.json({ error: 'compile_invalid_shape' }, 502);
+    }
+    const normalized = normalizeRuleIds(compiled.coach_rules);
+    if (normalized.fixed > 0) {
+      log.warn(
+        { installId, fixed: normalized.fixed, rule_count: compiled.coach_rules.length },
+        'compile: normalized unstable rule ids',
+      );
+      compiled.coach_rules = normalized.rules;
     }
     return c.json({ compiled });
   });
