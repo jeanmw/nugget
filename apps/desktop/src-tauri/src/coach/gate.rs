@@ -60,9 +60,15 @@ const CONTENT_MEMORY_WINDOW: Duration = Duration::from_secs(240);
 // call is coached in its second half exactly like its first. The total
 // cap sits slightly above the target band as a backstop (the primary
 // volume control is upstream precision); critical overflow DEMOTES to the
-// Normal floor rather than dropping — the item still matters, it just
-// stops jumping the queue once interrupts are frequent enough to stop
-// reading as interrupts.
+// HighGuidance floor rather than dropping — the item still matters, it
+// just stops jumping the queue once interrupts are frequent enough to
+// stop reading as interrupts. High, NOT Normal: demoting below the
+// self-assessed high-card tier inverted priority in the 2026-07-22
+// dogfood (spent budget made criticals wait the 75–150s normal interval
+// while chatty-model high cards cleared at 13–20s — killed F-03a at the
+// fundraising close and PR-02 in a card-first race in the press call).
+// An upstream-trusted critical must never queue behind the one stream
+// whose labels are known to inflate.
 const CRITICAL_CAP: usize = 2;
 const CRITICAL_CAP_WINDOW: Duration = Duration::from_secs(900);
 const TOTAL_CAP: usize = 8;
@@ -154,13 +160,14 @@ impl SurfaceGate {
     }
 
     /// The tier an item actually competes at: critical overflow demotes
-    /// to Normal once the interrupt budget for the window is spent.
+    /// to HighGuidance once the interrupt budget for the window is spent
+    /// (never below it — see the cap comment on the priority inversion).
     fn effective_tier(&self, tier: SurfaceTier, now: Instant) -> SurfaceTier {
         if tier == SurfaceTier::CriticalNudge
             && self.admitted_within(CRITICAL_CAP_WINDOW, now, Some(SurfaceTier::CriticalNudge))
                 >= CRITICAL_CAP
         {
-            SurfaceTier::Normal
+            SurfaceTier::HighGuidance
         } else {
             tier
         }
@@ -542,7 +549,7 @@ mod tests {
     // ── Rolling volume caps ──
 
     #[test]
-    fn third_critical_in_the_window_demotes_to_the_normal_floor() {
+    fn third_critical_in_the_window_demotes_to_the_high_floor() {
         let mut g = SurfaceGate::new(discovery());
         let t0 = Instant::now();
         assert!(admit(&mut g, SurfaceTier::CriticalNudge, "pin the date down now", t0));
@@ -553,7 +560,7 @@ mod tests {
             t0 + Duration::from_secs(60)
         ));
         // Interrupt budget (2/15min) spent: a third critical no longer
-        // clears the 4s critical floor — it waits the 75s Normal interval.
+        // clears the 4s critical floor — it waits the 13s high floor.
         assert_eq!(
             g.admit_at(
                 SurfaceTier::CriticalNudge,
@@ -562,13 +569,13 @@ mod tests {
                 t0 + Duration::from_secs(70)
             ),
             GateVerdict::Cadence,
-            "demoted critical must wait the normal interval"
+            "demoted critical must wait the high floor"
         );
         assert!(admit(
             &mut g,
             SurfaceTier::CriticalNudge,
             "stop selling and ask them",
-            t0 + Duration::from_secs(135)
+            t0 + Duration::from_secs(74)
         ));
         // Past the 15-min window the interrupt budget refills.
         assert!(admit(
@@ -576,6 +583,34 @@ mod tests {
             SurfaceTier::CriticalNudge,
             "circle back to their churn worry",
             t0 + Duration::from_secs(1000)
+        ));
+    }
+
+    #[test]
+    fn demoted_critical_never_waits_longer_than_a_high_card() {
+        // The 2026-07-22 priority inversion: with the interrupt budget
+        // spent, criticals used to demote to the NORMAL floor (150s in
+        // fundraising) while self-labeled high cards cleared at 20s — a
+        // chatty-model card could surface at the exact moment a demoted
+        // critical was dropped (killed F-03a at the fundraising close).
+        let mut g = SurfaceGate::new(GateConfig::for_mode("fundraising")); // 5 / 20 / 150
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::CriticalNudge, "pin the check size", t0));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "they asked about runway",
+            t0 + Duration::from_secs(30)
+        ));
+        // 21s after the last surface: a high card would clear the 20s
+        // floor — the demoted critical must clear it too, not wait 150s.
+        let t = t0 + Duration::from_secs(51);
+        assert!(g.would_admit(SurfaceTier::HighGuidance, t));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "lock the follow-up before you hang up",
+            t
         ));
     }
 
