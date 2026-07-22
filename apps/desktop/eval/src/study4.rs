@@ -19,6 +19,9 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use nugget_lib::coach::coach_loop::{parse_nudge_text, SYSTEM_PROMPT as DISCOVERY_COACH_PROMPT};
+use nugget_lib::coach::suppress::{
+    normalize_rule, set_containment, text_similarity, token_set, trigram_set,
+};
 use nugget_lib::coach::compose_system_prompt;
 use nugget_lib::coach::custom_mode::CustomMode;
 use nugget_lib::coach::prompts;
@@ -59,68 +62,10 @@ pub async fn run(cfg: S4Config) -> Result<()> {
     replay(&cfg).await
 }
 
-// ── Text similarity ──────────────────────────────────────────────────
-
-fn norm_tokens(s: &str) -> Vec<String> {
-    s.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn token_set(s: &str) -> HashSet<String> {
-    norm_tokens(s).into_iter().collect()
-}
-
-/// Char trigrams over the whitespace-normalized lowercase text. Short
-/// normalized strings (<3 chars) degrade to a single-element set so exact
-/// matches still score 1.0.
-fn trigram_set(s: &str) -> HashSet<String> {
-    let norm = norm_tokens(s).join(" ");
-    let chars: Vec<char> = norm.chars().collect();
-    if chars.is_empty() {
-        return HashSet::new();
-    }
-    if chars.len() < 3 {
-        return std::iter::once(norm).collect();
-    }
-    chars.windows(3).map(|w| w.iter().collect()).collect()
-}
-
-fn set_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
-    if a.is_empty() && b.is_empty() {
-        return 0.0;
-    }
-    let inter = a.intersection(b).count();
-    let union = a.len() + b.len() - inter;
-    if union == 0 {
-        0.0
-    } else {
-        inter as f64 / union as f64
-    }
-}
-
-/// How much of `needle` is inside `hay` (asymmetric): for snippet→row
-/// matching, where the snippet is expected to be a fragment of the row.
-fn set_containment(needle: &HashSet<String>, hay: &HashSet<String>) -> f64 {
-    if needle.is_empty() {
-        return 0.0;
-    }
-    needle.intersection(hay).count() as f64 / needle.len() as f64
-}
-
-/// Symmetric similarity used by the replay scorer: max of normalized
-/// token-set Jaccard and char-trigram Jaccard.
-pub fn text_similarity(a: &str, b: &str) -> f64 {
-    let tok = set_jaccard(&token_set(a), &token_set(b));
-    let tri = set_jaccard(&trigram_set(a), &trigram_set(b));
-    tok.max(tri)
-}
-
 /// Asymmetric snippet score used by `--join`: max containment of the
 /// snippet's tokens/trigrams in the row's `text`, secondarily its
-/// `evidence_quote`. A verbatim fragment scores 1.0.
+/// `evidence_quote`. A verbatim fragment scores 1.0. (Join-only — the
+/// symmetric matcher similarity is `nugget_lib::coach::suppress`.)
 pub fn snippet_score(snippet: &str, row_text: &str, row_evidence: &str) -> f64 {
     let s_tok = token_set(snippet);
     let s_tri = trigram_set(snippet);
@@ -128,44 +73,6 @@ pub fn snippet_score(snippet: &str, row_text: &str, row_evidence: &str) -> f64 {
         set_containment(&s_tok, &token_set(hay)).max(set_containment(&s_tri, &trigram_set(hay)))
     };
     against(row_text).max(against(row_evidence))
-}
-
-// ── Rule normalizer ──────────────────────────────────────────────────
-
-fn is_rule_id(tok: &str) -> bool {
-    let Some((alpha, num)) = tok.split_once('-') else {
-        return false;
-    };
-    !alpha.is_empty()
-        && alpha.chars().all(|c| c.is_ascii_alphabetic())
-        && !num.is_empty()
-        && num.chars().all(|c| c.is_ascii_digit())
-}
-
-/// Normalize a rule string for equality matching: lowercase, trim, strip a
-/// trailing parenthetical and a trailing "variant", collapse whitespace;
-/// if the rule starts with an id-like token (`vc-09`, `nug-01`, `gen-05`,
-/// `pf-03`) the id token alone is the identity.
-pub fn normalize_rule(rule: &str) -> String {
-    let mut s = rule.trim().to_lowercase();
-    if s.ends_with(')') {
-        if let Some(open) = s.rfind('(') {
-            s.truncate(open);
-        }
-    }
-    let mut s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some(stripped) = s.strip_suffix(" variant") {
-        s = stripped.trim_end().to_string();
-    }
-    let first = s
-        .split(|c: char| c.is_whitespace() || c == ':')
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
-    if is_rule_id(first) {
-        return first.to_string();
-    }
-    s
 }
 
 // ── Merged labels file ───────────────────────────────────────────────
@@ -1341,17 +1248,6 @@ mod tests {
         assert!(sim >= SIM_THRESHOLD, "sim {sim}");
     }
 
-    #[test]
-    fn similarity_takes_max_of_token_and_trigram() {
-        // Token-set overlap is weak (word forms differ) but char trigrams
-        // catch the shared stems — max must win.
-        let a = "pinpointing budgets";
-        let b = "pinpoint budget";
-        let tok = set_jaccard(&token_set(a), &token_set(b));
-        let tri = set_jaccard(&trigram_set(a), &trigram_set(b));
-        assert!(tok < tri, "expected trigram > token ({tok} vs {tri})");
-        assert_eq!(text_similarity(a, b), tri.max(tok));
-    }
 
     #[test]
     fn snippet_verbatim_fragment_scores_one() {
@@ -1373,28 +1269,11 @@ mod tests {
         assert!(s >= JOIN_SIM_THRESHOLD, "score {s}");
     }
 
-    // — rule normalizer —
+    // — rule normalizer: behavior owned + tested in
+    //   nugget_lib::coach::suppress (shared with the live loop) —
 
-    #[test]
-    fn rule_id_token_wins() {
-        assert_eq!(normalize_rule("VC-09: traction inflation"), "vc-09");
-        assert_eq!(normalize_rule("GEN-05 wind-down"), "gen-05");
-        assert_eq!(normalize_rule("nug-01"), "nug-01");
-        assert_eq!(normalize_rule("PF-03 (late variant)"), "pf-03");
-    }
 
-    #[test]
-    fn rule_strips_parenthetical_and_variant() {
-        assert_eq!(normalize_rule("Pitching (mid-call)"), "pitching");
-        assert_eq!(normalize_rule("dig deeper variant"), "dig deeper");
-        assert_eq!(normalize_rule("  Dig   Deeper  "), "dig deeper");
-    }
 
-    #[test]
-    fn rule_plain_words_are_not_ids() {
-        assert_eq!(normalize_rule("wind-down"), "wind-down");
-        assert_eq!(normalize_rule("follow-up ask"), "follow-up ask");
-    }
 
     // — label loader —
 

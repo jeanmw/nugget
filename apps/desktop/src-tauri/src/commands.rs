@@ -797,22 +797,36 @@ fn spawn_guidance_pipeline(
             } else {
                 crate::coach::gate::SurfaceTier::Normal
             };
-            let admitted = {
+            let verdict = {
                 let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-                gate.admit_at(tier, std::time::Instant::now())
+                gate.admit_at(tier, &card.text, std::time::Instant::now())
             };
-            if !admitted {
-                drop_counters
-                    .gate_guidance
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tracing::info!(
-                    kind = %card.kind,
-                    priority = %card.priority,
-                    ?tier,
-                    text = %card.text,
-                    "surface-gated: guidance card dropped (cadence)"
-                );
-                continue;
+            match verdict {
+                crate::coach::gate::GateVerdict::Admitted => {}
+                crate::coach::gate::GateVerdict::Cadence => {
+                    drop_counters
+                        .gate_guidance
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        kind = %card.kind,
+                        priority = %card.priority,
+                        ?tier,
+                        text = %card.text,
+                        "surface-gated: guidance card dropped (cadence)"
+                    );
+                    continue;
+                }
+                crate::coach::gate::GateVerdict::Similar => {
+                    drop_counters
+                        .similar_guidance
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        kind = %card.kind,
+                        text = %card.text,
+                        "surface-gated: guidance card dropped (repeats a recent item)"
+                    );
+                    continue;
+                }
             }
             let created_at = chrono::Utc::now().to_rfc3339();
             // Persist first so the emitted event can carry the real DB id
@@ -870,6 +884,68 @@ fn spawn_guidance_pipeline(
             }
         }
     });
+}
+
+/// Gate one nudge at the session's shared surface gate, counting drops
+/// by reason. Returns whether the nudge may surface. Shared by the three
+/// nudge forwarders (file / practice / live) so admission semantics
+/// can't drift per path. Critical nudges clear a short floor; suggestions
+/// wait the per-mode interval; near-verbatim repeats of recently surfaced
+/// items (either stream) are rejected regardless of tier.
+fn gate_admit_nudge(
+    surface_gate: &std::sync::Mutex<crate::coach::gate::SurfaceGate>,
+    drop_counters: &crate::coach::counters::CoachDropCounters,
+    nudge: &Nudge,
+) -> bool {
+    let tier = if nudge.severity == "critical" {
+        crate::coach::gate::SurfaceTier::CriticalNudge
+    } else {
+        crate::coach::gate::SurfaceTier::Normal
+    };
+    // Deterministic sources bypass the content memory (empty dedup text):
+    // lexical "avoid" nudges ("warn") are count-aware repeats BY DESIGN
+    // ("×3 — …" differs from "×2 — …" only in the digit), and General
+    // observations ("info") are fire-once episodes whose state is consumed
+    // BEFORE the forwarder runs — a Similar drop would lose them for the
+    // whole call (the observer's would_admit peek can't see similarity).
+    // The memory targets the LLM redundancy class; both deterministic
+    // sources are already quieted at their source.
+    let dedup_text = if nudge.severity == "warn" || nudge.severity == "info" {
+        ""
+    } else {
+        nudge.text.as_str()
+    };
+    let verdict = {
+        let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
+        gate.admit_at(tier, dedup_text, std::time::Instant::now())
+    };
+    match verdict {
+        crate::coach::gate::GateVerdict::Admitted => true,
+        crate::coach::gate::GateVerdict::Cadence => {
+            drop_counters
+                .gate_nudge
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tracing::info!(
+                rule = %nudge.rule,
+                severity = %nudge.severity,
+                ?tier,
+                text = %nudge.text,
+                "surface-gated: nudge dropped (cadence)"
+            );
+            false
+        }
+        crate::coach::gate::GateVerdict::Similar => {
+            drop_counters
+                .similar_nudge
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tracing::info!(
+                rule = %nudge.rule,
+                text = %nudge.text,
+                "surface-gated: nudge dropped (repeats a recent item)"
+            );
+            false
+        }
+    }
 }
 
 /// Persist one nudge and return its row id, or `None` on failure (the
@@ -3709,30 +3785,7 @@ pub async fn start_file_session(
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
-            // Cross-stream surface gate: critical nudges clear a short floor;
-            // suggestions wait the per-mode interval. Drops are logged.
-            let tier = if nudge.severity == "critical" {
-                crate::coach::gate::SurfaceTier::CriticalNudge
-            } else {
-                crate::coach::gate::SurfaceTier::Normal
-            };
-            let admitted = {
-                let mut gate = surface_gate_nudges
-                    .lock()
-                    .expect("surface gate mutex poisoned");
-                gate.admit_at(tier, std::time::Instant::now())
-            };
-            if !admitted {
-                drop_counters_nudges
-                    .gate_nudge
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tracing::info!(
-                    rule = %nudge.rule,
-                    severity = %nudge.severity,
-                    ?tier,
-                    text = %nudge.text,
-                    "surface-gated: nudge dropped (cadence)"
-                );
+            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
                 continue;
             }
             // Persist first so the emitted event carries the real DB id
@@ -3821,6 +3874,8 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_gate_dropped_nudges: drop_snapshot.map(|s| s.gate_nudge),
                 coach_gate_dropped_cards: drop_snapshot.map(|s| s.gate_guidance),
                 coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
+                coach_similar_dropped_nudges: drop_snapshot.map(|s| s.similar_nudge),
+                coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4184,28 +4239,7 @@ pub async fn start_practice_session(
         let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
             while let Some(nudge) = nudge_rx.recv().await {
-                let tier = if nudge.severity == "critical" {
-                    crate::coach::gate::SurfaceTier::CriticalNudge
-                } else {
-                    crate::coach::gate::SurfaceTier::Normal
-                };
-                let admitted = {
-                    let mut gate = surface_gate_nudges
-                        .lock()
-                        .expect("surface gate mutex poisoned");
-                    gate.admit_at(tier, std::time::Instant::now())
-                };
-                if !admitted {
-                    drop_counters_nudges
-                        .gate_nudge
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    tracing::info!(
-                        rule = %nudge.rule,
-                        severity = %nudge.severity,
-                        ?tier,
-                        text = %nudge.text,
-                        "surface-gated: nudge dropped (cadence)"
-                    );
+                if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
                     continue;
                 }
                 // Persist first so the emitted event carries the real DB id
@@ -4465,6 +4499,8 @@ pub async fn stop_practice_session(
                 coach_gate_dropped_nudges: drop_snapshot.map(|s| s.gate_nudge),
                 coach_gate_dropped_cards: drop_snapshot.map(|s| s.gate_guidance),
                 coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
+                coach_similar_dropped_nudges: drop_snapshot.map(|s| s.similar_nudge),
+                coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -5933,30 +5969,7 @@ async fn run_live_recording(
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
-            // Cross-stream surface gate: critical nudges clear a short floor;
-            // suggestions wait the per-mode interval. Drops are logged.
-            let tier = if nudge.severity == "critical" {
-                crate::coach::gate::SurfaceTier::CriticalNudge
-            } else {
-                crate::coach::gate::SurfaceTier::Normal
-            };
-            let admitted = {
-                let mut gate = surface_gate_nudges
-                    .lock()
-                    .expect("surface gate mutex poisoned");
-                gate.admit_at(tier, std::time::Instant::now())
-            };
-            if !admitted {
-                drop_counters_nudges
-                    .gate_nudge
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tracing::info!(
-                    rule = %nudge.rule,
-                    severity = %nudge.severity,
-                    ?tier,
-                    text = %nudge.text,
-                    "surface-gated: nudge dropped (cadence)"
-                );
+            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
                 continue;
             }
             // Persist first so the emitted event carries the real DB id
@@ -6164,6 +6177,8 @@ pub async fn stop_live_session(
                 coach_gate_dropped_nudges: drop_snapshot.map(|s| s.gate_nudge),
                 coach_gate_dropped_cards: drop_snapshot.map(|s| s.gate_guidance),
                 coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
+                coach_similar_dropped_nudges: drop_snapshot.map(|s| s.similar_nudge),
+                coach_similar_dropped_cards: drop_snapshot.map(|s| s.similar_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,

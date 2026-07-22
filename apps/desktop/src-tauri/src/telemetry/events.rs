@@ -170,6 +170,12 @@ pub struct SessionEndedAttrs {
     pub coach_debounce_dropped: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coach_dwell_dropped: Option<u32>,
+    /// Items rejected by the gate's cross-surface content memory
+    /// (near-verbatim repeat of a recently surfaced nudge/card).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_similar_dropped_nudges: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_similar_dropped_cards: Option<u32>,
     pub completed: bool,
     /// Live stereo (mic + system) sessions only: `true` when the system-audio
     /// channel (the remote party) never carried audio while the founder's mic
@@ -950,6 +956,8 @@ mod tests {
             coach_gate_dropped_cards: None,
             coach_debounce_dropped: None,
             coach_dwell_dropped: None,
+            coach_similar_dropped_nudges: None,
+            coach_similar_dropped_cards: None,
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -981,6 +989,8 @@ mod tests {
             coach_gate_dropped_cards: None,
             coach_debounce_dropped: None,
             coach_dwell_dropped: None,
+            coach_similar_dropped_nudges: None,
+            coach_similar_dropped_cards: None,
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
@@ -1010,6 +1020,8 @@ mod tests {
             coach_gate_dropped_cards: Some(5),
             coach_debounce_dropped: Some(6),
             coach_dwell_dropped: Some(0),
+            coach_similar_dropped_nudges: Some(2),
+            coach_similar_dropped_cards: Some(1),
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1027,6 +1039,8 @@ mod tests {
         assert_eq!(v["attrs"]["coach_gate_dropped_cards"], 5);
         assert_eq!(v["attrs"]["coach_debounce_dropped"], 6);
         assert_eq!(v["attrs"]["coach_dwell_dropped"], 0);
+        assert_eq!(v["attrs"]["coach_similar_dropped_nudges"], 2);
+        assert_eq!(v["attrs"]["coach_similar_dropped_cards"], 1);
     }
 
     #[test]
@@ -1047,6 +1061,8 @@ mod tests {
                 coach_gate_dropped_cards: None,
                 coach_debounce_dropped: None,
                 coach_dwell_dropped: None,
+                coach_similar_dropped_nudges: None,
+                coach_similar_dropped_cards: None,
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,

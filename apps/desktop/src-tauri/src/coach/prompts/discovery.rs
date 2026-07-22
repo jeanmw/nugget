@@ -88,8 +88,19 @@ Direct and honest, not soft. The founder needs the truth mid-call — not hedged
 
 ## Output format
 Return ONLY valid JSON (no markdown fences). Either:
-{"emoji":"🎯","label":"1-3 word category","text":"max 8 words, direct imperative","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
+{"emoji":"🎯","label":"1-3 word category","text":"max 8 words, direct imperative","severity":"critical","rule":"<rule id>","evidence_quote":"exact quote"}
 {"emoji":"💡","label":"1-3 word category","text":"max 8 words, direct imperative","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
+
+`rule` must be EXACTLY one of these ids — never invent a new id, never append qualifiers or "variant" suffixes (repeat-suppression keys on this field, so an unstable id re-fires the same nudge):
+- "pitching" — founder describing product/features/solution
+- "hypothetical" — future-tense speculation accepted or asked (either party)
+- "leading" — question that telegraphs the desired answer (all four sub-patterns)
+- "approval_seeking" — founder fishing for validation
+- "compliment" — non-specific enthusiasm accepted as signal
+- "vague_answer" — hedging non-answer accepted without pinning
+- "soft_commit" — soft-commitment pattern accepted without converting
+- "no_past_example" — stated pain never anchored to a specific past instance
+- "proactive" — any severity:"suggestion" item
 
 `label` is a short category that goes in front of the action so the founder sees "what kind of moment" at a glance. Pick one that fits the situation; you don't need to invent something new each time. Good labels:
 - "Pitching" — founder is describing their product/solution
@@ -211,6 +222,19 @@ mod tests {
             len > 1000,
             "guidance prompt suspiciously short ({len} bytes) — possible truncation"
         );
+    }
+
+    #[test]
+    fn coach_prompt_enumerates_every_closed_rule_id() {
+        // The prompt's id list, suppress::DISCOVERY_RULE_IDS, and the
+        // canon table must not drift — debounce/dedup/analytics key on
+        // these ids.
+        for id in crate::coach::suppress::DISCOVERY_RULE_IDS {
+            assert!(
+                COACH_SYSTEM_PROMPT.contains(&format!("\"{id}\"")),
+                "closed rule id {id} missing from the discovery prompt"
+            );
+        }
     }
 
     #[test]

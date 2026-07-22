@@ -16,7 +16,10 @@
 //! guidance model — the actual inflation surface — so it clears the full
 //! floor. Everything else waits the longer per-mode interval.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+
+use crate::coach::suppress::{text_similarity, CONTENT_SIM_THRESHOLD};
 
 /// Which rate-limit tier an item falls into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,27 @@ pub enum SurfaceTier {
     /// Suggestion nudge or normal-priority guidance card.
     Normal,
 }
+
+/// Why an item was (not) admitted — forwarders count drops by reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateVerdict {
+    Admitted,
+    /// Inside the tier's cadence floor.
+    Cadence,
+    /// Near-verbatim similar to something that surfaced recently, on
+    /// EITHER stream (nudge ↔ card) — the cross-surface redundancy class.
+    Similar,
+}
+
+/// Content-memory shape: how many recently-surfaced item texts the gate
+/// remembers, and for how long. Short-windowed and near-verbatim-only by
+/// design — generic good advice ("Ask when that last happened")
+/// legitimately recurs on new topics later in a call. The window sits
+/// deliberately UNDER the deterministic timers' 300s min re-fire gap
+/// (`coach::timers`), so a legitimate constant-text PACE-01 re-fire can
+/// never race the memory expiry.
+const CONTENT_MEMORY_ITEMS: usize = 10;
+const CONTENT_MEMORY_WINDOW: Duration = Duration::from_secs(240);
 
 /// Per-mode floors. Hardcoded aggressive Phase-1 values; Phase 3 will derive
 /// these from the persisted nudge-volume level instead.
@@ -88,6 +112,9 @@ impl GateConfig {
 pub struct SurfaceGate {
     config: GateConfig,
     last_surfaced: Option<Instant>,
+    /// Texts of recently-admitted items (both streams) — the content
+    /// memory that rejects near-verbatim repeats regardless of tier.
+    recent_texts: VecDeque<(String, Instant)>,
 }
 
 impl SurfaceGate {
@@ -95,31 +122,55 @@ impl SurfaceGate {
         Self {
             config,
             last_surfaced: None,
+            recent_texts: VecDeque::new(),
         }
     }
 
     /// Swap the per-mode floors mid-session (live coach auto-selection).
     /// The gate Arc is shared with the session-level nudge/guidance
     /// forwarders, so a coach swap must mutate the config IN PLACE — a
-    /// second gate would split-brain admission. `last_surfaced` is
-    /// deliberately preserved so the anti-burst floor spans the swap
-    /// boundary: a freshly swapped-in coach can't fire on top of a nudge
-    /// that just surfaced.
+    /// second gate would split-brain admission. `last_surfaced` (and the
+    /// content memory) are deliberately preserved so the anti-burst floor
+    /// spans the swap boundary: a freshly swapped-in coach can't fire on
+    /// top of a nudge that just surfaced, nor re-state it.
     pub fn set_config(&mut self, config: GateConfig) {
         self.config = config;
     }
 
-    /// Whether an item of `tier` may surface at `now`. On allow, records `now`
-    /// as the new last-surfaced time. The clock is passed in so the policy is
-    /// unit-testable. A surfaced item of any tier resets the shared clock, so
-    /// a marginal item that just went out delays the next *normal* item — but
-    /// a critical nudge only ever waits the short critical floor.
-    pub fn admit_at(&mut self, tier: SurfaceTier, now: Instant) -> bool {
-        let ok = self.would_admit(tier, now);
-        if ok {
-            self.last_surfaced = Some(now);
+    fn is_similar_to_recent(&self, text: &str, now: Instant) -> bool {
+        !text.trim().is_empty()
+            && self
+                .recent_texts
+                .iter()
+                .filter(|(_, at)| now.saturating_duration_since(*at) < CONTENT_MEMORY_WINDOW)
+                .any(|(t, _)| text_similarity(t, text) >= CONTENT_SIM_THRESHOLD)
+    }
+
+    /// Whether an item of `tier` with body `text` may surface at `now`.
+    /// On allow, records `now` as the new last-surfaced time and `text`
+    /// in the content memory. The clock is passed in so the policy is
+    /// unit-testable. A surfaced item of any tier resets the shared
+    /// clock, so a marginal item that just went out delays the next
+    /// *normal* item — but a critical nudge only ever waits the short
+    /// critical floor. Content similarity outranks tier: a repeat is a
+    /// repeat even when the cadence floor is clear.
+    pub fn admit_at(&mut self, tier: SurfaceTier, text: &str, now: Instant) -> GateVerdict {
+        if self.is_similar_to_recent(text, now) {
+            return GateVerdict::Similar;
         }
-        ok
+        if !self.would_admit(tier, now) {
+            return GateVerdict::Cadence;
+        }
+        self.last_surfaced = Some(now);
+        // Empty text = the caller opted this item out of the content
+        // memory (deterministic sources); don't burn a memory slot on it.
+        if !text.trim().is_empty() {
+            self.recent_texts.push_back((text.to_string(), now));
+            while self.recent_texts.len() > CONTENT_MEMORY_ITEMS {
+                self.recent_texts.pop_front();
+            }
+        }
+        GateVerdict::Admitted
     }
 
     /// Non-mutating peek: whether an item of `tier` WOULD be admitted at
@@ -143,10 +194,16 @@ mod tests {
         GateConfig::for_mode("discovery") // 4 / 13 / 75
     }
 
+    /// Admission helper: distinct texts per call so the content memory
+    /// never interferes with cadence-focused tests.
+    fn admit(g: &mut SurfaceGate, tier: SurfaceTier, text: &str, at: Instant) -> bool {
+        g.admit_at(tier, text, at) == GateVerdict::Admitted
+    }
+
     #[test]
     fn first_item_is_always_admitted() {
         let mut g = SurfaceGate::new(discovery());
-        assert!(g.admit_at(SurfaceTier::Normal, Instant::now()));
+        assert!(admit(&mut g, SurfaceTier::Normal, "ask about the budget", Instant::now()));
     }
 
     #[test]
@@ -155,26 +212,55 @@ mod tests {
         // NOT make a closing-moment critical nudge wait out the 75s interval.
         let mut g = SurfaceGate::new(discovery());
         let t0 = Instant::now();
-        assert!(g.admit_at(SurfaceTier::Normal, t0));
-        assert!(g.admit_at(SurfaceTier::CriticalNudge, t0 + Duration::from_secs(4)));
+        assert!(admit(&mut g, SurfaceTier::Normal, "ask about the budget", t0));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "pin a date before you hang up",
+            t0 + Duration::from_secs(4)
+        ));
     }
 
     #[test]
     fn second_high_guidance_within_floor_is_blocked() {
         let mut g = SurfaceGate::new(discovery());
         let t0 = Instant::now();
-        assert!(g.admit_at(SurfaceTier::HighGuidance, t0));
-        assert!(!g.admit_at(SurfaceTier::HighGuidance, t0 + Duration::from_secs(5)));
-        assert!(g.admit_at(SurfaceTier::HighGuidance, t0 + Duration::from_secs(13)));
+        assert!(admit(&mut g, SurfaceTier::HighGuidance, "who owns the budget", t0));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "what broke last week",
+                t0 + Duration::from_secs(5)
+            ),
+            GateVerdict::Cadence
+        );
+        assert!(admit(
+            &mut g,
+            SurfaceTier::HighGuidance,
+            "what broke last week",
+            t0 + Duration::from_secs(13)
+        ));
     }
 
     #[test]
     fn normal_waits_the_long_interval() {
         let mut g = SurfaceGate::new(discovery());
         let t0 = Instant::now();
-        assert!(g.admit_at(SurfaceTier::Normal, t0));
-        assert!(!g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(40)));
-        assert!(g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
+        assert!(admit(&mut g, SurfaceTier::Normal, "ask about the budget", t0));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "what broke last week",
+                t0 + Duration::from_secs(40)
+            ),
+            GateVerdict::Cadence
+        );
+        assert!(admit(
+            &mut g,
+            SurfaceTier::Normal,
+            "what broke last week",
+            t0 + Duration::from_secs(75)
+        ));
     }
 
     #[test]
@@ -193,14 +279,19 @@ mod tests {
         // burst on top of a just-emitted nudge.
         let mut g = SurfaceGate::new(GateConfig::for_mode("general"));
         let t0 = Instant::now();
-        assert!(g.admit_at(SurfaceTier::Normal, t0));
+        assert!(admit(&mut g, SurfaceTier::Normal, "ask about the budget", t0));
 
         g.set_config(GateConfig::for_mode("discovery"));
         assert!(
             !g.would_admit(SurfaceTier::Normal, t0 + Duration::from_secs(25)),
             "25s clears General's 20s interval but not discovery's 75s — new floors govern"
         );
-        assert!(g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::Normal,
+            "what broke last week",
+            t0 + Duration::from_secs(75)
+        ));
     }
 
     #[test]
@@ -211,12 +302,17 @@ mod tests {
         // Peeking never resets the clock — a subsequent admit still counts
         // as the first surfaced item.
         assert!(g.would_admit(SurfaceTier::Normal, t0));
-        assert!(g.admit_at(SurfaceTier::Normal, t0));
+        assert!(admit(&mut g, SurfaceTier::Normal, "ask about the budget", t0));
         // Inside the floor the peek says no; at the floor it says yes, and
         // saying yes still didn't record anything.
         assert!(!g.would_admit(SurfaceTier::Normal, t0 + Duration::from_secs(10)));
         assert!(g.would_admit(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
-        assert!(g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(75)));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::Normal,
+            "what broke last week",
+            t0 + Duration::from_secs(75)
+        ));
     }
 
     #[test]
@@ -226,14 +322,151 @@ mod tests {
         // both Normal tier).
         let mut g = SurfaceGate::new(GateConfig::for_mode("general"));
         let t0 = Instant::now();
-        assert!(g.admit_at(SurfaceTier::Normal, t0));
-        assert!(
-            !g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(5)),
+        assert!(admit(&mut g, SurfaceTier::Normal, "sounds like wrapping up", t0));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "before you wrap: pricing is open",
+                t0 + Duration::from_secs(5)
+            ),
+            GateVerdict::Cadence,
             "anti-burst floor still applies"
         );
         assert!(
-            g.admit_at(SurfaceTier::Normal, t0 + Duration::from_secs(30)),
+            admit(
+                &mut g,
+                SurfaceTier::Normal,
+                "before you wrap: pricing is open",
+                t0 + Duration::from_secs(30)
+            ),
             "a 30s-later wrap nudge must clear the gate"
         );
     }
+
+    // ── Content memory ──
+
+    #[test]
+    fn near_verbatim_repeat_is_rejected_regardless_of_tier_and_floor() {
+        // The cross-surface redundancy class: a card re-stating a nudge
+        // (or vice versa) minutes later must not surface, even though the
+        // cadence floor has long since cleared.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::Normal, "Ask when that last happened", t0));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Ask when that last happened.",
+                t0 + Duration::from_secs(120)
+            ),
+            GateVerdict::Similar,
+            "same advice at a louder tier is still a repeat"
+        );
+        // Different advice at the same moment is fine.
+        assert!(admit(
+            &mut g,
+            SurfaceTier::CriticalNudge,
+            "Pin down who owns the budget",
+            t0 + Duration::from_secs(120)
+        ));
+    }
+
+    #[test]
+    fn content_memory_expires_after_the_window() {
+        // Generic good advice legitimately recurs on a NEW topic later in
+        // the call — the memory is short-windowed by design.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::Normal, "Ask when that last happened", t0));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::Normal,
+            "Ask when that last happened",
+            t0 + CONTENT_MEMORY_WINDOW + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn rejected_similar_item_is_not_recorded() {
+        // A Similar rejection must not refresh the memory window or reset
+        // the cadence clock — only ADMITTED items are state.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::Normal, "Ask when that last happened", t0));
+        let mid = t0 + Duration::from_secs(200);
+        assert_eq!(
+            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", mid),
+            GateVerdict::Similar
+        );
+        // Past the window from the ORIGINAL admit, the advice may recur —
+        // the rejected attempt at t+200 must not have extended the window.
+        assert!(admit(
+            &mut g,
+            SurfaceTier::Normal,
+            "Ask when that last happened",
+            t0 + CONTENT_MEMORY_WINDOW + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn empty_text_never_trips_the_content_memory() {
+        // Some deterministic emissions carry sparse text in tests; an
+        // empty string must neither match nor poison the memory.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::Normal, "", t0));
+        assert!(admit(&mut g, SurfaceTier::CriticalNudge, "", t0 + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn cadence_rejection_never_records_and_similar_outranks_cadence() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::Normal, "Ask when that last happened", t0));
+        // Distinct text inside the floor: Cadence, and NOT recorded — a
+        // never-surfaced text must not poison the memory.
+        assert_eq!(
+            g.admit_at(SurfaceTier::Normal, "Pin down the budget owner", t0 + Duration::from_secs(10)),
+            GateVerdict::Cadence
+        );
+        assert!(
+            admit(&mut g, SurfaceTier::Normal, "Pin down the budget owner", t0 + Duration::from_secs(75)),
+            "the cadence-dropped text was never surfaced, so it must not read as a repeat"
+        );
+        // Similar + inside the floor reports Similar (the more actionable
+        // reason for over-suppression debugging).
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Pin down the budget owner",
+                t0 + Duration::from_secs(80)
+            ),
+            GateVerdict::Similar
+        );
+    }
+
+    #[test]
+    fn memory_caps_item_count() {
+        let topics = [
+            "ask about the budget owner",
+            "pin the rollout date down",
+            "what broke last tuesday",
+            "who signs the contract",
+            "how long onboarding took",
+            "what the workaround costs",
+            "when the outage happened",
+            "which vendor they replaced",
+            "why the pilot stalled out",
+            "where the data lives today",
+            "book the follow-up meeting",
+        ];
+        let mut g = SurfaceGate::new(discovery());
+        let mut t = Instant::now();
+        for text in topics {
+            assert!(admit(&mut g, SurfaceTier::CriticalNudge, text, t), "{text}");
+            t += Duration::from_secs(5);
+        }
+        assert!(g.recent_texts.len() <= CONTENT_MEMORY_ITEMS);
+    }
 }
+

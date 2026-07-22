@@ -142,7 +142,7 @@ export default function ReplayPanel({ sessionId }: ReplayPanelProps): JSX.Elemen
                         </p>
                       )}
                       <p className="mt-1 text-[10px] text-text-faint">
-                        {nudge.rule}
+                        {nudge.rule.replace(/_/g, " ")}
                         {nudge.tAnchor > 0 &&
                           ` · ${Math.floor(nudge.tAnchor / 60)}:${String(
                             Math.floor(nudge.tAnchor % 60),

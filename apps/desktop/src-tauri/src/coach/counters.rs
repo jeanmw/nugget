@@ -19,7 +19,13 @@ pub struct CoachDropCounters {
     pub gate_nudge: AtomicU32,
     /// Guidance cards dropped by the surface gate in the guidance forwarder.
     pub gate_guidance: AtomicU32,
-    /// Nudges dropped by the coach loop's same-rule debounce.
+    /// Nudges dropped by the gate's cross-surface content memory
+    /// (near-verbatim repeat of a recently surfaced item).
+    pub similar_nudge: AtomicU32,
+    /// Guidance cards dropped by the gate's content memory.
+    pub similar_guidance: AtomicU32,
+    /// Nudges dropped by the coach loop's debounce (same normalized rule
+    /// OR near-verbatim same advice within the window).
     pub debounce: AtomicU32,
     /// Nudges dropped by the General dwell backstop (premature question age).
     pub dwell: AtomicU32,
@@ -30,6 +36,8 @@ impl CoachDropCounters {
         CoachDropSnapshot {
             gate_nudge: self.gate_nudge.load(Ordering::Relaxed),
             gate_guidance: self.gate_guidance.load(Ordering::Relaxed),
+            similar_nudge: self.similar_nudge.load(Ordering::Relaxed),
+            similar_guidance: self.similar_guidance.load(Ordering::Relaxed),
             debounce: self.debounce.load(Ordering::Relaxed),
             dwell: self.dwell.load(Ordering::Relaxed),
         }
@@ -42,6 +50,8 @@ impl CoachDropCounters {
 pub struct CoachDropSnapshot {
     pub gate_nudge: u32,
     pub gate_guidance: u32,
+    pub similar_nudge: u32,
+    pub similar_guidance: u32,
     pub debounce: u32,
     pub dwell: u32,
 }
@@ -55,18 +65,21 @@ mod tests {
         let c = CoachDropCounters::default();
         c.gate_nudge.fetch_add(2, Ordering::Relaxed);
         c.gate_guidance.fetch_add(1, Ordering::Relaxed);
+        c.similar_nudge.fetch_add(4, Ordering::Relaxed);
         c.debounce.fetch_add(3, Ordering::Relaxed);
 
         let snap = c.snapshot();
         assert_eq!(snap.gate_nudge, 2);
         assert_eq!(snap.gate_guidance, 1);
+        assert_eq!(snap.similar_nudge, 4);
+        assert_eq!(snap.similar_guidance, 0);
         assert_eq!(snap.debounce, 3);
         assert_eq!(snap.dwell, 0);
 
         let json = serde_json::to_string(&snap).expect("serialize snapshot");
         assert_eq!(
             json,
-            "{\"gate_nudge\":2,\"gate_guidance\":1,\"debounce\":3,\"dwell\":0}"
+            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0}"
         );
     }
 }

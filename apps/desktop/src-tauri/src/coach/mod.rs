@@ -17,6 +17,7 @@ pub mod providers;
 pub mod replay;
 pub mod selector;
 pub mod state;
+pub mod suppress;
 pub mod timers;
 
 /// Built-in modes ship with hand-tuned prompts (discovery, sales,

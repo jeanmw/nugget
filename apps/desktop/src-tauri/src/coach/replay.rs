@@ -22,10 +22,12 @@ pub struct ReplayTick {
     pub tick_t: f64,
 }
 
-/// A nudge the live debounce would have suppressed because the same rule
-/// fired within `DEBOUNCE_SECS`.
+/// A nudge the live debounce would have suppressed because the same
+/// normalized rule (or near-verbatim same advice) fired within
+/// `DEBOUNCE_SECS`.
 struct RecentNudge {
     rule: String,
+    text: String,
     tick_t: f64,
 }
 
@@ -106,13 +108,21 @@ where
         let fallback_anchor = tick.fallback_anchor;
 
         if let Some(mut nudge) = run_tick(tick).await {
+            // Mirror the live loop exactly: normalize the rule id, then
+            // debounce on same-rule OR near-verbatim same advice.
+            nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
             nudge.t_anchor =
                 anchor_for_quote(&nudge.evidence_quote, &new_utterances).unwrap_or(fallback_anchor);
 
-            let dominated = recent.iter().any(|n| n.rule == nudge.rule);
+            let dominated = recent.iter().any(|n| {
+                n.rule == nudge.rule
+                    || crate::coach::suppress::text_similarity(&n.text, &nudge.text)
+                        >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
+            });
             if !dominated {
                 recent.push(RecentNudge {
                     rule: nudge.rule.clone(),
+                    text: nudge.text.clone(),
                     tick_t,
                 });
                 out.push(nudge);
@@ -184,7 +194,10 @@ mod tests {
         Nudge {
             emoji: "🎯".into(),
             label: "Test".into(),
-            text: "do the thing".into(),
+            // Text derived from the rule: distinct rules carry distinct
+            // advice, so the cross-rule same-advice dedup doesn't collapse
+            // them in tests that exercise rule-level behavior.
+            text: format!("do the {rule} thing"),
             severity: "critical".into(),
             rule: rule.into(),
             evidence_quote: quote.into(),

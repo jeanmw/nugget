@@ -686,6 +686,12 @@ pub async fn run_coach_loop(
 
         match call_anthropic(&client, &install_id, &model, &system_prompt, &user_prompt).await {
             Ok(Some(mut nudge)) => {
+                // Stable identity FIRST: debounce, dedup, persistence and
+                // analytics all key on the normalized rule id, never the
+                // model's free-text spelling (the review found "VC-09" vs
+                // "VC-09 variant — …" never debounced).
+                nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
+
                 // General-mode dwell backstop: the prompt asks the model to
                 // verify a question's age before flagging it, but it fires
                 // prematurely anyway. Enforce the arithmetic here; a dropped
@@ -710,10 +716,17 @@ pub async fn run_coach_loop(
                 nudge.t_anchor = anchor_for_quote(&nudge.evidence_quote, &new_utterances)
                     .unwrap_or(fallback_anchor);
 
-                // Check debounce — skip if same rule fired recently
-                let dominated = recent_nudges.iter().any(|n| n.rule == nudge.rule);
+                // Debounce: same normalized rule OR near-verbatim same advice
+                // under a different rule name (cross-rule redundancy was ~35%
+                // of all review noise) within the window.
+                let same_rule = recent_nudges.iter().any(|n| n.rule == nudge.rule);
+                let same_text = !same_rule
+                    && recent_nudges.iter().any(|n| {
+                        crate::coach::suppress::text_similarity(&n.text, &nudge.text)
+                            >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
+                    });
 
-                if !dominated {
+                if !same_rule && !same_text {
                     tracing::info!(
                         rule = %nudge.rule,
                         text = %nudge.text,
@@ -732,7 +745,11 @@ pub async fn run_coach_loop(
                     drop_counters
                         .debounce
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    tracing::debug!(rule = %nudge.rule, "coach: debounced (same rule fired recently)");
+                    tracing::debug!(
+                        rule = %nudge.rule,
+                        same_rule,
+                        "coach: debounced (same rule or same advice fired recently)"
+                    );
                 }
             }
             Ok(None) => {

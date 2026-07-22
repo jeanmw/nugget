@@ -18,8 +18,10 @@ pub const TRIGGER_GENERIC_ACTIVITY_CLAIMS: &str = r###"Prospect makes a frequenc
 
 pub const OUTPUT_FORMAT: &str = r###"## Output format
 Return ONLY valid JSON (no markdown fences). Either:
-{"emoji":"🎯","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
+{"emoji":"🎯","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"critical","rule":"<rule id>","evidence_quote":"exact quote"}
 {"emoji":"💡","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
+
+`rule` must be the EXACT id of the rulebook rule that fired, copied verbatim from its heading (e.g. "S-02", "F-04", "VC-01") — never a paraphrase, never an invented id, never a "variant" suffix. Repeat-suppression keys on this field: an unstable id re-fires the same nudge at the user. For proactive suggestions not tied to a listed rule, use "proactive".
 
 Or if nothing worth surfacing: null
 
@@ -40,8 +42,10 @@ Or if nothing worth surfacing: null
 /// "FOUNDER = interviewer, never flag the prospect."
 pub const OUTPUT_FORMAT_SEATED: &str = r###"## Output format
 Return ONLY valid JSON (no markdown fences). Either:
-{"emoji":"🎯","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"critical","rule":"rule name","evidence_quote":"exact quote"}
+{"emoji":"🎯","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"critical","rule":"<rule id>","evidence_quote":"exact quote"}
 {"emoji":"💡","label":"1-3 word category","text":"max 15 words, direct imperative","severity":"suggestion","rule":"proactive","evidence_quote":"quote that triggered this"}
+
+`rule` must be the EXACT id of the rulebook rule that fired, copied verbatim from its heading (e.g. "S-02", "F-04", "VC-01") — never a paraphrase, never an invented id, never a "variant" suffix. Repeat-suppression keys on this field: an unstable id re-fires the same nudge at the user. For proactive suggestions not tied to a listed rule, use "proactive".
 
 Or if nothing worth surfacing: null
 
