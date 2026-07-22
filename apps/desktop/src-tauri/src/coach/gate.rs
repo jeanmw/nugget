@@ -35,7 +35,12 @@ pub enum SurfaceTier {
 /// Why an item was (not) admitted — forwarders count drops by reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateVerdict {
-    Admitted,
+    /// May surface. `demoted`: a critical admitted past its spent
+    /// interrupt budget — it cleared the ambient (high) floor, not the
+    /// critical one, and should RENDER ambient too: interrupt visuals are
+    /// earned by rarity, so a queue-jumper that lost its budget slot
+    /// keeps its standing but not its siren.
+    Admitted { demoted: bool },
     /// Inside the tier's cadence floor.
     Cadence,
     /// Near-verbatim similar to something that surfaced recently, on
@@ -226,8 +231,10 @@ impl SurfaceGate {
         // cadence, so it must not consume the interrupt budget (recording
         // the original tier would keep the budget pinned at the cap until
         // the window empties).
+        let mut demoted = false;
         if !source_rationed {
             let effective = self.effective_tier(tier, now);
+            demoted = effective != tier;
             self.admitted.push_back((now, effective));
         }
         while self
@@ -245,7 +252,7 @@ impl SurfaceGate {
                 self.recent_texts.pop_front();
             }
         }
-        GateVerdict::Admitted
+        GateVerdict::Admitted { demoted }
     }
 
     /// Non-mutating peek: whether an item of `tier` WOULD be admitted at
@@ -293,7 +300,10 @@ mod tests {
     /// Admission helper: distinct texts per call so the content memory
     /// never interferes with cadence-focused tests.
     fn admit(g: &mut SurfaceGate, tier: SurfaceTier, text: &str, at: Instant) -> bool {
-        g.admit_at(tier, text, false, at) == GateVerdict::Admitted
+        matches!(
+            g.admit_at(tier, text, false, at),
+            GateVerdict::Admitted { .. }
+        )
     }
 
     #[test]
@@ -571,19 +581,28 @@ mod tests {
             GateVerdict::Cadence,
             "demoted critical must wait the high floor"
         );
-        assert!(admit(
-            &mut g,
-            SurfaceTier::CriticalNudge,
-            "stop selling and ask them",
-            t0 + Duration::from_secs(74)
-        ));
-        // Past the 15-min window the interrupt budget refills.
-        assert!(admit(
-            &mut g,
-            SurfaceTier::CriticalNudge,
-            "circle back to their churn worry",
-            t0 + Duration::from_secs(1000)
-        ));
+        // The demoted admit reports its demotion so the forwarder can
+        // render it at ambient severity.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "stop selling and ask them",
+                false,
+                t0 + Duration::from_secs(74)
+            ),
+            GateVerdict::Admitted { demoted: true }
+        );
+        // Past the 15-min window the interrupt budget refills — and a
+        // budget-clear critical is NOT demoted.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "circle back to their churn worry",
+                false,
+                t0 + Duration::from_secs(1000)
+            ),
+            GateVerdict::Admitted { demoted: false }
+        );
     }
 
     #[test]

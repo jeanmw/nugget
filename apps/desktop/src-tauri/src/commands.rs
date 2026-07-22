@@ -837,7 +837,7 @@ fn spawn_guidance_pipeline(
                 gate.admit_at(tier, &card.text, false, std::time::Instant::now())
             };
             match verdict {
-                crate::coach::gate::GateVerdict::Admitted => {}
+                crate::coach::gate::GateVerdict::Admitted { .. } => {}
                 crate::coach::gate::GateVerdict::Cadence => {
                     drop_counters
                         .gate_guidance
@@ -927,10 +927,16 @@ fn spawn_guidance_pipeline(
 /// can't drift per path. Critical nudges clear a short floor; suggestions
 /// wait the per-mode interval; near-verbatim repeats of recently surfaced
 /// items (either stream) are rejected regardless of tier.
+///
+/// Takes the nudge mutably: a critical admitted past its spent interrupt
+/// budget (gate demotion) is rewritten to ambient severity HERE, before
+/// persist/emit, so it renders (pill color, review display, critical
+/// counts, OS notification) exactly as it surfaced — interrupt visuals
+/// stay as rare as the interrupt budget itself.
 fn gate_admit_nudge(
     surface_gate: &std::sync::Mutex<crate::coach::gate::SurfaceGate>,
     drop_counters: &crate::coach::counters::CoachDropCounters,
-    nudge: &Nudge,
+    nudge: &mut Nudge,
 ) -> bool {
     let tier = if nudge.severity == "critical" {
         crate::coach::gate::SurfaceTier::CriticalNudge
@@ -952,7 +958,17 @@ fn gate_admit_nudge(
         gate.admit_at(tier, dedup_text, source_rationed, std::time::Instant::now())
     };
     match verdict {
-        crate::coach::gate::GateVerdict::Admitted => true,
+        crate::coach::gate::GateVerdict::Admitted { demoted } => {
+            if demoted && nudge.severity == "critical" {
+                tracing::info!(
+                    rule = %nudge.rule,
+                    text = %nudge.text,
+                    "interrupt budget spent: critical surfaces at ambient severity"
+                );
+                nudge.severity = "suggestion".to_string();
+            }
+            true
+        }
         crate::coach::gate::GateVerdict::Cadence => {
             drop_counters
                 .gate_nudge
@@ -3832,8 +3848,8 @@ pub async fn start_file_session(
     let surface_gate_nudges = Arc::clone(&surface_gate);
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
-        while let Some(nudge) = nudge_rx.recv().await {
-            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
+        while let Some(mut nudge) = nudge_rx.recv().await {
+            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &mut nudge) {
                 continue;
             }
             // Persist first so the emitted event carries the real DB id
@@ -4291,8 +4307,8 @@ pub async fn start_practice_session(
         let surface_gate_nudges = Arc::clone(&surface_gate);
         let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
-            while let Some(nudge) = nudge_rx.recv().await {
-                if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
+            while let Some(mut nudge) = nudge_rx.recv().await {
+                if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &mut nudge) {
                     continue;
                 }
                 // Persist first so the emitted event carries the real DB id
@@ -6026,8 +6042,8 @@ async fn run_live_recording(
     let surface_gate_nudges = Arc::clone(&surface_gate);
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
-        while let Some(nudge) = nudge_rx.recv().await {
-            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
+        while let Some(mut nudge) = nudge_rx.recv().await {
+            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &mut nudge) {
                 continue;
             }
             // Persist first so the emitted event carries the real DB id
