@@ -394,8 +394,9 @@ fn observation(emoji: &str, label: &str, text: String, rule: &str, t_anchor: f64
 }
 
 /// Voiced seconds for `speaker` after `from_t`, clamping utterances that
-/// straddle the boundary.
-fn speech_secs(recent: &[Utterance], speaker: SpeakerId, from_t: f64) -> f64 {
+/// straddle the boundary. Shared with the all-modes timer observer
+/// (`coach::timers`), which generalizes GEN-01a's mechanics.
+pub(crate) fn speech_secs(recent: &[Utterance], speaker: SpeakerId, from_t: f64) -> f64 {
     recent
         .iter()
         .filter(|u| u.speaker == speaker && u.t_end > from_t)

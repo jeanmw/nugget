@@ -1180,7 +1180,10 @@ pub fn write_study4_report(path: &Path, out: &Study4Output) -> Result<()> {
 
     md.push_str(
         "> LIMITATION: replay drives ONLY the coach-loop nudge surface — the guidance-card \
-         loop and General mode's deterministic observer are NOT replayed. Card labels are \
+         loop, General mode's deterministic observer, and the deterministic timer observer \
+         (`coach::timers` — PACE-01 + compiled `timer_match` rules, which own the \
+         turn-taking family since Phase 1) are NOT replayed, so pacing fires show as zero \
+         here while production emits them deterministically. Card labels are \
          scored in `--baseline` mode only; replay scores nudge-kind labels exclusively. \
          Replay prompts are composed WITHOUT founder context or a live context summary \
          (parity across sessions), while the original persisted nudges may have had both.\n\n",

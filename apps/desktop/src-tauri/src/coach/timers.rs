@@ -1,0 +1,509 @@
+//! Deterministic continuous-speech timer observer — the turn-taking
+//! family, served in Rust for ALL coached modes.
+//!
+//! The 2026-07 nudge review found the LLM coach fabricates elapsed time:
+//! 0/28 timer-rule fires on Jean's corpus were valid, while turn-taking
+//! is simultaneously the most-loved nudge family (one tester acted on the 90s
+//! stop live; "the shut-up ones are the most valuable" — a tester). The fix is
+//! structural: elapsed time is a deterministic fact, so timer rules never
+//! go to the model. This module generalizes General mode's GEN-01a
+//! mechanics (transcript-time voiced-density over a trailing window,
+//! min-gap-limited fires) into parameterized specs:
+//!
+//! - a universal pacing rule (`PACE-01`, "Let them talk") for discovery,
+//!   sales and custom sessions — NOT fundraising (a pitch is a monologue
+//!   by format; its F-05 stays a turn-structure LLM rule) and NOT General
+//!   (GEN-01 already owns it there);
+//! - per-mode compiled timer rules (`MethodologyRule.timer_match`), which
+//!   are excluded from the LLM coach prompt and served here instead.
+//!
+//! Unlike GEN-01a's fire-once episodes (General's restraint contract), a
+//! coached-mode timer RE-FIRES after `min_gap_secs` while the condition
+//! still holds: five more minutes of unbroken monologue is a new fact the
+//! founder should hear again, and it also bounds the loss when a fire is
+//! dropped at the surface gate (the episode state can't wedge closed).
+//!
+//! Everything is keyed to TRANSCRIPT time so file replays behave
+//! identically to live sessions. Emissions ride the same nudge channel as
+//! the coach loop, so gating, persistence and telemetry apply unchanged.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, Mutex};
+
+use crate::coach::coach_loop::{GeneralSnapshot, Nudge, TranscriptBuffer};
+use crate::coach::custom_mode::{LexicalSpeaker, MethodologyRule};
+use crate::coach::gate::{SurfaceGate, SurfaceTier};
+use crate::coach::general::speech_secs;
+use crate::transcribe::SpeakerId;
+
+pub(crate) const TIMER_OBSERVER_TICK: Duration = Duration::from_secs(5);
+/// Own-emission spacing, mirroring the General observer's discipline: a
+/// mode with several timer specs must not land two interrupt-tier nudges
+/// a tick apart (the gate's 4s critical floor alone would let it).
+const MIN_EMIT_SPACING: Duration = Duration::from_secs(25);
+
+/// Stable id of the universal pacing rule (see `universal_pacing_spec`).
+pub const PACING_RULE_ID: &str = "PACE-01";
+
+// Universal pacing thresholds. 120s of near-uninterrupted user speech is
+// past every methodology's comfort zone (one tester's loved nudge fired at
+// ~90s); the 10s other-party tolerance absorbs backchannel ("mm-hmm",
+// "right") without resetting the run, same rationale as GEN-01a.
+const PACING_WINDOW: f64 = 180.0;
+const PACING_SPEECH_MIN: f64 = 120.0;
+const PACING_OTHER_MAX: f64 = 10.0;
+const PACING_MIN_GAP: f64 = 300.0;
+
+// Compiled-timer derivation. The compiler states only intent (who + how
+// long); the tuning ratios are derived here so they can evolve without
+// recompiling every mode. `threshold_secs` counts VOICED seconds; the
+// window slack absorbs natural inter-utterance gaps (Deepgram spans
+// under-count them), so the wall-clock fire lands near the author's
+// intent at real speech density — the same calibration GEN-01a earned in
+// the field (140s voiced over a 240s window).
+const CUSTOM_WINDOW_FACTOR: f64 = 1.4;
+const CUSTOM_OTHER_MAX_FRACTION: f64 = 0.08;
+const MIN_THRESHOLD_SECS: f64 = 30.0;
+const MAX_THRESHOLD_SECS: f64 = 900.0;
+
+/// One deterministic timer rule: fire when `speaker` has voiced at least
+/// `speech_min_secs` inside the trailing `window_secs` while the other
+/// party voiced at most `other_max_secs`; re-fire no sooner than
+/// `min_gap_secs` after the previous fire.
+#[derive(Debug, Clone)]
+pub struct TimerSpec {
+    pub rule_id: String,
+    pub label: String,
+    /// Nudge body (teleprompter-short). For compiled rules this is the
+    /// rule's own `nudge_action`.
+    pub text: String,
+    pub emoji: String,
+    pub speaker: SpeakerId,
+    pub window_secs: f64,
+    pub speech_min_secs: f64,
+    pub other_max_secs: f64,
+    pub min_gap_secs: f64,
+}
+
+fn counterpart_of(speaker: SpeakerId) -> SpeakerId {
+    match speaker {
+        SpeakerId::Founder => SpeakerId::Prospect,
+        _ => SpeakerId::Founder,
+    }
+}
+
+/// The built-in turn-taking rule every coached (non-General,
+/// non-fundraising) session gets. Deterministic + rare = allowed to
+/// interrupt (severity "critical" → the short gate floor); this is the
+/// Phase-2 "Let them talk" interrupt tier, unlike General's info-severity
+/// GEN-01 observation.
+fn universal_pacing_spec() -> TimerSpec {
+    TimerSpec {
+        rule_id: PACING_RULE_ID.to_string(),
+        label: "Let them talk".to_string(),
+        text: "You've had the floor ~2 min.".to_string(),
+        emoji: "👂".to_string(),
+        speaker: SpeakerId::Founder,
+        window_secs: PACING_WINDOW,
+        speech_min_secs: PACING_SPEECH_MIN,
+        other_max_secs: PACING_OTHER_MAX,
+        min_gap_secs: PACING_MIN_GAP,
+    }
+}
+
+/// Derive runnable specs from a compiled rule's `timer_match`. Returns an
+/// empty vec for rules without one; `Any` expands to BOTH sides (one spec
+/// each) so "either party monologuing" actually covers the counterpart.
+fn specs_from_rule(rule: &MethodologyRule) -> Vec<TimerSpec> {
+    let Some(tm) = rule.timer_match.as_ref() else {
+        return Vec::new();
+    };
+    let threshold = (tm.threshold_secs as f64).clamp(MIN_THRESHOLD_SECS, MAX_THRESHOLD_SECS);
+    let speakers: &[SpeakerId] = match tm.speaker {
+        LexicalSpeaker::User => &[SpeakerId::Founder],
+        LexicalSpeaker::Counterpart => &[SpeakerId::Prospect],
+        LexicalSpeaker::Any => &[SpeakerId::Founder, SpeakerId::Prospect],
+    };
+    speakers
+        .iter()
+        .map(|&speaker| TimerSpec {
+            rule_id: rule.id.clone(),
+            label: rule.name.clone(),
+            text: rule.nudge_action.clone(),
+            emoji: if rule.emoji_default.trim().is_empty() {
+                "⏱️".to_string()
+            } else {
+                rule.emoji_default.clone()
+            },
+            speaker,
+            window_secs: threshold * CUSTOM_WINDOW_FACTOR,
+            speech_min_secs: threshold,
+            other_max_secs: (threshold * CUSTOM_OTHER_MAX_FRACTION).clamp(8.0, 20.0),
+            min_gap_secs: threshold.max(PACING_MIN_GAP),
+        })
+        .collect()
+}
+
+/// The spec set for one coach-layer generation: the mode's compiled timer
+/// rules, plus the universal pacing rule UNLESS the mode ships its own
+/// user-side timer (the author's threshold wins — two monologue timers
+/// would double-fire on the same stretch).
+pub fn specs_for_mode(
+    custom_rules: Option<&[MethodologyRule]>,
+    include_universal: bool,
+) -> Vec<TimerSpec> {
+    let mut specs: Vec<TimerSpec> = custom_rules
+        .unwrap_or(&[])
+        .iter()
+        .flat_map(specs_from_rule)
+        .collect();
+    let has_user_timer = specs.iter().any(|s| s.speaker == SpeakerId::Founder);
+    if include_universal && !has_user_timer {
+        specs.insert(0, universal_pacing_spec());
+    }
+    specs
+}
+
+/// Evaluate one spec against a snapshot. `origin_t` is the transcript
+/// time at which this observer generation came alive: fires must be
+/// anchored in speech that happened on THIS observer's watch, so a
+/// resumed session's preloaded transcript or a live coach swap's
+/// pre-swap monologue can't produce an instant stale fire.
+fn check_timer(
+    snap: &GeneralSnapshot,
+    spec: &TimerSpec,
+    last_fired_t: &mut Option<f64>,
+    origin_t: f64,
+    counterpart_captured: bool,
+) -> Option<Nudge> {
+    let t = snap.latest_t_end;
+    if t - origin_t < spec.window_secs {
+        return None;
+    }
+    // Same layout-awareness as GEN-01a: a user-side timer needs the
+    // counterpart to be capturable or already on the transcript — a solo
+    // recording is not a monologue at anyone.
+    match spec.speaker {
+        SpeakerId::Founder => {
+            if !(counterpart_captured || snap.has_prospect_ever) {
+                return None;
+            }
+        }
+        _ => {
+            if !snap.has_prospect_ever {
+                return None;
+            }
+        }
+    }
+    if last_fired_t.is_some_and(|last| t - last < spec.min_gap_secs) {
+        return None;
+    }
+    let from = t - spec.window_secs;
+    if speech_secs(&snap.recent, spec.speaker, from) >= spec.speech_min_secs
+        && speech_secs(&snap.recent, counterpart_of(spec.speaker), from) <= spec.other_max_secs
+    {
+        *last_fired_t = Some(t);
+        return Some(Nudge {
+            emoji: spec.emoji.clone(),
+            label: spec.label.clone(),
+            text: spec.text.clone(),
+            severity: "critical".to_string(),
+            rule: spec.rule_id.clone(),
+            evidence_quote: String::new(),
+            t_anchor: t,
+        });
+    }
+    None
+}
+
+pub async fn run_timer_observer(
+    buffer: Arc<Mutex<TranscriptBuffer>>,
+    nudge_tx: mpsc::UnboundedSender<Nudge>,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    specs: Vec<TimerSpec>,
+    counterpart_captured: bool,
+    surface_gate: Arc<std::sync::Mutex<SurfaceGate>>,
+) {
+    if specs.is_empty() {
+        return;
+    }
+    let lookback = specs
+        .iter()
+        .map(|s| s.window_secs)
+        .fold(0.0f64, f64::max)
+        + 60.0;
+    let mut last_fired: Vec<Option<f64>> = vec![None; specs.len()];
+    let mut origin_t: Option<f64> = None;
+    let mut last_emit_wall: Option<Instant> = None;
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(TIMER_OBSERVER_TICK) => {}
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    tracing::debug!("timer observer cancelled");
+                    return;
+                }
+            }
+        }
+
+        let snap = { buffer.lock().await.snapshot_for_general(lookback) };
+        if snap.latest_t_end <= 0.0 {
+            continue;
+        }
+        // First tick with content: everything before this is pre-observer
+        // transcript (resume preload / pre-swap conversation), never a
+        // valid fire anchor.
+        let origin = *origin_t.get_or_insert(snap.latest_t_end);
+
+        // Deferral, not suppression: eligibility is state-derived, so a
+        // closed window re-evaluates 5s later with nothing lost.
+        if last_emit_wall.is_some_and(|last| last.elapsed() < MIN_EMIT_SPACING) {
+            continue;
+        }
+        // Same peek discipline as the General observer: emitting into a
+        // closed gate would drop the nudge at the forwarder. Timers emit
+        // at critical tier.
+        let gate_open = surface_gate
+            .lock()
+            .expect("surface gate mutex poisoned")
+            .would_admit(SurfaceTier::CriticalNudge, Instant::now());
+        if !gate_open {
+            continue;
+        }
+
+        for (spec, fired) in specs.iter().zip(last_fired.iter_mut()) {
+            if let Some(nudge) = check_timer(&snap, spec, fired, origin, counterpart_captured) {
+                tracing::info!(rule = %nudge.rule, text = %nudge.text, "deterministic timer fire");
+                last_emit_wall = Some(Instant::now());
+                let _ = nudge_tx.send(nudge);
+                break; // at most one per tick
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coach::custom_mode::{RuleFamily, RuleTarget, TimerMatch};
+    use crate::transcribe::Utterance;
+
+    fn utt(t_start: f64, t_end: f64, speaker: SpeakerId, text: &str) -> Utterance {
+        Utterance {
+            speaker,
+            text: text.into(),
+            t_start,
+            t_end,
+            is_final: true,
+            remote_label: None,
+        }
+    }
+
+    fn snapshot(recent: Vec<Utterance>) -> GeneralSnapshot {
+        let latest_t_end = recent.iter().map(|u| u.t_end).fold(0.0, f64::max);
+        let has_founder_ever = recent.iter().any(|u| u.speaker == SpeakerId::Founder);
+        let has_prospect_ever = recent.iter().any(|u| u.speaker == SpeakerId::Prospect);
+        GeneralSnapshot {
+            recent,
+            latest_t_end,
+            planned_secs: None,
+            has_founder_ever,
+            has_prospect_ever,
+        }
+    }
+
+    /// `speaker` holds the floor from 30s to `until` in dense 25s-of-30s
+    /// blocks, with the other party present at the start.
+    fn monologue_by(speaker: SpeakerId, until: f64, backchannel_secs: f64) -> GeneralSnapshot {
+        let other = counterpart_of(speaker);
+        let mut utts = vec![utt(0.0, 5.0, other, "hey, good to see you")];
+        let mut t = 30.0;
+        while t < until {
+            utts.push(utt(t, t + 25.0, speaker, "and another thing about our approach"));
+            t += 30.0;
+        }
+        if backchannel_secs > 0.0 {
+            utts.push(utt(150.0, 150.0 + backchannel_secs, other, "mm-hmm"));
+        }
+        snapshot(utts)
+    }
+
+    fn monologue(until: f64, backchannel_secs: f64) -> GeneralSnapshot {
+        monologue_by(SpeakerId::Founder, until, backchannel_secs)
+    }
+
+    fn timer_rule(threshold: u32, speaker: LexicalSpeaker) -> MethodologyRule {
+        MethodologyRule {
+            id: "TT-01".into(),
+            name: "Monologue watch".into(),
+            family: RuleFamily::StopAndRedirect,
+            trigger: "USER has been talking continuously for too long.".into(),
+            examples: vec![],
+            nudge_action: "Pause — hand the floor back.".into(),
+            emoji_default: "🛑".into(),
+            target: RuleTarget::User,
+            lexical_match: None,
+            timer_match: Some(TimerMatch {
+                threshold_secs: threshold,
+                speaker,
+            }),
+        }
+    }
+
+    #[test]
+    fn pacing_fires_on_two_minute_monologue_with_backchannel() {
+        let spec = universal_pacing_spec();
+        let snap = monologue(240.0, 8.0); // 8s of "mm-hmm" doesn't save it
+        let mut fired = None;
+        let n = check_timer(&snap, &spec, &mut fired, 0.0, true).expect("should fire");
+        assert_eq!(n.rule, "PACE-01");
+        assert_eq!(n.severity, "critical");
+        assert_eq!(n.label, "Let them talk");
+        assert!(n.evidence_quote.is_empty(), "deterministic fires carry no quote");
+        assert_eq!(fired, Some(snap.latest_t_end));
+    }
+
+    #[test]
+    fn pacing_blocked_when_counterpart_engaged_or_too_early() {
+        let spec = universal_pacing_spec();
+        // Counterpart spoke 20s inside the window → not a monologue.
+        let mut snap = monologue(240.0, 0.0);
+        snap.recent.push(utt(200.0, 220.0, SpeakerId::Prospect, "well, from our side"));
+        assert!(check_timer(&snap, &spec, &mut None, 0.0, true).is_none());
+
+        // Too early in the call: window not yet elapsed.
+        let early = monologue(100.0, 0.0);
+        assert!(check_timer(&early, &spec, &mut None, 0.0, true).is_none());
+    }
+
+    #[test]
+    fn origin_gate_blocks_fires_anchored_in_preexisting_transcript() {
+        // Resume / live-swap regression: the observer comes alive on a
+        // buffer that already contains a full monologue. Nothing may fire
+        // until a window's worth of NEW transcript accumulates.
+        let spec = universal_pacing_spec();
+        let snap = monologue(240.0, 0.0);
+        let origin = snap.latest_t_end; // observer started here
+        assert!(
+            check_timer(&snap, &spec, &mut None, origin, true).is_none(),
+            "pre-observer speech must not anchor a fire"
+        );
+        // The monologue continues for another full window after the swap:
+        // now it's this observer's own observation.
+        let later = monologue(240.0 + PACING_WINDOW + 30.0, 0.0);
+        assert!(check_timer(&later, &spec, &mut None, origin, true).is_some());
+    }
+
+    #[test]
+    fn pacing_layout_guard_mirrors_gen01a() {
+        let spec = universal_pacing_spec();
+        let mut solo = monologue(240.0, 0.0);
+        solo.recent.retain(|u| u.speaker != SpeakerId::Prospect);
+        solo.has_prospect_ever = false;
+        // Stereo capture: a silent counterpart is exactly the reportable fact.
+        assert!(check_timer(&solo, &spec, &mut None, 0.0, true).is_some());
+        // Mic-only: a solo recording is not a monologue at anyone.
+        assert!(check_timer(&solo, &spec, &mut None, 0.0, false).is_none());
+    }
+
+    #[test]
+    fn timer_refires_after_min_gap_while_condition_holds() {
+        // Unlike GEN-01a's fire-once episode, a coached-mode timer must
+        // remind again during a CONTINUING monologue once min_gap elapses
+        // (and this also bounds the loss if a fire is gate-dropped).
+        let spec = universal_pacing_spec();
+        let mut fired = None;
+        assert!(check_timer(&monologue(240.0, 0.0), &spec, &mut fired, 0.0, true).is_some());
+
+        // 100s later: inside min_gap, still monologuing → quiet.
+        let snap = monologue(340.0, 0.0);
+        assert!(check_timer(&snap, &spec, &mut fired, 0.0, true).is_none());
+
+        // 310s later: min_gap cleared, monologue unbroken → re-fires.
+        let snap = monologue(560.0, 0.0);
+        assert!(check_timer(&snap, &spec, &mut fired, 0.0, true).is_some());
+    }
+
+    #[test]
+    fn custom_spec_derivation_scales_with_threshold() {
+        let specs = specs_from_rule(&timer_rule(180, LexicalSpeaker::User));
+        assert_eq!(specs.len(), 1);
+        let spec = &specs[0];
+        assert_eq!(spec.rule_id, "TT-01");
+        assert_eq!(spec.speaker, SpeakerId::Founder);
+        assert_eq!(spec.speech_min_secs, 180.0);
+        // Tuning ratios may evolve; the invariants are the shape, not the
+        // exact constants: slack window, small other-party tolerance, a
+        // min gap at least as long as the pacing default.
+        assert!(spec.window_secs > spec.speech_min_secs);
+        assert!(spec.other_max_secs >= 8.0 && spec.other_max_secs <= 20.0);
+        assert!(spec.min_gap_secs >= PACING_MIN_GAP);
+        assert_eq!(spec.text, "Pause — hand the floor back.");
+
+        // Counterpart timers watch the other seat.
+        let specs = specs_from_rule(&timer_rule(240, LexicalSpeaker::Counterpart));
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].speaker, SpeakerId::Prospect);
+
+        // `Any` covers BOTH sides — "either party monologuing" must not
+        // silently lose counterpart coverage.
+        let specs = specs_from_rule(&timer_rule(240, LexicalSpeaker::Any));
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].speaker, SpeakerId::Founder);
+        assert_eq!(specs[1].speaker, SpeakerId::Prospect);
+
+        // Absurd thresholds are clamped.
+        let specs = specs_from_rule(&timer_rule(2, LexicalSpeaker::User));
+        assert_eq!(specs[0].speech_min_secs, 30.0);
+        let specs = specs_from_rule(&timer_rule(100_000, LexicalSpeaker::User));
+        assert_eq!(specs[0].speech_min_secs, 900.0);
+    }
+
+    #[test]
+    fn non_timer_rules_produce_no_spec() {
+        let mut r = timer_rule(180, LexicalSpeaker::User);
+        r.timer_match = None;
+        assert!(specs_from_rule(&r).is_empty());
+    }
+
+    #[test]
+    fn specs_for_mode_prefers_the_modes_own_user_timer() {
+        // A mode with its own user-side timer: no PACE-01, author's rule wins.
+        let rules = vec![timer_rule(180, LexicalSpeaker::User)];
+        let specs = specs_for_mode(Some(&rules), true);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].rule_id, "TT-01");
+
+        // A counterpart-side timer coexists with the universal user one.
+        let rules = vec![timer_rule(240, LexicalSpeaker::Counterpart)];
+        let specs = specs_for_mode(Some(&rules), true);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].rule_id, PACING_RULE_ID);
+        assert_eq!(specs[1].rule_id, "TT-01");
+
+        // An `Any` timer covers the user side, so PACE-01 stays out.
+        let rules = vec![timer_rule(240, LexicalSpeaker::Any)];
+        let specs = specs_for_mode(Some(&rules), true);
+        assert_eq!(specs.len(), 2, "founder + prospect specs from the Any rule");
+        assert!(specs.iter().all(|s| s.rule_id == "TT-01"));
+
+        // No custom rules: just the universal spec.
+        let specs = specs_for_mode(None, true);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].rule_id, PACING_RULE_ID);
+
+        // Universal excluded (fundraising): nothing at all.
+        let specs = specs_for_mode(None, false);
+        assert!(specs.is_empty());
+    }
+
+    #[test]
+    fn custom_counterpart_timer_fires_on_their_monologue() {
+        let specs = specs_from_rule(&timer_rule(120, LexicalSpeaker::Counterpart));
+        let snap = monologue_by(SpeakerId::Prospect, 220.0, 0.0);
+        let n = check_timer(&snap, &specs[0], &mut None, 0.0, true).expect("should fire");
+        assert_eq!(n.rule, "TT-01");
+    }
+}

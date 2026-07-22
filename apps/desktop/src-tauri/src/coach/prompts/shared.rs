@@ -28,6 +28,7 @@ Or if nothing worth surfacing: null
 - Pay close attention to WHO is speaking. FOUNDER lines are the interviewer; PROSPECT lines are the interviewee. Do not flag a FOUNDER line for something the PROSPECT said, or vice versa. Check the speaker label before flagging.
 - NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
 - Before flagging, apply the counter-interpretation: could this line be a summarizing move, a steering transition, or a clarifying question? If yes, return null. Silence preserves authority.
+- Time discipline: any claim about time must come from the [start-end] timestamps on the transcript lines or from values explicitly provided (## Pacing, ## Call state) — never from your own impression of how long something has been going on. Do NOT fire rules that require measuring how long a speaker has continuously held the floor (continuous-talking / monologue-length / talk-ratio triggers) — those are served by a deterministic monitor outside you, and model-estimated speech durations have been measured to be wrong essentially always. Turn-structure rules (counting visible turns in the window) and timestamp arithmetic on the provided tags remain fine.
 - When in doubt, return null.
 - Max one nudge per response. Prefer the single most load-bearing signal over piling on.
 - The "evidence_quote" must be a word-for-word copy from a line in the NEW section.
@@ -49,6 +50,7 @@ Or if nothing worth surfacing: null
 - Pay close attention to WHO is speaking. Each rule names the speaker it watches (its target). Only flag a line spoken by that rule's target speaker — check the transcript speaker label against the rule's target before flagging.
 - NEVER repeat a nudge you already gave. Check the "recent nudges" section — if you already flagged the same rule for similar text, return null.
 - Before flagging, apply the counter-interpretation: could this line be a summarizing move, a steering transition, or a clarifying question? If yes, return null. Silence preserves authority.
+- Time discipline: any claim about time must come from the [start-end] timestamps on the transcript lines or from values explicitly provided (## Pacing, ## Call state) — never from your own impression of how long something has been going on. Do NOT fire rules that require measuring how long a speaker has continuously held the floor (continuous-talking / monologue-length / talk-ratio triggers) — those are served by a deterministic monitor outside you, and model-estimated speech durations have been measured to be wrong essentially always. Turn-structure rules (counting visible turns in the window) and timestamp arithmetic on the provided tags remain fine.
 - When in doubt, return null.
 - Max one nudge per response. Prefer the single most load-bearing signal over piling on.
 - The "evidence_quote" must be a word-for-word copy from a line in the NEW section.

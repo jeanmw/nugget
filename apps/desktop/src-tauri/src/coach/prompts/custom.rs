@@ -17,10 +17,14 @@ pub fn coach_system_prompt(mode: &CustomMode) -> String {
     let level = mode.nudge_level.clamp(1, 5);
     let user_label = mode.user_label_or_default();
     let counterpart_label = mode.counterpart_label_or_default();
-    // The seat-aware path activates when a rule targets the counterpart, or
-    // when the mode renames either seat. Performer-seat modes with the
-    // historical FOUNDER/PROSPECT labels render exactly as before.
-    let seat_aware = mode.has_counterpart_rules()
+    // The seat-aware path activates when a rule the MODEL will actually
+    // see targets the counterpart (timer rules are excluded below, so
+    // they must not flip the guardrails on their own), or when the mode
+    // renames either seat. Performer-seat modes with the historical
+    // FOUNDER/PROSPECT labels render exactly as before.
+    let seat_aware = mode
+        .llm_coach_rules()
+        .any(|r| matches!(r.target, RuleTarget::Counterpart | RuleTarget::Any))
         || user_label != DEFAULT_USER_LABEL
         || counterpart_label != DEFAULT_COUNTERPART_LABEL;
 
@@ -51,7 +55,10 @@ pub fn coach_system_prompt(mode: &CustomMode) -> String {
     out.push_str("\n\n");
 
     out.push_str("## What to flag\n\n");
-    for rule in &mode.coach_rules {
+    // Timer rules are served by the deterministic transcript-time observer
+    // (`coach::timers`) — the model cannot measure elapsed time and
+    // fabricates durations when asked to, so they never reach the prompt.
+    for rule in mode.llm_coach_rules() {
         write_rule(&mut out, rule, seat_aware, user_label, counterpart_label);
     }
 
@@ -267,6 +274,7 @@ mod tests {
                     emoji_default: "🔍".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
                 MethodologyRule {
                     id: "VC-02".into(),
@@ -278,6 +286,7 @@ mod tests {
                     emoji_default: "🔔".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
                 MethodologyRule {
                     id: "VC-03".into(),
@@ -289,6 +298,7 @@ mod tests {
                     emoji_default: "🔔".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into(), "moat".into()],
@@ -461,6 +471,7 @@ mod tests {
             emoji_default: "💡".into(),
             target: RuleTarget::User,
             lexical_match: None,
+                    timer_match: None,
         });
         let prompt = coach_system_prompt(&m);
         let proactive_section_start = prompt.find("VC-P1").expect("VC-P1 missing");
@@ -547,6 +558,7 @@ mod tests {
                     patterns: vec!["synergy".into(), "synergies".into(), "synergistic".into()],
                     speaker: LexicalSpeaker::User,
                 }),
+                    timer_match: None,
             }],
             guidance_focus: vec![],
             shared_triggers: vec![],
@@ -586,6 +598,7 @@ mod tests {
                     emoji_default: "🔔".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
                 MethodologyRule {
                     id: "PI-02".into(),
@@ -600,6 +613,7 @@ mod tests {
                     emoji_default: "🛑".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
                 MethodologyRule {
                     id: "PI-03".into(),
@@ -611,6 +625,7 @@ mod tests {
                     emoji_default: "🛑".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
             ],
             guidance_focus: vec![

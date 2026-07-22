@@ -474,6 +474,24 @@ async fn main() -> Result<()> {
         let db = cfg.db.clone().context("--db is required (see --help)")?;
         let seeds = cfg.seeds.clone().unwrap_or_else(default_seeds_dir);
         let labels = cfg.labels.clone().unwrap_or_else(|| seeds.join("labels.json"));
+        // Replay resolves custom-mode prompts from a modes file; a dogfood
+        // DB copy usually references modes that only exist on the backend,
+        // so --fetch-modes is honored here too (fetched metadata cached to
+        // <out>/modes.json). Unlike the other studies' load_modes, a fetch
+        // failure is FATAL rather than degrading to the local file: a
+        // replay against the wrong rulebook silently skips sessions and
+        // burns real tokens producing a misleading diff.
+        let mut modes_path = cfg.modes_path.clone();
+        if cfg.fetch_modes {
+            let creds = backend::load_creds()?;
+            let modes = backend::fetch_custom_modes(&creds).await?;
+            std::fs::create_dir_all(&cfg.out)?;
+            let cache = cfg.out.join("modes.json");
+            std::fs::write(&cache, serde_json::to_string_pretty(&serde_json::json!({ "modes": modes }))?)
+                .with_context(|| format!("cache fetched modes to {}", cache.display()))?;
+            println!("[study4] fetched {} mode(s) from backend (cached to {})", modes.len(), cache.display());
+            modes_path = cache;
+        }
         return study4::run(study4::S4Config {
             db,
             out: cfg.out.clone(),
@@ -482,7 +500,7 @@ async fn main() -> Result<()> {
             join: cfg.join,
             baseline: cfg.baseline,
             sessions: cfg.sessions.clone(),
-            modes_path: cfg.modes_path.clone(),
+            modes_path,
             model: cfg.model.clone(),
             concurrency: cfg.concurrency,
             dry_run: cfg.dry_run,

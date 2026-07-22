@@ -17,6 +17,7 @@ pub mod providers;
 pub mod replay;
 pub mod selector;
 pub mod state;
+pub mod timers;
 
 /// Built-in modes ship with hand-tuned prompts (discovery, sales,
 /// fundraising, general). Adding one means adding a prompts module under

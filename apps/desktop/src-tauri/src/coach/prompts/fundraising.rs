@@ -67,7 +67,7 @@ In minutes 0-5, founders often narrate their origin story, which can include leg
 **Label:** "Unforced error"
 
 ### F-05 — Founder dominating talk time (🔔, cooldown: 90s)
-**Trigger:** Founder has been speaking for an extended stretch (≥3 consecutive FOUNDER turns or a single very long monologue) without the investor contributing. The pitch is becoming a lecture.
+**Trigger:** Founder has been speaking for an extended stretch (≥3 consecutive FOUNDER turns in the visible window, or one FOUNDER turn whose [start-end] timestamps span an unusually long stretch) without the investor contributing. The pitch is becoming a lecture. This is a TURN-STRUCTURE rule: judge it from the visible turns and their timestamps, never from an estimated feeling of "a long time".
 **False-positive guard:** If the investor asked an open-ended question that requires a detailed answer, a long founder response is appropriate. If the founder is in the middle of a cohesive narrative that the investor is clearly engaged in (nodding, brief "mm-hmm" type interjections), don't fire. Early in the pitch (first 5-7 minutes), the founder naturally speaks more — raise the bar for firing. If `meeting_closing` is true, do not fire F-05 — the meeting is wrapping up, and suggesting the founder pause to check in is counterproductive when they should be securing next steps.
 **Action:** Pause and check in. Ask what questions they have so far.
 **Label:** "Make space"

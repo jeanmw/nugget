@@ -131,7 +131,14 @@ pub fn build_system_prompt(mode: &CustomMode) -> String {
     out.push_str("## The rubric — assess the call against each of these rules\n");
     out.push_str("These are the rules the user defined for this mode. For EACH rule, decide whether the pattern it watches for actually came up on the call, and if so, how the user handled it.\n\n");
 
-    for rule in &mode.coach_rules {
+    // Timer rules are excluded from the rubric for the same reason they
+    // are excluded from the live coach prompt (coach::timers): assessing
+    // "talked N+ minutes continuously" requires measuring elapsed speech,
+    // which the model fabricates, and the quote-anchored rubric schema
+    // has no honest quote for a duration. Their live fires still appear
+    // in the audit's nudge list. A duration-aware audit row (computed
+    // deterministically) is future work.
+    for rule in mode.llm_coach_rules() {
         let _ = writeln!(out, "### {id} — {name}", id = rule.id, name = rule.name);
         let _ = writeln!(out, "Watches for: {}", rule.trigger.trim());
         let _ = writeln!(
@@ -325,6 +332,7 @@ mod tests {
                     emoji_default: "🔍".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
                 MethodologyRule {
                     id: "VC-02".into(),
@@ -336,6 +344,7 @@ mod tests {
                     emoji_default: "🔔".into(),
                     target: RuleTarget::User,
                     lexical_match: None,
+                    timer_match: None,
                 },
             ],
             guidance_focus: vec!["traction".into(), "team".into()],

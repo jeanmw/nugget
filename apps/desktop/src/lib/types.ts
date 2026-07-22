@@ -133,10 +133,19 @@ export interface MethodologyRule {
   /** Present only for deterministic "avoid these words/phrases" rules;
    *  the live coach matches these literally per utterance. */
   lexical_match?: LexicalMatch;
+  /** Present only for deterministic continuous-speech timer rules; served
+   *  by the transcript-time timer observer and excluded from the live LLM
+   *  coach prompt (the model cannot measure elapsed time). */
+  timer_match?: TimerMatch;
 }
 
 export interface LexicalMatch {
   patterns: string[];
+  speaker?: "user" | "counterpart" | "any";
+}
+
+export interface TimerMatch {
+  threshold_secs: number;
   speaker?: "user" | "counterpart" | "any";
 }
 

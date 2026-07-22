@@ -975,6 +975,19 @@ impl CoachTarget {
             ),
         }
     }
+
+    /// Whether this mode gets the universal deterministic pacing timer
+    /// (`coach::timers::PACING_RULE_ID`). Mode-derived policy, kept on the
+    /// target like `seat_labels` so a new mode makes this decision at the
+    /// enum, not at a buried spawn site. Fundraising is excluded — a pitch
+    /// is a monologue by format (its F-05 stays a turn-structure LLM rule);
+    /// General never reaches this (it runs GEN-01 via its own observer).
+    fn wants_universal_pacing(&self) -> bool {
+        !matches!(
+            self,
+            CoachTarget::Builtin(crate::coach::BuiltinMode::Fundraising)
+        )
+    }
 }
 
 /// The single gate for spawning the live coach selector (Pass-3
@@ -1100,6 +1113,7 @@ pub(crate) async fn spawn_coach_layer(
     let gen_rx_guidance = gen_tx.subscribe();
     let gen_rx_state = gen_tx.subscribe();
     let gen_rx_observer = gen_tx.subscribe();
+    let gen_rx_timers = gen_tx.subscribe();
     let (kill_tx, kill_rx) = watch::channel(false);
 
     tokio::spawn(run_generation_cancel_combiner(
@@ -1213,6 +1227,28 @@ pub(crate) async fn spawn_coach_layer(
                 ctx.nudge_tx.clone(),
                 Arc::clone(&wrap_cue_notify),
                 gen_rx_observer,
+                ctx.counterpart_captured,
+                Arc::clone(&ctx.surface_gate),
+            ));
+        }
+    } else {
+        // Every other coached mode gets the deterministic timer observer:
+        // the universal pacing rule (per `wants_universal_pacing`) plus any
+        // compiled `timer_match` rules. The LLM never asserts elapsed time
+        // (0/28 valid timer fires in the 2026-07 review); turn-taking lives
+        // here instead. General keeps its own GEN-01 observer above.
+        let custom_rules = match &target {
+            CoachTarget::Custom(cm) => Some(cm.coach_rules.as_slice()),
+            _ => None,
+        };
+        let specs =
+            crate::coach::timers::specs_for_mode(custom_rules, target.wants_universal_pacing());
+        if !specs.is_empty() {
+            tokio::spawn(crate::coach::timers::run_timer_observer(
+                Arc::clone(&ctx.buffer),
+                ctx.nudge_tx.clone(),
+                gen_rx_timers,
+                specs,
                 ctx.counterpart_captured,
                 Arc::clone(&ctx.surface_gate),
             ));

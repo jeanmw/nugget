@@ -115,6 +115,7 @@ mod tests {
                 emoji_default: "🔍".into(),
                 target: RuleTarget::User,
                 lexical_match: None,
+                    timer_match: None,
             }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],

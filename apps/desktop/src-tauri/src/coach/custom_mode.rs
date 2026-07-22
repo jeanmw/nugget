@@ -125,6 +125,19 @@ impl CustomMode {
             .iter()
             .any(|r| matches!(r.target, RuleTarget::Counterpart | RuleTarget::Any))
     }
+
+    /// The rules an LLM surface may be asked to EXECUTE (judge/fire):
+    /// timer rules are excluded — they are served by the deterministic
+    /// timer observer (`coach::timers`), and a model asked to judge
+    /// elapsed time fabricates it (0/28 valid timer fires, 2026-07
+    /// review). Every prompt that renders custom rules for execution must
+    /// go through this, so a new surface can't reintroduce the failure.
+    /// (Surfaces that only display rule *names* as metadata — e.g. the
+    /// live selector's mode-match candidates — legitimately use
+    /// `coach_rules` directly.)
+    pub fn llm_coach_rules(&self) -> impl Iterator<Item = &MethodologyRule> {
+        self.coach_rules.iter().filter(|r| r.timer_match.is_none())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -149,6 +162,15 @@ pub struct MethodologyRule {
     /// custom-mode compiler; built-in modes never set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lexical_match: Option<LexicalMatch>,
+    /// Present only for deterministic elapsed-time / continuous-speech
+    /// rules ("flag when I've been talking 3+ minutes"). When set, the
+    /// rule is served by the transcript-time timer observer
+    /// (`coach::timers`) and EXCLUDED from the LLM coach prompt — the
+    /// model cannot measure time and fabricates durations when asked to
+    /// (0/28 valid timer fires in the 2026-07 review). Emitted only by
+    /// the custom-mode compiler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_match: Option<TimerMatch>,
 }
 
 /// A deterministic lexical "avoid" matcher attached to a rule. Each
@@ -172,6 +194,43 @@ pub enum LexicalSpeaker {
     User,
     Counterpart,
     Any,
+}
+
+/// A deterministic continuous-speech timer attached to a rule. The timer
+/// observer (`coach::timers`) computes voiced seconds over a trailing
+/// transcript-time window and fires when `speaker` has held the floor for
+/// `threshold_secs` while the other party said almost nothing — the same
+/// mechanics as General mode's GEN-01a, parameterized. All other tuning
+/// (window slack, re-arm, min gap) is derived in Rust so the compiler
+/// only ever states the user's intent: who, and how long.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TimerMatch {
+    /// Continuous-speech threshold in whole seconds (e.g. 180 for "3+
+    /// minutes"). Deserialized leniently (floats round, numeric strings
+    /// parse) because a compiler-LLM emitting `90.5` must degrade to a
+    /// rounded threshold, not reject the user's entire compiled mode.
+    #[serde(deserialize_with = "de_threshold_secs")]
+    pub threshold_secs: u32,
+    /// Whose continuous speech to measure. `Any` expands to both sides
+    /// (one timer per seat) in `coach::timers::specs_from_rule`.
+    #[serde(default)]
+    pub speaker: LexicalSpeaker,
+}
+
+fn de_threshold_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    let v = serde_json::Value::deserialize(d)?;
+    let n = match &v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    match n {
+        Some(f) if f.is_finite() && f >= 0.0 => Ok(f.round().min(u32::MAX as f64) as u32),
+        _ => Err(D::Error::custom(format!(
+            "timer_match.threshold_secs must be a non-negative number, got {v}"
+        ))),
+    }
 }
 
 /// Which side of the call a coach rule fires on. Defaults to `User` (the
@@ -296,7 +355,8 @@ mod tests {
                 nudge_action: "Ask where the $40B number comes from.".into(),
                 emoji_default: "🔍".into(),
                 target: RuleTarget::Counterpart,
-                lexical_match: None,            }],
+                lexical_match: None,
+                    timer_match: None,            }],
             guidance_focus: vec!["traction".into(), "team".into()],
             shared_triggers: vec![SharedTrigger::ComplimentWarmNoise],
             nudge_level: 3,
@@ -452,6 +512,46 @@ mod tests {
         let back: CustomMode = serde_json::from_str(&json).unwrap();
         assert_eq!(back.user_label_or_default(), "YOU");
         assert_eq!(back.counterpart_label_or_default(), "FOUNDER");
+    }
+
+    #[test]
+    fn timer_match_threshold_deserializes_leniently() {
+        // A compiler-LLM emitting a float or numeric string must not
+        // reject the user's whole compiled mode.
+        let t: TimerMatch = serde_json::from_str(r#"{"threshold_secs": 180}"#).unwrap();
+        assert_eq!(t.threshold_secs, 180);
+        assert_eq!(t.speaker, LexicalSpeaker::User);
+        let t: TimerMatch =
+            serde_json::from_str(r#"{"threshold_secs": 90.5, "speaker": "counterpart"}"#).unwrap();
+        assert_eq!(t.threshold_secs, 91);
+        assert_eq!(t.speaker, LexicalSpeaker::Counterpart);
+        let t: TimerMatch = serde_json::from_str(r#"{"threshold_secs": "240"}"#).unwrap();
+        assert_eq!(t.threshold_secs, 240);
+        // Garbage still fails (the rule, and thus the mode, is malformed).
+        assert!(serde_json::from_str::<TimerMatch>(r#"{"threshold_secs": "soon"}"#).is_err());
+        assert!(serde_json::from_str::<TimerMatch>(r#"{"threshold_secs": -5}"#).is_err());
+    }
+
+    #[test]
+    fn llm_coach_rules_excludes_timer_rules() {
+        let mut m = fixture();
+        m.coach_rules.push(MethodologyRule {
+            id: "VC-T1".into(),
+            name: "Monologue watch".into(),
+            family: RuleFamily::StopAndRedirect,
+            trigger: "USER talks 3+ minutes continuously.".into(),
+            examples: vec![],
+            nudge_action: "Pause — hand the floor back.".into(),
+            emoji_default: "🛑".into(),
+            target: RuleTarget::User,
+            lexical_match: None,
+            timer_match: Some(TimerMatch {
+                threshold_secs: 180,
+                speaker: LexicalSpeaker::User,
+            }),
+        });
+        let ids: Vec<&str> = m.llm_coach_rules().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["VC-01"], "timer rules must never reach a live LLM surface");
     }
 
     #[test]

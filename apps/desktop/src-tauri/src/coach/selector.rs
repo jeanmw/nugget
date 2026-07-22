@@ -387,6 +387,7 @@ mod tests {
                 emoji_default: "📌".into(),
                 target: RuleTarget::Counterpart,
                 lexical_match: None,
+                    timer_match: None,
             }],
             guidance_focus: vec![],
             shared_triggers: vec![],
