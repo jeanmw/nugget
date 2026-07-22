@@ -93,6 +93,44 @@ fn counterpart_of(speaker: SpeakerId) -> SpeakerId {
     }
 }
 
+/// Honest body text for a PACE-01 fire: state the measured length of the
+/// current uninterrupted run, not the threshold. The 2026-07-22 dogfood
+/// fire said "~2 min" after a ~4.5-minute floor (the constant described
+/// the 120s trigger) and read as broken time-tracking. The run starts
+/// after the counterpart's last substantive turn (≥3s AND ≥3 tokens —
+/// duration alone lets a long "mm-hmm" reset it); if they never spoke
+/// inside the snapshot's lookback the run may predate what we can see,
+/// so claim a floor ("N+ min"), never a rounded guess.
+fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64) -> String {
+    let counterpart = counterpart_of(speaker);
+    let run_start = snap
+        .recent
+        .iter()
+        .filter(|u| {
+            u.speaker == counterpart
+                && u.t_end - u.t_start >= 3.0
+                && u.text.split_whitespace().count() >= 3
+        })
+        .map(|u| u.t_end)
+        .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))));
+    match run_start {
+        Some(start) => {
+            // Never claim less than the ~2 min the threshold guarantees.
+            let mins = ((t - start) / 60.0).round().max(2.0) as u32;
+            format!("You've had the floor ~{mins} min.")
+        }
+        None => {
+            let earliest = snap
+                .recent
+                .iter()
+                .map(|u| u.t_start)
+                .fold(t, f64::min);
+            let mins = ((t - earliest) / 60.0).floor().max(2.0) as u32;
+            format!("You've had the floor {mins}+ min.")
+        }
+    }
+}
+
 /// The built-in turn-taking rule every coached (non-General,
 /// non-fundraising) session gets. Deterministic + rare = allowed to
 /// interrupt (severity "critical" → the short gate floor); this is the
@@ -102,6 +140,8 @@ fn universal_pacing_spec() -> TimerSpec {
     TimerSpec {
         rule_id: PACING_RULE_ID.to_string(),
         label: "Let them talk".to_string(),
+        // Nominal only — PACE-01 fires replace this with the measured
+        // run length (`pacing_body`); compiled rules keep their spec text.
         text: "You've had the floor ~2 min.".to_string(),
         emoji: "👂".to_string(),
         speaker: SpeakerId::Founder,
@@ -204,10 +244,17 @@ fn check_timer(
         && speech_secs(&snap.recent, counterpart_of(spec.speaker), from) <= spec.other_max_secs
     {
         *last_fired_t = Some(t);
+        // Compiled rules keep the author's own nudge_action verbatim; only
+        // the universal pacing rule states a measured duration.
+        let text = if spec.rule_id == PACING_RULE_ID {
+            pacing_body(snap, spec.speaker, t)
+        } else {
+            spec.text.clone()
+        };
         return Some(Nudge {
             emoji: spec.emoji.clone(),
             label: spec.label.clone(),
-            text: spec.text.clone(),
+            text,
             severity: "critical".to_string(),
             rule: spec.rule_id.clone(),
             evidence_quote: String::new(),
@@ -379,6 +426,22 @@ mod tests {
         assert_eq!(n.label, "Let them talk");
         assert!(n.evidence_quote.is_empty(), "deterministic fires carry no quote");
         assert_eq!(fired, Some(snap.latest_t_end));
+        // The body states the MEASURED run (since the greeting at t=5),
+        // not the 120s threshold — and the long "mm-hmm" is duration-only
+        // backchannel, so it must not reset the run start.
+        assert_eq!(n.text, "You've had the floor ~4 min.");
+    }
+
+    #[test]
+    fn pacing_body_claims_a_floor_when_the_run_predates_the_lookback() {
+        // Counterpart absent from the whole snapshot (silent-counterpart
+        // stereo case): the run may extend past what we can see, so the
+        // body says "N+ min" instead of overclaiming a rounded measure.
+        let spec = universal_pacing_spec();
+        let mut solo = monologue(240.0, 0.0);
+        solo.recent.retain(|u| u.speaker != SpeakerId::Prospect);
+        let n = check_timer(&solo, &spec, &mut None, 0.0, true).expect("should fire");
+        assert_eq!(n.text, "You've had the floor 3+ min.");
     }
 
     #[test]
