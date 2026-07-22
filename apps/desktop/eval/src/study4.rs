@@ -40,6 +40,11 @@ pub const JOIN_SIM_THRESHOLD: f64 = 0.55;
 
 pub struct S4Config {
     pub db: PathBuf,
+    /// Which machine's DB this is ("aylon" | "jean" | ...). `--join`
+    /// resolves only the seed entries hinted for this machine and keeps
+    /// the rest unresolved (their db_ids/sessions live on the other
+    /// machine), so Jean's join needs no seed hand-editing.
+    pub machine: String,
     pub out: PathBuf,
     pub seeds: PathBuf,
     pub labels: PathBuf,
@@ -161,6 +166,10 @@ pub fn resolved_labels(merged: &MergedLabels) -> Vec<ResolvedLabel> {
 
 #[derive(Deserialize)]
 struct SilverSeed {
+    /// Machine whose DB the seed's db_ids reference. Absent = "aylon"
+    /// (the original review's seed predates the field).
+    #[serde(default)]
+    machine: Option<String>,
     sessions: HashMap<String, SilverSession>,
     items: Vec<SilverItem>,
 }
@@ -413,22 +422,50 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
     .with_context(|| format!("parsing {}", gold_path.display()))?;
 
     let mut items: Vec<LabelItem> = Vec::new();
+    let machine = cfg.machine.as_str();
 
     // ── Silver: direct db_id lookups ─────────────────────────────────
+    // db_ids are only meaningful on the machine the seed was cut from;
+    // on any other machine every silver item is kept unresolved intact.
+    let silver_machine = silver.machine.clone().unwrap_or_else(|| "aylon".to_string());
     let mut call_ids: HashMap<String, String> = HashMap::new();
-    for (call, sess) in &silver.sessions {
-        match resolve_prefix(&conn, &sess.session_prefix) {
-            Ok(id) => {
-                call_ids.insert(call.clone(), id);
+    if silver_machine == machine {
+        for (call, sess) in &silver.sessions {
+            match resolve_prefix(&conn, &sess.session_prefix) {
+                Ok(id) => {
+                    call_ids.insert(call.clone(), id);
+                }
+                Err(e) => println!("[join] silver session {call}: {e:#}"),
             }
-            Err(e) => println!("[join] silver session {call}: {e:#}"),
         }
     }
 
     let mut silver_ok = 0usize;
+    let mut silver_skipped = 0usize;
     let mut silver_missing: Vec<String> = Vec::new();
     let mut silver_mismatch: Vec<String> = Vec::new();
     for it in &silver.items {
+        if silver_machine != machine {
+            silver_skipped += 1;
+            items.push(LabelItem {
+                kind: it.kind.clone(),
+                db_id: Some(it.db_id),
+                session_id: None,
+                session: Some(it.call.clone()),
+                rule: None,
+                text: None,
+                evidence_quote: None,
+                t_anchor: None,
+                rating: it.rating,
+                source: "silver".to_string(),
+                resolved: false,
+                machine: Some(silver_machine.clone()),
+                text_snippet: None,
+                note: None,
+                unresolved_reason: None,
+            });
+            continue;
+        }
         match fetch_item(&conn, &it.kind, it.db_id)? {
             None => {
                 silver_missing.push(format!("{} #{} ({})", it.kind, it.db_id, it.call));
@@ -444,7 +481,7 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
                     rating: it.rating,
                     source: "silver".to_string(),
                     resolved: false,
-                    machine: Some("aylon".to_string()),
+                    machine: Some(silver_machine.clone()),
                     text_snippet: None,
                     note: None,
                     unresolved_reason: Some(format!("db_id {} not found in {} table", it.db_id, it.kind)),
@@ -481,7 +518,7 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
                     rating: it.rating,
                     source: "silver".to_string(),
                     resolved: true,
-                    machine: Some("aylon".to_string()),
+                    machine: Some(silver_machine.clone()),
                     text_snippet: None,
                     note,
                     unresolved_reason: None,
@@ -492,27 +529,28 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
 
     // ── Gold: fuzzy snippet matching within the hinted session ───────
     let mut gold_matched = 0usize;
-    let mut gold_jean = 0usize;
+    let mut gold_other_machine = 0usize;
     let mut gold_unmatched: Vec<String> = Vec::new();
 
-    // Resolve aylon hints once; remember failures per session key.
+    // Resolve this machine's hints once; remember failures per session key.
     let mut hint_ids: HashMap<String, std::result::Result<String, String>> = HashMap::new();
     for (key, hint) in &gold.session_hints {
-        if hint.machine != "jean" {
+        if hint.machine == machine {
             hint_ids.insert(key.clone(), resolve_hint(&conn, hint));
         }
     }
 
-    // Group aylon items per session key for greedy per-session assignment.
+    // Group this machine's items per session key for greedy assignment;
+    // other machines' items are kept unresolved intact.
     let mut by_session: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, it) in gold.items.iter().enumerate() {
-        let machine = gold
+        let hint_machine = gold
             .session_hints
             .get(&it.session)
             .map(|h| h.machine.as_str())
             .unwrap_or("unknown");
-        if machine == "jean" {
-            gold_jean += 1;
+        if hint_machine != machine {
+            gold_other_machine += 1;
             items.push(LabelItem {
                 kind: it.kind.clone(),
                 db_id: None,
@@ -525,7 +563,7 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
                 rating: it.rating,
                 source: "gold".to_string(),
                 resolved: false,
-                machine: Some("jean".to_string()),
+                machine: Some(hint_machine.to_string()),
                 text_snippet: Some(it.text_snippet.clone()),
                 note: it.note.clone(),
                 unresolved_reason: None,
@@ -670,8 +708,9 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
 
     // ── Stats ────────────────────────────────────────────────────────
     println!("\n[join] wrote {}", out_path.display());
+    println!("[join] machine: {machine}");
     println!(
-        "[join] silver: {silver_ok}/{} resolved by db_id, {} missing, {} session-mismatch",
+        "[join] silver: {silver_ok}/{} resolved by db_id, {} missing, {} session-mismatch, {silver_skipped} kept for other machines",
         silver.items.len(),
         silver_missing.len(),
         silver_mismatch.len(),
@@ -682,9 +721,9 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
     for m in &silver_mismatch {
         println!("  MISMATCH {m}");
     }
-    let gold_aylon_total = gold.items.len() - gold_jean;
+    let gold_this_machine = gold.items.len() - gold_other_machine;
     println!(
-        "[join] gold:   {gold_matched}/{gold_aylon_total} aylon snippets matched, {} unmatched, {gold_jean} jean items kept unresolved",
+        "[join] gold:   {gold_matched}/{gold_this_machine} of this machine's snippets matched, {} unmatched, {gold_other_machine} kept for other machines",
         gold_unmatched.len(),
     );
     for u in &gold_unmatched {

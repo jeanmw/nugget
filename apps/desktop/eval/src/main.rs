@@ -53,6 +53,9 @@ OPTIONS:
                                standalone-only — never part of "all"
   --from-csv <path>            A prior run's study1.csv to re-simulate
                                (Study 3 only)
+  --machine <name>             Study 4 --join: which machine's DB this is
+                               (default: aylon). Seed entries hinted for
+                               other machines are kept unresolved.
   --join                       Study 4: join the label seed files against
                                the DB, write <seeds>/labels.json, print
                                match/miss stats (zero API calls)
@@ -111,6 +114,7 @@ struct Config {
     from_csv: Option<PathBuf>,
     join: bool,
     baseline: bool,
+    machine: String,
     seeds: Option<PathBuf>,
     labels: Option<PathBuf>,
     sessions: Vec<String>,
@@ -161,6 +165,7 @@ fn parse_args() -> Result<Config> {
     let mut from_csv = None;
     let mut join = false;
     let mut baseline = false;
+    let mut machine = "aylon".to_string();
     let mut seeds = None;
     let mut labels = None;
     let mut sessions = Vec::new();
@@ -201,6 +206,7 @@ fn parse_args() -> Result<Config> {
             }
             "--from-csv" => from_csv = Some(PathBuf::from(value("--from-csv")?)),
             "--join" => join = true,
+            "--machine" => machine = value("--machine")?,
             "--baseline" => baseline = true,
             "--seeds" => seeds = Some(PathBuf::from(value("--seeds")?)),
             "--labels" => labels = Some(PathBuf::from(value("--labels")?)),
@@ -262,6 +268,7 @@ fn parse_args() -> Result<Config> {
         from_csv,
         join,
         baseline,
+        machine,
         seeds,
         labels,
         sessions,
@@ -499,6 +506,7 @@ async fn main() -> Result<()> {
             labels,
             join: cfg.join,
             baseline: cfg.baseline,
+            machine: cfg.machine.clone(),
             sessions: cfg.sessions.clone(),
             modes_path,
             model: cfg.model.clone(),
