@@ -6,6 +6,7 @@ pub mod ask;
 #[path = "loop.rs"]
 pub mod coach_loop;
 pub mod context;
+pub mod counters;
 pub mod custom_mode;
 pub mod gate;
 pub mod general;

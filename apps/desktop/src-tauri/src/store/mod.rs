@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ended_at TEXT,
     duration_sec INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'recording',
-    nudge_count INTEGER NOT NULL DEFAULT 0
+    nudge_count INTEGER NOT NULL DEFAULT 0,
+    coach_drop_counts_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS session_attachments (
@@ -78,11 +79,15 @@ CREATE TABLE IF NOT EXISTS nudges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     emoji TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     severity TEXT NOT NULL,
     rule TEXT NOT NULL,
     evidence_quote TEXT NOT NULL DEFAULT '',
-    t_anchor REAL NOT NULL DEFAULT 0
+    t_anchor REAL NOT NULL DEFAULT 0,
+    created_at TEXT,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    expanded INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_nudges_session ON nudges(session_id);
 
@@ -201,6 +206,18 @@ pub struct SessionEndMeta {
     /// Practice sessions can never resume after a stop: resume re-enters the
     /// live-call path, which has no counterpart engine to respawn.
     pub is_practice: bool,
+}
+
+/// Numeric-only aggregates for the `session_ended` telemetry event.
+/// Never carries nudge or card text.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionTelemetryCounts {
+    pub nudge_count: u32,
+    /// Guidance-card dismissals — NOT nudges. The telemetry key
+    /// `dismissed_count` predates nudge dismiss and keeps this meaning.
+    pub dismissed_count: u32,
+    pub nudge_dismissed_count: u32,
+    pub nudge_expanded_count: u32,
 }
 
 /// A `status = 'recording'` row, as read at launch by the orphan-recovery
@@ -436,8 +453,24 @@ impl Store {
         // 1-3 word category prefix shown ahead of nudge.text on the live
         // card (e.g. "Pitching", "Compliment", "Dig deeper"). Added in
         // beta.21. Default empty so old rows still render — UI falls
-        // back to no prefix.
+        // back to no prefix. Also in the base CREATE TABLE since the
+        // Phase-0 instrumentation pass, so fresh installs no longer
+        // depend on this migration running before insert_nudge; kept
+        // here for upgrade-in-place DBs.
         add_column_if_missing(&conn, "nudges", "label", "TEXT NOT NULL DEFAULT ''")?;
+        // Nudge measurement columns (Phase 0). created_at is nullable —
+        // rows persisted before the column existed have no timestamp;
+        // insert_nudge always writes one (same RFC3339 convention as
+        // guidance_cards.created_at). dismissed/expanded record the
+        // founder's interaction with the surfaced card.
+        add_column_if_missing(&conn, "nudges", "created_at", "TEXT")?;
+        add_column_if_missing(&conn, "nudges", "dismissed", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column_if_missing(&conn, "nudges", "expanded", "INTEGER NOT NULL DEFAULT 0")?;
+        // Per-session coach suppression-drop counts, serialized
+        // `{"gate_nudge":n,"gate_guidance":n,"debounce":n,"dwell":n}` at
+        // session stop. Nullable — sessions predating the column (or
+        // without a coach layer, e.g. uncoached practice) have none.
+        add_column_if_missing(&conn, "sessions", "coach_drop_counts_json", "TEXT")?;
         add_column_if_missing(
             &conn,
             "sessions",
@@ -630,19 +663,37 @@ impl Store {
 
     /// Cheap counts used for the session_ended telemetry event. Numeric
     /// only — never reads nudge or card text.
-    pub fn session_telemetry_counts(&self, id: &str) -> Result<(u32, u32)> {
+    pub fn session_telemetry_counts(&self, id: &str) -> Result<SessionTelemetryCounts> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let nudge_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM nudges WHERE session_id = ?1",
             rusqlite::params![id],
             |row| row.get(0),
         )?;
+        // NOTE: this counts GUIDANCE-CARD dismissals (guidance_cards.dismissed),
+        // not nudge dismissals — the telemetry key `dismissed_count` predates
+        // nudge dismiss and dashboards depend on that meaning.
         let dismissed_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM guidance_cards WHERE session_id = ?1 AND dismissed = 1",
             rusqlite::params![id],
             |row| row.get(0),
         )?;
-        Ok((nudge_count.max(0) as u32, dismissed_count.max(0) as u32))
+        let nudge_dismissed_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM nudges WHERE session_id = ?1 AND dismissed = 1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        let nudge_expanded_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM nudges WHERE session_id = ?1 AND expanded = 1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        Ok(SessionTelemetryCounts {
+            nudge_count: nudge_count.max(0) as u32,
+            dismissed_count: dismissed_count.max(0) as u32,
+            nudge_dismissed_count: nudge_dismissed_count.max(0) as u32,
+            nudge_expanded_count: nudge_expanded_count.max(0) as u32,
+        })
     }
 
     pub fn is_practice_session(&self, id: &str) -> Result<bool> {
@@ -745,6 +796,17 @@ impl Store {
         Ok(())
     }
 
+    /// Persist the per-session coach suppression-drop counts (serialized
+    /// `coach::counters::CoachDropSnapshot`), written once at session stop.
+    pub fn set_coach_drop_counts(&self, id: &str, counts_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET coach_drop_counts_json = ?2 WHERE id = ?1",
+            rusqlite::params![id, counts_json],
+        )?;
+        Ok(())
+    }
+
     pub fn set_session_state_json(&self, id: &str, state_json: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
@@ -790,6 +852,10 @@ impl Store {
         Ok(())
     }
 
+    /// Returns the inserted row id so the emit path can carry it to the
+    /// frontend (dismiss/expand need it). `created_at` is stamped here in
+    /// the same RFC3339 convention as `guidance_cards.created_at`, giving
+    /// true delivery-time measurement against the transcript's `t_anchor`.
     pub fn insert_nudge(
         &self,
         session_id: &str,
@@ -800,12 +866,37 @@ impl Store {
         rule: &str,
         evidence_quote: &str,
         t_anchor: f64,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let conn = self.conn.lock().expect("store mutex poisoned");
+        let created_at = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor],
+            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at],
         )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn dismiss_nudge(&self, nudge_id: i64) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE nudges SET dismissed = 1 WHERE id = ?1",
+            rusqlite::params![nudge_id],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("nudge {nudge_id} not found");
+        }
+        Ok(())
+    }
+
+    pub fn mark_nudge_expanded(&self, nudge_id: i64) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            "UPDATE nudges SET expanded = 1 WHERE id = ?1",
+            rusqlite::params![nudge_id],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("nudge {nudge_id} not found");
+        }
         Ok(())
     }
 
@@ -1726,6 +1817,139 @@ mod tests {
             .expect("list recording sessions");
         assert_eq!(recording.len(), 1);
         assert!(recording[0].is_practice);
+    }
+
+    /// Fresh install: the base CREATE TABLE alone (plus idempotent
+    /// migrations) must give insert_nudge everything it needs — the
+    /// label column no longer depends on migration ordering — and the
+    /// measurement columns must round-trip.
+    #[test]
+    fn fresh_db_insert_nudge_roundtrips_label_and_created_at() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-n", "2026-07-21T00:00:00Z", "Test call", None, None, "discovery")
+            .expect("create session");
+
+        let id = store
+            .insert_nudge("sess-n", "⚠️", "Pitching", "Stop pitching", "critical", "pitching", "we love it", 12.5)
+            .expect("insert nudge");
+        assert!(id > 0);
+
+        let conn = store.conn.lock().expect("store mutex poisoned");
+        let (label, created_at, dismissed, expanded): (String, Option<String>, i64, i64) = conn
+            .query_row(
+                "SELECT label, created_at, dismissed, expanded FROM nudges WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("query nudge");
+        assert_eq!(label, "Pitching");
+        let created_at = created_at.expect("created_at stamped at insert");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&created_at).is_ok(),
+            "created_at must be RFC3339 (same convention as guidance_cards): {created_at}"
+        );
+        assert_eq!(dismissed, 0);
+        assert_eq!(expanded, 0);
+    }
+
+    /// Upgrade-in-place: a DB whose nudges table matches the ORIGINAL base
+    /// schema (no label/created_at/dismissed/expanded) must, after
+    /// init_schema's migrations, accept inserts and dismiss/expand updates.
+    #[test]
+    fn legacy_nudges_table_migrates_and_supports_interactions() {
+        let store = Store::new(PathBuf::from(":memory:")).expect("open in-memory store");
+        {
+            let conn = store.conn.lock().expect("store mutex poisoned");
+            conn.execute_batch(
+                r#"
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT 'Untitled session',
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    duration_sec INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'recording',
+                    nudge_count INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE nudges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    emoji TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    evidence_quote TEXT NOT NULL DEFAULT '',
+                    t_anchor REAL NOT NULL DEFAULT 0
+                );
+                INSERT INTO sessions (id, started_at) VALUES ('sess-old', '2026-01-01T00:00:00Z');
+                INSERT INTO nudges (session_id, emoji, text, severity, rule)
+                    VALUES ('sess-old', '❓', 'Old nudge', 'critical', 'pitching');
+                "#,
+            )
+            .expect("create legacy schema");
+        }
+
+        store.init_schema().expect("migrate legacy schema");
+
+        // Pre-migration row: label defaulted, created_at unknown (NULL).
+        {
+            let conn = store.conn.lock().expect("store mutex poisoned");
+            let (label, created_at): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT label, created_at FROM nudges WHERE session_id = 'sess-old'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("query legacy nudge");
+            assert_eq!(label, "");
+            assert_eq!(created_at, None);
+        }
+
+        let id = store
+            .insert_nudge("sess-old", "⚠️", "Dig deeper", "Ask for a specific example", "suggestion", "vague", "", 33.0)
+            .expect("insert after migration");
+        store.dismiss_nudge(id).expect("dismiss nudge");
+        store.mark_nudge_expanded(id).expect("expand nudge");
+
+        let counts = store
+            .session_telemetry_counts("sess-old")
+            .expect("telemetry counts");
+        assert_eq!(counts.nudge_count, 2);
+        assert_eq!(counts.dismissed_count, 0, "guidance-card dismissals only");
+        assert_eq!(counts.nudge_dismissed_count, 1);
+        assert_eq!(counts.nudge_expanded_count, 1);
+    }
+
+    #[test]
+    fn dismiss_and_expand_missing_nudge_errors() {
+        let store = in_memory_store();
+        assert!(store.dismiss_nudge(999).is_err());
+        assert!(store.mark_nudge_expanded(999).is_err());
+    }
+
+    #[test]
+    fn coach_drop_counts_json_roundtrips() {
+        let store = in_memory_store();
+        store
+            .create_session("sess-drops", "2026-07-21T00:00:00Z", "Test call", None, None, "discovery")
+            .expect("create session");
+        store
+            .set_coach_drop_counts("sess-drops", "{\"gate_nudge\":2,\"gate_guidance\":1,\"debounce\":3,\"dwell\":0}")
+            .expect("set drop counts");
+
+        let conn = store.conn.lock().expect("store mutex poisoned");
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT coach_drop_counts_json FROM sessions WHERE id = 'sess-drops'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query drop counts");
+        assert_eq!(
+            json.as_deref(),
+            Some("{\"gate_nudge\":2,\"gate_guidance\":1,\"debounce\":3,\"dwell\":0}")
+        );
     }
 
     /// Pass 2 injects a `classification` key into stored tier-1 audit

@@ -1,0 +1,72 @@
+//! Per-session coach suppression-drop counters.
+//!
+//! The coach pipeline silently drops items at several points — the
+//! cross-stream [`crate::coach::gate::SurfaceGate`] (nudge + guidance
+//! forwarders in `commands.rs`), the coach loop's same-rule debounce, and
+//! the General dwell backstop. Each drop was previously a tracing line
+//! only, so the DB couldn't distinguish "coach quiet" from "coach gated".
+//! One `CoachDropCounters` is created per session, Arc-shared into the
+//! coach tasks alongside the `SurfaceGate`, snapshotted at session stop
+//! into `sessions.coach_drop_counts_json` and the `session_ended`
+//! telemetry counts. Counts only — never item content.
+
+use serde::Serialize;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[derive(Debug, Default)]
+pub struct CoachDropCounters {
+    /// Nudges dropped by the surface gate (cadence) in a nudge forwarder.
+    pub gate_nudge: AtomicU32,
+    /// Guidance cards dropped by the surface gate in the guidance forwarder.
+    pub gate_guidance: AtomicU32,
+    /// Nudges dropped by the coach loop's same-rule debounce.
+    pub debounce: AtomicU32,
+    /// Nudges dropped by the General dwell backstop (premature question age).
+    pub dwell: AtomicU32,
+}
+
+impl CoachDropCounters {
+    pub fn snapshot(&self) -> CoachDropSnapshot {
+        CoachDropSnapshot {
+            gate_nudge: self.gate_nudge.load(Ordering::Relaxed),
+            gate_guidance: self.gate_guidance.load(Ordering::Relaxed),
+            debounce: self.debounce.load(Ordering::Relaxed),
+            dwell: self.dwell.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Plain-number snapshot taken at session stop, serialized onto the
+/// session row and mirrored into `session_ended` telemetry attrs.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct CoachDropSnapshot {
+    pub gate_nudge: u32,
+    pub gate_guidance: u32,
+    pub debounce: u32,
+    pub dwell: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_reflects_increments_and_serializes_flat() {
+        let c = CoachDropCounters::default();
+        c.gate_nudge.fetch_add(2, Ordering::Relaxed);
+        c.gate_guidance.fetch_add(1, Ordering::Relaxed);
+        c.debounce.fetch_add(3, Ordering::Relaxed);
+
+        let snap = c.snapshot();
+        assert_eq!(snap.gate_nudge, 2);
+        assert_eq!(snap.gate_guidance, 1);
+        assert_eq!(snap.debounce, 3);
+        assert_eq!(snap.dwell, 0);
+
+        let json = serde_json::to_string(&snap).expect("serialize snapshot");
+        assert_eq!(
+            json,
+            "{\"gate_nudge\":2,\"gate_guidance\":1,\"debounce\":3,\"dwell\":0}"
+        );
+    }
+}

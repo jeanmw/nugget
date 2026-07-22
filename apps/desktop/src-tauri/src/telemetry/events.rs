@@ -147,7 +147,29 @@ pub struct SessionStartedAttrs {
 pub struct SessionEndedAttrs {
     pub duration_sec: u32,
     pub nudge_count: u32,
+    /// GUIDANCE-CARD dismissals, not nudges — the key predates nudge
+    /// dismissal and dashboards depend on it, so it keeps that meaning.
+    /// Nudge dismissals ride `nudge_dismissed_count` below.
     pub dismissed_count: u32,
+    /// Nudges the founder dismissed via the pill's per-item "×". `None`
+    /// only when the counts query failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_dismissed_count: Option<u32>,
+    /// Nudges the founder expanded for transcript context (first expand
+    /// per nudge). `None` only when the counts query failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nudge_expanded_count: Option<u32>,
+    /// Coach suppression drops by reason (see `coach::counters`). `None`
+    /// when no coach layer ran (uncoached practice) — distinguishing
+    /// "coach quiet" from "coach gated" is the point of these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_gate_dropped_nudges: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_gate_dropped_cards: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_debounce_dropped: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_dwell_dropped: Option<u32>,
     pub completed: bool,
     /// Live stereo (mic + system) sessions only: `true` when the system-audio
     /// channel (the remote party) never carried audio while the founder's mic
@@ -922,6 +944,12 @@ mod tests {
             duration_sec: 600,
             nudge_count: 4,
             dismissed_count: 1,
+            nudge_dismissed_count: None,
+            nudge_expanded_count: None,
+            coach_gate_dropped_nudges: None,
+            coach_gate_dropped_cards: None,
+            coach_debounce_dropped: None,
+            coach_dwell_dropped: None,
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -935,6 +963,8 @@ mod tests {
         assert_eq!(v["type"], "session_ended");
         assert!(v["attrs"].get("sys_channel_silent").is_none());
         assert!(v["attrs"].get("sys_active_pct").is_none());
+        assert!(v["attrs"].get("nudge_dismissed_count").is_none());
+        assert!(v["attrs"].get("coach_gate_dropped_nudges").is_none());
         assert_eq!(v["attrs"]["end_reason"], "user_stop");
         assert_eq!(v["attrs"]["is_practice"], false);
     }
@@ -945,6 +975,12 @@ mod tests {
             duration_sec: 1347,
             nudge_count: 0,
             dismissed_count: 0,
+            nudge_dismissed_count: None,
+            nudge_expanded_count: None,
+            coach_gate_dropped_nudges: None,
+            coach_gate_dropped_cards: None,
+            coach_debounce_dropped: None,
+            coach_dwell_dropped: None,
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
@@ -960,6 +996,39 @@ mod tests {
         assert_eq!(v["attrs"]["end_reason"], "auto_stop");
     }
 
+    /// The Phase-0 nudge-measurement counts serialize flat and numeric —
+    /// counts only, per the no-content telemetry rule.
+    #[test]
+    fn session_ended_carries_interaction_and_drop_counts() {
+        let v = json_of(&Event::SessionEnded(SessionEndedAttrs {
+            duration_sec: 600,
+            nudge_count: 7,
+            dismissed_count: 1,
+            nudge_dismissed_count: Some(2),
+            nudge_expanded_count: Some(3),
+            coach_gate_dropped_nudges: Some(4),
+            coach_gate_dropped_cards: Some(5),
+            coach_debounce_dropped: Some(6),
+            coach_dwell_dropped: Some(0),
+            completed: true,
+            sys_channel_silent: None,
+            sys_active_pct: None,
+            end_reason: EndReason::UserStop,
+            is_practice: false,
+            transcription_provider: None,
+            sm_fallback: None,
+            remote_speaker_count: None,
+            capture_path: None,
+        }));
+        assert_eq!(v["attrs"]["dismissed_count"], 1);
+        assert_eq!(v["attrs"]["nudge_dismissed_count"], 2);
+        assert_eq!(v["attrs"]["nudge_expanded_count"], 3);
+        assert_eq!(v["attrs"]["coach_gate_dropped_nudges"], 4);
+        assert_eq!(v["attrs"]["coach_gate_dropped_cards"], 5);
+        assert_eq!(v["attrs"]["coach_debounce_dropped"], 6);
+        assert_eq!(v["attrs"]["coach_dwell_dropped"], 0);
+    }
+
     #[test]
     fn session_ended_end_reason_covers_all_variants() {
         for (reason, expected) in [
@@ -972,6 +1041,12 @@ mod tests {
                 duration_sec: 1,
                 nudge_count: 0,
                 dismissed_count: 0,
+                nudge_dismissed_count: None,
+                nudge_expanded_count: None,
+                coach_gate_dropped_nudges: None,
+                coach_gate_dropped_cards: None,
+                coach_debounce_dropped: None,
+                coach_dwell_dropped: None,
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,

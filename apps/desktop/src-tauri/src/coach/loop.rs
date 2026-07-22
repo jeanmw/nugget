@@ -603,6 +603,7 @@ pub async fn run_coach_loop(
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
+    drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
@@ -691,6 +692,9 @@ pub async fn run_coach_loop(
                 // nudge is NOT recorded as recently-fired, so the model can
                 // re-flag the same question once it has genuinely aged.
                 if !crate::coach::general::dwell_backstop_ok(&nudge.rule, &question_recency) {
+                    drop_counters
+                        .dwell
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     tracing::info!(
                         rule = %nudge.rule,
                         text = %nudge.text,
@@ -725,6 +729,9 @@ pub async fn run_coach_loop(
                     let _ = nudge_tx.send(nudge);
                     first_nudge_fired = true;
                 } else {
+                    drop_counters
+                        .debounce
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     tracing::debug!(rule = %nudge.rule, "coach: debounced (same rule fired recently)");
                 }
             }

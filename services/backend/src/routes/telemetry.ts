@@ -120,7 +120,19 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({
       duration_sec: z.number().int().nonnegative().max(86_400),
       nudge_count: z.number().int().nonnegative().max(10_000),
+      // GUIDANCE-CARD dismissals (key predates nudge dismissal and keeps
+      // that meaning); nudge dismissals ride nudge_dismissed_count below.
       dismissed_count: z.number().int().nonnegative().max(10_000),
+      // Phase-0 nudge measurement (2026-07) — all optional for clients
+      // predating the instrumentation. Interaction counts plus the coach
+      // suppression-drop counts by reason (gate cadence / debounce / dwell
+      // backstop). Counts only, never content.
+      nudge_dismissed_count: z.number().int().nonnegative().max(10_000).optional(),
+      nudge_expanded_count: z.number().int().nonnegative().max(10_000).optional(),
+      coach_gate_dropped_nudges: z.number().int().nonnegative().max(10_000).optional(),
+      coach_gate_dropped_cards: z.number().int().nonnegative().max(10_000).optional(),
+      coach_debounce_dropped: z.number().int().nonnegative().max(10_000).optional(),
+      coach_dwell_dropped: z.number().int().nonnegative().max(10_000).optional(),
       completed: z.boolean(),
       // Added later — optional so clients predating audio-channel health
       // still validate. Live stereo sessions only: sys_channel_silent=true

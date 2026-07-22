@@ -711,6 +711,10 @@ struct UtteranceEvent {
 
 #[derive(Debug, Clone, Serialize)]
 struct NudgeEvent {
+    /// Persisted row id, so the frontend can dismiss/expand-track the
+    /// nudge. `None` only when the DB insert failed — the nudge still
+    /// surfaces, it just isn't interactable.
+    id: Option<i64>,
     emoji: String,
     /// Short category prefix (1–3 words). Empty when the model omits it
     /// — the UI falls back to no prefix in that case.
@@ -765,6 +769,7 @@ fn spawn_guidance_pipeline(
     coach_notify: bool,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
     surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
+    drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
     initial_cursor: usize,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
@@ -797,6 +802,9 @@ fn spawn_guidance_pipeline(
                 gate.admit_at(tier, std::time::Instant::now())
             };
             if !admitted {
+                drop_counters
+                    .gate_guidance
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tracing::info!(
                     kind = %card.kind,
                     priority = %card.priority,
@@ -860,6 +868,66 @@ fn spawn_guidance_pipeline(
             if coach_notify {
                 fire_guidance_notification(&app_for_cards, &card);
             }
+        }
+    });
+}
+
+/// Persist one nudge and return its row id, or `None` on failure (the
+/// caller still emits the event — a nudge the founder can't dismiss beats
+/// a nudge that never surfaces). Shared by the three nudge forwarders
+/// (file / practice / live) so insert-before-emit can't drift per path.
+async fn persist_nudge_row(db: &Arc<Store>, session_id: &str, nudge: &Nudge) -> Option<i64> {
+    let db = Arc::clone(db);
+    let sid = session_id.to_string();
+    let n = nudge.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        db.insert_nudge(
+            &sid,
+            &n.emoji,
+            &n.label,
+            &n.text,
+            &n.severity,
+            &n.rule,
+            &n.evidence_quote,
+            n.t_anchor,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(id)) => Some(id),
+        Ok(Err(e)) => {
+            tracing::error!("failed to persist nudge: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::error!("nudge insert task panicked: {e}");
+            None
+        }
+    }
+}
+
+/// Persist the session's coach suppression-drop snapshot at stop.
+/// Fire-and-forget and soft-failing — a session must end cleanly even if
+/// this write doesn't land. `None` (no coach layer ran) writes nothing,
+/// keeping "no coach" distinguishable from "coach dropped nothing".
+fn persist_coach_drop_counts(
+    db: &Arc<Store>,
+    session_id: &str,
+    snapshot: Option<crate::coach::counters::CoachDropSnapshot>,
+) {
+    let Some(snapshot) = snapshot else { return };
+    let json = match serde_json::to_string(&snapshot) {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::error!("failed to serialize coach drop counts: {e}");
+            return;
+        }
+    };
+    let db = Arc::clone(db);
+    let sid = session_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = db.set_coach_drop_counts(&sid, &json) {
+            tracing::error!("failed to persist coach drop counts: {e}");
         }
     });
 }
@@ -952,6 +1020,10 @@ pub(crate) struct CoachLayerCtx {
     db: Arc<Store>,
     coach_notifications_enabled: bool,
     surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
+    /// Per-session suppression-drop counters, shared with the session-level
+    /// forwarders the same way the surface gate is (a swap must keep
+    /// counting into the same instance).
+    drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
     /// Whether the counterpart's audio channel is captured (stereo). File
     /// replays are diarized recordings of real calls, so always true there.
     counterpart_captured: bool,
@@ -1156,6 +1228,7 @@ pub(crate) async fn spawn_coach_layer(
         ctx.stats_tx.clone(),
         gen_rx_coach,
         call_state.clone(),
+        Arc::clone(&ctx.drop_counters),
     ));
 
     if let Some(guidance_system_prompt) = guidance_system_prompt {
@@ -1171,6 +1244,7 @@ pub(crate) async fn spawn_coach_layer(
             ctx.coach_notifications_enabled,
             call_state.clone(),
             Arc::clone(&ctx.surface_gate),
+            Arc::clone(&ctx.drop_counters),
             initial_cursor,
         );
     }
@@ -2897,6 +2971,11 @@ struct ActiveSession {
     /// Practice sessions only: the engine's behavioral counters, read at
     /// stop for `practice_session_ended`. None for every other session.
     practice_counters: Option<Arc<crate::practice::turn::Counters>>,
+    /// Coach suppression-drop counters, read at stop and persisted on the
+    /// session row + `session_ended` telemetry. None only when no coach
+    /// layer ran (uncoached practice) — "no coach" stays distinguishable
+    /// from "coach never dropped anything".
+    coach_drop_counters: Option<Arc<crate::coach::counters::CoachDropCounters>>,
 }
 
 type SessionMap = Arc<Mutex<HashMap<String, ActiveSession>>>;
@@ -3423,6 +3502,9 @@ pub async fn start_file_session(
     let cancel_rx_audio = cancel_tx.subscribe();
     let cancel_rx_cap = cancel_tx.subscribe();
     let cancel_rx_selector = cancel_tx.subscribe();
+    // Suppression-drop counters — session-level like the surface gate, so
+    // the counts span coach swaps; snapshotted at stop.
+    let coach_drop_counters = Arc::new(crate::coach::counters::CoachDropCounters::default());
     // Track this session
     let session_map = get_session_map(&app);
     {
@@ -3442,6 +3524,7 @@ pub async fn start_file_session(
                 // capture path.
                 capture_path: None,
                 practice_counters: None,
+                coach_drop_counters: Some(Arc::clone(&coach_drop_counters)),
             },
         );
     }
@@ -3485,6 +3568,7 @@ pub async fn start_file_session(
         db: Arc::clone(&db),
         coach_notifications_enabled,
         surface_gate: Arc::clone(&surface_gate),
+        drop_counters: Arc::clone(&coach_drop_counters),
         counterpart_captured: true,
     };
     let auto_select = live_selector_eligible(
@@ -3586,6 +3670,7 @@ pub async fn start_file_session(
     let sid_for_nudges = session_id.clone();
     let coach_notify_file = coach_notifications_enabled;
     let surface_gate_nudges = Arc::clone(&surface_gate);
+    let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
             // Cross-stream surface gate: critical nudges clear a short floor;
@@ -3602,6 +3687,9 @@ pub async fn start_file_session(
                 gate.admit_at(tier, std::time::Instant::now())
             };
             if !admitted {
+                drop_counters_nudges
+                    .gate_nudge
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tracing::info!(
                     rule = %nudge.rule,
                     severity = %nudge.severity,
@@ -3611,7 +3699,12 @@ pub async fn start_file_session(
                 );
                 continue;
             }
+            // Persist first so the emitted event carries the real DB id
+            // (dismiss/expand need it) — same pattern as guidance cards.
+            let nudge_id =
+                persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
             let event = NudgeEvent {
+                id: nudge_id,
                 emoji: nudge.emoji.clone(),
                 label: nudge.label.clone(),
                 text: nudge.text.clone(),
@@ -3625,25 +3718,6 @@ pub async fn start_file_session(
             if coach_notify_file {
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
-
-            // Write to SQLite
-            let db = Arc::clone(&db_for_nudges);
-            let sid = sid_for_nudges.clone();
-            let t_anchor = nudge.t_anchor;
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = db.insert_nudge(
-                    &sid,
-                    &nudge.emoji,
-                    &nudge.label,
-                    &nudge.text,
-                    &nudge.severity,
-                    &nudge.rule,
-                    &nudge.evidence_quote,
-                    t_anchor,
-                ) {
-                    tracing::error!("failed to persist nudge: {e}");
-                }
-            });
         }
     });
 
@@ -3678,6 +3752,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
         let sid = session_id.clone();
         let sid_for_counts = session_id.clone();
         let db_for_counts = Arc::clone(&db);
+        let db_for_drops = Arc::clone(&db);
         let ended = chrono::Utc::now().to_rfc3339();
         // File-replay sessions only ever stop via the user's own Stop
         // button — there's no auto-stop/cap path wired into the replay UI.
@@ -3689,6 +3764,9 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
 
+        let drop_snapshot = session.coach_drop_counters.as_ref().map(|c| c.snapshot());
+        persist_coach_drop_counts(&db_for_drops, &session_id, drop_snapshot);
+
         if let Some(t) = telemetry_client(&app) {
             let counts = tokio::task::spawn_blocking(move || {
                 db_for_counts.session_telemetry_counts(&sid_for_counts)
@@ -3696,12 +3774,18 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
             .await
             .ok()
             .and_then(|r| r.ok())
-            .unwrap_or((0, 0));
+            .unwrap_or_default();
             // Replay sessions are mono — no system channel to judge.
             t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
                 duration_sec: duration_sec.max(0) as u32,
-                nudge_count: counts.0,
-                dismissed_count: counts.1,
+                nudge_count: counts.nudge_count,
+                dismissed_count: counts.dismissed_count,
+                nudge_dismissed_count: Some(counts.nudge_dismissed_count),
+                nudge_expanded_count: Some(counts.nudge_expanded_count),
+                coach_gate_dropped_nudges: drop_snapshot.map(|s| s.gate_nudge),
+                coach_gate_dropped_cards: drop_snapshot.map(|s| s.gate_guidance),
+                coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
+                coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,
@@ -3864,6 +3948,10 @@ pub async fn start_practice_session(
     let cancel_rx_cap = cancel_tx.subscribe();
     let cancel_rx_forwarder = cancel_tx.subscribe();
     let counters = Arc::new(crate::practice::turn::Counters::default());
+    // Coached arm only — the uncoached arm has no coach layer, so it
+    // records None rather than a misleading all-zeros snapshot.
+    let coach_drop_counters =
+        coached.then(|| Arc::new(crate::coach::counters::CoachDropCounters::default()));
     let mic_muted = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
 
@@ -3992,6 +4080,7 @@ pub async fn start_practice_session(
                 // path to record.
                 capture_path: None,
                 practice_counters: Some(Arc::clone(&counters)),
+                coach_drop_counters: coach_drop_counters.clone(),
             },
         );
     }
@@ -4019,6 +4108,9 @@ pub async fn start_practice_session(
         let surface_gate = Arc::new(std::sync::Mutex::new(crate::coach::gate::SurfaceGate::new(
             crate::coach::gate::GateConfig::for_mode(&wire_mode),
         )));
+        let drop_counters = coach_drop_counters
+            .clone()
+            .expect("coached practice always creates drop counters");
 
         // Coached practice spawns the SAME coach layer as a live call
         // (same loops, same schema — proven day one). The counterpart's
@@ -4040,6 +4132,7 @@ pub async fn start_practice_session(
             db: Arc::clone(&db),
             coach_notifications_enabled,
             surface_gate: Arc::clone(&surface_gate),
+            drop_counters: Arc::clone(&drop_counters),
             counterpart_captured: true,
         };
         let _coach_handle =
@@ -4052,6 +4145,7 @@ pub async fn start_practice_session(
         let sid_for_nudges = session_id.clone();
         let coach_notify_practice = coach_notifications_enabled;
         let surface_gate_nudges = Arc::clone(&surface_gate);
+        let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
             while let Some(nudge) = nudge_rx.recv().await {
                 let tier = if nudge.severity == "critical" {
@@ -4066,6 +4160,9 @@ pub async fn start_practice_session(
                     gate.admit_at(tier, std::time::Instant::now())
                 };
                 if !admitted {
+                    drop_counters_nudges
+                        .gate_nudge
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     tracing::info!(
                         rule = %nudge.rule,
                         severity = %nudge.severity,
@@ -4075,7 +4172,12 @@ pub async fn start_practice_session(
                     );
                     continue;
                 }
+                // Persist first so the emitted event carries the real DB id
+                // (dismiss/expand need it) — same pattern as guidance cards.
+                let nudge_id =
+                    persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
                 let event = NudgeEvent {
+                    id: nudge_id,
                     emoji: nudge.emoji.clone(),
                     label: nudge.label.clone(),
                     text: nudge.text.clone(),
@@ -4089,24 +4191,6 @@ pub async fn start_practice_session(
                 if coach_notify_practice {
                     fire_nudge_notification(&app_for_nudges, &nudge);
                 }
-
-                let db = Arc::clone(&db_for_nudges);
-                let sid = sid_for_nudges.clone();
-                let t_anchor = nudge.t_anchor;
-                tokio::task::spawn_blocking(move || {
-                    if let Err(e) = db.insert_nudge(
-                        &sid,
-                        &nudge.emoji,
-                        &nudge.label,
-                        &nudge.text,
-                        &nudge.severity,
-                        &nudge.rule,
-                        &nudge.evidence_quote,
-                        t_anchor,
-                    ) {
-                        tracing::error!("failed to persist nudge: {e}");
-                    }
-                });
             }
         });
     }
@@ -4225,6 +4309,7 @@ pub async fn stop_practice_session(
         let db = app.state::<Arc<Store>>();
         let db = Arc::clone(&db);
         let db_for_counts = Arc::clone(&db);
+        let db_for_drops = Arc::clone(&db);
         let sid = session_id.clone();
         let ended = chrono::Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
@@ -4234,6 +4319,10 @@ pub async fn stop_practice_session(
         })
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
+
+        // Coached arm only (None uncoached — no coach layer ran).
+        let drop_snapshot = session.coach_drop_counters.as_ref().map(|c| c.snapshot());
+        persist_coach_drop_counts(&db_for_drops, &session_id, drop_snapshot);
 
         // Deterministic behavioral vector (practice::prosody) — computed
         // for BOTH arms from the persisted transcript + nudges + engine
@@ -4327,14 +4416,20 @@ pub async fn stop_practice_session(
             .await
             .ok()
             .and_then(|r| r.ok())
-            .unwrap_or((0, 0));
+            .unwrap_or_default();
             // Paired with SessionStarted{is_practice:true} so
             // started/ended joins stay whole; the practice-specific
             // counters ride the dedicated event below.
             t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
                 duration_sec: duration_sec.max(0) as u32,
-                nudge_count: counts.0,
-                dismissed_count: counts.1,
+                nudge_count: counts.nudge_count,
+                dismissed_count: counts.dismissed_count,
+                nudge_dismissed_count: Some(counts.nudge_dismissed_count),
+                nudge_expanded_count: Some(counts.nudge_expanded_count),
+                coach_gate_dropped_nudges: drop_snapshot.map(|s| s.gate_nudge),
+                coach_gate_dropped_cards: drop_snapshot.map(|s| s.gate_guidance),
+                coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
+                coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,
@@ -5082,6 +5177,10 @@ async fn run_live_recording(
         .map(|r| r.prior_started_at)
         .unwrap_or(now);
 
+    // Suppression-drop counters — session-level like the surface gate, so
+    // the counts span coach swaps; snapshotted at stop.
+    let coach_drop_counters = Arc::new(crate::coach::counters::CoachDropCounters::default());
+
     let session_map = get_session_map(app);
     {
         let mut map = session_map.lock().await;
@@ -5098,6 +5197,7 @@ async fn run_live_recording(
                 sm_fallback: session_sm_fallback,
                 capture_path,
                 practice_counters: None,
+                coach_drop_counters: Some(Arc::clone(&coach_drop_counters)),
             },
         );
     }
@@ -5179,6 +5279,7 @@ async fn run_live_recording(
         db: Arc::clone(&db),
         coach_notifications_enabled,
         surface_gate: Arc::clone(&surface_gate),
+        drop_counters: Arc::clone(&coach_drop_counters),
         counterpart_captured: matches!(audio_layout, AudioLayout::StereoMicSystem),
     };
     // Stereo-only: mono fallback attributes speakers by diarization order
@@ -5793,6 +5894,7 @@ async fn run_live_recording(
     let sid_for_nudges = session_id.clone();
     let coach_notify = coach_notifications_enabled;
     let surface_gate_nudges = Arc::clone(&surface_gate);
+    let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(nudge) = nudge_rx.recv().await {
             // Cross-stream surface gate: critical nudges clear a short floor;
@@ -5809,6 +5911,9 @@ async fn run_live_recording(
                 gate.admit_at(tier, std::time::Instant::now())
             };
             if !admitted {
+                drop_counters_nudges
+                    .gate_nudge
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tracing::info!(
                     rule = %nudge.rule,
                     severity = %nudge.severity,
@@ -5818,7 +5923,11 @@ async fn run_live_recording(
                 );
                 continue;
             }
+            // Persist first so the emitted event carries the real DB id
+            // (dismiss/expand need it) — same pattern as guidance cards.
+            let nudge_id = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
             let event = NudgeEvent {
+                id: nudge_id,
                 emoji: nudge.emoji.clone(),
                 label: nudge.label.clone(),
                 text: nudge.text.clone(),
@@ -5832,24 +5941,6 @@ async fn run_live_recording(
             if coach_notify {
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
-
-            let db = Arc::clone(&db_for_nudges);
-            let sid = sid_for_nudges.clone();
-            let t_anchor = nudge.t_anchor;
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = db.insert_nudge(
-                    &sid,
-                    &nudge.emoji,
-                    &nudge.label,
-                    &nudge.text,
-                    &nudge.severity,
-                    &nudge.rule,
-                    &nudge.evidence_quote,
-                    t_anchor,
-                ) {
-                    tracing::error!("failed to persist nudge: {e}");
-                }
-            });
         }
     });
 
@@ -6003,6 +6094,7 @@ pub async fn stop_live_session(
         let sid = session_id.clone();
         let sid_for_counts = session_id.clone();
         let db_for_counts = Arc::clone(&db);
+        let db_for_drops = Arc::clone(&db);
         let ended = chrono::Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
             if let Err(e) = db.finish_session(&sid, &ended, duration_sec, reason_wire) {
@@ -6012,6 +6104,9 @@ pub async fn stop_live_session(
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?;
 
+        let drop_snapshot = session.coach_drop_counters.as_ref().map(|c| c.snapshot());
+        persist_coach_drop_counts(&db_for_drops, &session_id, drop_snapshot);
+
         if let Some(t) = telemetry_client(&app) {
             let counts = tokio::task::spawn_blocking(move || {
                 db_for_counts.session_telemetry_counts(&sid_for_counts)
@@ -6019,15 +6114,21 @@ pub async fn stop_live_session(
             .await
             .ok()
             .and_then(|r| r.ok())
-            .unwrap_or((0, 0));
+            .unwrap_or_default();
             let (sys_channel_silent, sys_active_pct) = match session.audio_health.verdict() {
                 Some((silent, pct)) => (Some(silent), Some(pct)),
                 None => (None, None),
             };
             t.emit(telemetry::Event::SessionEnded(tel::SessionEndedAttrs {
                 duration_sec: duration_sec.max(0) as u32,
-                nudge_count: counts.0,
-                dismissed_count: counts.1,
+                nudge_count: counts.nudge_count,
+                dismissed_count: counts.dismissed_count,
+                nudge_dismissed_count: Some(counts.nudge_dismissed_count),
+                nudge_expanded_count: Some(counts.nudge_expanded_count),
+                coach_gate_dropped_nudges: drop_snapshot.map(|s| s.gate_nudge),
+                coach_gate_dropped_cards: drop_snapshot.map(|s| s.gate_guidance),
+                coach_debounce_dropped: drop_snapshot.map(|s| s.debounce),
+                coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,
                 sys_active_pct,
@@ -7156,6 +7257,29 @@ pub async fn dismiss_guidance_card(app: tauri::AppHandle, card_id: i64) -> Resul
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.dismiss_guidance_card(card_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+/// Invoked from BOTH the main window and the pill overlay (the shared
+/// `default` capability lists both windows — keep it that way or the
+/// pill's dismiss silently 403s, the beta.3 Ask-expand failure mode).
+#[tauri::command]
+pub async fn dismiss_nudge(app: tauri::AppHandle, nudge_id: i64) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.dismiss_nudge(nudge_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+#[tauri::command]
+pub async fn mark_nudge_expanded(app: tauri::AppHandle, nudge_id: i64) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.mark_nudge_expanded(nudge_id))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))
@@ -11423,6 +11547,7 @@ mod active_session_tests {
                 sm_fallback: false,
                 capture_path: None,
                 practice_counters: None,
+                coach_drop_counters: None,
             },
         );
         let info = active_session_info(&map, |_| Some("sales".into())).unwrap();
