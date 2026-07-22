@@ -486,17 +486,23 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
     Some(capped)
 }
 
+/// Google Meet room codes are strictly three lowercase-letter segments of
+/// lengths 3-4-3 ("zyq-evak-cqv"). Enforcing the exact segment shape (not
+/// just "three hyphenated lowercase words") matters because kebab-case
+/// names are everywhere in browser tab titles — dogfood 2026-07-21: a
+/// Vercel dashboard tab titled "jean-job-finder - Overview – Vercel"
+/// (4-3-6, and exactly 15 chars) passed the old length-only check and
+/// fired the "Google Meet is running" toast.
 fn is_meet_room_code(s: &str) -> bool {
-    if s.len() > 15 {
-        return false;
-    }
     let parts: Vec<&str> = s.split('-').collect();
     if parts.len() != 3 {
         return false;
     }
+    const SEG_LENS: [usize; 3] = [3, 4, 3];
     parts
         .iter()
-        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase()))
+        .zip(SEG_LENS)
+        .all(|(p, want)| p.len() == want && p.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1296,6 +1302,15 @@ mod tests {
         assert!(!title_looks_like_meet("quarterly-review"));
         // Wrong shape — 4 parts.
         assert!(!title_looks_like_meet("abc-def-ghi-jkl"));
+        // Kebab-case project names are 3 hyphenated lowercase words too —
+        // dogfood 2026-07-21: a Vercel dashboard tab titled
+        // "jean-job-finder - Overview – Vercel" fired the Meet toast.
+        // Real room codes are strictly 3-4-3 letters.
+        assert!(!title_looks_like_meet("jean-job-finder"));
+        assert!(!title_looks_like_meet("jean-job-finder - Overview – Vercel"));
+        assert!(!title_looks_like_meet("my-cool-app - GitHub"));
+        // Digits never appear in room codes.
+        assert!(!title_looks_like_meet("abc-def2-hij"));
     }
 
     #[test]
