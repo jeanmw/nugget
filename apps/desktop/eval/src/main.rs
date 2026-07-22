@@ -15,6 +15,7 @@ mod report;
 mod study1;
 mod study2;
 mod study3;
+mod study4;
 
 use std::path::PathBuf;
 
@@ -33,6 +34,9 @@ const HELP: &str = r#"nugget-eval — live coach auto-selection eval harness (de
 USAGE:
   nugget-eval --db <path> --out <dir> [options]
   nugget-eval --study 3 --from-csv <study1.csv> --out <dir>
+  nugget-eval --study 4 --join --db <path> --out <dir> [--seeds <dir>]
+  nugget-eval --study 4 --baseline --db <path> --out <dir> [--labels <path>]
+  nugget-eval --study 4 --db <path> --out <dir> [--labels <path>]   (replay)
 
 REQUIRED:
   --db <path>                  Path to a COPY of the local nugget SQLite DB
@@ -40,13 +44,28 @@ REQUIRED:
   --out <dir>                  Output directory (report, CSVs, caches)
 
 OPTIONS:
-  --study 1|2|3|all            Which studies to run (default: all).
+  --study 1|2|3|4|all          Which studies to run (default: all).
                                Study 3 (revision-policy simulation) is a
                                pure replay of Study 1 verdicts — zero API
                                calls; standalone it needs --from-csv, and
-                               "all" feeds it Study 1's in-memory results
+                               "all" feeds it Study 1's in-memory results.
+                               Study 4 (labeled nudge regression) is
+                               standalone-only — never part of "all"
   --from-csv <path>            A prior run's study1.csv to re-simulate
                                (Study 3 only)
+  --join                       Study 4: join the label seed files against
+                               the DB, write <seeds>/labels.json, print
+                               match/miss stats (zero API calls)
+  --baseline                   Study 4: score the ORIGINAL persisted
+                               nudges/cards straight from the DB against
+                               the labels (zero API calls). Without --join
+                               or --baseline, Study 4 REPLAYS the labeled
+                               sessions through the current production
+                               coach prompt (burns API tokens)
+  --seeds <dir>                Study 4: seed-file directory (default:
+                               <home>\Discovery\nudge-labels)
+  --labels <path>              Study 4: merged labels JSON (default:
+                               <seeds>\labels.json)
   --sessions id1,id2,...       Comma-separated session-id prefixes (8+ chars
                                recommended); default: auto-select
   --min-final-utterances N     Auto-select floor on finalized utterances
@@ -81,6 +100,7 @@ enum Study {
     One,
     Two,
     Three,
+    Four,
     All,
 }
 
@@ -89,6 +109,10 @@ struct Config {
     out: PathBuf,
     study: Study,
     from_csv: Option<PathBuf>,
+    join: bool,
+    baseline: bool,
+    seeds: Option<PathBuf>,
+    labels: Option<PathBuf>,
     sessions: Vec<String>,
     min_final_utterances: usize,
     min_duration_sec: f64,
@@ -101,6 +125,16 @@ struct Config {
     study2_sessions: usize,
     compiled_dir: Option<PathBuf>,
     dry_run: bool,
+}
+
+fn default_seeds_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(target_os = "windows"))]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.unwrap_or_else(|| PathBuf::from("."))
+        .join("Discovery")
+        .join("nudge-labels")
 }
 
 fn default_modes_path() -> PathBuf {
@@ -125,6 +159,10 @@ fn parse_args() -> Result<Config> {
     let mut out = None;
     let mut study = Study::All;
     let mut from_csv = None;
+    let mut join = false;
+    let mut baseline = false;
+    let mut seeds = None;
+    let mut labels = None;
     let mut sessions = Vec::new();
     let mut min_final_utterances = 40usize;
     let mut min_duration_sec = 180.0f64;
@@ -156,11 +194,16 @@ fn parse_args() -> Result<Config> {
                     "1" => Study::One,
                     "2" => Study::Two,
                     "3" => Study::Three,
+                    "4" => Study::Four,
                     "all" => Study::All,
-                    other => anyhow::bail!("--study must be 1, 2, 3, or all (got '{other}')"),
+                    other => anyhow::bail!("--study must be 1, 2, 3, 4, or all (got '{other}')"),
                 }
             }
             "--from-csv" => from_csv = Some(PathBuf::from(value("--from-csv")?)),
+            "--join" => join = true,
+            "--baseline" => baseline = true,
+            "--seeds" => seeds = Some(PathBuf::from(value("--seeds")?)),
+            "--labels" => labels = Some(PathBuf::from(value("--labels")?)),
             "--sessions" => {
                 sessions = value("--sessions")?
                     .split(',')
@@ -217,6 +260,10 @@ fn parse_args() -> Result<Config> {
         out: out.context("--out is required (see --help)")?,
         study,
         from_csv,
+        join,
+        baseline,
+        seeds,
+        labels,
         sessions,
         min_final_utterances,
         min_duration_sec,
@@ -419,6 +466,29 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = parse_args()?;
+
+    // Study 4 is standalone-only (never part of "all"): --join and
+    // --baseline are zero-API-call modes; the default replay mode burns
+    // real tokens over the labeled sessions.
+    if cfg.study == Study::Four {
+        let db = cfg.db.clone().context("--db is required (see --help)")?;
+        let seeds = cfg.seeds.clone().unwrap_or_else(default_seeds_dir);
+        let labels = cfg.labels.clone().unwrap_or_else(|| seeds.join("labels.json"));
+        return study4::run(study4::S4Config {
+            db,
+            out: cfg.out.clone(),
+            seeds,
+            labels,
+            join: cfg.join,
+            baseline: cfg.baseline,
+            sessions: cfg.sessions.clone(),
+            modes_path: cfg.modes_path.clone(),
+            model: cfg.model.clone(),
+            concurrency: cfg.concurrency,
+            dry_run: cfg.dry_run,
+        })
+        .await;
+    }
 
     // Standalone Study 3: a pure simulation over a prior run's verdicts —
     // no DB, no API key, zero API calls.

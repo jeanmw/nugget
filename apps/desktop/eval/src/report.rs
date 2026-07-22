@@ -19,6 +19,7 @@ use crate::study1::{
 };
 use crate::study2::Study2Session;
 use crate::study3::{RevisionClass, SessionSim, Study3Output};
+use crate::study4::{split_stats, RunMode, SessionResult as S4Session, SplitStats, Study4Output};
 
 // ── CSV ──────────────────────────────────────────────────────────────
 
@@ -1036,6 +1037,267 @@ fn study3_section(md: &mut String, out: &Study3Output) {
          sessions — corrected/flapped/worsened labels inherit that noise.\n\n",
     );
     md.push_str("Per-session detail: `study3.csv` (one row per session × policy).\n\n");
+}
+
+// ── Study 4 rendering ────────────────────────────────────────────────
+
+const STUDY4_HEADER: &[&str] = &[
+    "session_id",
+    "surface",
+    "db_id",
+    "t_anchor",
+    "rule",
+    "text",
+    "verdict",
+    "label_kind",
+    "label_db_id",
+    "label_rating",
+    "label_source",
+    "similarity",
+    "t_diff_s",
+];
+
+/// One row per fired item with its match verdict.
+pub fn write_study4_csv(path: &Path, out: &Study4Output) -> Result<usize> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for s in &out.sessions {
+        for (f, m) in s.fired.iter().zip(&s.matches) {
+            let (verdict, lk, lid, lr, ls, sim, td) = match m {
+                Some(m) => {
+                    let l = &s.labels[m.label_idx];
+                    (
+                        if l.rating >= 4 { "matched_noise" } else { "matched_good" },
+                        l.kind.clone(),
+                        l.db_id.to_string(),
+                        l.rating.to_string(),
+                        l.source.clone(),
+                        format!("{:.3}", m.similarity),
+                        format!("{:.1}", m.t_diff),
+                    )
+                }
+                None => (
+                    "new",
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ),
+            };
+            rows.push(vec![
+                s.session_id.clone(),
+                f.kind.clone(),
+                f.db_id.map(|i| i.to_string()).unwrap_or_default(),
+                format!("{:.1}", f.t_anchor),
+                f.rule.clone(),
+                f.text.clone(),
+                verdict.to_string(),
+                lk,
+                lid,
+                lr,
+                ls,
+                sim,
+                td,
+            ]);
+        }
+    }
+    let n = rows.len();
+    write_csv(path, STUDY4_HEADER, &rows)?;
+    Ok(n)
+}
+
+fn s4_rate(b: crate::study4::Bucket) -> String {
+    pct(b.matched, b.total)
+}
+
+fn s4_fired_per_30min(fired: usize, last_t: f64) -> String {
+    if last_t <= 0.0 {
+        "-".to_string()
+    } else {
+        format!("{:.1}", fired as f64 / (last_t / 1800.0))
+    }
+}
+
+fn s4_split_row(md: &mut String, name: &str, st: &SplitStats) {
+    let labels: usize = st.r.iter().map(|b| b.total).sum();
+    md.push_str(&format!(
+        "| {name} | {labels} | {} | {} | {} | {} | {} |\n",
+        st.noise().total,
+        s4_rate(st.noise()),
+        s4_rate(st.r[0]),
+        s4_rate(st.r[1]),
+        s4_rate(st.r[2]),
+    ));
+}
+
+fn s4_session_cells(s: &S4Session) -> String {
+    let st = split_stats(std::slice::from_ref(s), None);
+    let matched_good: usize = st.r[..3].iter().map(|b| b.matched).sum();
+    let matched_noise = st.noise().matched;
+    let new = s.matches.iter().filter(|m| m.is_none()).count();
+    format!(
+        "| `{}` | {} | {} | {} | {} | {} | {matched_good} | {matched_noise} | {new} | {} | {} | {} | {} | {} | {} |",
+        id8(&s.session_id),
+        md_cell(&s.title),
+        s.mode,
+        mmss(s.last_t),
+        s.fired.len(),
+        s.labels.len(),
+        s4_rate(st.noise()),
+        s4_rate(st.r[0]),
+        s4_rate(st.r[1]),
+        s4_rate(st.r[2]),
+        pct(new, s.fired.len()),
+        s4_fired_per_30min(s.fired.len(), s.last_t),
+    )
+}
+
+pub fn write_study4_report(path: &Path, out: &Study4Output) -> Result<()> {
+    let mut md = String::new();
+    md.push_str(&format!(
+        "# Study 4 — labeled nudge regression ({})\n\n",
+        out.mode.as_str()
+    ));
+    md.push_str(&format!(
+        "- generated: {}\n- db: `{}`\n- labels: `{}`\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        out.db_note,
+        out.labels_note,
+    ));
+    if let Some(model) = &out.model {
+        let (calls, tin, tout_, retries) = out.usage;
+        md.push_str(&format!(
+            "- model: `{model}` — {calls} API call(s), {tin} in / {tout_} out tokens, {retries} retried attempt(s)\n"
+        ));
+    }
+    md.push_str(&format!(
+        "- sessions scored: {} ({} skipped)\n- unresolved labels kept aside in the labels file: {}\n\n",
+        out.sessions.len(),
+        out.skipped.len(),
+        out.unresolved_labels,
+    ));
+
+    md.push_str(
+        "> LIMITATION: replay drives ONLY the coach-loop nudge surface — the guidance-card \
+         loop and General mode's deterministic observer are NOT replayed. Card labels are \
+         scored in `--baseline` mode only; replay scores nudge-kind labels exclusively. \
+         Replay prompts are composed WITHOUT founder context or a live context summary \
+         (parity across sessions), while the original persisted nudges may have had both.\n\n",
+    );
+    match out.mode {
+        RunMode::Baseline => md.push_str(
+            "> Baseline sanity expectation: silver labels were derived from these exact DB \
+             rows and matching is by db_id, so matched-silver should be ~100%. The rating \
+             distribution below is the review's distribution over the labeled subset — the \
+             scorer must reproduce it. New items are persisted rows the review did not rate \
+             per-id (deliberate seed omissions, e.g. most of the 109-card flood), not \
+             regressions.\n\n",
+        ),
+        RunMode::Replay => md.push_str(
+            "> Replay matching is fuzzy: same session, |t_anchor delta| <= 45s AND \
+             (normalized rule equality OR text similarity >= 0.55), greedy by similarity, \
+             each label matched at most once.\n\n",
+        ),
+    }
+
+    if !out.notes.is_empty() {
+        md.push_str("## Notes\n\n");
+        for n in &out.notes {
+            md.push_str(&format!("- {}\n", md_cell(n)));
+        }
+        md.push('\n');
+    }
+
+    // ── Label rating distribution ────────────────────────────────────
+    md.push_str("## Label rating distribution (scored sessions)\n\n");
+    let combined = split_stats(&out.sessions, None);
+    let gold = split_stats(&out.sessions, Some("gold"));
+    let silver = split_stats(&out.sessions, Some("silver"));
+    let total: usize = combined.r.iter().map(|b| b.total).sum();
+    md.push_str(
+        "| rating | combined | % | matched | gold | matched | silver | matched |\n\
+         |---|---|---|---|---|---|---|---|\n",
+    );
+    for i in 0..5 {
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            i + 1,
+            combined.r[i].total,
+            pct(combined.r[i].total, total),
+            combined.r[i].matched,
+            gold.r[i].total,
+            gold.r[i].matched,
+            silver.r[i].total,
+            silver.r[i].matched,
+        ));
+    }
+    let matched_total: usize = combined.r.iter().map(|b| b.matched).sum();
+    md.push_str(&format!(
+        "| all | {total} | 100% | {matched_total} | {} | {} | {} | {} |\n\n",
+        gold.r.iter().map(|b| b.total).sum::<usize>(),
+        gold.r.iter().map(|b| b.matched).sum::<usize>(),
+        silver.r.iter().map(|b| b.total).sum::<usize>(),
+        silver.r.iter().map(|b| b.matched).sum::<usize>(),
+    ));
+
+    // ── Aggregate rates by label source ──────────────────────────────
+    md.push_str("## Aggregate rates\n\n");
+    md.push_str(
+        "noise-refire = matched r4/r5 labels / total r4/r5 labels (LOWER is better after \
+         precision changes). Retention = matched / total at that rating (r1 floor: 0.90).\n\n",
+    );
+    md.push_str(
+        "| split | labels | r4/5 labels | noise-refire | r1 retention | r2 retention | r3 retention |\n\
+         |---|---|---|---|---|---|---|\n",
+    );
+    s4_split_row(&mut md, "combined", &combined);
+    s4_split_row(&mut md, "gold", &gold);
+    s4_split_row(&mut md, "silver", &silver);
+    let fired_total: usize = out.sessions.iter().map(|s| s.fired.len()).sum();
+    let new_total: usize = out
+        .sessions
+        .iter()
+        .map(|s| s.matches.iter().filter(|m| m.is_none()).count())
+        .sum();
+    let dur_total: f64 = out.sessions.iter().map(|s| s.last_t).sum();
+    md.push_str(&format!(
+        "\nFired items: {fired_total} total, {new_total} matching no label (new-item rate {}), \
+         {} fired per 30 transcript-minutes across {} of transcript.\n\n",
+        pct(new_total, fired_total),
+        s4_fired_per_30min(fired_total, dur_total),
+        mmss(dur_total),
+    ));
+
+    // ── Per-session detail ───────────────────────────────────────────
+    md.push_str("## Per-session\n\n");
+    md.push_str(
+        "| session | title | mode | dur | fired | labels | matched-good | matched-noise | new | noise-refire | r1 ret | r2 ret | r3 ret | new rate | fired/30min |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for s in &out.sessions {
+        md.push_str(&s4_session_cells(s));
+        md.push('\n');
+    }
+    md.push('\n');
+    let tick_errors: usize = out.sessions.iter().map(|s| s.tick_errors).sum();
+    if tick_errors > 0 {
+        md.push_str(&format!(
+            "{tick_errors} replay tick call(s) failed on transport errors — those ticks fired nothing.\n\n"
+        ));
+    }
+
+    if !out.skipped.is_empty() {
+        md.push_str("## Skipped sessions\n\n");
+        for (sid, reason) in &out.skipped {
+            md.push_str(&format!("- `{sid}`: {}\n", md_cell(reason)));
+        }
+        md.push('\n');
+    }
+
+    md.push_str("Per-fired-item verdicts: `study4.csv`.\n");
+    std::fs::write(path, md).with_context(|| format!("write {}", path.display()))?;
+    Ok(())
 }
 
 fn appendix_section(md: &mut String, ctx: &ReportCtx<'_>) {
