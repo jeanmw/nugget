@@ -588,7 +588,7 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
                         "{key}: \"{}\" — session hint unresolved",
                         short(&it.text_snippet, 60)
                     ));
-                    items.push(unresolved_gold(it, Some(reason.clone())));
+                    items.push(unresolved_gold(it, machine, Some(reason.clone())));
                 }
                 continue;
             }
@@ -645,7 +645,12 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
                         rating: it.rating,
                         source: "gold".to_string(),
                         resolved: true,
-                        machine: Some("aylon".to_string()),
+                        // Only hints whose machine == cfg.machine get resolved
+                        // (see the pass-through above), so the running
+                        // machine IS this row's machine — a hardcoded "aylon"
+                        // here mislabeled every gold row resolved on Jean's
+                        // machine.
+                        machine: Some(machine.to_string()),
                         text_snippet: Some(it.text_snippet.clone()),
                         note: it.note.clone(),
                         unresolved_reason: None,
@@ -677,7 +682,7 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
                         "{key}: \"{}\" — {detail}",
                         short(&it.text_snippet, 60)
                     ));
-                    items.push(unresolved_gold(it, Some(detail)));
+                    items.push(unresolved_gold(it, machine, Some(detail)));
                 }
             }
         }
@@ -738,7 +743,7 @@ fn join_seeds(cfg: &S4Config) -> Result<()> {
     Ok(())
 }
 
-fn unresolved_gold(it: &GoldItem, reason: Option<String>) -> LabelItem {
+fn unresolved_gold(it: &GoldItem, machine: &str, reason: Option<String>) -> LabelItem {
     LabelItem {
         kind: it.kind.clone(),
         db_id: None,
@@ -751,7 +756,7 @@ fn unresolved_gold(it: &GoldItem, reason: Option<String>) -> LabelItem {
         rating: it.rating,
         source: "gold".to_string(),
         resolved: false,
-        machine: Some("aylon".to_string()),
+        machine: Some(machine.to_string()),
         text_snippet: Some(it.text_snippet.clone()),
         note: it.note.clone(),
         unresolved_reason: reason,
