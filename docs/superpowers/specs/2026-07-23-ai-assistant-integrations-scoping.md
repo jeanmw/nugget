@@ -277,7 +277,52 @@ compounds with its privacy story.
 
 ---
 
-## 5. Tradeoff matrix
+## 5. Review & distribution gates
+
+The headline: **no option requires third-party review to ship.** Both platforms let users attach a
+custom MCP server themselves — review only enters the picture for *directory/store listing*, i.e.
+discoverability. So review is never on the critical path; it's an optional, later track.
+
+**To ship (no review, any option):**
+- **Claude — paste-URL custom connector** (remote, Options B/C): user adds the server URL in
+  Settings → Connectors. No Anthropic approval. One caveat: on Team/Enterprise plans an org
+  *owner* must add custom connectors — real friction for B2B users, and the mirror image of
+  Granola's enterprise "MCP off by default" posture.
+- **Claude Desktop / Claude Code — local** (Option A): stdio config entry or a sideloaded `.mcpb`
+  desktop extension. No review. The sidecar binary rides our existing Developer ID signing +
+  notarization pipeline (notarization is an automated malware scan we already pass, not a human
+  review) — minor CI work, no new gate. We distribute outside the Mac App Store, so no Apple
+  review applies to any of this.
+- **ChatGPT — Developer Mode connector** (remote only): user enables Developer Mode (paid plans)
+  and adds the URL. No OpenAI review. Enterprise workspaces are admin-controlled.
+
+**For discoverability (optional review, post-beta at the earliest):**
+- **Anthropic Connectors Directory** (where Fireflies, Fathom, Otter, Read AI are listed): human
+  review against published requirements — production-ready remote server (or `.mcpb` for the
+  Desktop-extension category), `title` + `readOnlyHint`/`destructiveHint` annotations on every
+  tool, read/write split (we'd be all-read — the easy case), privacy policy URL, test credentials
+  + support contact, directory-policy compliance. Our specific wrinkles:
+  1. **Invite-gated activation** — reviewers need working test accounts; realistically this whole
+     track waits until we're out of invite-only beta.
+  2. **The privacy policy is part of the review artifact** — it must accurately describe whatever
+     storage model we ship, so the legal work in Options B/C precedes listing, not just launch.
+  3. **Stealth-recording positioning** could draw consent-policy scrutiny. Mitigation to present:
+     the consent-script onboarding step and disclosure-first framing. The entire meeting-recorder
+     cohort passed review, so recording tools per se are accepted; lead with consent, not stealth,
+     in the submission.
+- **OpenAI**: there is no listing path for plain data connectors short of building a ChatGPT App
+  (Apps SDK — UI components + a heavier app-store-style review). Not worth it for read-only data
+  access; skip, and rely on Developer Mode paste-URL.
+
+**Net effect on the options:** review adds ~zero implementation complexity to shipping any of
+A/B/C. It adds a later, parallel track (directory submission) whose difficulty is roughly equal
+for B and C — except that C's privacy policy and data-handling story gets more scrutiny because
+there's more to scrutinize. Option A can pursue the Desktop-extension directory category with the
+least paperwork of all (no server, no OAuth review surface, read-only tools).
+
+---
+
+## 6. Tradeoff matrix
 
 | | A: Local MCP | B: Explicit-share remote | C: Full cloud sync |
 |---|---|---|---|
@@ -293,12 +338,14 @@ compounds with its privacy story.
 | Infra cost @ 1k users | $0 (user's disk) | ~$5–20/mo | ~$50–150/mo + on-call/DR burden |
 | Backup/DR obligation | User's problem (their machine, their Time Machine) | Real but small (revocable blobs) | Full data-service obligations (retention, deletion guarantees, DR) |
 | New per-query COGS | None (FTS is free; optional RAG rides existing proxy) | None beyond existing proxy | Embeddings (negligible) + LLM per `query_my_calls` answer |
+| Third-party review to ship | None (sideload/config) | None (paste-URL / Dev Mode) | None (same) |
+| Directory listing (optional) | `.mcpb` Desktop category — least paperwork | Claude directory review (OAuth + policy + test accounts) | Same as B + deeper privacy/data-handling scrutiny |
 | Effort | ~1–2 wk | ~4–6 wk | ~2–3 mo |
 | Differentiation | High (nobody local-first) | Medium | None (parity) |
 
 ---
 
-## 6. Recommendation
+## 7. Recommendation
 
 **Phase 1 — Local MCP (Option A).** It's the only option with no privacy/legal cost, it's small,
 and it converts our architectural constraint (local-first) into the marketing story instead of an
@@ -320,7 +367,7 @@ because they don't have a methodology layer.
 
 **Do regardless:** JSON/markdown session export (hours of work, unlocks manual workflows today).
 
-## 7. Open questions
+## 8. Open questions
 
 1. Who is actually asking? Zero dogfood signal yet on "I want my calls in Claude/ChatGPT" — worth
    one round of user asks before Phase 2's bigger spend.
