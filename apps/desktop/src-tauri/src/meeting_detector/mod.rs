@@ -403,6 +403,11 @@ fn normalize_title(app: MeetingApp, raw: &str) -> Option<String> {
         " | Microsoft Teams",
         " — Microsoft Teams",
         " - Microsoft Teams",
+        // Anonymous / guest joins swap the "| Microsoft Teams" suffix for the
+        // joined identity and tack on a "(Protected Meeting)" marker, e.g.
+        // "<subject> (Protected Meeting) | anonymous". The loop peels both.
+        " | anonymous",
+        " (Protected Meeting)",
         " - Google Meet",
         " — Google Meet",
         " - Google Chrome",
@@ -1113,6 +1118,21 @@ mod tests {
         assert_eq!(
             normalize_title(MeetingApp::Teams, "Sprint Review | Microsoft Teams").as_deref(),
             Some("Sprint Review")
+        );
+    }
+
+    #[test]
+    fn normalize_strips_teams_anonymous_join() {
+        // Anonymous / guest joins title the window
+        // "<subject> (Protected Meeting) | anonymous" instead of the usual
+        // "<subject> | Microsoft Teams" — both decorations must peel.
+        assert_eq!(
+            normalize_title(
+                MeetingApp::Teams,
+                "Dell & Ontollo Intro call (Protected Meeting) | anonymous"
+            )
+            .as_deref(),
+            Some("Dell & Ontollo Intro call")
         );
     }
 
