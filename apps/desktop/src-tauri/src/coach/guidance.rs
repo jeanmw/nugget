@@ -180,7 +180,10 @@ pub async fn run_guidance_loop(
                         continue;
                     }
                     if shape_enforced {
-                        match crate::coach::suppress::teleprompter_shape(&card.text) {
+                        // Cards keep the question voice (they're literal
+                        // asks) and a longer cap than nudges — prompted
+                        // ≤20 words, drift-cap 24.
+                        match crate::coach::suppress::teleprompter_shape(&card.text, 24) {
                             Ok(clean) => card.text = clean,
                             Err(reason) => {
                                 drop_counters
@@ -190,7 +193,7 @@ pub async fn run_guidance_loop(
                                     kind = %card.kind,
                                     text = %card.text,
                                     reason,
-                                    "shape: dropped non-teleprompter card body"
+                                    "shape: dropped malformed card body"
                                 );
                                 continue;
                             }

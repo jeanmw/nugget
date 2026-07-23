@@ -164,7 +164,7 @@ where
             nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
             precheck.typing.apply(&mut nudge);
             if precheck.typing.shape_enforced {
-                match crate::coach::suppress::teleprompter_shape(&nudge.text) {
+                match crate::coach::suppress::teleprompter_shape(&nudge.text, 18) {
                     Ok(clean) => nudge.text = clean,
                     Err(_) => {
                         drops.hygiene += 1;

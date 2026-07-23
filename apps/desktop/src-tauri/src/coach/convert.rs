@@ -58,13 +58,13 @@ const MAX_TOKENS: u32 = 200;
 /// the live surfaces); cache_control is still set because it costs
 /// nothing and keeps the request shape uniform.
 const SYSTEM_PROMPT: &str = "\
-You are the commitment-conversion assist inside a live-call coach. A soft commitment (\"we'll circle back\", \"let's find time\") or a call wind-down was just detected, and NO concrete next step is booked yet. Produce the ONE sentence the user should say RIGHT NOW to convert this moment into a concrete, dated next step.
+You are the commitment-conversion assist inside a live-call coach. A soft commitment (\"we'll circle back\", \"let's find time\") or a call wind-down was just detected, and NO concrete next step is booked yet. Produce the ONE piece of advice the user should act on RIGHT NOW to convert this moment into a concrete, dated next step.
 
 Rules:
 - Output STRICT JSON: {\"text\": \"...\", \"quote\": \"...\"} or null. No prose, no markdown fences.
-- \"text\" is the literal sentence to speak: first person, a direct ask, at most 20 words, containing one concrete specific (a day, a time span, a named artifact or attendee) drawn from THIS conversation. Examples: \"Can we book 15 minutes Thursday after your client call?\" / \"Could you send the pilot data before Friday, and we'll review it together Monday?\"
+- \"text\" is tight directive advice to the user, not a script: start with a verb, at most 10 words, containing one concrete specific (a day, a time span, a named artifact or attendee) drawn from THIS conversation. Examples: \"Ask for 15 minutes Thursday\" / \"Ask them to circle back Friday with team feedback\" / \"Get the pilot data date locked now\". Never first person (\"Can we book...\"), never filler or preamble (\"Perfect—\", \"Before you go—\") — every word costs glance time.
 - \"quote\" is the verbatim transcript line carrying the soft commitment or closing move (used for anchoring).
-- Never invent facts absent from the transcript. If the counterpart named a day, person or artifact, USE it; otherwise propose a minimal concrete default (\"15 minutes this week\").
+- Never invent facts absent from the transcript. If the counterpart named a day, person or artifact, USE it; otherwise propose a minimal concrete default (\"Ask for 15 minutes this week\").
 - Return null if a concrete next step is already agreed, or the counterpart explicitly declined to commit.";
 
 /// Why the converter is firing.
@@ -254,6 +254,12 @@ pub async fn run_converter(
         match phrase_conversion(&client, &install_id, &model, &context).await {
             Ok(Some((text, quote))) => {
                 phrase_failures = 0;
+                // Strip filler hats ("Perfect—…" shipped live in the
+                // 2026-07-23 dogfood); a shape REJECT keeps the original
+                // body — dropping the call's one conversion ask over
+                // wordiness would be worse than a wordy ask.
+                let text = crate::coach::suppress::teleprompter_shape(&text, 14)
+                    .unwrap_or(text);
                 // The moment may already be taken — the LLM coach's own
                 // commit rule races this fire on the SAME soft-commit
                 // line, and the forwarder's SameAnchor drop is invisible

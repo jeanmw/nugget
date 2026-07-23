@@ -105,6 +105,11 @@ Label: "Leading"
 Action: Ask when that last happened and what came of it.
 Label: "Pin to past"
 
+**Unforced error (rule id "unforced_error"):**
+The founder is saying something self-damaging: badmouthing their own customers, competitors or the prospect; disclosing confidential or legal matters (lawsuits, NDA'd information); joking that undermines their own product or integrity; unprompted self-incrimination. This outranks every structure rule and fires even mid-demo — stop the damaging thread NOW. Honest answers to direct questions are NOT unforced errors; volunteering damage is.
+Action: Stop + a safe redirect ("Drop this thread — ask about their process").
+Label: "Unforced error"
+
 ## What to suggest proactively
 Only when the prospect has expressed a clear signal of pain, frustration, challenge, or cost:
 - Prospect mentions a pain point → suggest digging into specifics (when, cost, who's affected)
@@ -119,15 +124,6 @@ When the user prompt includes a "## Call state" section, treat those flags as gr
 If the user prompt contains a "## Questions the founder wants to cover" section, prefer suggestions that move the conversation toward uncovered items — but only when it fits naturally. The plan is a soft guide, not a script.
 
 {tone}
-
-## Emoji defaults by family
-🛑 stop-and-redirect: S-02, S-03, S-12a
-🔔 test-the-signal: S-04, S-06, S-07
-🔁 re-anchor: S-08, leading
-💰 commercial-action: S-05, S-09, S-11, S-12b
-💡 proactive suggestion: S-10, proactive
-🔍 pin-to-past: generic-claim
-Use the family default unless a specific moment clearly fits a different one.
 
 {output}"###,
         not_a_violation = shared::NOT_A_VIOLATION,

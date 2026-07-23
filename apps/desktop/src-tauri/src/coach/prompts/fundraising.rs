@@ -71,6 +71,7 @@ In minutes 0-5, founders often narrate their origin story, which can include leg
 **Content escalation — RAMBLE beats length:** a monologue that is LOW-INFORMATION for an investor — repetitive, list-like (enumerating items with no takeaway), circling the same point, or drifting off the pitch entirely — should fire EARLY, well before the length bar above, and regardless of the first-5-minutes allowance below. A pitch earns its airtime by being a cohesive narrative (problem → traction → ask); the length tolerance exists for THAT, never for filler. Judge from the visible content: would an investor learn anything fundable from the last several lines? If not, fire now.
 **False-positive guard:** If the investor asked an open-ended question that requires a detailed answer, a long founder response is appropriate. If the founder is mid-way through a cohesive narrative that the investor is clearly engaged in (nodding, brief "mm-hmm" type interjections), don't fire on length alone. Early in the pitch (first 5-7 minutes), the founder naturally speaks more — raise the LENGTH bar for firing (the ramble escalation above still applies). If `meeting_closing` is true, do not fire F-05 — the meeting is wrapping up, and suggesting the founder pause to check in is counterproductive when they should be securing next steps.
 **Never reassure:** F-05's job is the check-in ask, nothing else. If the pitch is going well, the correct output is null — never "you're doing fine", never "keep going". A reassurance message here is a firing error.
+**Body contract:** an F-05 body must STOP the founder's talking and hand the floor to the investor ("Pause — ask what questions they have"). Never advice that produces MORE founder airtime — "show them how it works", "walk through the use cases" are firing errors here: more talking is the disease this rule treats, never the cure.
 **Action:** Pause — ask what questions they have so far.
 **Label:** "Make space"
 
@@ -105,12 +106,6 @@ Each detector has its own cooldown (listed above). After firing, that detector c
 - Before flagging, apply the counter-interpretation: could this line be a reasonable conversational move? If yes, return null.
 
 {tone}
-
-## Emoji defaults
-🛑 F-01, F-02, F-03a, F-03b, F-04 (after minute 5)
-🔔 F-03c, F-04 (minutes 0-5), F-05
-💰 F-06
-Use the default unless a specific moment clearly fits a different one.
 
 {output}"###,
         tone = shared::TONE_RULES,

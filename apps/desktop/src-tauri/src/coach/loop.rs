@@ -799,11 +799,12 @@ pub async fn run_coach_loop(
                 // Typed vocabulary (Track A): type/severity/label derive
                 // from the RULE, never from the model's self-assessment.
                 precheck.typing.apply(&mut nudge);
-                // Teleprompter shape: the body must BE the next sentence —
+                // Directive shape: the body must name the move, tightly —
                 // filler openers are stripped in place, praise and
-                // advice-about-advice drop.
+                // advice-about-advice drop. Cap sits above the prompted
+                // 8/hard-14 so only real prose drift dies.
                 if precheck.typing.shape_enforced {
-                    match suppress::teleprompter_shape(&nudge.text) {
+                    match suppress::teleprompter_shape(&nudge.text, 18) {
                         Ok(clean) => nudge.text = clean,
                         Err(reason) => {
                             drop_counters
@@ -813,7 +814,7 @@ pub async fn run_coach_loop(
                                 rule = %nudge.rule,
                                 text = %nudge.text,
                                 reason,
-                                "shape: dropped non-teleprompter nudge body"
+                                "shape: dropped malformed nudge body"
                             );
                             continue;
                         }

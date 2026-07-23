@@ -167,6 +167,10 @@ impl TypingPolicy {
                     &["pitching", "leading", "approval_seeking", "compliment"],
                     HeadsUp,
                 );
+                // Damage prevention keeps interrupt tier despite its Pause
+                // type — same author-says-interrupt arm as F-04 (2 seconds
+                // to not finish a damaging sentence).
+                map.insert(normalize_rule("unforced_error"), (HeadsUp, "critical"));
             }
             "sales" => {
                 put(&mut map, &["S-04", "S-09", "S-11", "S-12b"], LockItIn);
@@ -176,6 +180,7 @@ impl TypingPolicy {
                     &["S-01", "S-02", "S-03", "S-08", "S-10", "S-12a"],
                     HeadsUp,
                 );
+                map.insert(normalize_rule("unforced_error"), (HeadsUp, "critical"));
             }
             "fundraising" => {
                 put(&mut map, &["F-03a", "F-03b", "F-06"], LockItIn);
