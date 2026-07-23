@@ -322,7 +322,67 @@ least paperwork of all (no server, no OAuth review surface, read-only tools).
 
 ---
 
-## 6. Tradeoff matrix
+## 6. User-experience difficulty
+
+Setup friction and *recurring* friction are different axes, and the options split on them.
+
+### Option A — local MCP: easy one-time setup, invisible afterwards, but reach-limited
+
+- **Setup (once per machine):** with a `.mcpb` desktop extension the flow is: Nugget Settings →
+  enable "Connect AI assistants" (consent copy) → "Install into Claude Desktop" button → Claude
+  Desktop shows an install prompt → done. ~2 minutes, no JSON, no account, no OAuth. Claude Code /
+  Cursor users get a copyable `claude mcp add` one-liner instead — fine for that (technical)
+  audience.
+- **Ongoing:** essentially zero — user just asks Claude about their calls. First tool use shows
+  Claude's standard permission prompt (mild, expected).
+- **Friction that doesn't go away:** desktop-only (nothing on phone or claude.ai web); per-machine
+  setup (two laptops = two installs); **most ChatGPT users get nothing** — that's the audience
+  cost, and it's a hard edge, not a rough one.
+- **Design wrinkle to settle at build time:** once field-level DB encryption is wired, a
+  standalone stdio sidecar reading the SQLite file needs its own access to the keychain master key
+  (keychain ACL prompt risk — see the signing-identity gotchas). The alternative — sidecar proxies
+  to the running Nugget app over localhost — avoids the keychain issue but means "Nugget must be
+  running" becomes a user-visible failure mode ("why can't Claude see my calls?" → app wasn't
+  open). Pick one and write the error message for the other case.
+
+### Option B — explicit-share remote: medium setup, the worst *recurring* UX
+
+- **Setup (once):** create a Nugget account (magic-link email — net-new concept for users who've
+  never needed an account) → connect the assistant. Claude side is paste-URL + OAuth: clunky but
+  one-time, and directory listing later makes it one-click. **ChatGPT side is genuinely awkward
+  for non-technical users**: find Settings → enable Developer Mode (a beta toggle on paid plans)
+  → add app by URL → OAuth. For a founder audience this is a support-ticket generator.
+- **Ongoing — this is the problem:** every call needs an explicit "Share to my assistant" action
+  before it's queryable. The predictable recurring failure mode is *silent incompleteness*: "why
+  doesn't Claude know about yesterday's call?" — because it wasn't shared, and the assistant can't
+  tell the user what it can't see. Mitigations (each sliding toward Option C): a share prompt at
+  call end, bulk-share, or a "share all future calls" toggle — the last of which *is* Option C
+  with extra steps.
+- **What it buys:** works on phone, claude.ai web, ChatGPT web; revocation is a real, visible
+  control (share list + revoke → 410), which privacy-conscious users will value.
+
+### Option C — full sync: medium setup, best ongoing UX
+
+- **Setup (once):** account + one big consent moment ("sync my calls to Nugget's cloud") +
+  connector OAuth (same Claude-easy / ChatGPT-dev-mode caveats as B). Matches the mental model
+  users import from Granola/Fireflies — "connect it and everything's there," five minutes.
+- **Ongoing:** the best of the three — zero ceremony, full history queryable, cross-call questions
+  actually answerable (with the RAG tool), works everywhere including phone.
+- **The UX cost is the consent moment itself** and who it filters out: the privacy-sensitive
+  users Nugget's positioning attracts are exactly the ones the big scary sync modal loses. C's UX
+  is optimal for the users least likely to be ours.
+
+**Net:** A is the least total friction *for the users it can reach* (one-time install, then
+invisible) but excludes web/phone/ChatGPT users entirely. B has acceptable setup but the worst
+week-two experience — per-call sharing is a chore users will forget, then blame the product for
+"missing" calls. C is the smoothest ongoing experience and the hardest consent sell. This is
+another way of saying the phasing: A serves the reachable audience at near-zero friction now; B's
+recurring-friction problem is real and should be designed (share-at-call-end prompt) rather than
+denied; C is what B's mitigations asymptotically become if demand proves out.
+
+---
+
+## 7. Tradeoff matrix
 
 | | A: Local MCP | B: Explicit-share remote | C: Full cloud sync |
 |---|---|---|---|
@@ -338,6 +398,8 @@ least paperwork of all (no server, no OAuth review surface, read-only tools).
 | Infra cost @ 1k users | $0 (user's disk) | ~$5–20/mo | ~$50–150/mo + on-call/DR burden |
 | Backup/DR obligation | User's problem (their machine, their Time Machine) | Real but small (revocable blobs) | Full data-service obligations (retention, deletion guarantees, DR) |
 | New per-query COGS | None (FTS is free; optional RAG rides existing proxy) | None beyond existing proxy | Embeddings (negligible) + LLM per `query_my_calls` answer |
+| Setup UX | ~2 min, no account/OAuth (`.mcpb` one-click; per machine) | Account + paste-URL OAuth (ChatGPT Dev Mode = awkward) | Same as B + one big sync-consent moment |
+| Ongoing UX | Invisible (ask Claude) — but desktop-only, no ChatGPT | **Per-call share ceremony**; "missing calls" confusion | Zero ceremony, full history, works everywhere |
 | Third-party review to ship | None (sideload/config) | None (paste-URL / Dev Mode) | None (same) |
 | Directory listing (optional) | `.mcpb` Desktop category — least paperwork | Claude directory review (OAuth + policy + test accounts) | Same as B + deeper privacy/data-handling scrutiny |
 | Effort | ~1–2 wk | ~4–6 wk | ~2–3 mo |
@@ -345,7 +407,7 @@ least paperwork of all (no server, no OAuth review surface, read-only tools).
 
 ---
 
-## 7. Recommendation
+## 8. Recommendation
 
 **Phase 1 — Local MCP (Option A).** It's the only option with no privacy/legal cost, it's small,
 and it converts our architectural constraint (local-first) into the marketing story instead of an
@@ -367,7 +429,7 @@ because they don't have a methodology layer.
 
 **Do regardless:** JSON/markdown session export (hours of work, unlocks manual workflows today).
 
-## 8. Open questions
+## 9. Open questions
 
 1. Who is actually asking? Zero dogfood signal yet on "I want my calls in Claude/ChatGPT" — worth
    one round of user asks before Phase 2's bigger spend.
