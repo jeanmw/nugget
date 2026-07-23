@@ -61,14 +61,11 @@ const PHASE_WRAP_CUES: &[&str] = &[
     "out of time",
     "thanks for your time",
     "thank you for your time",
-    // "we really appreciate your time, and we will be in touch soon" —
-    // the 2026-07-23 fundraising close the thanks-for-your-time phrasing
-    // missed entirely (no wind-down, no conversion ask, while the founder
-    // stalled waiting for one). Closing register, not mid-call-plausible.
-    "appreciate your time",
-    // "before I go, …" (the leaver announcing their exit) is deliberately
-    // ABSENT: "before I go into the details" is routine presentation
-    // language, and a false strong cue masks 150s unrevocably.
+    // "appreciate your time" is deliberately WEAK (see WEAK_WRAP_GROUPS),
+    // not strong: "I know you're busy, so I really appreciate your time"
+    // is a common call-OPENING pleasantry, and a false strong cue masks
+    // 150s unrevocably. "before I go, …" is absent for the same reason
+    // ("before I go into the details" is routine presentation language).
     "before we go",
     "i should go",
     "let's wrap",
@@ -103,6 +100,10 @@ const WEAK_WRAP_GROUPS: &[&[&str]] = &[
     &["next steps"],
     &["get back to you"],
     &["be in touch"],
+    // "we really appreciate your time, and we will be in touch soon" —
+    // the 2026-07-23 fundraising close (pairs with "be in touch" in the
+    // same utterance). Weak because the phrase also opens calls.
+    &["appreciate your time"],
     &["great chatting", "great talking", "good chatting", "good talking"],
     // Weak, not strong: real closers in 3 corpus calls, but plausible as
     // reported speech about calls ("half our users just hop off after
@@ -737,7 +738,9 @@ mod tests {
         // 2026-07-23 fundraising dogfood, verbatim: the investor's close
         // carried no strong cue in the old lexicon and only ONE weak
         // group — no wind-down, no soft-commit edge, no conversion ask,
-        // while the founder literally stalled hoping for one.
+        // while the founder literally stalled hoping for one. Now
+        // "appreciate your time" + "be in touch" pair as distinct weak
+        // groups in the same utterance.
         let utts = vec![
             utt(0.0, 5.0, SpeakerId::Founder, "so our traction this quarter"),
             utt(
@@ -748,8 +751,25 @@ mod tests {
             ),
         ];
         let s = det_signals(&utts);
-        assert_eq!(s.phase(), CallPhase::WindDown, "strong closing-register cue");
+        assert_eq!(s.phase(), CallPhase::WindDown, "weak-pair confirmation");
         assert_eq!(s.last_soft_t, Some(324.0), "'be in touch' arms the converter");
+    }
+
+    #[test]
+    fn appreciate_your_time_as_opening_pleasantry_never_arms() {
+        // Call-OPENING register: a single weak cue with no distinct-group
+        // pair must not mask the opening minutes (this is why the cue is
+        // weak, not strong — a false strong arm is unrevocable).
+        let utts = vec![
+            utt(
+                2.0,
+                8.0,
+                SpeakerId::Founder,
+                "I know you're busy, so I really appreciate your time today.",
+            ),
+            utt(12.0, 16.0, SpeakerId::Prospect, "of course, happy to chat"),
+        ];
+        assert_eq!(det_signals(&utts).phase(), CallPhase::Normal);
     }
 
     #[test]

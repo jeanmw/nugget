@@ -371,6 +371,17 @@ fn check_timer(
     if t - run_start < spec.run_min_secs {
         return None;
     }
+    // The body's "N+ min" claim must be bounded by what the snapshot can
+    // PROVE: on a re-fire the counterpart's last turn has always aged out
+    // of the lookback (min_gap > lookback), and claiming the time since
+    // origin would say "17+ min" about a 7-minute run — the exact
+    // broken-time-tracking read the measured body exists to prevent.
+    let claim_start = if run_exact {
+        run_start
+    } else {
+        let earliest_visible = snap.recent.iter().map(|u| u.t_start).fold(t, f64::min);
+        run_start.max(earliest_visible)
+    };
     // The run must carry real voiced activity from the watched speaker
     // (dead air isn't a monologue) and stay near-free of other-party
     // voice (substantive turns already reset the run; this bounds
@@ -390,7 +401,7 @@ fn check_timer(
             let floor_mins = (spec.run_min_secs / 60.0).floor().max(1.0);
             format!(
                 "{}{}",
-                pacing_body(run_start, run_exact, t, floor_mins),
+                pacing_body(claim_start, run_exact, t, floor_mins),
                 spec.body_suffix
             )
         } else {
@@ -622,6 +633,26 @@ mod tests {
             n.text,
             "You've had the floor ~6 min. Pause — ask what questions they have."
         );
+    }
+
+    #[test]
+    fn refire_body_claim_is_bounded_by_the_visible_window() {
+        // Re-fire scenario: min_gap (300s) exceeds the lookback, so the
+        // counterpart's last substantive turn has ALWAYS aged out of the
+        // snapshot by the second fire. The "N+ min" claim must bound to
+        // what the visible window proves — claiming since-origin would
+        // say "15+ min" about a shorter run (the broken-time-tracking
+        // read the measured body exists to prevent).
+        let spec = universal_pacing_spec();
+        let mut utts = Vec::new();
+        let mut t = 600.0;
+        while t < 900.0 {
+            utts.push(utt(t, t + 25.0, SpeakerId::Founder, "and another thing about our approach"));
+            t += 30.0;
+        }
+        let snap = snapshot(utts);
+        let n = check_timer(&snap, &spec, &mut None, 0.0, true).expect("fires");
+        assert_eq!(n.text, "You've had the floor 4+ min. Hand the floor back.");
     }
 
     #[test]

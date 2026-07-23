@@ -990,25 +990,36 @@ export default function ReviewSession(): JSX.Element {
                     want live.
                   </p>
                   <div className="space-y-2">
-                    {suppressedItems.map((item) => (
+                    {suppressedItems.map((item) => {
+                      const lineIdx = findLineForNudge(
+                        item.tAnchor,
+                        item.evidenceQuote,
+                      );
+                      const jumpable = lineIdx >= 0;
+                      return (
                       <div
                         key={`${item.kind}-${item.id}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() =>
-                          scrollToLine(
-                            findLineForNudge(item.tAnchor, item.evidenceQuote),
-                          )
+                        role={jumpable ? "button" : undefined}
+                        tabIndex={jumpable ? 0 : undefined}
+                        onClick={jumpable ? () => scrollToLine(lineIdx) : undefined}
+                        onKeyDown={
+                          jumpable
+                            ? (e) => {
+                                // Only the row itself — a bubbled Enter from
+                                // the star button must keep its own action.
+                                if (
+                                  e.target === e.currentTarget &&
+                                  (e.key === "Enter" || e.key === " ")
+                                ) {
+                                  e.preventDefault();
+                                  scrollToLine(lineIdx);
+                                }
+                              }
+                            : undefined
                         }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            scrollToLine(
-                              findLineForNudge(item.tAnchor, item.evidenceQuote),
-                            );
-                          }
-                        }}
-                        className="flex cursor-pointer items-start gap-3 rounded-xl border border-dashed border-border-subtle bg-surface-2/50 px-4 py-3 transition-colors hover:bg-surface-2"
+                        className={`flex items-start gap-3 rounded-xl border border-dashed border-border-subtle bg-surface-2/50 px-4 py-3 transition-colors ${
+                          jumpable ? "cursor-pointer hover:bg-surface-2" : ""
+                        }`}
                       >
                         <span className="text-xl leading-none opacity-70">
                           {item.emoji}
@@ -1037,7 +1048,8 @@ export default function ReviewSession(): JSX.Element {
                           {item.wantedLive ? "★ Want it live" : "☆ I'd want this live"}
                         </button>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </CollapsibleSection>
               </div>

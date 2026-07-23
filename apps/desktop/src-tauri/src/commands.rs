@@ -3175,7 +3175,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
                 .await;
 
-        let session_data = match session_data {
+        let mut session_data = match session_data {
             Ok(Ok(data)) => data,
             Ok(Err(e)) => {
                 tracing::error!(session_id, "failed to load session data for audit: {e}");
@@ -3186,6 +3186,13 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 return;
             }
         };
+        // Suppressed rows exist for the review surface only — every audit
+        // prompt says "nudges that fired during the call", and the custom
+        // audit treats repeated unaddressed fires as ground truth for
+        // "handled POORLY". Feeding it advice the founder never saw would
+        // penalize them for ignoring the invisible.
+        session_data.nudges.retain(|n| n.suppressed.is_none());
+        session_data.guidance.retain(|g| g.suppressed.is_none());
 
         if session_data.utterances.is_empty() {
             tracing::info!(session_id = %session_id, reason = "no_transcript", "audit.skipped");
@@ -4785,6 +4792,12 @@ pub async fn stop_practice_session(
                 let nudges: Vec<MetricNudge> = detail
                     .nudges
                     .iter()
+                    // Fired only: `nudges_fired` and the response-latency/
+                    // compliance vector are defined over coaching the user
+                    // SAW (the pre-suppression-persistence semantic —
+                    // suppressed rows joined the table later and must not
+                    // shift the frozen metrics).
+                    .filter(|n| n.suppressed.is_none())
                     .map(|n| MetricNudge {
                         rule: n.rule.clone(),
                         t_anchor: n.t_anchor,
@@ -7975,11 +7988,16 @@ async fn render_session_export(
 
     let db_for_load = Arc::clone(&db);
     let sid_for_load = id.clone();
-    let session_data =
+    let mut session_data =
         tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
             .await
             .map_err(|e| ExportError::Task(e.to_string()))?
             .map_err(|e| ExportError::Db(e.to_string()))?;
+    // Exports say "coaching nudges" and count them in the header —
+    // suppressed rows never fired, so they don't belong in a shared
+    // artifact (they render only in the review's post-call advice).
+    session_data.nudges.retain(|n| n.suppressed.is_none());
+    session_data.guidance.retain(|g| g.suppressed.is_none());
 
     let audit_json = {
         let db_for_audit = Arc::clone(&db);
@@ -9422,11 +9440,15 @@ async fn regenerate_audit_run(
     let db = Arc::clone(&db);
     let db_for_load = Arc::clone(&db);
     let sid = session_id.clone();
-    let session_data =
+    let mut session_data =
         tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid))
             .await
             .map_err(|e| format!("spawn_blocking panicked: {e}"))?
             .map_err(|e| format!("load session: {e}"))?;
+    // Fired coaching only — suppressed rows are the review's post-call
+    // advice, never audit input (see spawn_audit_generation).
+    session_data.nudges.retain(|n| n.suppressed.is_none());
+    session_data.guidance.retain(|g| g.suppressed.is_none());
 
     if session_data.utterances.is_empty() {
         return Err("no transcript to summarize".to_string());
