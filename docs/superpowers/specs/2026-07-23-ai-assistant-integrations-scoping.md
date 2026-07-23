@@ -1,0 +1,269 @@
+# Claude / OpenAI integrations — scoping (2026-07-23)
+
+**Status:** scoping only — nothing here is committed to. Written to answer: "should Nugget let users
+access their call data from Claude and ChatGPT, the way Granola does — and can we do it without
+giving up the local-first privacy posture?"
+
+**TL;DR recommendation:** phase it. Ship a **local MCP server** first (data never leaves the
+device, no legal change, ~small effort, real differentiation — no competitor offers an official
+local-first path). Follow with an **explicit-share remote MCP** (per-session opt-in upload → reach
+claude.ai web + ChatGPT) using the share-artifact pipeline that's already designed but dormant.
+Treat Granola-style **full cloud sync** as a deliberate, separate decision — it collides with the
+"Cloud sync of raw transcripts" non-goal, the thin-backend rule, and explicit privacy-policy
+promises, and should only happen if dogfood/beta demand proves the local + explicit-share tiers
+insufficient.
+
+---
+
+## 1. What "Granola integration with Claude / OpenAI" actually is
+
+Granola ships **Granola MCP**: a **remote (cloud-hosted) MCP server** at `https://mcp.granola.ai/mcp`
+that users add to Claude (Settings → Connectors → custom connector) or ChatGPT (Developer Mode /
+apps) with a browser OAuth flow. It works because Granola's product is cloud-synced — the server
+reads notes/transcripts Granola already stores server-side.
+
+Tool surface (verified against the live connector):
+
+| Tool | What it does |
+|---|---|
+| `get_account_info` | email + active workspace |
+| `list_meetings(time_range, folder_id?)` | titles + metadata |
+| `list_meeting_folders()` | folder index |
+| `get_meetings(ids, max 10)` | notes, AI summary, attendees |
+| `get_meeting_transcript(id)` | verbatim transcript (paid plans only) |
+| `query_granola_meetings(query)` | **server-side RAG over all meetings, answer with citations** |
+
+Design notes worth stealing:
+- The `query_*` tool is the smart part: retrieval + synthesis happens server-side, so the assistant
+  doesn't page through raw transcripts (token cost, context limits) — it gets a cited answer.
+- Plan gating: free tier = 30 days of meetings, no transcript tool. Transcripts are the paid unlock.
+- Enterprise: MCP is **disabled by default**, admin opt-in per workspace.
+
+The rest of the category (Fireflies — first meeting tool in Claude's Connectors Directory, Fathom,
+Otter, Read AI, Fellow) all follow the same pattern: **remote MCP + OAuth + cloud-stored
+transcripts, directory-listed**. Nobody ships an official local-first integration. (Multiple
+*community* projects scrape Granola's local cache file into a stdio MCP server — evidence users
+want local access badly enough to build it themselves.)
+
+### Platform reality check (mid-2026)
+
+| Surface | Local MCP (stdio / localhost) | Remote MCP (HTTPS + OAuth) |
+|---|---|---|
+| Claude Desktop | ✅ stdio config + one-click `.mcpb` desktop extensions | ✅ |
+| Claude Code | ✅ stdio / localhost streamable-HTTP | ✅ |
+| claude.ai web / mobile | ❌ | ✅ (custom connectors on all plans, incl. Free) |
+| ChatGPT web / mobile | ❌ | ✅ (Developer Mode, paid plans) |
+| ChatGPT desktop | ⚠️ partial — shares Codex CLI MCP config, single-sourced, verify | ✅ |
+| Cursor / other IDE clients | ✅ | ✅ |
+
+Remote MCP auth requirements: OAuth 2.1 + PKCE; Claude callback
+`https://claude.ai/api/mcp/auth_callback`; both Anthropic and OpenAI now prefer **CIMD** (Client ID
+Metadata Documents) over Dynamic Client Registration for client registration. ChatGPT's Deep
+Research additionally requires an exact `search` + `fetch` two-tool read-only contract if we ever
+want that surface.
+
+So the fork in the road is structural, not implementation detail: **local-only reaches Claude
+Desktop/Code and IDEs; the browser assistants (claude.ai, ChatGPT web) are unreachable without a
+server holding the data.**
+
+---
+
+## 2. Where Nugget stands today (audit of the relevant plumbing)
+
+Findings from a pass over the codebase, 2026-07-23:
+
+1. **The cloud-share pipeline is dormant scaffold.** The backend half is fully built
+   (`services/backend/src/routes/artifacts.ts` + `artifact.service.ts`: workspace-scoped artifacts,
+   libsodium-sealed under `ARTIFACT_ENCRYPTION_KEY`, soft-delete/revoke) — but the desktop half is
+   six `unimplemented!()` stubs in `apps/desktop/src-tauri/src/share/mod.rs`, and `share_session`
+   in `commands.rs` returns "sharing is not implemented yet". Nothing on the desktop ever calls the
+   artifact routes. (DECISIONS.md 2026-04-20: cloud share deliberately deferred.)
+2. **Two disjoint identity models.** Desktop = per-**install** (anonymous UUID + activation bearer
+   token). Backend web-share = per-**user** (magic-link → JWT → workspace), with zero desktop
+   wiring. A remote MCP server serving "my calls" from a browser needs the per-user model — that's
+   the central identity gap for any remote option.
+3. **Field-level DB encryption is not actually wired.** `store/crypto.rs` (AES-GCM + keychain key)
+   exists but has **zero callers**; transcript/nudge/audit bodies are plaintext on disk
+   (`store/mod.rs` TODO says so — plaintext fine for dogfooding). Any integration that raises the
+   value of the local DB should land after (or alongside) closing this.
+4. **The Google Calendar OAuth stack is the template** for backend-mediated integrations
+   (`routes/integrations_google.ts`, state-JWT, unauthenticated callback mounted before install
+   auth, dedicated encryption key, proxy-through-never-store reads) — but it's keyed by
+   `install_id`, not a user account.
+5. **The in-app Ask surface (`coach/ask.rs`) already does single-session Q&A** with product-tuned
+   grounding prompts. An external-assistant integration is the cross-session, user's-own-assistant
+   generalization of Ask — complement, not replacement (Ask keeps working mid-call and for users
+   who never touch Claude/ChatGPT).
+6. **The privacy policy makes load-bearing promises** (`apps/desktop/src/lib/legal.ts`, PP §1–3,
+   TOS §7–8): session data is "**stored locally on your device**"; AI-request content "merely
+   transits our infrastructure without being retained"; server-side storage is explicitly
+   enumerated (metrics, custom modes, personas, Google refresh token). Retaining transcripts
+   server-side contradicts these and requires a PP/TOS version bump → **re-prompts every user**.
+7. **CLAUDE.md non-goals** list "Cloud sync of raw transcripts", and DECISIONS.md's thin-backend
+   entry rules out holding "any content that didn't come through an explicit 'share' action." The
+   explicit-share action is the sanctioned door.
+8. No MCP, webhook, or programmatic/JSON export exists anywhere. Export is local md/txt/pdf. The
+   natural data seam for an MCP server already exists as Rust functions: `get_session_with_data`,
+   `list_sessions`, the export renderers, and the audit rows.
+
+---
+
+## 3. Options
+
+### Option A — Local MCP server in the desktop app (local-first)
+
+A read-only MCP server embedded in (or side-car to) the Tauri Rust backend, exposing the local
+SQLite store. Two transports from one implementation:
+
+- **stdio sidecar binary** + a **`.mcpb` desktop extension** → one-click install into Claude
+  Desktop (no JSON editing), also works for Claude Code and Cursor.
+- Optionally a **localhost streamable-HTTP endpoint** (Obsidian's pattern:
+  `127.0.0.1:<port>/mcp`, token auth) → covers Claude Code natively and possibly ChatGPT desktop
+  via its Codex-shared MCP config.
+
+Proposed tool surface (Granola parity + Nugget's actual differentiator, the coaching layer):
+
+| Tool | Backed by |
+|---|---|
+| `list_sessions(time_range, mode?)` | `store::list_sessions` |
+| `get_session(id)` — metadata, score, mode | `list_sessions` row |
+| `get_transcript(id)` — speaker-labeled, remote-numbered | `store::list_utterances` / export renderer |
+| `get_coaching_report(id)` — latest audit, wins/misses/ask-next-time | `audits` latest-by-created_at (respect `isAuditStale` semantics) |
+| `get_nudges(id)` | `nudges` |
+| `search_sessions(query)` | new — SQLite FTS5 over utterances/audits (no LLM needed for v1) |
+
+Deliberately read-only (Claude's directory guidance: `readOnlyHint` annotations, read/write split —
+we'd be all-read).
+
+**Pros:** transcripts never leave the device — zero change to legal.ts, fully consistent with
+every current promise and the non-goals list; no backend work, no identity work, no OAuth; small
+surface (mostly serializing existing store reads over MCP); **differentiation** — the entire
+category is cloud-only, so "your calls stay on your machine *and* your AI assistant can read them"
+is a positioning line nobody else can say, and it compounds with Nugget's stealth-recording pitch;
+shippable in dogfood quickly.
+
+**Cons / risks:** no claude.ai web, no ChatGPT web/mobile — desktop-assistant users only; any MCP
+client the user connects gets **all** sessions (mitigate: settings toggle default-off, per-mode or
+per-session exclusions later); raises the value of a currently-plaintext DB (wire
+`store/crypto.rs` first); `.mcpb` packaging + a settings UI + docs are the real cost, not the
+server.
+
+**Rough size:** ~1–2 weeks. MCP server over existing store reads is days; FTS, `.mcpb` packaging,
+settings gate, consent copy, telemetry events are the rest.
+
+### Option B — Explicit-share remote MCP (opt-in per-session cloud)
+
+Finish the dormant share pipeline: user explicitly shares a session ("Share to my AI assistant" /
+share-to-workspace), desktop uploads a `transcript_with_report` artifact (encrypted at rest
+server-side, revocable), and a **remote MCP server on the Hono backend**
+(`api.nugget.rocks/mcp`) exposes *only shared artifacts* to the authenticated user.
+
+Required pieces:
+1. Desktop share client — implement the `share/mod.rs` stubs (magic-link exchange, upload, revoke)
+   + a `transcript_with_report` artifact kind.
+2. Per-user identity on desktop — magic-link → JWT wiring (backend already has users/sessions/
+   workspaces); link install ↔ user account.
+3. MCP endpoint on Hono with OAuth 2.1 + PKCE, CIMD registration, Claude/ChatGPT callback
+   allowlisting. (The Google OAuth code is the in-house template for the token handling, but this
+   is us *being* the OAuth provider, not a client — new surface.)
+4. Legal: modest PP/TOS amendment — extend the server-side-storage enumeration to "call artifacts
+   you explicitly share", which is arguably already within the "shared only when you choose"
+   framing but must be made explicit. Version bump → all-user re-prompt (bundle with another legal
+   change if one is pending).
+
+**Pros:** reaches claude.ai web + ChatGPT web/mobile; stays inside the thin-backend rule (only
+explicit-share content stored); revocation story already built (artifact revoke → 410); natural
+path to the Connectors Directory listing later (requires remote server, privacy policy URL, tool
+annotations); the per-user identity work is needed anyway for Granola-style teammate sharing, which
+is already on the product roadmap ("Granola-style sharing with teammates").
+
+**Cons / risks:** the UX is "share each call you want queryable" — real friction vs. Granola's
+everything-just-there; meaningful backend + auth work (being an OAuth provider is the hard part);
+server now holds call content (encrypted, but subpoena/breach surface exists — the thing the
+thin-backend decision was avoiding); key separation question: shared-call content should get its
+own encryption key, not ride `ARTIFACT_ENCRYPTION_KEY` which also encrypts provider keys.
+
+**Rough size:** ~4–6 weeks (share client + account linking + OAuth-provider MCP + legal + admin
+controls).
+
+### Option C — Full opt-in cloud sync + remote MCP (Granola parity)
+
+Background-sync all sessions to the backend; remote MCP over the whole corpus, plus a
+`query_nugget_calls` server-side RAG tool (which could route through the existing model proxy).
+
+**Pros:** best assistant UX (everything queryable, no per-call ceremony); enables the roadmap-adjacent
+team features (dashboards are a non-goal *today*, but this is the substrate they'd want); RAG
+answer tool ≫ raw transcript paging for cross-call questions ("what do prospects keep saying about
+pricing?" — genuinely the killer query for a discovery tool, and un-servable by per-session tools).
+
+**Cons:** directly reverses the "Cloud sync of raw transcripts" non-goal and the thin-backend
+"does NOT store unshared transcripts" rule; material PP/TOS re-paper (the "stored locally" claims
+are pervasive) + all-user re-prompt; compliance surface balloons exactly as the DECISIONS.md entry
+predicted (retention policy, deletion guarantees, DPA posture with our own subprocessors, eventual
+SOC2 pressure once teams are involved); undermines the stealth+private positioning that
+differentiates us from the cohort. Pre-PMF, this is a strategy change, not a feature.
+
+**Rough size:** 2–3 months properly (sync protocol, conflict/resume semantics, server-side
+encryption + key mgmt, RAG pipeline, legal, admin/enterprise controls).
+
+### Non-MCP alternatives considered (cheap, partial)
+
+- **Better export**: add `session.json` / markdown-bundle export users can drag into any assistant.
+  Near-zero cost, no persistent integration; worth doing regardless (the JSON export was cut from
+  scope once before, DECISIONS.md).
+- **In-app "Ask" expansion to cross-session**: keeps everything local and in-product, no MCP — but
+  it's our chat UI, not the user's assistant of choice, and doesn't answer the actual request.
+
+---
+
+## 4. Tradeoff matrix
+
+| | A: Local MCP | B: Explicit-share remote | C: Full cloud sync |
+|---|---|---|---|
+| claude.ai web / ChatGPT web | ❌ | ✅ | ✅ |
+| Claude Desktop / Code / Cursor | ✅ | ✅ | ✅ |
+| Transcripts leave device | Never | Only explicitly-shared | All (opt-in) |
+| Legal change | None | Minor amendment + re-prompt | Major re-paper + re-prompt |
+| Violates current non-goals / thin-backend rule | No | No (uses the explicit-share door) | Yes |
+| New identity/OAuth work | None | Large (user accounts + OAuth provider) | Large |
+| Cross-call RAG ("query my calls") | Local FTS only (LLM-RAG possible later via proxy) | Over shared subset | ✅ full |
+| Effort | ~1–2 wk | ~4–6 wk | ~2–3 mo |
+| Differentiation | High (nobody local-first) | Medium | None (parity) |
+
+---
+
+## 5. Recommendation
+
+**Phase 1 — Local MCP (Option A).** It's the only option with no privacy/legal cost, it's small,
+and it converts our architectural constraint (local-first) into the marketing story instead of an
+apology. Prerequisites in the same push: wire `store/crypto.rs` field-level encryption (the DB is
+about to become a first-class integration surface), `integrations.mcp.enabled` settings flag
+default **off**, consent copy at enable time, telemetry events (`mcp_enabled`, `mcp_tool_called`
+{tool enum, count} — no content, per the telemetry rule).
+
+**Phase 2 — Explicit-share remote MCP (Option B),** sequenced with the already-planned
+teammate-sharing work since they share the account-linking and share-client build. Gate the start
+on Phase-1 signal: if dogfooders actually connect Claude Desktop and query calls, web reach is
+worth the OAuth-provider investment.
+
+**Option C only as a deliberate strategy decision** — with beta evidence that per-call sharing
+friction is killing usage, and priced with the legal re-paper and compliance surface included. If
+we go there, the differentiated version is the **`query_my_calls` RAG tool over the coaching
+layer** (patterns across reports, not just transcript search) — that's the thing Granola can't do,
+because they don't have a methodology layer.
+
+**Do regardless:** JSON/markdown session export (hours of work, unlocks manual workflows today).
+
+## 6. Open questions
+
+1. Who is actually asking? Zero dogfood signal yet on "I want my calls in Claude/ChatGPT" — worth
+   one round of user asks before Phase 2's bigger spend.
+2. Claude-only first? Every current user of a *local* MCP is effectively a Claude Desktop / Claude
+   Code / Cursor user; ChatGPT reach only materializes in Phase 2. Fine to say so.
+3. Scoping granularity for Phase 1: all-sessions vs. per-mode exclusions (e.g. exclude Practice
+   sessions by default? probably yes — `is_practice` filter) vs. per-session toggles.
+4. Should the local MCP expose *write* tools ever (e.g. "annotate this session from Claude")?
+   Recommend: no for v1 — read-only keeps the trust story clean and directory review simple.
+5. Directory listing ambitions (Claude Connectors Directory requires a remote server or `.mcpb`
+   Desktop listing; Fireflies et al. are already there) — decide at Phase 2.
+6. Legal review of the Phase-2 amendment wording before any desktop upload code merges.
