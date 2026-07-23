@@ -398,6 +398,7 @@ denied; C is what B's mitigations asymptotically become if demand proves out.
 | Infra cost @ 1k users | $0 (user's disk) | ~$5–20/mo | ~$50–150/mo + on-call/DR burden |
 | Backup/DR obligation | User's problem (their machine, their Time Machine) | Real but small (revocable blobs) | Full data-service obligations (retention, deletion guarantees, DR) |
 | New per-query COGS | None (FTS is free; optional RAG rides existing proxy) | None beyond existing proxy | Embeddings (negligible) + LLM per `query_my_calls` answer |
+| UX difficulty (overall) | **Low** — for reachable users; but excludes web/phone/ChatGPT | **High** — recurring per-call share chore | **Low-Medium** — easiest daily use, hardest consent sell |
 | Setup UX | ~2 min, no account/OAuth (`.mcpb` one-click; per machine) | Account + paste-URL OAuth (ChatGPT Dev Mode = awkward) | Same as B + one big sync-consent moment |
 | Ongoing UX | Invisible (ask Claude) — but desktop-only, no ChatGPT | **Per-call share ceremony**; "missing calls" confusion | Zero ceremony, full history, works everywhere |
 | Third-party review to ship | None (sideload/config) | None (paste-URL / Dev Mode) | None (same) |
