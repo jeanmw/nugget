@@ -58,7 +58,6 @@ const PHASE_WRAP_CUES: &[&str] = &[
     "need to go",
     "have to jump",
     "need to jump",
-    "hop off",
     "out of time",
     "thanks for your time",
     "thank you for your time",
@@ -87,6 +86,10 @@ const WEAK_WRAP_GROUPS: &[&[&str]] = &[
     &["get back to you"],
     &["be in touch"],
     &["great chatting", "great talking", "good chatting", "good talking"],
+    // Weak, not strong: real closers in 3 corpus calls, but plausible as
+    // reported speech about calls ("half our users just hop off after
+    // the demo") — a 150s single-cue mask is too expensive for that.
+    &["hop off"],
     &[
         "discuss internally",
         "review internally",
@@ -99,7 +102,11 @@ const WEAK_WRAP_GROUPS: &[&[&str]] = &[
 ];
 const WEAK_WRAP_PAIR_WINDOW_SECS: f64 = 90.0;
 
-const DEMO_CUES: &[&str] = &[
+/// Screen-mechanics cues: the speaker is narrating the physical act of
+/// sharing. Deferral SUFFIXES never apply to these — "I'll share my
+/// screen and after that we'll look at pricing" is a demo starting, with
+/// agenda talk after it, not a deferred demo.
+const DEMO_MECHANIC_CUES: &[&str] = &[
     "share my screen",
     "sharing my screen",
     "see my screen",
@@ -107,6 +114,10 @@ const DEMO_CUES: &[&str] = &[
     "screenshare",
     "share your screen",
     "pull up the deck",
+];
+/// Demo-talk cues: the demo is being referred to as a thing, so deferral
+/// suffixes ("do a demo later") make the mention inert.
+const DEMO_TALK_CUES: &[&str] = &[
     "walk you through the deck",
     "show you a demo",
     "give you a demo",
@@ -152,33 +163,52 @@ const DEMO_ANNOUNCE_AFTER: &[&str] = &[
 ];
 /// How close (in bytes) a marker must sit to the cue to read as its
 /// context — "before we actually start the demo" counts, a "before" a
-/// whole clause away does not.
+/// whole clause away does not. The suffix gap is near-adjacent because a
+/// deferral must defer THE CUE ("do the demo after the walkthrough"),
+/// not the next agenda item ("start the demo and after that we'll do
+/// questions" — a real start).
 const ANNOUNCE_GAP_BEFORE: usize = 20;
-const ANNOUNCE_GAP_AFTER: usize = 15;
+const ANNOUNCE_GAP_AFTER: usize = 2;
 
-fn demo_cue_is_announced(lower: &str, cue_start: usize, cue_end: usize) -> bool {
+/// A marker only reads as the cue's context within the SAME sentence —
+/// "Sure, happy to. Let me start the demo." is an accepted offer followed
+/// by the demo actually starting, not an announcement. (Byte offsets from
+/// `match_indices` are valid UTF-8 boundaries, so the slice is safe.)
+fn no_sentence_break(lower: &str, from: usize, to: usize) -> bool {
+    !lower[from..to].contains(['.', '?', '!'])
+}
+
+fn demo_cue_is_announced(lower: &str, cue_start: usize, cue_end: usize, deferable: bool) -> bool {
     let before = DEMO_ANNOUNCE_BEFORE.iter().any(|m| {
         lower.match_indices(m).any(|(p, _)| {
             let m_end = p + m.len();
-            m_end <= cue_start && cue_start - m_end <= ANNOUNCE_GAP_BEFORE
+            m_end <= cue_start
+                && cue_start - m_end <= ANNOUNCE_GAP_BEFORE
+                && no_sentence_break(lower, m_end, cue_start)
         })
     });
     before
-        || DEMO_ANNOUNCE_AFTER.iter().any(|m| {
-            lower
-                .match_indices(m)
-                .any(|(p, _)| p >= cue_end && p - cue_end <= ANNOUNCE_GAP_AFTER)
-        })
+        || (deferable
+            && DEMO_ANNOUNCE_AFTER.iter().any(|m| {
+                lower.match_indices(m).any(|(p, _)| {
+                    p >= cue_end
+                        && p - cue_end <= ANNOUNCE_GAP_AFTER
+                        && no_sentence_break(lower, cue_end, p)
+                })
+            }))
 }
 
 /// Whether this utterance contains a demo cue in ARMING context (at least
 /// one occurrence not announcement-marked).
 fn demo_cue_arms(lower: &str) -> bool {
-    DEMO_CUES.iter().any(|c| {
-        lower
-            .match_indices(c)
-            .any(|(s, m)| !demo_cue_is_announced(lower, s, s + m.len()))
-    })
+    let arming = |cues: &[&str], deferable: bool| {
+        cues.iter().any(|c| {
+            lower
+                .match_indices(c)
+                .any(|(s, m)| !demo_cue_is_announced(lower, s, s + m.len(), deferable))
+        })
+    };
+    arming(DEMO_MECHANIC_CUES, false) || arming(DEMO_TALK_CUES, true)
 }
 
 /// A follow-up was concretely BOOKED — date/invite/calendar language.
@@ -260,12 +290,37 @@ const BOOKED_DAY_TOKENS: &[&str] = &[
     "sunday",
     "tomorrow",
 ];
+/// Habitual/routine markers: "we set up a call EVERY Monday" describes a
+/// process, not a booking — and a false BOOKED silences the best family.
+const BOOKED_HABITUAL_TOKENS: &[&str] =
+    &["every", "each", "usually", "typically", "normally", "weekly", "biweekly"];
+
+/// Phrase match on token boundaries: "book a" must not hit "facebook a".
+fn contains_phrase_bounded(lower: &str, phrase: &str) -> bool {
+    lower.match_indices(phrase).any(|(p, m)| {
+        let before_ok = lower[..p]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = lower[p + m.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        before_ok && after_ok
+    })
+}
 
 fn day_time_agreement(lower: &str) -> bool {
-    if !contains_any(lower, BOOKED_SCHED_PHRASES) {
+    if !BOOKED_SCHED_PHRASES
+        .iter()
+        .any(|p| contains_phrase_bounded(lower, p))
+    {
         return false;
     }
     let tokens = crate::coach::suppress::token_set(lower);
+    if BOOKED_HABITUAL_TOKENS.iter().any(|h| tokens.contains(*h)) {
+        return false;
+    }
     BOOKED_DAY_TOKENS.iter().any(|d| tokens.contains(*d))
 }
 
@@ -355,8 +410,11 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
                 // self-confirm; two distinct closing moves do — including
                 // within a single utterance, since earlier groups of this
                 // same pass are already recorded).
+                // .abs(): dual-channel finalization can interleave slightly
+                // out of order; proximity in transcript time is the pairing
+                // fact, not list order.
                 let paired = weak_last.iter().enumerate().any(|(gj, t)| {
-                    gj != gi && t.is_some_and(|t| u.t_end - t <= WEAK_WRAP_PAIR_WINDOW_SECS)
+                    gj != gi && t.is_some_and(|t| (u.t_end - t).abs() <= WEAK_WRAP_PAIR_WINDOW_SECS)
                 });
                 if paired {
                     last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
@@ -429,6 +487,10 @@ mod tests {
         // "let me show you" is drift, not a demo — deliberately absent.
         let drift = vec![utt(0.0, 4.0, SpeakerId::Founder, "let me show you what we built")];
         assert_eq!(det_signals(&drift).phase(), CallPhase::Normal);
+
+        // Wind-down outranks a recent demo cue.
+        utts.push(utt(60.0, 64.0, SpeakerId::Prospect, "this was great, I need to jump"));
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
     }
 
     #[test]
@@ -468,10 +530,34 @@ mod tests {
         let mut utts = vec![utt(29.0, 32.0, SpeakerId::Founder, "I thought before we start the demo,")];
         utts.push(utt(120.0, 124.0, SpeakerId::Founder, "okay, can you see my screen?"));
         assert_eq!(det_signals(&utts).phase(), CallPhase::Demo);
+    }
 
-        // Wind-down outranks a recent demo cue.
-        utts.push(utt(60.0, 64.0, SpeakerId::Prospect, "this was great, I need to jump"));
-        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+    #[test]
+    fn announcement_markers_stop_at_sentence_and_clause_boundaries() {
+        // An accepted offer followed by the start in the NEXT sentence: the
+        // marker belongs to the acceptance, not the cue.
+        let start = vec![utt(0.0, 4.0, SpeakerId::Founder, "Sure, happy to. Let me start the demo.")];
+        assert_eq!(det_signals(&start).phase(), CallPhase::Demo);
+
+        // Deferral suffixes defer THE CUE, not the next agenda item — and
+        // never apply to screen-mechanics narration at all.
+        let agenda = vec![utt(
+            0.0,
+            4.0,
+            SpeakerId::Founder,
+            "I'll share my screen and after that we'll look at pricing",
+        )];
+        assert_eq!(det_signals(&agenda).phase(), CallPhase::Demo);
+        let talk_agenda = vec![utt(
+            0.0,
+            4.0,
+            SpeakerId::Founder,
+            "let's start the demo and after that we can do questions",
+        )];
+        assert_eq!(det_signals(&talk_agenda).phase(), CallPhase::Demo);
+        // Adjacent deferral on a talk cue is still inert.
+        let deferred = vec![utt(0.0, 4.0, SpeakerId::Founder, "we could do the demo after the walkthrough")];
+        assert_eq!(det_signals(&deferred).phase(), CallPhase::Normal);
     }
 
     #[test]
@@ -534,6 +620,25 @@ mod tests {
     }
 
     #[test]
+    fn hop_off_is_weak_not_strong() {
+        // Reported speech about calls must not single-cue a 150s mask.
+        let reported = vec![
+            utt(0.0, 5.0, SpeakerId::Founder, "tell me about onboarding"),
+            utt(60.0, 65.0, SpeakerId::Prospect, "half our users just hop off after the first demo"),
+        ];
+        assert_eq!(det_signals(&reported).phase(), CallPhase::Normal);
+
+        // The 2026-07-22 press-call closing still arms — "hop off" pairs
+        // with "circle back" seven seconds later.
+        let closing = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(456.0, 459.0, SpeakerId::Prospect, "Well, why don't we hop off now?"),
+            utt(465.0, 467.0, SpeakerId::Prospect, "circle back."),
+        ];
+        assert_eq!(det_signals(&closing).phase(), CallPhase::WindDown);
+    }
+
+    #[test]
     fn secured_commitment_suppresses_until_a_new_soft_commit() {
         let mut utts = vec![
             utt(0.0, 4.0, SpeakerId::Founder, "can we do 15 minutes thursday?"),
@@ -587,6 +692,10 @@ mod tests {
             "And then Friday afternoons I'm basically locked in pulling the weekly report",
             "we'll talk to you tomorrow then",
             "I think tomorrow, it will be a bit more the things that we're gonna talk about",
+            // Habitual routine, singular day — a process, not a booking.
+            "we set up a call every Monday to triage the queue",
+            // Phrase must sit on token boundaries: "book a" ⊄ "facebook a".
+            "we mostly post on facebook a couple times a week, I can check tomorrow",
         ] {
             let utts = vec![utt(0.0, 5.0, SpeakerId::Prospect, text)];
             assert_eq!(det_signals(&utts).secured_t, None, "{text}");
