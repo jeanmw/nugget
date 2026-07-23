@@ -742,6 +742,8 @@ struct GuidanceCardEvent {
     kind: String,
     priority: String,
     emoji: String,
+    /// Family title (same four-word vocabulary as nudges).
+    label: String,
     text: String,
     #[serde(rename = "evidenceQuote")]
     evidence_quote: String,
@@ -795,7 +797,14 @@ fn spawn_guidance_pipeline(
 
     let app_for_cards = app.clone();
     tokio::spawn(async move {
-        while let Some(card) = card_rx.recv().await {
+        while let Some(mut card) = card_rx.recv().await {
+            // Family title + fixed emoji: cards speak the same four-word
+            // vocabulary as nudges (Pass-2.1 — untitled cards with
+            // model-chosen emoji read as broken nudges). Stamped before
+            // any branch so suppressed rows carry it too.
+            let family = crate::coach::nudge_type::card_family(&card.kind, &card.text);
+            card.label = family.label().to_string();
+            card.emoji = family.emoji().to_string();
             // Deterministic-state masks (items 4+6), mirroring the nudge
             // path: cards are content coaching, so Demo/WindDown segments
             // mask them — except a conversion-shaped card during
@@ -922,6 +931,7 @@ fn spawn_guidance_pipeline(
             let kind = card.kind.clone();
             let priority = card.priority.clone();
             let emoji = card.emoji.clone();
+            let label = card.label.clone();
             let text = card.text.clone();
             let quote = card.evidence_quote.clone();
             let t_anchor = card.t_anchor;
@@ -933,6 +943,7 @@ fn spawn_guidance_pipeline(
                     &kind,
                     &priority,
                     &emoji,
+                    &label,
                     &text,
                     &quote,
                     t_anchor,
@@ -959,6 +970,7 @@ fn spawn_guidance_pipeline(
                 kind: card.kind.clone(),
                 priority: card.priority.clone(),
                 emoji: card.emoji.clone(),
+                label: card.label.clone(),
                 text: card.text.clone(),
                 evidence_quote: card.evidence_quote.clone(),
                 t_anchor: card.t_anchor,
@@ -991,6 +1003,7 @@ async fn persist_card_row(
             &c.kind,
             &c.priority,
             &c.emoji,
+            &c.label,
             &c.text,
             &c.evidence_quote,
             c.t_anchor,
@@ -12378,6 +12391,7 @@ mod export_tests {
             kind: "follow_up".into(),
             priority: "high".into(),
             emoji: "🔍".into(),
+            label: "Get specific".into(),
             text: "Tell me about the last time that happened.".into(),
             evidence_quote: "I would totally use it.".into(),
             t_anchor: 15.5,

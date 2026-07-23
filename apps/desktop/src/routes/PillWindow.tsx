@@ -50,9 +50,9 @@ type FeedItem = {
   /** Persisted row id for dismiss; absent when the Rust insert failed. */
   dbId?: number;
   emoji: string;
-  /** Recognition title ("Lock it in", "Heads up", the author's rule name,
-   *  a card's kind) — the glanceable "what kind of moment" layer. The
-   *  title carries the category so the body can be pure teleprompter. */
+  /** Recognition title ("Confirm next steps", "Pause", the author's rule
+   *  name) — the glanceable "what kind of moment" layer. The title
+   *  carries the category so the body can be pure advice. */
   title: string;
   text: string;
   /** "critical" | "suggestion" | "warn" | "info" — critical is the
@@ -78,17 +78,12 @@ function isInterrupt(severity: string): boolean {
   return severity === "critical";
 }
 
-/** Plain-word titles for guidance-card kinds (cards have no label field;
- *  their kind IS the category). */
-const CARD_TITLES: Record<string, string> = {
-  follow_up: "Ask next",
-  might_be_missing: "Might be missing",
-  verify: "Verify",
-  ask_back: "Ask back",
-};
-
-function cardTitle(kind: string): string {
-  return CARD_TITLES[kind] ?? kind.replace(/_/g, " ");
+/** Fallback family titles for guidance cards whose event predates the
+ *  Rust-stamped `label` (same four-word vocabulary as nudges). */
+function cardTitle(label: string | undefined, kind: string): string {
+  const stamped = label?.trim();
+  if (stamped) return stamped;
+  return kind === "anticipate" ? "Pause" : "Get specific";
 }
 
 function formatElapsed(seconds: number): string {
@@ -391,7 +386,7 @@ export default function PillWindow(): JSX.Element {
           kind: "guidance",
           dbId: g.id,
           emoji: g.emoji,
-          title: cardTitle(g.kind),
+          title: cardTitle(g.label, g.kind),
           text: g.text,
           // High-priority guidance stands out from normal "info" cards.
           severity: g.priority === "high" ? "warn" : "info",
@@ -568,16 +563,19 @@ export default function PillWindow(): JSX.Element {
                         </svg>
                       </button>
                       {/* Title line: the recognition layer — the plain-word
-                          category is what makes the item glanceable; the
-                          body below is the teleprompter sentence. Interrupt
-                          titles take the tier color; ambient stay faint. */}
+                          category is what the attention-poor founder glances
+                          at first, so it renders LARGER than the body's
+                          supporting advice (Pass-2.1). Interrupt titles take
+                          the tier color; ambient stay muted. */}
                       {item.title ? (
                         <div
-                          className="mb-0.5 text-[10px] font-semibold uppercase tracking-[0.14em]"
+                          className={`mb-0.5 font-bold uppercase tracking-[0.12em] ${
+                            isNewest ? "text-[13px]" : "text-[11px]"
+                          }`}
                           style={{
                             color: isInterrupt(item.severity)
                               ? dotColor(item.severity)
-                              : "var(--color-text-faint)",
+                              : "var(--color-text-muted)",
                           }}
                         >
                           {item.emoji ? `${item.emoji} ` : ""}
@@ -587,8 +585,8 @@ export default function PillWindow(): JSX.Element {
                       <div
                         className={`leading-snug text-text-primary ${
                           isNewest
-                            ? "text-[15px] font-semibold"
-                            : "text-[13px] font-medium"
+                            ? "text-[14px] font-medium"
+                            : "text-[12px] font-normal"
                         }`}
                       >
                         {!item.title && item.emoji ? `${item.emoji} ` : ""}

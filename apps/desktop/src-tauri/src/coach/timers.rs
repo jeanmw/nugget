@@ -177,11 +177,11 @@ fn pacing_body(run_start: f64, exact: bool, t: f64, floor_mins: f64) -> String {
 fn universal_pacing_spec() -> TimerSpec {
     TimerSpec {
         rule_id: PACING_RULE_ID.to_string(),
-        label: "Let them talk".to_string(),
+        label: crate::coach::nudge_type::NudgeType::LetThemTalk.label().to_string(),
         // Nominal only — PACE-01 fires replace this with the measured
         // run length (`pacing_body`); compiled rules keep their spec text.
         text: "You've had the floor ~2 min.".to_string(),
-        emoji: "👂".to_string(),
+        emoji: crate::coach::nudge_type::NudgeType::LetThemTalk.emoji().to_string(),
         speaker: SpeakerId::Founder,
         window_secs: PACING_WINDOW,
         run_min_secs: PACING_RUN_MIN,

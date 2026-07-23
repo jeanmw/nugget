@@ -7,13 +7,16 @@ import type {
 } from "@/lib/types";
 import { renderMarkdown } from "@/lib/markdown";
 
+/** Kind-derived fallback for rows persisted before the Rust-stamped
+ *  family `label` (2026-07-23) — new rows carry the same four-word
+ *  vocabulary as nudges. */
 const KIND_LABEL: Record<GuidanceKind, string> = {
-  follow_up: "Follow up on",
-  might_be_missing: "You might be missing",
-  verify: "Verify",
-  ask_back: "Ask them",
-  anticipate: "Heads up",
-  surface: "Cover this",
+  follow_up: "Get specific",
+  might_be_missing: "Get specific",
+  verify: "Get specific",
+  ask_back: "Get specific",
+  anticipate: "Pause",
+  surface: "Get specific",
 };
 
 interface GuidancePanelProps {
@@ -245,8 +248,8 @@ export default function GuidancePanel({
                               {card.emoji}
                             </span>
                             <div className="min-w-0 flex-1">
-                              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                                {KIND_LABEL[card.kind] ?? card.kind}
+                              <div className="text-xs font-bold uppercase tracking-[0.14em] text-text-muted">
+                                {card.label?.trim() || (KIND_LABEL[card.kind] ?? card.kind)}
                               </div>
                               <p className="mt-1 text-sm leading-relaxed text-text-primary">
                                 {card.text}

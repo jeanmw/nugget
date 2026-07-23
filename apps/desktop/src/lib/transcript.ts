@@ -185,10 +185,12 @@ export interface SpeakerStatsEvent {
 
 export interface GuidanceCardEvent {
   id: number;
-  kind: "follow_up" | "might_be_missing" | "verify";
+  kind: "follow_up" | "might_be_missing" | "verify" | "ask_back" | "anticipate" | "surface";
   /** Model-assigned importance. "high" pins to the overlay/panel. */
   priority: "high" | "normal";
   emoji: string;
+  /** Rust-stamped family title (same four-word vocabulary as nudges). */
+  label?: string;
   text: string;
   evidenceQuote: string;
   tAnchor: number;

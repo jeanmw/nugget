@@ -37,13 +37,31 @@ pub enum NudgeType {
 
 impl NudgeType {
     /// Plain-word chip label — the five strings users learn to recognize.
+    /// Renamed 2026-07-23 (Pass-2.1 dogfood): the action-verb names read
+    /// as instantly-actionable instructions where the old idioms needed
+    /// decoding mid-call ("Lock it in" — lock what in? "Heads up" —
+    /// about what?). "Let them talk" already passed that test.
     pub fn label(self) -> &'static str {
         match self {
             NudgeType::LetThemTalk => "Let them talk",
-            NudgeType::LockItIn => "Lock it in",
-            NudgeType::PinItDown => "Pin it down",
+            NudgeType::LockItIn => "Confirm next steps",
+            NudgeType::PinItDown => "Get specific",
             NudgeType::TheyAskedYou => "They asked you…",
-            NudgeType::HeadsUp => "Heads up",
+            NudgeType::HeadsUp => "Pause",
+        }
+    }
+
+    /// Fixed per-type emoji — one glyph per family, everywhere (Pass-2.1:
+    /// the model-chosen emoji column rendered the SAME family as 🎯/🛑/🔒/💰
+    /// across one day's calls, destroying the recognition the fixed labels
+    /// exist to build).
+    pub fn emoji(self) -> &'static str {
+        match self {
+            NudgeType::LetThemTalk => "👂",
+            NudgeType::LockItIn => "📅",
+            NudgeType::PinItDown => "🔎",
+            NudgeType::TheyAskedYou => "❓",
+            NudgeType::HeadsUp => "⚠️",
         }
     }
 
@@ -69,6 +87,22 @@ impl NudgeType {
             NudgeType::LetThemTalk | NudgeType::LockItIn => "critical",
             _ => "suggestion",
         }
+    }
+}
+
+/// Family for a GUIDANCE card — same four-word vocabulary as nudges
+/// (Pass-2.1: cards rendered untitled with model-chosen emoji, and the
+/// feedback read them as "nudges with no title"; one vocabulary, every
+/// surface). Conversion-shaped cards are commitment moves regardless of
+/// kind; "anticipate" warns about what's coming; everything else is an
+/// ask-next dig.
+pub fn card_family(kind: &str, text: &str) -> NudgeType {
+    if crate::coach::phase::is_conversion_card(text) {
+        NudgeType::LockItIn
+    } else if kind == "anticipate" {
+        NudgeType::HeadsUp
+    } else {
+        NudgeType::PinItDown
     }
 }
 
@@ -190,7 +224,9 @@ impl TypingPolicy {
 
     /// Overwrite the model-authored severity (dead as a signal — 96%
     /// self-labeled critical) and stamp the type; fixed-label modes get
-    /// the five recognizable titles.
+    /// the five recognizable titles AND the fixed per-type emoji (the
+    /// model-chosen emoji varied within one family — Pass-2.1). Authored
+    /// customs keep the author's label and emoji_default.
     pub fn apply(&self, nudge: &mut Nudge) {
         let Some(default) = self.default else {
             return;
@@ -200,6 +236,7 @@ impl TypingPolicy {
         nudge.nudge_type = Some(ty.slug().to_string());
         if self.fixed_labels {
             nudge.label = ty.label().to_string();
+            nudge.emoji = ty.emoji().to_string();
         }
     }
 }
@@ -229,13 +266,15 @@ mod tests {
         let mut n = nudge("pitching", "Pitching", "critical");
         p.apply(&mut n);
         assert_eq!(n.severity, "suggestion");
-        assert_eq!(n.label, "Heads up");
+        assert_eq!(n.label, "Pause");
+        assert_eq!(n.emoji, "⚠️");
         assert_eq!(n.nudge_type.as_deref(), Some("flag"));
 
         let mut n = nudge("soft_commit", "Soft commit", "suggestion");
         p.apply(&mut n);
         assert_eq!(n.severity, "critical");
-        assert_eq!(n.label, "Lock it in");
+        assert_eq!(n.label, "Confirm next steps");
+        assert_eq!(n.emoji, "📅");
         assert_eq!(n.nudge_type.as_deref(), Some("commit"));
 
         // Unknown ids land on the ambient flag default.
@@ -251,10 +290,10 @@ mod tests {
         let p = TypingPolicy::for_mode("sales", None);
         let mut n = nudge("S-09", "No next step", "critical");
         p.apply(&mut n);
-        assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Lock it in"));
+        assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Confirm next steps"));
         let mut n = nudge("S-02", "Premature pitch", "critical");
         p.apply(&mut n);
-        assert_eq!((n.severity.as_str(), n.label.as_str()), ("suggestion", "Heads up"));
+        assert_eq!((n.severity.as_str(), n.label.as_str()), ("suggestion", "Pause"));
 
         let p = TypingPolicy::for_mode("fundraising", None);
         let mut n = nudge("F-05", "Monologue", "critical");
@@ -262,13 +301,13 @@ mod tests {
         assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Let them talk"));
         let mut n = nudge("F-02", "Numbers evasion", "critical");
         p.apply(&mut n);
-        assert_eq!((n.severity.as_str(), n.label.as_str()), ("suggestion", "Pin it down"));
+        assert_eq!((n.severity.as_str(), n.label.as_str()), ("suggestion", "Get specific"));
         // F-04 keeps interrupt tier despite its Heads-up type — the
         // rulebook's top-priority stop-mid-sentence rule (§8.3
         // author-says-interrupt arm).
         let mut n = nudge("F-04", "Unforced error", "suggestion");
         p.apply(&mut n);
-        assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Heads up"));
+        assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Pause"));
     }
 
     #[test]
@@ -341,6 +380,7 @@ mod tests {
         let p = TypingPolicy::for_mode("custom:generated", Some(&cm));
         let mut n = nudge(&rule_id, "Some Rule Name", "suggestion");
         p.apply(&mut n);
-        assert_eq!(n.label, "Heads up");
+        assert_eq!(n.label, "Pause");
+        assert_eq!(n.emoji, "⚠️");
     }
 }

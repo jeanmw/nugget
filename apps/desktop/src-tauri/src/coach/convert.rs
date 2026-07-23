@@ -277,8 +277,8 @@ pub async fn run_converter(
                 }
                 tracing::info!(rule = CONVERT_RULE_ID, %text, "commitment converter fire");
                 let nudge = Nudge {
-                    emoji: "🔒".to_string(),
-                    label: "Lock it in".to_string(),
+                    emoji: crate::coach::nudge_type::NudgeType::LockItIn.emoji().to_string(),
+                    label: crate::coach::nudge_type::NudgeType::LockItIn.label().to_string(),
                     text,
                     severity: "critical".to_string(),
                     rule: CONVERT_RULE_ID.to_string(),

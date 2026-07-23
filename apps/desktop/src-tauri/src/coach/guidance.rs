@@ -54,6 +54,11 @@ pub struct GuidanceCard {
     #[serde(default = "default_normal_priority")]
     pub priority: String,
     pub emoji: String,
+    /// Family title (the same four-word vocabulary as nudges), stamped by
+    /// the forwarder from `nudge_type::card_family` — the model never
+    /// emits it, so it must default.
+    #[serde(default)]
+    pub label: String,
     pub text: String,
     pub evidence_quote: String,
     /// End-timestamp (seconds) of the most recent utterance the card is

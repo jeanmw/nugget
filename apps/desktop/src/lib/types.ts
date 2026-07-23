@@ -349,6 +349,9 @@ export interface GuidanceCardRow {
   /** Model-assigned importance. "high" pins to the overlay/panel. */
   priority: "high" | "normal";
   emoji: string;
+  /** Rust-stamped family title (same four-word vocabulary as nudges);
+   *  empty for rows persisted before 2026-07-23. */
+  label?: string;
   text: string;
   evidenceQuote: string;
   tAnchor: number;

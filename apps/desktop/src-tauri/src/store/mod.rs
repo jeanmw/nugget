@@ -304,6 +304,11 @@ pub struct GuidanceCardRow {
     #[serde(default = "default_normal_priority")]
     pub priority: String,
     pub emoji: String,
+    /// Family title (same four-word vocabulary as nudges). Empty on rows
+    /// persisted before 2026-07-23 — the UI falls back to a kind-derived
+    /// title.
+    #[serde(default)]
+    pub label: String,
     pub text: String,
     #[serde(rename = "evidenceQuote")]
     pub evidence_quote: String,
@@ -506,6 +511,8 @@ impl Store {
         add_column_if_missing(&conn, "nudges", "suppressed", "TEXT")?;
         add_column_if_missing(&conn, "nudges", "wanted_live", "INTEGER NOT NULL DEFAULT 0")?;
         add_column_if_missing(&conn, "guidance_cards", "suppressed", "TEXT")?;
+        // Family title for cards (Pass-2.1: one vocabulary, every surface).
+        add_column_if_missing(&conn, "guidance_cards", "label", "TEXT NOT NULL DEFAULT ''")?;
         add_column_if_missing(
             &conn,
             "guidance_cards",
@@ -1101,7 +1108,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
 
         let mut g_stmt = conn.prepare(
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live, label
              FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let guidance: Vec<GuidanceCardRow> = g_stmt
@@ -1118,6 +1125,7 @@ impl Store {
                     dismissed: row.get::<_, i32>(7)? != 0,
                     suppressed: row.get(9)?,
                     wanted_live: row.get::<_, i32>(10)? != 0,
+                    label: row.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1212,6 +1220,7 @@ impl Store {
         kind: &str,
         priority: &str,
         emoji: &str,
+        label: &str,
         text: &str,
         evidence_quote: &str,
         t_anchor: f64,
@@ -1221,13 +1230,14 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
             "INSERT INTO guidance_cards
-                (session_id, kind, priority, emoji, text, evidence_quote, t_anchor, created_at, suppressed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                (session_id, kind, priority, emoji, label, text, evidence_quote, t_anchor, created_at, suppressed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 session_id,
                 kind,
                 priority,
                 emoji,
+                label,
                 text,
                 evidence_quote,
                 t_anchor,
@@ -1267,10 +1277,10 @@ impl Store {
         // Live cards only — suppressed rows exist for the review surface,
         // never for the in-call panel.
         let sql = if include_dismissed {
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live, label
              FROM guidance_cards WHERE session_id = ?1 AND suppressed IS NULL ORDER BY id ASC"
         } else {
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live, label
              FROM guidance_cards WHERE session_id = ?1 AND dismissed = 0 AND suppressed IS NULL ORDER BY id ASC"
         };
         let mut stmt = conn.prepare(sql)?;
@@ -1288,6 +1298,7 @@ impl Store {
                     dismissed: row.get::<_, i32>(7)? != 0,
                     suppressed: row.get(9)?,
                     wanted_live: row.get::<_, i32>(10)? != 0,
+                    label: row.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
