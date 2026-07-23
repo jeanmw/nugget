@@ -112,7 +112,16 @@ fn counterpart_of(speaker: SpeakerId) -> SpeakerId {
 /// duration alone lets a long "mm-hmm" reset it); if they never spoke
 /// inside the snapshot's lookback the run may predate what we can see,
 /// so claim a floor ("N+ min"), never a rounded guess.
-fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64) -> String {
+///
+/// `floor_mins` is derived from the FIRING SPEC's voiced threshold, not a
+/// constant — the fundraising long-form variant fires at 240s, and a
+/// "~2 min" body on it would be the same broken-time-tracking read in
+/// the one mode where 2 minutes of floor is explicitly fine. (The floor
+/// states what the threshold guarantees in VOICED terms; a brief
+/// substantive counterpart turn inside the tolerance can make the
+/// since-they-spoke run shorter than the claim — accepted, the voiced
+/// monologue is the fact being reported.)
+fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64, floor_mins: f64) -> String {
     let counterpart = counterpart_of(speaker);
     let run_start = snap
         .recent
@@ -126,8 +135,7 @@ fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64) -> String {
         .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))));
     match run_start {
         Some(start) => {
-            // Never claim less than the ~2 min the threshold guarantees.
-            let mins = ((t - start) / 60.0).round().max(2.0) as u32;
+            let mins = ((t - start) / 60.0).round().max(floor_mins) as u32;
             format!("You've had the floor ~{mins} min.")
         }
         None => {
@@ -136,7 +144,7 @@ fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64) -> String {
                 .iter()
                 .map(|u| u.t_start)
                 .fold(t, f64::min);
-            let mins = ((t - earliest) / 60.0).floor().max(2.0) as u32;
+            let mins = ((t - earliest) / 60.0).floor().max(floor_mins) as u32;
             format!("You've had the floor {mins}+ min.")
         }
     }
@@ -163,6 +171,18 @@ fn universal_pacing_spec() -> TimerSpec {
     }
 }
 
+/// Shared threshold→shape derivation (window slack, engagement
+/// tolerance, min re-fire gap). Compiled rules and the fundraising
+/// long-form variant must stay on the SAME calibration — retuning one
+/// must retune the other, so the formulas live once.
+fn derive_timer_shape(threshold: f64) -> (f64, f64, f64) {
+    (
+        threshold * CUSTOM_WINDOW_FACTOR,
+        (threshold * CUSTOM_OTHER_MAX_FRACTION).clamp(8.0, 20.0),
+        threshold.max(PACING_MIN_GAP),
+    )
+}
+
 /// The long-form variant fundraising gets: same rule id (one pacing
 /// family for debounce/dedup/telemetry), thresholds derived at 240s via
 /// the compiled-timer ratios so only past-pitch-length rambles fire.
@@ -170,10 +190,8 @@ fn fundraising_pacing_spec() -> TimerSpec {
     let mut spec = universal_pacing_spec();
     spec.text = "You've had the floor ~4 min.".to_string();
     spec.speech_min_secs = FUNDRAISING_SPEECH_MIN;
-    spec.window_secs = FUNDRAISING_SPEECH_MIN * CUSTOM_WINDOW_FACTOR;
-    spec.other_max_secs =
-        (FUNDRAISING_SPEECH_MIN * CUSTOM_OTHER_MAX_FRACTION).clamp(8.0, 20.0);
-    spec.min_gap_secs = FUNDRAISING_SPEECH_MIN.max(PACING_MIN_GAP);
+    (spec.window_secs, spec.other_max_secs, spec.min_gap_secs) =
+        derive_timer_shape(FUNDRAISING_SPEECH_MIN);
     spec
 }
 
@@ -204,6 +222,7 @@ fn specs_from_rule(rule: &MethodologyRule) -> Vec<TimerSpec> {
         LexicalSpeaker::Counterpart => &[SpeakerId::Prospect],
         LexicalSpeaker::Any => &[SpeakerId::Founder, SpeakerId::Prospect],
     };
+    let (window_secs, other_max_secs, min_gap_secs) = derive_timer_shape(threshold);
     speakers
         .iter()
         .map(|&speaker| TimerSpec {
@@ -216,10 +235,10 @@ fn specs_from_rule(rule: &MethodologyRule) -> Vec<TimerSpec> {
                 rule.emoji_default.clone()
             },
             speaker,
-            window_secs: threshold * CUSTOM_WINDOW_FACTOR,
+            window_secs,
             speech_min_secs: threshold,
-            other_max_secs: (threshold * CUSTOM_OTHER_MAX_FRACTION).clamp(8.0, 20.0),
-            min_gap_secs: threshold.max(PACING_MIN_GAP),
+            other_max_secs,
+            min_gap_secs,
         })
         .collect()
 }
@@ -253,12 +272,12 @@ pub fn specs_for_mode(
 
 /// Fire-anchor discipline for the observer's tick loop: fires must be
 /// grounded in speech observed on THIS observer's watch AND outside any
-/// sanctioned demo segment. While a demo is live the origin ADVANCES
-/// with the transcript head, so when the demo window lapses the trailing
-/// speech window has to refill with POST-demo monologue before anything
-/// may fire — without this, deferral turns into deferred misfire (the
-/// 2026-07-22 sales PACE-01 fired at 4:38 anchored in the very demo
-/// monologue it had just deferred through).
+/// sanctioned segment (demo or wind-down). While a sanctioned segment is
+/// live the origin ADVANCES with the transcript head, so when the
+/// segment lapses the trailing speech window has to refill with fresh
+/// monologue before anything may fire — without this, deferral turns
+/// into deferred misfire (the 2026-07-22 sales PACE-01 fired at 4:38
+/// anchored in the very demo monologue it had just deferred through).
 #[derive(Debug, Default)]
 struct TickAnchors {
     origin_t: Option<f64>,
@@ -266,12 +285,13 @@ struct TickAnchors {
 
 impl TickAnchors {
     /// The fire-anchor origin for this tick, or `None` when the tick must
-    /// not evaluate at all (no content yet, or a demo in progress).
-    fn on_tick(&mut self, latest_t_end: f64, in_demo: bool) -> Option<f64> {
+    /// not evaluate at all (no content yet, or a sanctioned segment in
+    /// progress).
+    fn on_tick(&mut self, latest_t_end: f64, sanctioned: bool) -> Option<f64> {
         if latest_t_end <= 0.0 {
             return None;
         }
-        if in_demo {
+        if sanctioned {
             self.origin_t = Some(latest_t_end);
             return None;
         }
@@ -319,9 +339,12 @@ fn check_timer(
     {
         *last_fired_t = Some(t);
         // Compiled rules keep the author's own nudge_action verbatim; only
-        // the universal pacing rule states a measured duration.
+        // the universal pacing rule states a measured duration, floored at
+        // what THIS spec's threshold guarantees (2 min standard, 4 min
+        // fundraising long-form).
         let text = if spec.rule_id == PACING_RULE_ID {
-            pacing_body(snap, spec.speaker, t)
+            let floor_mins = (spec.speech_min_secs / 60.0).round().max(1.0);
+            pacing_body(snap, spec.speaker, t, floor_mins)
         } else {
             spec.text.clone()
         };
@@ -369,26 +392,34 @@ pub async fn run_timer_observer(
             }
         }
 
-        let (snap, in_demo) = {
+        let (snap, sanctioned) = {
             let buf = buffer.lock().await;
+            let signals = buf.det_signals();
+            // RAW flags, not the collapsed phase(): WindDown outranks Demo
+            // in phase() precedence, so a weak-pair wrap cue mid-demo
+            // ("next steps" + "get back to you" is routine demo talk)
+            // would otherwise flip in_demo false while the screen-share
+            // monologue is still running — un-deferring the exact fire
+            // TickAnchors exists to block. Wind-down defers timers too:
+            // "let them talk" at a closing is the same misread as during
+            // a demo (they should be locking next steps — fundraising's
+            // F-05 prompt states this rule; the deterministic timer must
+            // not escape it).
             (
                 buf.snapshot_for_general(lookback),
-                matches!(
-                    buf.det_signals().phase(),
-                    crate::coach::phase::CallPhase::Demo
-                ),
+                signals.phase_is_demo || signals.phase_is_winddown,
             )
         };
-        // A demo segment IS a sanctioned monologue — "let them talk"
-        // during an agreed screen-share is the one tester-class misread
-        // ("but YOU were telling the story"). Deferral, not suppression:
-        // the window re-evaluates once the demo cues age out — but the
-        // origin rides the transcript head through the demo so the
-        // deferred-through speech can never anchor a later fire. On the
-        // first content tick outside a demo, everything earlier is
-        // pre-observer transcript (resume preload / pre-swap
+        // A demo (or closing) segment IS a sanctioned monologue — "let
+        // them talk" during an agreed screen-share is the one tester-class
+        // misread ("but YOU were telling the story"). Deferral, not
+        // suppression: the window re-evaluates once the cues age out —
+        // but the origin rides the transcript head through the segment so
+        // the deferred-through speech can never anchor a later fire. On
+        // the first content tick outside a sanctioned segment, everything
+        // earlier is pre-observer transcript (resume preload / pre-swap
         // conversation), never a valid anchor either.
-        let Some(origin) = anchors.on_tick(snap.latest_t_end, in_demo) else {
+        let Some(origin) = anchors.on_tick(snap.latest_t_end, sanctioned) else {
             continue;
         };
 
@@ -708,6 +739,18 @@ mod tests {
         assert_eq!(n.text, "You've had the floor ~7 min.");
         let pitch = monologue(210.0, 0.0);
         assert!(check_timer(&pitch, spec, &mut None, 0.0, true).is_none());
+
+        // The body floor derives from THIS spec's threshold: a brief
+        // substantive investor turn inside the engagement tolerance must
+        // not shrink the claim below the 4 minutes the long-form
+        // threshold guarantees (a "~1 min" or "~2 min" body here is the
+        // broken-time-tracking read the floor exists to prevent).
+        let mut interjected = monologue(420.0, 0.0);
+        interjected
+            .recent
+            .push(utt(350.0, 355.0, SpeakerId::Prospect, "and how big is the team"));
+        let n = check_timer(&interjected, spec, &mut None, 0.0, true).expect("still fires");
+        assert_eq!(n.text, "You've had the floor ~4 min.");
     }
 
     #[test]
