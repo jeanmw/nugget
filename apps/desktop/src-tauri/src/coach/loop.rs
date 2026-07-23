@@ -779,19 +779,24 @@ pub async fn run_coach_loop(
                 // Typed vocabulary (Track A): type/severity/label derive
                 // from the RULE, never from the model's self-assessment.
                 precheck.typing.apply(&mut nudge);
-                // Teleprompter shape: the body must BE the next sentence.
+                // Teleprompter shape: the body must BE the next sentence —
+                // filler openers are stripped in place, praise and
+                // advice-about-advice drop.
                 if precheck.typing.shape_enforced {
-                    if let Some(reason) = suppress::shape_rejection(&nudge.text) {
-                        drop_counters
-                            .exclusion
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        tracing::info!(
-                            rule = %nudge.rule,
-                            text = %nudge.text,
-                            reason,
-                            "shape: dropped non-teleprompter nudge body"
-                        );
-                        continue;
+                    match suppress::teleprompter_shape(&nudge.text) {
+                        Ok(clean) => nudge.text = clean,
+                        Err(reason) => {
+                            drop_counters
+                                .exclusion
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            tracing::info!(
+                                rule = %nudge.rule,
+                                text = %nudge.text,
+                                reason,
+                                "shape: dropped non-teleprompter nudge body"
+                            );
+                            continue;
+                        }
                     }
                 }
 

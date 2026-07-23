@@ -10,6 +10,7 @@ import {
   resumeLiveSession,
   regenerateAudit,
   saveCustomMode,
+  setWantedLive,
   updateSessionTitle,
 } from "@/lib/ipc";
 import { useActiveSession } from "@/context/ActiveSessionContext";
@@ -94,6 +95,29 @@ export function isAuditStale(
   return auditMs < endedMs;
 }
 
+/** A coaching item the live rationing withheld — shown in its own review
+ *  section (never inline in the transcript) with the "I'd have wanted
+ *  this live" preference tap. */
+type SuppressedItem = {
+  kind: "nudge" | "guidance";
+  id: number;
+  emoji: string;
+  title: string;
+  text: string;
+  tAnchor: number;
+  /** Drop-reason slug ("cadence"|"similar"|"anchor"|"phase"|"secured"). */
+  reason: string;
+  wantedLive: boolean;
+};
+
+const SUPPRESS_REASON_LABEL: Record<string, string> = {
+  cadence: "held back: pacing",
+  similar: "held back: repeat",
+  anchor: "held back: moment already covered",
+  phase: "held back: demo/wind-down",
+  secured: "held back: next step already locked",
+};
+
 export default function ReviewSession(): JSX.Element {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
@@ -117,6 +141,7 @@ export default function ReviewSession(): JSX.Element {
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   const [guidanceCards, setGuidanceCards] = useState<GuidanceCardRow[]>([]);
+  const [suppressedItems, setSuppressedItems] = useState<SuppressedItem[]>([]);
   const [asks, setAsks] = useState<SessionAskRow[]>([]);
   /** Gates the audit-only options in the ExportMenu. */
   const [hasAudit, setHasAudit] = useState(false);
@@ -172,9 +197,16 @@ export default function ReviewSession(): JSX.Element {
 
       setReviewData(data);
       setTitle(data.title || DEFAULT_SESSION_TITLE);
-      setLines(annotateNudgedLines(data));
+      // Suppressed rows exist for the "suppressed moments" section only —
+      // they never annotate the transcript or join the live lists.
+      const liveData = {
+        ...data,
+        nudges: data.nudges.filter((n) => !n.suppressed),
+        guidance: (data.guidance ?? []).filter((g) => !g.suppressed),
+      };
+      setLines(annotateNudgedLines(liveData));
       setReviewNudges(
-        data.nudges.map((n) => ({
+        liveData.nudges.map((n) => ({
           id: n.id,
           emoji: n.emoji,
           label: n.label ?? "",
@@ -186,7 +218,35 @@ export default function ReviewSession(): JSX.Element {
           nudgeType: n.nudgeType ?? null,
         })),
       );
-      setGuidanceCards(data.guidance ?? []);
+      setGuidanceCards(liveData.guidance);
+      setSuppressedItems(
+        [
+          ...data.nudges
+            .filter((n) => n.suppressed)
+            .map((n) => ({
+              kind: "nudge" as const,
+              id: n.id,
+              emoji: n.emoji,
+              title: n.label?.trim() || "Nudge",
+              text: n.text,
+              tAnchor: n.tAnchor,
+              reason: n.suppressed ?? "",
+              wantedLive: n.wantedLive ?? false,
+            })),
+          ...(data.guidance ?? [])
+            .filter((g) => g.suppressed)
+            .map((g) => ({
+              kind: "guidance" as const,
+              id: g.id,
+              emoji: g.emoji,
+              title: g.kind.replace(/_/g, " "),
+              text: g.text,
+              tAnchor: g.tAnchor,
+              reason: g.suppressed ?? "",
+              wantedLive: g.wantedLive ?? false,
+            })),
+        ].sort((a, b) => a.tAnchor - b.tAnchor),
+      );
       setAsks(data.asks ?? []);
       setElapsed(data.durationSec);
 
@@ -439,6 +499,22 @@ export default function ReviewSession(): JSX.Element {
       () => setHighlightedLineIdx(null),
       3800,
     );
+  }, []);
+
+  /** Toggle the "I'd have wanted this live" preference tap on a
+   *  suppressed item — optimistic local flip, persisted via IPC. */
+  const handleWantedLive = useCallback((item: SuppressedItem) => {
+    const next = !item.wantedLive;
+    setSuppressedItems((prev) =>
+      prev.map((s) =>
+        s.kind === item.kind && s.id === item.id
+          ? { ...s, wantedLive: next }
+          : s,
+      ),
+    );
+    void setWantedLive(item.kind, item.id, next).catch((e) => {
+      console.error("failed to persist wanted-live flag", e);
+    });
   }, []);
 
   /** Jump to a transcript line from the Nudge History. Already on the
@@ -832,6 +908,55 @@ export default function ReviewSession(): JSX.Element {
                         </button>
                       );
                     })}
+                  </div>
+                </CollapsibleSection>
+              </div>
+            )}
+            {suppressedItems.length > 0 && (
+              <div className="mt-6">
+                <CollapsibleSection
+                  title="Suppressed moments"
+                  preview={`${suppressedItems.length} held back live`}
+                >
+                  <p className="mb-3 text-xs text-text-muted">
+                    Coaching the live rationing held back to keep the call
+                    quiet. Tap the flag on anything you&rsquo;d have wanted in
+                    the moment — it tunes what surfaces live.
+                  </p>
+                  <div className="space-y-2">
+                    {suppressedItems.map((item) => (
+                      <div
+                        key={`${item.kind}-${item.id}`}
+                        className="flex items-start gap-3 rounded-xl border border-border-subtle bg-surface-2/50 px-4 py-3"
+                      >
+                        <span className="text-xl leading-none opacity-70">
+                          {item.emoji}
+                        </span>
+                        <div className="flex-1">
+                          <span className="mb-0.5 block text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                            {item.title} ·{" "}
+                            {SUPPRESS_REASON_LABEL[item.reason] ?? "held back"}
+                          </span>
+                          <div className="text-sm text-text-muted">
+                            {item.text}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleWantedLive(item)}
+                          className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                            item.wantedLive
+                              ? "border-accent bg-accent/15 text-accent"
+                              : "border-border-subtle text-text-faint hover:text-text-muted"
+                          }`}
+                          title="Record that you'd have wanted this during the call"
+                        >
+                          {item.wantedLive
+                            ? "✓ Wanted live"
+                            : "I'd have wanted this live"}
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </CollapsibleSection>
               </div>

@@ -163,12 +163,15 @@ where
             // probe-hold.
             nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
             precheck.typing.apply(&mut nudge);
-            if precheck.typing.shape_enforced
-                && crate::coach::suppress::shape_rejection(&nudge.text).is_some()
-            {
-                drops.hygiene += 1;
-                tick_t += tick_step;
-                continue;
+            if precheck.typing.shape_enforced {
+                match crate::coach::suppress::teleprompter_shape(&nudge.text) {
+                    Ok(clean) => nudge.text = clean,
+                    Err(_) => {
+                        drops.hygiene += 1;
+                        tick_t += tick_step;
+                        continue;
+                    }
+                }
             }
             let anchor_u = anchor_utterance(&nudge.evidence_quote, &new_utterances)
                 .or_else(|| anchor_utterance(&nudge.evidence_quote, &window_utterances));

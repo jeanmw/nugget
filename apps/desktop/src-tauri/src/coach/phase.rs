@@ -80,7 +80,17 @@ const PHASE_WRAP_CUES: &[&str] = &[
 /// pair across groups.
 const WEAK_WRAP_GROUPS: &[&[&str]] = &[
     &["circle back"],
-    &["we'll sync", "we will sync", "we can sync", "let's sync", "sync internally"],
+    &[
+        "we'll sync",
+        "we will sync",
+        "we can sync",
+        "let's sync",
+        "sync internally",
+        // "We'll do a quick sync and get back to you" — the 2026-07-22
+        // press-call closing the pair rule missed by three words.
+        "quick sync",
+        "a quick sync",
+    ],
     &["we'll let you know", "we will let you know"],
     &["next steps"],
     &["get back to you"],

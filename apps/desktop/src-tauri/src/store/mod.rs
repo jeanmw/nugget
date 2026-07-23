@@ -88,7 +88,9 @@ CREATE TABLE IF NOT EXISTS nudges (
     created_at TEXT,
     dismissed INTEGER NOT NULL DEFAULT 0,
     expanded INTEGER NOT NULL DEFAULT 0,
-    nudge_type TEXT
+    nudge_type TEXT,
+    suppressed TEXT,
+    wanted_live INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_nudges_session ON nudges(session_id);
 
@@ -109,7 +111,9 @@ CREATE TABLE IF NOT EXISTS guidance_cards (
     evidence_quote TEXT NOT NULL DEFAULT '',
     t_anchor REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    dismissed INTEGER NOT NULL DEFAULT 0
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    suppressed TEXT,
+    wanted_live INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_guidance_session ON guidance_cards(session_id);
 
@@ -274,6 +278,14 @@ pub struct NudgeRow {
     /// on this field + the rule id, not on severity.
     #[serde(rename = "nudgeType", default)]
     pub nudge_type: Option<String>,
+    /// Drop-reason slug when this item never surfaced live ("cadence"|
+    /// "similar"|"anchor"). NULL = the founder saw it. Review shows
+    /// suppressed items in their own section, never inline.
+    #[serde(default)]
+    pub suppressed: Option<String>,
+    /// Review-surface "I'd have wanted this live" tap.
+    #[serde(rename = "wantedLive", default)]
+    pub wanted_live: bool,
 }
 
 /// Serde default for `GuidanceCardRow::priority` — old rows (persisted
@@ -300,6 +312,13 @@ pub struct GuidanceCardRow {
     #[serde(rename = "createdAt")]
     pub created_at: String,
     pub dismissed: bool,
+    /// Drop-reason slug when the card never surfaced live ("cadence"|
+    /// "similar"|"anchor"|"phase"|"secured"). NULL = surfaced.
+    #[serde(default)]
+    pub suppressed: Option<String>,
+    /// Review-surface "I'd have wanted this live" tap.
+    #[serde(rename = "wantedLive", default)]
+    pub wanted_live: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,6 +497,21 @@ impl Store {
         // "unanswered"|"flag"). Nullable — General observations, lexical
         // count-updates and pre-Track-A rows have none.
         add_column_if_missing(&conn, "nudges", "nudge_type", "TEXT")?;
+        // Suppressed-but-persisted items (Pass-2 dogfood ask: "the
+        // suppressed nudges that are still worthwhile did not appear in
+        // the transcript at all"). NULL = surfaced live; else the drop
+        // reason slug ("cadence"|"similar"|"anchor"|"phase"|"secured").
+        // wanted_live records the review-surface "I'd have wanted this
+        // live" tap — preference data for future suppression tuning.
+        add_column_if_missing(&conn, "nudges", "suppressed", "TEXT")?;
+        add_column_if_missing(&conn, "nudges", "wanted_live", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column_if_missing(&conn, "guidance_cards", "suppressed", "TEXT")?;
+        add_column_if_missing(
+            &conn,
+            "guidance_cards",
+            "wanted_live",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
         // Per-session coach suppression-drop counts, serialized
         // `{"gate_nudge":n,"gate_guidance":n,"debounce":n,"dwell":n}` at
         // session stop. Nullable — sessions predating the column (or
@@ -601,7 +635,7 @@ impl Store {
                 ended_at = ?2,
                 duration_sec = ?3,
                 end_reason = ?4,
-                nudge_count = (SELECT COUNT(*) FROM nudges WHERE session_id = ?1)
+                nudge_count = (SELECT COUNT(*) FROM nudges WHERE session_id = ?1 AND suppressed IS NULL)
             WHERE id = ?1",
             rusqlite::params![id, ended_at, duration_sec, end_reason],
         )?;
@@ -678,7 +712,7 @@ impl Store {
     pub fn session_telemetry_counts(&self, id: &str) -> Result<SessionTelemetryCounts> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let nudge_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM nudges WHERE session_id = ?1",
+            "SELECT COUNT(*) FROM nudges WHERE session_id = ?1 AND suppressed IS NULL",
             rusqlite::params![id],
             |row| row.get(0),
         )?;
@@ -880,12 +914,13 @@ impl Store {
         evidence_quote: &str,
         t_anchor: f64,
         nudge_type: Option<&str>,
+        suppressed: Option<&str>,
     ) -> Result<i64> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let created_at = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at, nudge_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at, nudge_type],
+            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at, nudge_type, suppressed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at, nudge_type, suppressed],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -928,8 +963,9 @@ impl Store {
         // rows (nudge_type NULL) keep the old severity='critical'
         // meaning. Groups by LOWER(TRIM(rule)) so freeform rule
         // spellings collapse to one bucket.
-        const IS_FLAG: &str = "((n.nudge_type IS NOT NULL AND LOWER(TRIM(n.rule)) != 'proactive' AND n.rule != 'CONVERT-01') \
-                OR (n.nudge_type IS NULL AND n.severity = 'critical'))";
+        const IS_FLAG: &str = "(n.suppressed IS NULL \
+                AND ((n.nudge_type IS NOT NULL AND LOWER(TRIM(n.rule)) != 'proactive' AND n.rule != 'CONVERT-01') \
+                OR (n.nudge_type IS NULL AND n.severity = 'critical')))";
         let sql = format!(
             "SELECT
                 s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.mode, s.nudge_count,
@@ -1043,7 +1079,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
 
         let mut n_stmt = conn.prepare(
-            "SELECT id, emoji, label, text, severity, rule, evidence_quote, t_anchor, nudge_type
+            "SELECT id, emoji, label, text, severity, rule, evidence_quote, t_anchor, nudge_type, suppressed, wanted_live
              FROM nudges WHERE session_id = ?1 ORDER BY t_anchor ASC",
         )?;
         let nudges: Vec<NudgeRow> = n_stmt
@@ -1058,12 +1094,14 @@ impl Store {
                     evidence_quote: row.get(6)?,
                     t_anchor: row.get(7)?,
                     nudge_type: row.get(8)?,
+                    suppressed: row.get(9)?,
+                    wanted_live: row.get::<_, i32>(10)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
 
         let mut g_stmt = conn.prepare(
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live
              FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let guidance: Vec<GuidanceCardRow> = g_stmt
@@ -1078,6 +1116,8 @@ impl Store {
                     t_anchor: row.get(5)?,
                     created_at: row.get(6)?,
                     dismissed: row.get::<_, i32>(7)? != 0,
+                    suppressed: row.get(9)?,
+                    wanted_live: row.get::<_, i32>(10)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1165,6 +1205,7 @@ impl Store {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_guidance_card(
         &self,
         session_id: &str,
@@ -1175,12 +1216,13 @@ impl Store {
         evidence_quote: &str,
         t_anchor: f64,
         created_at: &str,
+        suppressed: Option<&str>,
     ) -> Result<i64> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
             "INSERT INTO guidance_cards
-                (session_id, kind, priority, emoji, text, evidence_quote, t_anchor, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (session_id, kind, priority, emoji, text, evidence_quote, t_anchor, created_at, suppressed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 session_id,
                 kind,
@@ -1189,10 +1231,31 @@ impl Store {
                 text,
                 evidence_quote,
                 t_anchor,
-                created_at
+                created_at,
+                suppressed
             ],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// Flip the review-surface "I'd have wanted this live" flag on a
+    /// suppressed nudge or guidance card — preference data for future
+    /// suppression tuning.
+    pub fn set_wanted_live(&self, kind: &str, id: i64, wanted: bool) -> Result<()> {
+        let table = match kind {
+            "nudge" => "nudges",
+            "guidance" => "guidance_cards",
+            other => anyhow::bail!("unknown wanted_live kind: {other}"),
+        };
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let rows = conn.execute(
+            &format!("UPDATE {table} SET wanted_live = ?1 WHERE id = ?2"),
+            rusqlite::params![wanted as i64, id],
+        )?;
+        if rows == 0 {
+            anyhow::bail!("{kind} {id} not found");
+        }
+        Ok(())
     }
 
     pub fn list_guidance_cards(
@@ -1201,12 +1264,14 @@ impl Store {
         include_dismissed: bool,
     ) -> Result<Vec<GuidanceCardRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
+        // Live cards only — suppressed rows exist for the review surface,
+        // never for the in-call panel.
         let sql = if include_dismissed {
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority
-             FROM guidance_cards WHERE session_id = ?1 ORDER BY id ASC"
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live
+             FROM guidance_cards WHERE session_id = ?1 AND suppressed IS NULL ORDER BY id ASC"
         } else {
-            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority
-             FROM guidance_cards WHERE session_id = ?1 AND dismissed = 0 ORDER BY id ASC"
+            "SELECT id, kind, emoji, text, evidence_quote, t_anchor, created_at, dismissed, priority, suppressed, wanted_live
+             FROM guidance_cards WHERE session_id = ?1 AND dismissed = 0 AND suppressed IS NULL ORDER BY id ASC"
         };
         let mut stmt = conn.prepare(sql)?;
         let rows: Vec<GuidanceCardRow> = stmt
@@ -1221,6 +1286,8 @@ impl Store {
                     t_anchor: row.get(5)?,
                     created_at: row.get(6)?,
                     dismissed: row.get::<_, i32>(7)? != 0,
+                    suppressed: row.get(9)?,
+                    wanted_live: row.get::<_, i32>(10)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1851,7 +1918,7 @@ mod tests {
             .expect("create session");
 
         let id = store
-            .insert_nudge("sess-n", "⚠️", "Pitching", "Stop pitching", "critical", "pitching", "we love it", 12.5, Some("flag"))
+            .insert_nudge("sess-n", "⚠️", "Pitching", "Stop pitching", "critical", "pitching", "we love it", 12.5, Some("flag"), None)
             .expect("insert nudge");
         assert!(id > 0);
 
@@ -1927,7 +1994,7 @@ mod tests {
         }
 
         let id = store
-            .insert_nudge("sess-old", "⚠️", "Dig deeper", "Ask for a specific example", "suggestion", "vague", "", 33.0, None)
+            .insert_nudge("sess-old", "⚠️", "Dig deeper", "Ask for a specific example", "suggestion", "vague", "", 33.0, None, None)
             .expect("insert after migration");
         store.dismiss_nudge(id).expect("dismiss nudge");
         store.mark_nudge_expanded(id).expect("expand nudge");

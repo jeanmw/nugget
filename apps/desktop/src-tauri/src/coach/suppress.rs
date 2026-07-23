@@ -259,6 +259,14 @@ pub struct PrecheckCfg {
     /// General — its GEN-05/06 observations ARE the wind-down feature and
     /// its rules are structural, not content coaching.
     pub phase_masks_enabled: bool,
+    /// Damage-prevention rules that stay live through Demo/WindDown
+    /// (2026-07-22 Pass-2 dogfood: the demo mask silenced a press mode's
+    /// own don't-say-that rules while the founder discussed a lawsuit on
+    /// a screen-share). A sanctioned monologue sanctions the FORMAT, not
+    /// the content: structure coaching pauses, "stop — you're hurting
+    /// yourself" never does. Fundraising: F-04; custom: the author's
+    /// StopAndRedirect rules.
+    pub mask_exempt: HashSet<String>,
     /// Per-mode grace window (secs). Fundraising runs a shorter one — see
     /// `FUNDRAISING_ANSWER_GRACE_SECS`. The derived Default is 0.0, which
     /// is inert because the default `grace_rules` set is empty.
@@ -274,6 +282,13 @@ impl PrecheckCfg {
         let mut grace: HashSet<String> = HashSet::new();
         let mut commit: HashSet<String> = HashSet::new();
         let mut hold_exempt: HashSet<String> = HashSet::new();
+        let mut mask_exempt: HashSet<String> = HashSet::new();
+        if mode_wire == "fundraising" {
+            // Unsolicited-weakness disclosure is damage-prevention — a
+            // founder can hurt themselves mid-demo/mid-close as easily as
+            // mid-pitch.
+            mask_exempt.insert("F-04".into());
+        }
         match mode_wire {
             "discovery" => {
                 grace.insert("pitching".into());
@@ -318,10 +333,16 @@ impl PrecheckCfg {
             for r in &cm.coach_rules {
                 let id = normalize_rule(&r.id);
                 match r.family {
-                    RuleFamily::StopAndRedirect if r.target == RuleTarget::User => {
-                        let hay = format!("{} {}", r.name, r.trigger).to_lowercase();
-                        if TALKING_HINTS.iter().any(|h| hay.contains(h)) {
-                            grace.insert(id);
+                    RuleFamily::StopAndRedirect => {
+                        // The author's stop-NOW rules are damage
+                        // prevention: they never pause for a demo or a
+                        // wind-down.
+                        mask_exempt.insert(id.clone());
+                        if r.target == RuleTarget::User {
+                            let hay = format!("{} {}", r.name, r.trigger).to_lowercase();
+                            if TALKING_HINTS.iter().any(|h| hay.contains(h)) {
+                                grace.insert(id);
+                            }
                         }
                     }
                     RuleFamily::CommercialAction => {
@@ -336,6 +357,7 @@ impl PrecheckCfg {
             commit_rules: commit,
             hold_exempt,
             phase_masks_enabled: mode_wire != "general",
+            mask_exempt,
             grace_secs: if mode_wire == "fundraising" {
                 FUNDRAISING_ANSWER_GRACE_SECS
             } else {
@@ -364,6 +386,7 @@ impl PrecheckCfg {
         }
         if self.phase_masks_enabled
             && !matches!(signals.phase(), crate::coach::phase::CallPhase::Normal)
+            && !self.mask_exempt.contains(&nudge.rule)
         {
             return StateMaskVerdict::DropPhase;
         }
@@ -501,15 +524,55 @@ pub(crate) fn leaks_internals(text: &str) -> bool {
 }
 
 /// Why an LLM nudge was rejected by the hygiene pass, or None to keep it.
-/// Teleprompter body-shape enforcement (Track A, strategy §8.3): the
-/// body is the literal next thing to say — every rating-1 in both review
-/// corpora was a voicable sentence read nearly verbatim, and
-/// "advice-about-advice" was never acted on. Prompted AND enforced,
-/// because prompt-only contracts fail here (severity, exclusions). The
-/// word cap sits above the prompted 20 so enforcement only catches real
-/// prose drift, not honest sentence-length variance. Builtin modes only
-/// — authored custom bodies follow the author's register.
-pub(crate) fn shape_rejection(text: &str) -> Option<&'static str> {
+/// Teleprompter body-shape enforcement (Track A §8.3, hardened after the
+/// 2026-07-22 Pass-2 dogfood): the body is the literal next thing to say.
+/// Three layers, in order:
+///
+/// 1. STRIP filler openers ("Got it—", "Great question —"): the dogfood's
+///    rating-1 nudges were good sentences wearing filler hats — dropping
+///    them for the hat would be wrong, so the hat comes off instead.
+/// 2. DROP praise/reassurance anywhere in the body ("you're doing fine —
+///    keep going" shipped to a founder listing every country on Earth).
+///    Silence IS the positive signal; a reassurance nudge is the
+///    agreeability failure the prompts are armored against, enforced.
+/// 3. DROP advice-about-advice openers and over-length bodies (cap above
+///    the prompted target so only real prose drift is caught).
+///
+/// Returns the cleaned body, or Err(reason) when the item must drop.
+/// Builtin modes only — authored custom bodies follow the author's
+/// register.
+pub(crate) fn teleprompter_shape(text: &str) -> Result<String, &'static str> {
+    const FILLER_OPENERS: &[&str] = &[
+        "got it",
+        "great question",
+        "great",
+        "okay",
+        "ok",
+        "alright",
+        "sure",
+        "nice",
+        "perfect",
+        "good",
+        "understood",
+        "makes sense",
+        "fair enough",
+        "love it",
+    ];
+    const PRAISE: &[&str] = &[
+        "you're doing fine",
+        "you're doing great",
+        "you're doing well",
+        "youre doing fine",
+        "keep going",
+        "keep it up",
+        "well done",
+        "good job",
+        "great job",
+        "nailing it",
+        "on the right track",
+        "you got this",
+        "doing a great job",
+    ];
     const BANNED_OPENERS: &[&str] = &[
         "consider ",
         "try to ",
@@ -524,14 +587,46 @@ pub(crate) fn shape_rejection(text: &str) -> Option<&'static str> {
         "remember to ",
         "don't forget",
     ];
-    let lower = text.trim().to_lowercase();
+
+    let mut body = text.trim().to_string();
+    // Peel filler hats (at most a few — "Got it — okay, so ask…").
+    for _ in 0..3 {
+        let lower = body.to_lowercase();
+        let Some(filler) = FILLER_OPENERS.iter().find(|f| {
+            lower.starts_with(**f)
+                && matches!(
+                    lower[f.len()..].chars().next(),
+                    Some('—' | '-' | ',' | ':' | '!' | '.' | ' ')
+                )
+        }) else {
+            break;
+        };
+        let rest = body[filler.len()..]
+            .trim_start_matches(['—', '-', ',', ':', '!', '.', ' '])
+            .to_string();
+        if rest.is_empty() {
+            break;
+        }
+        body = rest;
+    }
+    // Capitalize the surviving sentence head so a stripped body still
+    // reads clean ("when works best…" → "When works best…").
+    let mut chars = body.chars();
+    if let Some(first) = chars.next() {
+        body = first.to_uppercase().collect::<String>() + chars.as_str();
+    }
+
+    let lower = body.to_lowercase();
+    if PRAISE.iter().any(|p| lower.contains(p)) {
+        return Err("praise/reassurance body (silence is the positive signal)");
+    }
     if BANNED_OPENERS.iter().any(|b| lower.starts_with(b)) {
-        return Some("advice-about-advice opener (body must be the sentence to say)");
+        return Err("advice-about-advice opener (body must be the sentence to say)");
     }
     if lower.split_whitespace().count() > 24 {
-        return Some("body exceeds the speakable-length cap");
+        return Err("body exceeds the speakable-length cap");
     }
-    None
+    Ok(body)
 }
 
 pub(crate) fn hygiene_rejection(

@@ -395,6 +395,7 @@ pub fn run() {
             commands::dismiss_guidance_card,
             commands::dismiss_nudge,
             commands::mark_nudge_expanded,
+            commands::set_wanted_live,
             commands::ask_session,
             commands::delete_session,
             commands::export_session,

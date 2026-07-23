@@ -816,7 +816,8 @@ fn spawn_guidance_pipeline(
                 }
             };
             if masked {
-                let counter = if conversion && signals.commit_already_secured(card.t_anchor) {
+                let secured_drop = conversion && signals.commit_already_secured(card.t_anchor);
+                let counter = if secured_drop {
                     &drop_counters.secured
                 } else {
                     &drop_counters.phase_mask
@@ -828,6 +829,13 @@ fn spawn_guidance_pipeline(
                     phase = ?signals.phase(),
                     "state mask: guidance card dropped"
                 );
+                let _ = persist_card_row(
+                    &db,
+                    &session_id,
+                    &card,
+                    if secured_drop { "secured" } else { "phase" },
+                )
+                .await;
                 continue;
             }
             // Cross-stream surface gate (see coach::gate). High-priority
@@ -857,8 +865,8 @@ fn spawn_guidance_pipeline(
                     std::time::Instant::now(),
                 )
             };
-            match verdict {
-                crate::coach::gate::GateVerdict::Admitted { .. } => {}
+            let suppress_reason = match verdict {
+                crate::coach::gate::GateVerdict::Admitted { .. } => None,
                 crate::coach::gate::GateVerdict::Cadence => {
                     drop_counters
                         .gate_guidance
@@ -870,7 +878,7 @@ fn spawn_guidance_pipeline(
                         text = %card.text,
                         "surface-gated: guidance card dropped (cadence)"
                     );
-                    continue;
+                    Some("cadence")
                 }
                 crate::coach::gate::GateVerdict::Similar => {
                     drop_counters
@@ -881,7 +889,7 @@ fn spawn_guidance_pipeline(
                         text = %card.text,
                         "surface-gated: guidance card dropped (repeats a recent item)"
                     );
-                    continue;
+                    Some("similar")
                 }
                 crate::coach::gate::GateVerdict::SameAnchor => {
                     drop_counters
@@ -899,8 +907,12 @@ fn spawn_guidance_pipeline(
                         quote = %card.evidence_quote,
                         "same-anchor: guidance card dropped (moment already has an item)"
                     );
-                    continue;
+                    Some("anchor")
                 }
+            };
+            if let Some(reason) = suppress_reason {
+                let _ = persist_card_row(&db, &session_id, &card, reason).await;
+                continue;
             }
             let created_at = chrono::Utc::now().to_rfc3339();
             // Persist first so the emitted event can carry the real DB id
@@ -925,6 +937,7 @@ fn spawn_guidance_pipeline(
                     &quote,
                     t_anchor,
                     &created_at_for_db,
+                    None,
                 )
             })
             .await;
@@ -960,10 +973,64 @@ fn spawn_guidance_pipeline(
     });
 }
 
+/// Persist a suppressed guidance card (flagged with its drop reason,
+/// never emitted live) — the review's "suppressed moments" section.
+async fn persist_card_row(
+    db: &Arc<Store>,
+    session_id: &str,
+    card: &GuidanceCard,
+    reason: &'static str,
+) -> Option<i64> {
+    let db = Arc::clone(db);
+    let sid = session_id.to_string();
+    let c = card.clone();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let result = tokio::task::spawn_blocking(move || {
+        db.insert_guidance_card(
+            &sid,
+            &c.kind,
+            &c.priority,
+            &c.emoji,
+            &c.text,
+            &c.evidence_quote,
+            c.t_anchor,
+            &created_at,
+            Some(reason),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(id)) => Some(id),
+        Ok(Err(e)) => {
+            tracing::error!("failed to persist suppressed card: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::error!("suppressed card insert task panicked: {e}");
+            None
+        }
+    }
+}
+
 /// Admission of one nudge: surfaced (with the gate's demotion fact) or
-/// dropped. `demoted` = a critical admitted past its spent interrupt
-/// budget — see `apply_demotion_rendering` for what that changes.
-struct NudgeAdmission {
+/// suppressed with a reason. Suppressed items are PERSISTED (flagged,
+/// never emitted live) so the post-call review can show what the founder
+/// missed — the Pass-2 dogfood's "suppressed nudges did not appear in
+/// the transcript at all".
+enum NudgeGateOutcome {
+    Admit {
+        /// A critical past its spent interrupt budget — see
+        /// `apply_demotion_rendering`.
+        demoted: bool,
+    },
+    Suppress {
+        /// Drop-reason slug for the row ("cadence"|"similar"|"anchor").
+        reason: &'static str,
+    },
+}
+
+/// The admit-path fields a forwarder holds after matching the outcome.
+struct NudgeAdmissionView {
     demoted: bool,
 }
 
@@ -992,17 +1059,16 @@ fn apply_demotion_rendering(nudge: &mut Nudge, demoted: bool) -> bool {
 }
 
 /// Gate one nudge at the session's shared surface gate, counting drops
-/// by reason. Returns the admission (None = dropped). Shared by the
-/// three nudge forwarders (file / practice / live) so admission
-/// semantics can't drift per path. Critical nudges clear a short floor;
-/// suggestions wait the per-mode interval; near-verbatim repeats of
-/// recently surfaced items (either stream) are rejected regardless of
-/// tier.
+/// by reason. Shared by the three nudge forwarders (file / practice /
+/// live) so admission semantics can't drift per path. Critical nudges
+/// clear a short floor; suggestions wait the per-mode interval;
+/// near-verbatim repeats of recently surfaced items (either stream) are
+/// rejected regardless of tier.
 fn gate_admit_nudge(
     surface_gate: &std::sync::Mutex<crate::coach::gate::SurfaceGate>,
     drop_counters: &crate::coach::counters::CoachDropCounters,
     nudge: &Nudge,
-) -> Option<NudgeAdmission> {
+) -> NudgeGateOutcome {
     let tier = if nudge.severity == "critical" {
         crate::coach::gate::SurfaceTier::CriticalNudge
     } else {
@@ -1042,7 +1108,7 @@ fn gate_admit_nudge(
     };
     match verdict {
         crate::coach::gate::GateVerdict::Admitted { demoted } => {
-            Some(NudgeAdmission { demoted })
+            NudgeGateOutcome::Admit { demoted }
         }
         crate::coach::gate::GateVerdict::Cadence => {
             drop_counters
@@ -1055,7 +1121,7 @@ fn gate_admit_nudge(
                 text = %nudge.text,
                 "surface-gated: nudge dropped (cadence)"
             );
-            None
+            NudgeGateOutcome::Suppress { reason: "cadence" }
         }
         crate::coach::gate::GateVerdict::Similar => {
             drop_counters
@@ -1066,7 +1132,7 @@ fn gate_admit_nudge(
                 text = %nudge.text,
                 "surface-gated: nudge dropped (repeats a recent item)"
             );
-            None
+            NudgeGateOutcome::Suppress { reason: "similar" }
         }
         crate::coach::gate::GateVerdict::SameAnchor => {
             drop_counters
@@ -1084,7 +1150,7 @@ fn gate_admit_nudge(
                 quote = %nudge.evidence_quote,
                 "same-anchor: nudge dropped (moment already has an item)"
             );
-            None
+            NudgeGateOutcome::Suppress { reason: "anchor" }
         }
     }
 }
@@ -1093,7 +1159,14 @@ fn gate_admit_nudge(
 /// caller still emits the event — a nudge the founder can't dismiss beats
 /// a nudge that never surfaces). Shared by the three nudge forwarders
 /// (file / practice / live) so insert-before-emit can't drift per path.
-async fn persist_nudge_row(db: &Arc<Store>, session_id: &str, nudge: &Nudge) -> Option<i64> {
+/// `suppressed`: the drop-reason slug for gate-suppressed items (they
+/// persist for the review surface but never emit live).
+async fn persist_nudge_row(
+    db: &Arc<Store>,
+    session_id: &str,
+    nudge: &Nudge,
+    suppressed: Option<&'static str>,
+) -> Option<i64> {
     let db = Arc::clone(db);
     let sid = session_id.to_string();
     let n = nudge.clone();
@@ -1108,6 +1181,7 @@ async fn persist_nudge_row(db: &Arc<Store>, session_id: &str, nudge: &Nudge) -> 
             &n.evidence_quote,
             n.t_anchor,
             n.nudge_type.as_deref(),
+            suppressed,
         )
     })
     .await;
@@ -3981,17 +4055,25 @@ pub async fn start_file_session(
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(mut nudge) = nudge_rx.recv().await {
-            let Some(admission) =
-                gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
-            else {
-                continue;
+            let admission = match gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+            {
+                NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
+                NudgeGateOutcome::Suppress { reason } => {
+                    // Persisted flagged, never emitted — the review's
+                    // "suppressed moments" section shows what the live
+                    // rationing withheld.
+                    let _ =
+                        persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, Some(reason))
+                            .await;
+                    continue;
+                }
             };
             // Persist first so the emitted event carries the real DB id
             // (dismiss/expand need it) — same pattern as guidance cards.
             // Persist BEFORE demotion rendering: the row keeps the
             // upstream severity.
             let nudge_id =
-                persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+                persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, None).await;
             let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
             let event = NudgeEvent {
                 id: nudge_id,
@@ -4449,17 +4531,29 @@ pub async fn start_practice_session(
         let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
             while let Some(mut nudge) = nudge_rx.recv().await {
-                let Some(admission) =
-                    gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
-                else {
-                    continue;
+                let admission = match gate_admit_nudge(
+                    &surface_gate_nudges,
+                    &drop_counters_nudges,
+                    &nudge,
+                ) {
+                    NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
+                    NudgeGateOutcome::Suppress { reason } => {
+                        let _ = persist_nudge_row(
+                            &db_for_nudges,
+                            &sid_for_nudges,
+                            &nudge,
+                            Some(reason),
+                        )
+                        .await;
+                        continue;
+                    }
                 };
                 // Persist first so the emitted event carries the real DB id
                 // (dismiss/expand need it) — same pattern as guidance cards.
                 // Persist BEFORE demotion rendering: the row keeps the
                 // upstream severity.
                 let nudge_id =
-                    persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+                    persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, None).await;
                 let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
                 let event = NudgeEvent {
                     id: nudge_id,
@@ -6193,16 +6287,24 @@ async fn run_live_recording(
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(mut nudge) = nudge_rx.recv().await {
-            let Some(admission) =
-                gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
-            else {
-                continue;
+            let admission = match gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+            {
+                NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
+                NudgeGateOutcome::Suppress { reason } => {
+                    // Persisted flagged, never emitted — the review's
+                    // "suppressed moments" section shows what the live
+                    // rationing withheld.
+                    let _ =
+                        persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, Some(reason))
+                            .await;
+                    continue;
+                }
             };
             // Persist first so the emitted event carries the real DB id
             // (dismiss/expand need it) — same pattern as guidance cards.
             // Persist BEFORE demotion rendering: the row keeps the
             // upstream severity.
-            let nudge_id = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+            let nudge_id = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, None).await;
             let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
             let event = NudgeEvent {
                 id: nudge_id,
@@ -7569,6 +7671,25 @@ pub async fn mark_nudge_expanded(app: tauri::AppHandle, nudge_id: i64) -> Result
     let db = app.state::<Arc<Store>>();
     let db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || db.mark_nudge_expanded(nudge_id))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+/// Review-surface "I'd have wanted this live" toggle on a suppressed
+/// nudge or card. Preference data only for now (rows are queryable for
+/// tuning; per-tap telemetry deliberately follows the dismiss/expand
+/// convention of riding aggregates, not events).
+#[tauri::command]
+pub async fn set_wanted_live(
+    app: tauri::AppHandle,
+    kind: String,
+    id: i64,
+    wanted: bool,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.set_wanted_live(&kind, id, wanted))
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))
@@ -9433,6 +9554,8 @@ pub async fn replay_session_nudges(
             evidence_quote: n.evidence_quote,
             t_anchor: n.t_anchor,
             nudge_type: n.nudge_type,
+            suppressed: None,
+            wanted_live: false,
         })
         .collect())
 }
@@ -12218,6 +12341,8 @@ mod export_tests {
             evidence_quote: "I would totally use it.".into(),
             t_anchor: 15.0,
             nudge_type: None,
+            suppressed: None,
+            wanted_live: false,
         }];
         session.guidance = vec![store::GuidanceCardRow {
             id: 9,
@@ -12229,6 +12354,8 @@ mod export_tests {
             t_anchor: 15.5,
             created_at: "2026-06-01T10:00:20Z".into(),
             dismissed: false,
+            suppressed: None,
+            wanted_live: false,
         }];
 
         let out = md(render_export_content(&session, None, "transcript_coaching_md"));

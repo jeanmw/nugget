@@ -118,6 +118,17 @@ export async function markNudgeExpanded(nudgeId: number): Promise<void> {
   await invoke("mark_nudge_expanded", { nudgeId });
 }
 
+/** Toggle "I'd have wanted this live" on a suppressed nudge/card in the
+ *  review's suppressed-moments section — preference data for future
+ *  suppression tuning. `kind`: "nudge" | "guidance". */
+export async function setWantedLive(
+  kind: "nudge" | "guidance",
+  id: number,
+  wanted: boolean,
+): Promise<void> {
+  await invoke("set_wanted_live", { kind, id, wanted });
+}
+
 /** Tell the backend the user handled this detected meeting ("Not now" or
  *  started a session) so it stops re-prompting (event + native banner)
  *  until the meeting ends. `app` is the meeting slug: "zoom"|"teams"|"meet". */

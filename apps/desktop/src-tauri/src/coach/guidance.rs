@@ -175,17 +175,20 @@ pub async fn run_guidance_loop(
                         continue;
                     }
                     if shape_enforced {
-                        if let Some(reason) = crate::coach::suppress::shape_rejection(&card.text) {
-                            drop_counters
-                                .exclusion
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            tracing::info!(
-                                kind = %card.kind,
-                                text = %card.text,
-                                reason,
-                                "shape: dropped non-teleprompter card body"
-                            );
-                            continue;
+                        match crate::coach::suppress::teleprompter_shape(&card.text) {
+                            Ok(clean) => card.text = clean,
+                            Err(reason) => {
+                                drop_counters
+                                    .exclusion
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                tracing::info!(
+                                    kind = %card.kind,
+                                    text = %card.text,
+                                    reason,
+                                    "shape: dropped non-teleprompter card body"
+                                );
+                                continue;
+                            }
                         }
                     }
 

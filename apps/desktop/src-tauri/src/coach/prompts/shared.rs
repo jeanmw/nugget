@@ -18,10 +18,10 @@ pub const TRIGGER_GENERIC_ACTIVITY_CLAIMS: &str = r###"Prospect makes a frequenc
 
 pub const OUTPUT_FORMAT: &str = r###"## Output format
 Return ONLY valid JSON (no markdown fences). Either:
-{"emoji":"🎯","label":"1-3 word category","text":"the exact sentence to say next — max 20 words, speakable verbatim","rule":"<rule id>","evidence_quote":"exact quote"}
-{"emoji":"💡","label":"1-3 word category","text":"the exact sentence to say next — max 20 words, speakable verbatim","rule":"proactive","evidence_quote":"quote that triggered this"}
+{"emoji":"🎯","label":"1-3 word category","text":"the exact sentence to say next — aim for 10 words, hard max 20","rule":"<rule id>","evidence_quote":"exact quote"}
+{"emoji":"💡","label":"1-3 word category","text":"the exact sentence to say next — aim for 10 words, hard max 20","rule":"proactive","evidence_quote":"quote that triggered this"}
 
-The "text" is a TELEPROMPTER LINE: the literal next sentence the user should say (or the one-line redirect), never advice about advice. Banned shapes: "consider asking…", "try to…", "you could…", "think about…". If the move is a question, write the question itself.
+The "text" is a TELEPROMPTER LINE: the literal next sentence the user should say (or the one-line redirect), never advice about advice. Banned shapes: "consider asking…", "try to…", "you could…", "think about…". If the move is a question, write the question itself. Start with the sentence — never with filler ("Got it", "Great", "Okay", "Sure"). NEVER praise or reassure ("you're doing fine", "keep going") — silence is the positive signal; if there is no move to make, return null.
 
 `rule` must be the EXACT id of the rulebook rule that fired, copied verbatim from its heading (e.g. "S-02", "F-04", "VC-01") — never a paraphrase, never an invented id, never a "variant" suffix. Repeat-suppression keys on this field: an unstable id re-fires the same nudge at the user. For proactive suggestions not tied to a listed rule, use "proactive".
 
@@ -44,10 +44,10 @@ Or if nothing worth surfacing: null
 /// "FOUNDER = interviewer, never flag the prospect."
 pub const OUTPUT_FORMAT_SEATED: &str = r###"## Output format
 Return ONLY valid JSON (no markdown fences). Either:
-{"emoji":"🎯","label":"1-3 word category","text":"the exact sentence to say next — max 20 words, speakable verbatim","rule":"<rule id>","evidence_quote":"exact quote"}
-{"emoji":"💡","label":"1-3 word category","text":"the exact sentence to say next — max 20 words, speakable verbatim","rule":"proactive","evidence_quote":"quote that triggered this"}
+{"emoji":"🎯","label":"1-3 word category","text":"the exact sentence to say next — aim for 10 words, hard max 20","rule":"<rule id>","evidence_quote":"exact quote"}
+{"emoji":"💡","label":"1-3 word category","text":"the exact sentence to say next — aim for 10 words, hard max 20","rule":"proactive","evidence_quote":"quote that triggered this"}
 
-The "text" is a TELEPROMPTER LINE: the literal next sentence the user should say (or the one-line redirect), never advice about advice. Banned shapes: "consider asking…", "try to…", "you could…", "think about…". If the move is a question, write the question itself.
+The "text" is a TELEPROMPTER LINE: the literal next sentence the user should say (or the one-line redirect), never advice about advice. Banned shapes: "consider asking…", "try to…", "you could…", "think about…". If the move is a question, write the question itself. Start with the sentence — never with filler ("Got it", "Great", "Okay", "Sure"). NEVER praise or reassure ("you're doing fine", "keep going") — silence is the positive signal; if there is no move to make, return null.
 
 `rule` must be the EXACT id of the rulebook rule that fired, copied verbatim from its heading (e.g. "S-02", "F-04", "VC-01") — never a paraphrase, never an invented id, never a "variant" suffix. Repeat-suppression keys on this field: an unstable id re-fires the same nudge at the user. For proactive suggestions not tied to a listed rule, use "proactive".
 

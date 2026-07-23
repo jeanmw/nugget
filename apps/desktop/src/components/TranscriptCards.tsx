@@ -162,10 +162,14 @@ export function LiveNudgeCard({
 
 /** Compact nudge card shown in the right gutter next to the transcript
  *  line it anchors to. Drops the evidence quote — the adjacent line IS
- *  the evidence — and the rule label, which the bottom summary already
- *  surfaces. Color-coded by violation-vs-positive semantics. */
+ *  the evidence — but KEEPS the title: without the category ("Heads up",
+ *  "Lock it in", the author's rule name) a teleprompter body reads as a
+ *  free-floating question with no explanation of why it exists (the
+ *  2026-07-22 dogfood's top complaint). Color-coded by
+ *  violation-vs-positive semantics. */
 export function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element {
   const isSuggestion = isPositiveCoaching(nudge);
+  const title = nudge.label?.trim() || headlineFor(nudge);
   return (
     <div
       className={`rounded-md border px-2.5 py-1.5 text-xs leading-snug ${
@@ -174,15 +178,19 @@ export function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element 
           : "border-signal-warn/25 bg-signal-warn/5"
       }`}
     >
-      <div className="flex items-start gap-1.5">
-        <span className="text-sm leading-none">{nudge.emoji}</span>
-        <span
-          className={`flex-1 font-medium ${
-            isSuggestion ? "text-accent" : "text-signal-warn"
-          }`}
-        >
-          {nudge.text}
-        </span>
+      <div
+        className={`mb-0.5 text-[9px] font-semibold uppercase tracking-[0.14em] ${
+          isSuggestion ? "text-accent/80" : "text-signal-warn/80"
+        }`}
+      >
+        {nudge.emoji} {title}
+      </div>
+      <div
+        className={`font-medium ${
+          isSuggestion ? "text-accent" : "text-signal-warn"
+        }`}
+      >
+        {nudge.text}
       </div>
     </div>
   );

@@ -95,6 +95,11 @@ pub struct TimerSpec {
     pub speech_min_secs: f64,
     pub other_max_secs: f64,
     pub min_gap_secs: f64,
+    /// Appended to the measured PACE body — the mode's cheap-if-wrong
+    /// action framing (fundraising: a mid-pitch check-in costs nothing
+    /// even when the pitch is going well, which is what protects trust
+    /// around an unavoidably imprecise time threshold).
+    pub body_suffix: String,
 }
 
 fn counterpart_of(speaker: SpeakerId) -> SpeakerId {
@@ -168,6 +173,7 @@ fn universal_pacing_spec() -> TimerSpec {
         speech_min_secs: PACING_SPEECH_MIN,
         other_max_secs: PACING_OTHER_MAX,
         min_gap_secs: PACING_MIN_GAP,
+        body_suffix: String::new(),
     }
 }
 
@@ -192,6 +198,11 @@ fn fundraising_pacing_spec() -> TimerSpec {
     spec.speech_min_secs = FUNDRAISING_SPEECH_MIN;
     (spec.window_secs, spec.other_max_secs, spec.min_gap_secs) =
         derive_timer_shape(FUNDRAISING_SPEECH_MIN);
+    // Check-in framing, not "stop talking": inviting a question is good
+    // pitch practice even mid-deck, so a borderline fire is cheap — the
+    // semantic early-warning for genuine rambles is F-05 (LLM), which
+    // judges content coherence a timer can't.
+    spec.body_suffix = " Pause — ask what questions they have.".to_string();
     spec
 }
 
@@ -239,6 +250,7 @@ fn specs_from_rule(rule: &MethodologyRule) -> Vec<TimerSpec> {
             speech_min_secs: threshold,
             other_max_secs,
             min_gap_secs,
+            body_suffix: String::new(),
         })
         .collect()
 }
@@ -344,7 +356,11 @@ fn check_timer(
         // fundraising long-form).
         let text = if spec.rule_id == PACING_RULE_ID {
             let floor_mins = (spec.speech_min_secs / 60.0).round().max(1.0);
-            pacing_body(snap, spec.speaker, t, floor_mins)
+            format!(
+                "{}{}",
+                pacing_body(snap, spec.speaker, t, floor_mins),
+                spec.body_suffix
+            )
         } else {
             spec.text.clone()
         };
@@ -739,7 +755,12 @@ mod tests {
         let ramble = monologue(420.0, 0.0);
         let n = check_timer(&ramble, spec, &mut None, 0.0, true).expect("ramble fires");
         assert_eq!(n.rule, PACING_RULE_ID);
-        assert_eq!(n.text, "You've had the floor ~7 min.");
+        // Check-in framing: the ask is cheap even mid-good-pitch, which
+        // is what makes an imprecise time threshold trustworthy.
+        assert_eq!(
+            n.text,
+            "You've had the floor ~7 min. Pause — ask what questions they have."
+        );
         let pitch = monologue(210.0, 0.0);
         assert!(check_timer(&pitch, spec, &mut None, 0.0, true).is_none());
 
@@ -753,7 +774,10 @@ mod tests {
             .recent
             .push(utt(350.0, 355.0, SpeakerId::Prospect, "and how big is the team"));
         let n = check_timer(&interjected, spec, &mut None, 0.0, true).expect("still fires");
-        assert_eq!(n.text, "You've had the floor ~4 min.");
+        assert_eq!(
+            n.text,
+            "You've had the floor ~4 min. Pause — ask what questions they have."
+        );
     }
 
     #[test]

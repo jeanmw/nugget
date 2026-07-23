@@ -174,6 +174,8 @@ export interface NudgeEvent {
    *  the highlight to the correct line even when API latency delays
    *  arrival. */
   t_anchor: number;
+  /** Typed-vocabulary slug; absent for deterministic observations. */
+  nudge_type?: string | null;
 }
 
 export interface SpeakerStatsEvent {
