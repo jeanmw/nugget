@@ -4,6 +4,7 @@ import { markNudgeExpanded } from "@/lib/ipc";
 import type { GuidanceCardRow } from "@/lib/types";
 import {
   hasMultipleRemotes,
+  isPositiveCoaching,
   numberedCounterpart,
   type ReviewNudge,
   type TranscriptLine,
@@ -24,9 +25,7 @@ function formatAgo(lagSec: number): string {
 function headlineFor(nudge: ReviewNudge): string {
   const fromModel = nudge.label?.trim();
   if (fromModel) return fromModel;
-  const isSuggestion =
-    nudge.severity === "suggestion" || nudge.severity === "info";
-  return isSuggestion ? "Suggestion" : "Heads up";
+  return isPositiveCoaching(nudge) ? "Suggestion" : "Heads up";
 }
 
 /** Rich nudge card used in the live-call primary feed. Shows the
@@ -164,10 +163,9 @@ export function LiveNudgeCard({
 /** Compact nudge card shown in the right gutter next to the transcript
  *  line it anchors to. Drops the evidence quote — the adjacent line IS
  *  the evidence — and the rule label, which the bottom summary already
- *  surfaces. Color-coded by severity. */
+ *  surfaces. Color-coded by violation-vs-positive semantics. */
 export function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element {
-  const isSuggestion =
-    nudge.severity === "suggestion" || nudge.severity === "info";
+  const isSuggestion = isPositiveCoaching(nudge);
   return (
     <div
       className={`rounded-md border px-2.5 py-1.5 text-xs leading-snug ${

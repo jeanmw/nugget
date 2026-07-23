@@ -36,6 +36,29 @@ export interface ReviewNudge {
   rule: string;
   evidenceQuote: string;
   tAnchor: number;
+  /** Typed-vocabulary slug ("pacing"|"commit"|"pin"|"unanswered"|"flag").
+   *  Absent for pre-Track-A rows, General observations and lexical
+   *  count-updates. */
+  nudgeType?: string | null;
+}
+
+/** Violation-vs-positive semantics for post-call surfaces (approved
+ *  2026-07-22). Post-Track-A, `severity` is only the render TIER
+ *  (interrupt vs ambient) — most violations are deliberately ambient
+ *  live, but review must still show them as violations. Typed rows key
+ *  on rule identity: only proactive digs and converter asks read as
+ *  positive coaching. Legacy rows (no nudgeType) keep the historical
+ *  severity-based meaning. */
+export function isPositiveCoaching(n: {
+  severity: string;
+  rule: string;
+  nudgeType?: string | null;
+}): boolean {
+  if (n.nudgeType) {
+    const rule = n.rule.trim().toLowerCase();
+    return rule === "proactive" || rule === "convert-01";
+  }
+  return n.severity === "suggestion" || n.severity === "info";
 }
 
 export interface UtteranceEvent {

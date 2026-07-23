@@ -2008,11 +2008,14 @@ async fn perform_swap(
             Ok(Ok(false)) => {
                 // The user relabelled between the guard and this write:
                 // their DB choice stands. The swapped-in coach keeps
-                // running (no rollback path this pass) — loud log so
-                // dogfooding notices the divergence.
+                // running (no rollback path this pass — accepted
+                // 2026-07-22) — loud log so dogfooding notices the
+                // divergence, incl. that the coach's FULL task set
+                // (timers, commitment converter) stays live in a session
+                // now stored as General.
                 tracing::warn!(
                     session_id = %ctx.session_id,
-                    "coach auto-select: user relabel landed mid-swap; keeping their stored mode"
+                    "coach auto-select: user relabel landed mid-swap; keeping their stored mode — swapped coach (incl. converter/timers) keeps running"
                 );
             }
             Ok(Err(e)) => {
@@ -9429,6 +9432,7 @@ pub async fn replay_session_nudges(
             rule: n.rule,
             evidence_quote: n.evidence_quote,
             t_anchor: n.t_anchor,
+            nudge_type: n.nudge_type,
         })
         .collect())
 }
@@ -12213,6 +12217,7 @@ mod export_tests {
             rule: "Accepting hypotheticals".into(),
             evidence_quote: "I would totally use it.".into(),
             t_anchor: 15.0,
+            nudge_type: None,
         }];
         session.guidance = vec![store::GuidanceCardRow {
             id: 9,

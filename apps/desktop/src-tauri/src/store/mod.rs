@@ -267,6 +267,13 @@ pub struct NudgeRow {
     pub evidence_quote: String,
     #[serde(rename = "tAnchor")]
     pub t_anchor: f64,
+    /// Typed-vocabulary slug ("pacing"|"commit"|"pin"|"unanswered"|"flag").
+    /// `None` for pre-Track-A rows, General observations and lexical
+    /// count-updates. Post-Track-A, severity is the TIER (interrupt vs
+    /// ambient) — violation-vs-positive semantics for review styling key
+    /// on this field + the rule id, not on severity.
+    #[serde(rename = "nudgeType", default)]
+    pub nudge_type: Option<String>,
 }
 
 /// Serde default for `GuidanceCardRow::priority` — old rows (persisted
@@ -914,18 +921,22 @@ impl Store {
         // Rust (below) to derive a composite discovery score — keeping
         // the SQL simple and letting the dashboard UI key off a
         // single number per session without another round-trip.
-        // top_flag subquery: only counts critical-severity nudges —
-        // "suggestion"-severity nudges are positive coaching and don't
-        // belong in a "flag" column. Groups by LOWER(TRIM(rule)) so the
-        // model's freeform prose rule strings (same rule, different
-        // casing/whitespace) collapse to a single bucket.
-        let mut stmt = conn.prepare(
+        // The flag subqueries mean VIOLATIONS, not interrupts (approved
+        // 2026-07-22): post-Track-A severity is the render TIER, so a
+        // typed row (nudge_type present) counts as a flag unless it's a
+        // positive/assist rule (proactive digs, converter asks); legacy
+        // rows (nudge_type NULL) keep the old severity='critical'
+        // meaning. Groups by LOWER(TRIM(rule)) so freeform rule
+        // spellings collapse to one bucket.
+        const IS_FLAG: &str = "((n.nudge_type IS NOT NULL AND LOWER(TRIM(n.rule)) != 'proactive' AND n.rule != 'CONVERT-01') \
+                OR (n.nudge_type IS NULL AND n.severity = 'critical'))";
+        let sql = format!(
             "SELECT
                 s.id, s.title, s.started_at, s.ended_at, s.duration_sec, s.status, s.mode, s.nudge_count,
                 (SELECT COUNT(*) FROM nudges n
-                    WHERE n.session_id = s.id AND n.severity = 'critical') AS critical_flag_count,
+                    WHERE n.session_id = s.id AND {IS_FLAG}) AS critical_flag_count,
                 (SELECT LOWER(TRIM(rule)) FROM nudges n
-                    WHERE n.session_id = s.id AND n.severity = 'critical'
+                    WHERE n.session_id = s.id AND {IS_FLAG}
                     GROUP BY LOWER(TRIM(rule))
                     ORDER BY COUNT(*) DESC
                     LIMIT 1) AS top_flag,
@@ -934,8 +945,9 @@ impl Store {
                     ORDER BY a.created_at DESC
                     LIMIT 1) AS audit_json,
                 s.auto_coach_label, s.is_practice
-             FROM sessions s WHERE s.status != 'planned' ORDER BY s.started_at DESC",
-        )?;
+             FROM sessions s WHERE s.status != 'planned' ORDER BY s.started_at DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             let audit_json: Option<String> = row.get(10)?;
             let composite_score = audit_json.as_deref().and_then(composite_from_audit_json);
@@ -1031,7 +1043,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
 
         let mut n_stmt = conn.prepare(
-            "SELECT id, emoji, label, text, severity, rule, evidence_quote, t_anchor
+            "SELECT id, emoji, label, text, severity, rule, evidence_quote, t_anchor, nudge_type
              FROM nudges WHERE session_id = ?1 ORDER BY t_anchor ASC",
         )?;
         let nudges: Vec<NudgeRow> = n_stmt
@@ -1045,6 +1057,7 @@ impl Store {
                     rule: row.get(5)?,
                     evidence_quote: row.get(6)?,
                     t_anchor: row.get(7)?,
+                    nudge_type: row.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

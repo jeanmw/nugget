@@ -40,6 +40,7 @@ import {
 import {
   annotateNudgedLines,
   hasMultipleRemotes,
+  isPositiveCoaching,
   numberedCounterpart,
   isContinuationLine,
   mergeParagraphs,
@@ -182,6 +183,7 @@ export default function ReviewSession(): JSX.Element {
           rule: n.rule,
           evidenceQuote: n.evidenceQuote,
           tAnchor: n.tAnchor,
+          nudgeType: n.nudgeType ?? null,
         })),
       );
       setGuidanceCards(data.guidance ?? []);
@@ -796,7 +798,7 @@ export default function ReviewSession(): JSX.Element {
                           type="button"
                           onClick={() => handleNudgeJump(nudge)}
                           className={`flex w-full items-start gap-3 rounded-xl border px-5 py-4 text-left transition-colors ${
-                            nudge.severity === "suggestion" || nudge.severity === "info"
+                            isPositiveCoaching(nudge)
                               ? "border-accent/20 bg-accent/5 hover:bg-accent/10"
                               : "border-signal-warn/20 bg-signal-warn/5 hover:bg-signal-warn/10"
                           }`}
@@ -811,8 +813,7 @@ export default function ReviewSession(): JSX.Element {
                             )}
                             <div
                               className={`text-sm font-medium ${
-                                nudge.severity === "suggestion" ||
-                                nudge.severity === "info"
+                                isPositiveCoaching(nudge)
                                   ? "text-accent"
                                   : "text-signal-warn"
                               }`}

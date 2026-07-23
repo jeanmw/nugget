@@ -324,6 +324,9 @@ export interface NudgeRow {
   rule: string;
   evidenceQuote: string;
   tAnchor: number;
+  /** Typed-vocabulary slug ("pacing"|"commit"|"pin"|"unanswered"|"flag");
+   *  null/absent for pre-Track-A rows and deterministic observations. */
+  nudgeType?: string | null;
 }
 
 export type GuidanceKind =
