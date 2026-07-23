@@ -36,6 +36,7 @@ import Sidebar from "@/components/Sidebar";
 import Tabs, { type TabSpec } from "@/components/Tabs";
 import {
   GuidanceMarginCard,
+  guidanceTitle,
   NudgeMarginCard,
 } from "@/components/TranscriptCards";
 import {
@@ -95,9 +96,10 @@ export function isAuditStale(
   return auditMs < endedMs;
 }
 
-/** A coaching item the live rationing withheld — shown in its own review
- *  section (never inline in the transcript) with the "I'd have wanted
- *  this live" preference tap. */
+/** A coaching item the live rationing withheld, resurfaced as POST-CALL
+ *  ADVICE: inline in the transcript at the moment it would have fired
+ *  (clearly demarcated), plus an index list with click-to-scroll and the
+ *  "I'd want this live" preference tap. */
 type SuppressedItem = {
   kind: "nudge" | "guidance";
   id: number;
@@ -105,18 +107,57 @@ type SuppressedItem = {
   title: string;
   text: string;
   tAnchor: number;
-  /** Drop-reason slug ("cadence"|"similar"|"anchor"|"phase"|"secured"). */
-  reason: string;
+  evidenceQuote: string;
   wantedLive: boolean;
 };
 
-const SUPPRESS_REASON_LABEL: Record<string, string> = {
-  cadence: "held back: pacing",
-  similar: "held back: repeat",
-  anchor: "held back: moment already covered",
-  phase: "held back: demo/wind-down",
-  secured: "held back: next step already locked",
-};
+/** Only genuinely-withheld advice surfaces post-call: rate-limited
+ *  ("cadence") and demo/wind-down-masked ("phase") items. Duplicate-class
+ *  drops (similar/anchor/secured — the system blocking a repeat) stay in
+ *  the DB for tuning but never render: nobody needs to see that a
+ *  duplicate was blocked (Pass-2.1 feedback). */
+const POST_CALL_ADVICE_REASONS = new Set(["cadence", "phase"]);
+
+/** Inline post-call advice card: same gutter as live coaching, dashed to
+ *  read as "this did NOT fire live", with the preference star. */
+function PostCallAdviceCard({
+  item,
+  onWantedLive,
+}: {
+  item: SuppressedItem;
+  onWantedLive: (item: SuppressedItem) => void;
+}): JSX.Element {
+  return (
+    <div className="rounded-md border border-dashed border-text-muted/40 bg-surface-2/40 px-2.5 py-1.5 text-xs leading-snug">
+      <div className="mb-0.5 flex items-center justify-between gap-2">
+        <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-text-faint">
+          Post-call advice
+        </span>
+        <button
+          type="button"
+          onClick={() => onWantedLive(item)}
+          className={`shrink-0 leading-none transition-colors ${
+            item.wantedLive
+              ? "text-accent"
+              : "text-text-faint hover:text-text-muted"
+          }`}
+          title={
+            item.wantedLive
+              ? "Marked: you'd want this live"
+              : "I'd want this live"
+          }
+          aria-label="I'd want this live"
+        >
+          {item.wantedLive ? "★" : "☆"}
+        </button>
+      </div>
+      <div className="mb-0.5 text-[11px] font-bold uppercase tracking-[0.14em] text-text-muted">
+        {item.emoji} {item.title}
+      </div>
+      <div className="text-text-muted">{item.text}</div>
+    </div>
+  );
+}
 
 export default function ReviewSession(): JSX.Element {
   const navigate = useNavigate();
@@ -222,7 +263,7 @@ export default function ReviewSession(): JSX.Element {
       setSuppressedItems(
         [
           ...data.nudges
-            .filter((n) => n.suppressed)
+            .filter((n) => n.suppressed && POST_CALL_ADVICE_REASONS.has(n.suppressed))
             .map((n) => ({
               kind: "nudge" as const,
               id: n.id,
@@ -230,19 +271,19 @@ export default function ReviewSession(): JSX.Element {
               title: n.label?.trim() || "Nudge",
               text: n.text,
               tAnchor: n.tAnchor,
-              reason: n.suppressed ?? "",
+              evidenceQuote: n.evidenceQuote,
               wantedLive: n.wantedLive ?? false,
             })),
           ...(data.guidance ?? [])
-            .filter((g) => g.suppressed)
+            .filter((g) => g.suppressed && POST_CALL_ADVICE_REASONS.has(g.suppressed))
             .map((g) => ({
               kind: "guidance" as const,
               id: g.id,
               emoji: g.emoji,
-              title: g.kind.replace(/_/g, " "),
+              title: guidanceTitle(g),
               text: g.text,
               tAnchor: g.tAnchor,
-              reason: g.suppressed ?? "",
+              evidenceQuote: g.evidenceQuote,
               wantedLive: g.wantedLive ?? false,
             })),
         ].sort((a, b) => a.tAnchor - b.tAnchor),
@@ -488,6 +529,21 @@ export default function ReviewSession(): JSX.Element {
     return m;
   }, [guidanceCards, findLineForNudge]);
 
+  /** Post-call advice grouped by the merged-line index it would have
+   *  anchored to live — rendered inline in the same gutter, demarcated
+   *  as not-fired-live. */
+  const suppressedByLineIdx = useMemo(() => {
+    const m = new Map<number, SuppressedItem[]>();
+    for (const s of suppressedItems) {
+      const idx = findLineForNudge(s.tAnchor, s.evidenceQuote);
+      if (idx < 0) continue;
+      const list = m.get(idx) ?? [];
+      list.push(s);
+      m.set(idx, list);
+    }
+    return m;
+  }, [suppressedItems, findLineForNudge]);
+
   const scrollToLine = useCallback((idx: number) => {
     if (idx < 0) return;
     const el = document.getElementById(`transcript-line-${idx}`);
@@ -647,7 +703,9 @@ export default function ReviewSession(): JSX.Element {
       {mergedLines.map((line, i) => {
         const lineNudges = nudgesByLineIdx.get(i) ?? [];
         const lineGuidance = guidanceByLineIdx.get(i) ?? [];
-        const hasGutter = lineNudges.length > 0 || lineGuidance.length > 0;
+        const lineSuppressed = suppressedByLineIdx.get(i) ?? [];
+        const hasGutter =
+          lineNudges.length > 0 || lineGuidance.length > 0 || lineSuppressed.length > 0;
         // Group a speaker's paragraphs under one label: continuation
         // paragraphs (same speaker as the line above) drop the avatar + name
         // and sit tight beneath the first, so a long turn reads as grouped
@@ -728,6 +786,13 @@ export default function ReviewSession(): JSX.Element {
                 ))}
                 {lineGuidance.map((card) => (
                   <GuidanceMarginCard key={`g${card.id}`} card={card} />
+                ))}
+                {lineSuppressed.map((item) => (
+                  <PostCallAdviceCard
+                    key={`s-${item.kind}-${item.id}`}
+                    item={item}
+                    onWantedLive={handleWantedLive}
+                  />
                 ))}
               </aside>
             )}
@@ -915,27 +980,42 @@ export default function ReviewSession(): JSX.Element {
             {suppressedItems.length > 0 && (
               <div className="mt-6">
                 <CollapsibleSection
-                  title="Suppressed moments"
-                  preview={`${suppressedItems.length} held back live`}
+                  title="Post-call advice"
+                  preview={`${suppressedItems.length} for after the call`}
                 >
                   <p className="mb-3 text-xs text-text-muted">
-                    Coaching the live rationing held back to keep the call
-                    quiet. Tap the flag on anything you&rsquo;d have wanted in
-                    the moment — it tunes what surfaces live.
+                    Advice Nugget saved for after the call — it also appears
+                    in the transcript where it would have fired. Click an
+                    item to jump there; tap the star on anything you&rsquo;d
+                    want live.
                   </p>
                   <div className="space-y-2">
                     {suppressedItems.map((item) => (
                       <div
                         key={`${item.kind}-${item.id}`}
-                        className="flex items-start gap-3 rounded-xl border border-border-subtle bg-surface-2/50 px-4 py-3"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() =>
+                          scrollToLine(
+                            findLineForNudge(item.tAnchor, item.evidenceQuote),
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            scrollToLine(
+                              findLineForNudge(item.tAnchor, item.evidenceQuote),
+                            );
+                          }
+                        }}
+                        className="flex cursor-pointer items-start gap-3 rounded-xl border border-dashed border-border-subtle bg-surface-2/50 px-4 py-3 transition-colors hover:bg-surface-2"
                       >
                         <span className="text-xl leading-none opacity-70">
                           {item.emoji}
                         </span>
                         <div className="flex-1">
-                          <span className="mb-0.5 block text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                            {item.title} ·{" "}
-                            {SUPPRESS_REASON_LABEL[item.reason] ?? "held back"}
+                          <span className="mb-0.5 block text-[11px] font-bold uppercase tracking-[0.14em] text-text-muted">
+                            {item.title}
                           </span>
                           <div className="text-sm text-text-muted">
                             {item.text}
@@ -943,17 +1023,18 @@ export default function ReviewSession(): JSX.Element {
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleWantedLive(item)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleWantedLive(item);
+                          }}
                           className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                             item.wantedLive
                               ? "border-accent bg-accent/15 text-accent"
                               : "border-border-subtle text-text-faint hover:text-text-muted"
                           }`}
-                          title="Record that you'd have wanted this during the call"
+                          title="Record that you'd want this during the call"
                         >
-                          {item.wantedLive
-                            ? "✓ Wanted live"
-                            : "I'd have wanted this live"}
+                          {item.wantedLive ? "★ Want it live" : "☆ I'd want this live"}
                         </button>
                       </div>
                     ))}
