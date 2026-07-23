@@ -921,23 +921,46 @@ fn spawn_guidance_pipeline(
     });
 }
 
+/// Admission of one nudge: surfaced (with the gate's demotion fact) or
+/// dropped. `demoted` = a critical admitted past its spent interrupt
+/// budget — see `apply_demotion_rendering` for what that changes.
+struct NudgeAdmission {
+    demoted: bool,
+}
+
+/// Demotion rendering, applied AFTER persist and BEFORE emit. The DB row
+/// keeps the upstream severity — audit prompts, critical-flag counts and
+/// the review UI read severity as violation-vs-suggestion SEMANTICS, and
+/// the demoted-rendering sign-off needs the original preserved — while
+/// the live event softens to ambient and the OS notification (the
+/// loudest channel) is skipped entirely, so interrupt visuals stay as
+/// rare as the interrupt budget. Returns whether the notification may
+/// fire. Shared by the three forwarders so the rendering contract can't
+/// drift per path.
+fn apply_demotion_rendering(nudge: &mut Nudge, demoted: bool) -> bool {
+    if demoted {
+        tracing::info!(
+            rule = %nudge.rule,
+            text = %nudge.text,
+            "interrupt budget spent: critical renders at ambient severity"
+        );
+        nudge.severity = "suggestion".to_string();
+    }
+    !demoted
+}
+
 /// Gate one nudge at the session's shared surface gate, counting drops
-/// by reason. Returns whether the nudge may surface. Shared by the three
-/// nudge forwarders (file / practice / live) so admission semantics
-/// can't drift per path. Critical nudges clear a short floor; suggestions
-/// wait the per-mode interval; near-verbatim repeats of recently surfaced
-/// items (either stream) are rejected regardless of tier.
-///
-/// Takes the nudge mutably: a critical admitted past its spent interrupt
-/// budget (gate demotion) is rewritten to ambient severity HERE, before
-/// persist/emit, so it renders (pill color, review display, critical
-/// counts, OS notification) exactly as it surfaced — interrupt visuals
-/// stay as rare as the interrupt budget itself.
+/// by reason. Returns the admission (None = dropped). Shared by the
+/// three nudge forwarders (file / practice / live) so admission
+/// semantics can't drift per path. Critical nudges clear a short floor;
+/// suggestions wait the per-mode interval; near-verbatim repeats of
+/// recently surfaced items (either stream) are rejected regardless of
+/// tier.
 fn gate_admit_nudge(
     surface_gate: &std::sync::Mutex<crate::coach::gate::SurfaceGate>,
     drop_counters: &crate::coach::counters::CoachDropCounters,
-    nudge: &mut Nudge,
-) -> bool {
+    nudge: &Nudge,
+) -> Option<NudgeAdmission> {
     let tier = if nudge.severity == "critical" {
         crate::coach::gate::SurfaceTier::CriticalNudge
     } else {
@@ -959,15 +982,7 @@ fn gate_admit_nudge(
     };
     match verdict {
         crate::coach::gate::GateVerdict::Admitted { demoted } => {
-            if demoted && nudge.severity == "critical" {
-                tracing::info!(
-                    rule = %nudge.rule,
-                    text = %nudge.text,
-                    "interrupt budget spent: critical surfaces at ambient severity"
-                );
-                nudge.severity = "suggestion".to_string();
-            }
-            true
+            Some(NudgeAdmission { demoted })
         }
         crate::coach::gate::GateVerdict::Cadence => {
             drop_counters
@@ -980,7 +995,7 @@ fn gate_admit_nudge(
                 text = %nudge.text,
                 "surface-gated: nudge dropped (cadence)"
             );
-            false
+            None
         }
         crate::coach::gate::GateVerdict::Similar => {
             drop_counters
@@ -991,7 +1006,7 @@ fn gate_admit_nudge(
                 text = %nudge.text,
                 "surface-gated: nudge dropped (repeats a recent item)"
             );
-            false
+            None
         }
     }
 }
@@ -3849,13 +3864,18 @@ pub async fn start_file_session(
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(mut nudge) = nudge_rx.recv().await {
-            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &mut nudge) {
+            let Some(admission) =
+                gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+            else {
                 continue;
-            }
+            };
             // Persist first so the emitted event carries the real DB id
             // (dismiss/expand need it) — same pattern as guidance cards.
+            // Persist BEFORE demotion rendering: the row keeps the
+            // upstream severity.
             let nudge_id =
                 persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+            let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
             let event = NudgeEvent {
                 id: nudge_id,
                 emoji: nudge.emoji.clone(),
@@ -3868,7 +3888,7 @@ pub async fn start_file_session(
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
-            if coach_notify_file {
+            if coach_notify_file && notify_allowed {
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
         }
@@ -4308,13 +4328,18 @@ pub async fn start_practice_session(
         let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
             while let Some(mut nudge) = nudge_rx.recv().await {
-                if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &mut nudge) {
+                let Some(admission) =
+                    gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+                else {
                     continue;
-                }
+                };
                 // Persist first so the emitted event carries the real DB id
                 // (dismiss/expand need it) — same pattern as guidance cards.
+                // Persist BEFORE demotion rendering: the row keeps the
+                // upstream severity.
                 let nudge_id =
                     persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+                let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
                 let event = NudgeEvent {
                     id: nudge_id,
                     emoji: nudge.emoji.clone(),
@@ -4327,7 +4352,7 @@ pub async fn start_practice_session(
                 };
                 let _ = app_for_nudges.emit("coach:nudge", &event);
 
-                if coach_notify_practice {
+                if coach_notify_practice && notify_allowed {
                     fire_nudge_notification(&app_for_nudges, &nudge);
                 }
             }
@@ -6043,12 +6068,17 @@ async fn run_live_recording(
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
         while let Some(mut nudge) = nudge_rx.recv().await {
-            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &mut nudge) {
+            let Some(admission) =
+                gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+            else {
                 continue;
-            }
+            };
             // Persist first so the emitted event carries the real DB id
             // (dismiss/expand need it) — same pattern as guidance cards.
+            // Persist BEFORE demotion rendering: the row keeps the
+            // upstream severity.
             let nudge_id = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+            let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
             let event = NudgeEvent {
                 id: nudge_id,
                 emoji: nudge.emoji.clone(),
@@ -6061,7 +6091,7 @@ async fn run_live_recording(
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
-            if coach_notify {
+            if coach_notify && notify_allowed {
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
         }
