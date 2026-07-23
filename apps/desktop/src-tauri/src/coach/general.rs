@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 
-use crate::coach::coach_loop::{GeneralSnapshot, Nudge, TranscriptBuffer};
+use crate::coach::coach_loop::{GeneralSnapshot, Nudge, NudgeMsg, TranscriptBuffer};
 use crate::coach::gate::{SurfaceGate, SurfaceTier};
 use crate::coach::state::{AnyCallState, GeneralCallState, OpenLoopKind};
 use crate::transcribe::{SpeakerId, Utterance};
@@ -280,7 +280,7 @@ impl ObserverState {
 pub async fn run_general_observer(
     buffer: Arc<Mutex<TranscriptBuffer>>,
     state: Arc<RwLock<AnyCallState>>,
-    nudge_tx: mpsc::UnboundedSender<Nudge>,
+    nudge_tx: mpsc::UnboundedSender<NudgeMsg>,
     wrap_cue_notify: Arc<Notify>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     counterpart_captured: bool,
@@ -361,7 +361,7 @@ pub async fn run_general_observer(
         if let Some(obs) = select_observation(&snap, &gstate, &mut st, counterpart_captured) {
             tracing::info!(rule = %obs.rule, text = %obs.text, "general observation");
             st.last_emit_wall = Some(Instant::now());
-            let _ = nudge_tx.send(obs);
+            let _ = nudge_tx.send(NudgeMsg::Live(obs));
         }
     }
 }

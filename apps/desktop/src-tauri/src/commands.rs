@@ -16,7 +16,7 @@ use crate::audio::file_source;
 use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
 use crate::audit::{self, MethodologyAudit};
 use crate::backend;
-use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
+use crate::coach::coach_loop::{self, Nudge, NudgeMsg, SpeakerStats, TranscriptBuffer};
 use crate::coach::guidance::{self, GuidanceCard};
 use crate::store::settings as settings_mod;
 use crate::store::{self, Store};
@@ -1325,7 +1325,7 @@ pub(crate) struct CoachLayerCtx {
     founder_context: Option<String>,
     context_for_prompts: Option<String>,
     buffer: Arc<Mutex<TranscriptBuffer>>,
-    nudge_tx: tokio::sync::mpsc::UnboundedSender<Nudge>,
+    nudge_tx: tokio::sync::mpsc::UnboundedSender<NudgeMsg>,
     stats_tx: tokio::sync::mpsc::UnboundedSender<SpeakerStats>,
     session_id: String,
     db: Arc<Store>,
@@ -3921,7 +3921,7 @@ pub async fn start_file_session(
     let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
 
     // Coach output channels
-    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<NudgeMsg>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
     // Lexical matcher fires nudges into the same channel as the coach loop.
     let lexical_nudge_tx = nudge_tx.clone();
@@ -4017,7 +4017,7 @@ pub async fn start_file_session(
                 // off the LLM tick / debounce.
                 if let Some(matcher) = lexical_matcher.as_mut() {
                     for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
-                        let _ = lexical_nudge_tx.send(nudge);
+                        let _ = lexical_nudge_tx.send(NudgeMsg::Live(nudge));
                     }
                 }
                 let db = Arc::clone(&db_for_utterances);
@@ -4054,13 +4054,23 @@ pub async fn start_file_session(
     let surface_gate_nudges = Arc::clone(&surface_gate);
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
-        while let Some(mut nudge) = nudge_rx.recv().await {
+        while let Some(msg) = nudge_rx.recv().await {
+            let mut nudge = match msg {
+                NudgeMsg::Live(n) => n,
+                // Loop-level state-mask drop: persisted flagged, never
+                // emitted (the review's post-call advice surface).
+                NudgeMsg::Suppressed(n, reason) => {
+                    let _ = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &n, Some(reason))
+                        .await;
+                    continue;
+                }
+            };
             let admission = match gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
             {
                 NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
                 NudgeGateOutcome::Suppress { reason } => {
                     // Persisted flagged, never emitted — the review's
-                    // "suppressed moments" section shows what the live
+                    // post-call advice section shows what the live
                     // rationing withheld.
                     let _ =
                         persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, Some(reason))
@@ -4482,7 +4492,7 @@ pub async fn start_practice_session(
     // spawn. Deterministic metrics come from the practice engine + DB in
     // both arms, never from the coach tick.
     if coached {
-        let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+        let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<NudgeMsg>();
         let (stats_tx, stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
         // The coach tick's speaker stats are NOT forwarded to the UI for
         // practice: the utterance forwarder computes identical stats for
@@ -4530,7 +4540,16 @@ pub async fn start_practice_session(
         let surface_gate_nudges = Arc::clone(&surface_gate);
         let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
-            while let Some(mut nudge) = nudge_rx.recv().await {
+            while let Some(msg) = nudge_rx.recv().await {
+                let mut nudge = match msg {
+                    NudgeMsg::Live(n) => n,
+                    NudgeMsg::Suppressed(n, reason) => {
+                        let _ =
+                            persist_nudge_row(&db_for_nudges, &sid_for_nudges, &n, Some(reason))
+                                .await;
+                        continue;
+                    }
+                };
                 let admission = match gate_admit_nudge(
                     &surface_gate_nudges,
                     &drop_counters_nudges,
@@ -5638,7 +5657,7 @@ async fn run_live_recording(
     }
     let buffer = Arc::new(Mutex::new(initial_buffer));
 
-    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<NudgeMsg>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
     // Lexical matcher fires nudges into the same channel as the coach loop.
     let lexical_nudge_tx = nudge_tx.clone();
@@ -6226,7 +6245,7 @@ async fn run_live_recording(
                 // off the LLM tick / debounce. After echo-dedup above.
                 if let Some(matcher) = lexical_matcher.as_mut() {
                     for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
-                        let _ = lexical_nudge_tx.send(nudge);
+                        let _ = lexical_nudge_tx.send(NudgeMsg::Live(nudge));
                     }
                 }
                 let db = Arc::clone(&db_for_utterances);
@@ -6286,13 +6305,23 @@ async fn run_live_recording(
     let surface_gate_nudges = Arc::clone(&surface_gate);
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
-        while let Some(mut nudge) = nudge_rx.recv().await {
+        while let Some(msg) = nudge_rx.recv().await {
+            let mut nudge = match msg {
+                NudgeMsg::Live(n) => n,
+                // Loop-level state-mask drop: persisted flagged, never
+                // emitted (the review's post-call advice surface).
+                NudgeMsg::Suppressed(n, reason) => {
+                    let _ = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &n, Some(reason))
+                        .await;
+                    continue;
+                }
+            };
             let admission = match gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
             {
                 NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
                 NudgeGateOutcome::Suppress { reason } => {
                     // Persisted flagged, never emitted — the review's
-                    // "suppressed moments" section shows what the live
+                    // post-call advice section shows what the live
                     // rationing withheld.
                     let _ =
                         persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, Some(reason))

@@ -7,8 +7,11 @@
 //! stop live; "the shut-up ones are the most valuable" — a tester). The fix is
 //! structural: elapsed time is a deterministic fact, so timer rules never
 //! go to the model. This module generalizes General mode's GEN-01a
-//! mechanics (transcript-time voiced-density over a trailing window,
-//! min-gap-limited fires) into parameterized specs:
+//! mechanics into parameterized specs that fire on the FLOOR-HOLDING RUN
+//! — wall-clock since the counterpart's last substantive turn, with a
+//! voiced-activity floor and a backchannel tolerance, min-gap-limited
+//! (voiced-density-in-window semantics proved unfireable on real
+//! hesitant speech — 2026-07-23 dogfood):
 //!
 //! - a universal pacing rule (`PACE-01`, "Let them talk") for discovery,
 //!   sales and custom sessions, and a LONG-threshold variant for
@@ -32,7 +35,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex};
 
-use crate::coach::coach_loop::{GeneralSnapshot, Nudge, TranscriptBuffer};
+use crate::coach::coach_loop::{GeneralSnapshot, Nudge, NudgeMsg, TranscriptBuffer};
 use crate::coach::custom_mode::{LexicalSpeaker, MethodologyRule};
 use crate::coach::gate::{SurfaceGate, SurfaceTier};
 use crate::coach::general::speech_secs;
@@ -47,52 +50,67 @@ const MIN_EMIT_SPACING: Duration = Duration::from_secs(25);
 /// Stable id of the universal pacing rule (see `universal_pacing_spec`).
 pub const PACING_RULE_ID: &str = "PACE-01";
 
-// Universal pacing thresholds. 120s of near-uninterrupted user speech is
-// past every methodology's comfort zone (one tester's loved nudge fired at
-// ~90s); the 10s other-party tolerance absorbs backchannel ("mm-hmm",
+// Universal pacing thresholds. The fire condition is RUN-based (wall-
+// clock floor-holding since the counterpart's last substantive turn),
+// not voiced-seconds-in-window: the 2026-07-23 dogfood proved the voiced
+// condition unfireable on real speech — a 6.5-minute unbroken fundraising
+// ramble (counterpart voiced ZERO seconds) peaked at 168 voiced seconds
+// against the 240s threshold, because hesitant human monologue runs
+// ~50% voiced density while the window ratio demanded 71%. "You've had
+// the floor N minutes" is a wall-clock fact; the condition now measures
+// exactly what the body claims. 150s of floor-holding is past every
+// conversational methodology's comfort zone (one tester's loved nudge fired
+// at ~90s); the 10s other-party tolerance absorbs backchannel ("mm-hmm",
 // "right") without resetting the run, same rationale as GEN-01a.
 const PACING_WINDOW: f64 = 180.0;
-const PACING_SPEECH_MIN: f64 = 120.0;
+const PACING_RUN_MIN: f64 = 150.0;
 const PACING_OTHER_MAX: f64 = 10.0;
 const PACING_MIN_GAP: f64 = 300.0;
+/// The watched speaker must have voiced at least this fraction of the
+/// (window-clamped) run — dead air isn't a monologue, it's just silence.
+/// 0.4 sits comfortably under the ~50% density the 2026-07-23 ramble
+/// measured and far under the ~83% of dense scripted speech.
+const ACTIVITY_MIN_FRACTION: f64 = 0.4;
 
 // Fundraising pacing threshold. A pitch is a monologue by format, so the
-// 120s universal threshold would flag every competent pitch — but the
+// 150s universal threshold would flag every competent pitch — but the
 // 2026-07-22 fundraising dogfood ramble ran ~5 unbroken minutes while the
 // blanket PACE-01 exclusion left no deterministic backstop (F-05 fired
 // once at 0:37; the LLM's own pacing nudge died at the 150s gate floor).
-// 240s of voiced speech with zero investor engagement is past any pitch
-// section's natural length. Window/tolerance derive from the same ratios
-// as compiled timers.
-const FUNDRAISING_SPEECH_MIN: f64 = 240.0;
+// 300s of holding the floor with zero investor engagement is past any
+// pitch section's natural length. Window/tolerance derive from the same
+// ratios as compiled timers.
+const FUNDRAISING_RUN_MIN: f64 = 300.0;
 
 // Compiled-timer derivation. The compiler states only intent (who + how
 // long); the tuning ratios are derived here so they can evolve without
-// recompiling every mode. `threshold_secs` counts VOICED seconds; the
-// window slack absorbs natural inter-utterance gaps (Deepgram spans
-// under-count them), so the wall-clock fire lands near the author's
-// intent at real speech density — the same calibration GEN-01a earned in
-// the field (140s voiced over a 240s window).
+// recompiling every mode. `threshold_secs` is the floor-holding RUN in
+// wall-clock seconds — exactly the author's "talking continuously for N
+// seconds" intent (voiced-seconds semantics proved unfireable on real
+// hesitant speech, 2026-07-23). The window bounds the activity/quiet
+// measurement span with slack for inter-utterance gaps.
 const CUSTOM_WINDOW_FACTOR: f64 = 1.4;
 const CUSTOM_OTHER_MAX_FRACTION: f64 = 0.08;
 const MIN_THRESHOLD_SECS: f64 = 30.0;
 const MAX_THRESHOLD_SECS: f64 = 900.0;
 
-/// One deterministic timer rule: fire when `speaker` has voiced at least
-/// `speech_min_secs` inside the trailing `window_secs` while the other
-/// party voiced at most `other_max_secs`; re-fire no sooner than
-/// `min_gap_secs` after the previous fire.
+/// One deterministic timer rule: fire when `speaker` has held the floor
+/// for at least `run_min_secs` of wall-clock (measured since the other
+/// party's last SUBSTANTIVE turn — ≥3s AND ≥3 tokens, so backchannel
+/// can't reset it), with real voiced activity inside the trailing
+/// `window_secs` and at most `other_max_secs` of other-party voice;
+/// re-fire no sooner than `min_gap_secs` after the previous fire.
 #[derive(Debug, Clone)]
 pub struct TimerSpec {
     pub rule_id: String,
     pub label: String,
-    /// Nudge body (teleprompter-short). For compiled rules this is the
+    /// Nudge body (glanceably short). For compiled rules this is the
     /// rule's own `nudge_action`.
     pub text: String,
     pub emoji: String,
     pub speaker: SpeakerId,
     pub window_secs: f64,
-    pub speech_min_secs: f64,
+    pub run_min_secs: f64,
     pub other_max_secs: f64,
     pub min_gap_secs: f64,
     /// Appended to the measured PACE body — the mode's cheap-if-wrong
@@ -109,27 +127,13 @@ fn counterpart_of(speaker: SpeakerId) -> SpeakerId {
     }
 }
 
-/// Honest body text for a PACE-01 fire: state the measured length of the
-/// current uninterrupted run, not the threshold. The 2026-07-22 dogfood
-/// fire said "~2 min" after a ~4.5-minute floor (the constant described
-/// the 120s trigger) and read as broken time-tracking. The run starts
-/// after the counterpart's last substantive turn (≥3s AND ≥3 tokens —
-/// duration alone lets a long "mm-hmm" reset it); if they never spoke
-/// inside the snapshot's lookback the run may predate what we can see,
-/// so claim a floor ("N+ min"), never a rounded guess.
-///
-/// `floor_mins` is derived from the FIRING SPEC's voiced threshold, not a
-/// constant — the fundraising long-form variant fires at 240s, and a
-/// "~2 min" body on it would be the same broken-time-tracking read in
-/// the one mode where 2 minutes of floor is explicitly fine. (The floor
-/// states what the threshold guarantees in VOICED terms; a brief
-/// substantive counterpart turn inside the tolerance can make the
-/// since-they-spoke run shorter than the claim — accepted, the voiced
-/// monologue is the fact being reported.)
-fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64, floor_mins: f64) -> String {
-    let counterpart = counterpart_of(speaker);
-    let run_start = snap
-        .recent
+/// t_end of the counterpart's newest SUBSTANTIVE turn — ≥3s AND ≥3
+/// tokens, so a long "mm-hmm" (duration without content) or a clipped
+/// "right" (content without duration) never resets the floor-holding
+/// run. Shared by the fire condition and the body copy so the measured
+/// claim and the trigger can't disagree.
+fn last_substantive_turn_end(snap: &GeneralSnapshot, counterpart: SpeakerId) -> Option<f64> {
+    snap.recent
         .iter()
         .filter(|u| {
             u.speaker == counterpart
@@ -137,21 +141,31 @@ fn pacing_body(snap: &GeneralSnapshot, speaker: SpeakerId, t: f64, floor_mins: f
                 && u.text.split_whitespace().count() >= 3
         })
         .map(|u| u.t_end)
-        .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))));
-    match run_start {
-        Some(start) => {
-            let mins = ((t - start) / 60.0).round().max(floor_mins) as u32;
-            format!("You've had the floor ~{mins} min.")
-        }
-        None => {
-            let earliest = snap
-                .recent
-                .iter()
-                .map(|u| u.t_start)
-                .fold(t, f64::min);
-            let mins = ((t - earliest) / 60.0).floor().max(floor_mins) as u32;
-            format!("You've had the floor {mins}+ min.")
-        }
+        .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |a| a.max(v))))
+}
+
+/// Honest body text for a PACE-01 fire: state the measured length of the
+/// current uninterrupted run, not the threshold. The 2026-07-22 dogfood
+/// fire said "~2 min" after a ~4.5-minute floor (the constant described
+/// the 120s trigger) and read as broken time-tracking. The claim derives
+/// from the SAME `run_start` the fire condition used, so body and
+/// trigger can't disagree; `exact` = the run start is an observed
+/// counterpart turn on this observer's watch. When it isn't (the run
+/// predates the watch, or rode through a sanctioned demo segment), the
+/// true run is only known to be AT LEAST this long — claim a floor
+/// ("N+ min"), never a rounded guess.
+///
+/// `floor_mins` is derived from the FIRING SPEC's run threshold, not a
+/// constant — the fundraising long-form variant fires at 300s, and a
+/// "~2 min" body on it would be the same broken-time-tracking read in
+/// the one mode where 2 minutes of floor is explicitly fine.
+fn pacing_body(run_start: f64, exact: bool, t: f64, floor_mins: f64) -> String {
+    if exact {
+        let mins = ((t - run_start) / 60.0).round().max(floor_mins) as u32;
+        format!("You've had the floor ~{mins} min.")
+    } else {
+        let mins = ((t - run_start) / 60.0).floor().max(floor_mins) as u32;
+        format!("You've had the floor {mins}+ min.")
     }
 }
 
@@ -170,10 +184,10 @@ fn universal_pacing_spec() -> TimerSpec {
         emoji: "👂".to_string(),
         speaker: SpeakerId::Founder,
         window_secs: PACING_WINDOW,
-        speech_min_secs: PACING_SPEECH_MIN,
+        run_min_secs: PACING_RUN_MIN,
         other_max_secs: PACING_OTHER_MAX,
         min_gap_secs: PACING_MIN_GAP,
-        body_suffix: String::new(),
+        body_suffix: " Hand the floor back.".to_string(),
     }
 }
 
@@ -190,14 +204,14 @@ fn derive_timer_shape(threshold: f64) -> (f64, f64, f64) {
 }
 
 /// The long-form variant fundraising gets: same rule id (one pacing
-/// family for debounce/dedup/telemetry), thresholds derived at 240s via
+/// family for debounce/dedup/telemetry), thresholds derived at 300s via
 /// the compiled-timer ratios so only past-pitch-length rambles fire.
 fn fundraising_pacing_spec() -> TimerSpec {
     let mut spec = universal_pacing_spec();
-    spec.text = "You've had the floor ~4 min.".to_string();
-    spec.speech_min_secs = FUNDRAISING_SPEECH_MIN;
+    spec.text = "You've had the floor ~5 min.".to_string();
+    spec.run_min_secs = FUNDRAISING_RUN_MIN;
     (spec.window_secs, spec.other_max_secs, spec.min_gap_secs) =
-        derive_timer_shape(FUNDRAISING_SPEECH_MIN);
+        derive_timer_shape(FUNDRAISING_RUN_MIN);
     // Check-in framing, not "stop talking": inviting a question is good
     // pitch practice even mid-deck, so a borderline fire is cheap — the
     // semantic early-warning for genuine rambles is F-05 (LLM), which
@@ -210,11 +224,11 @@ fn fundraising_pacing_spec() -> TimerSpec {
 /// compiled user-side timer always outranks either variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UniversalPacing {
-    /// 120s voiced — conversational modes, where a monologue is a
-    /// methodology violation in itself.
+    /// 150s of floor-holding — conversational modes, where a monologue
+    /// is a methodology violation in itself.
     Standard,
-    /// 240s voiced — monologue-by-format modes (fundraising): the pitch
-    /// is sanctioned, the endless ramble is not.
+    /// 300s of floor-holding — monologue-by-format modes (fundraising):
+    /// the pitch is sanctioned, the endless ramble is not.
     LongForm,
     /// No universal timer (General runs its own GEN-01 observer).
     None,
@@ -247,7 +261,7 @@ fn specs_from_rule(rule: &MethodologyRule) -> Vec<TimerSpec> {
             },
             speaker,
             window_secs,
-            speech_min_secs: threshold,
+            run_min_secs: threshold,
             other_max_secs,
             min_gap_secs,
             body_suffix: String::new(),
@@ -324,9 +338,6 @@ fn check_timer(
     counterpart_captured: bool,
 ) -> Option<Nudge> {
     let t = snap.latest_t_end;
-    if t - origin_t < spec.window_secs {
-        return None;
-    }
     // Same layout-awareness as GEN-01a: a user-side timer needs the
     // counterpart to be capturable or already on the transcript — a solo
     // recording is not a monologue at anyone.
@@ -345,20 +356,41 @@ fn check_timer(
     if last_fired_t.is_some_and(|last| t - last < spec.min_gap_secs) {
         return None;
     }
-    let from = t - spec.window_secs;
-    if speech_secs(&snap.recent, spec.speaker, from) >= spec.speech_min_secs
+    // Floor-holding run: wall-clock since the counterpart's last
+    // substantive turn — clamped by the origin so speech that predates
+    // this observer's watch (resume preload, coach swap, deferred-through
+    // demo) never anchors a fire. The 2026-07-23 dogfood killed the old
+    // voiced-seconds-in-window condition: it demanded a speech density
+    // (71%) that real hesitant monologue (~50%) can never reach, so a
+    // 6.5-minute unbroken ramble produced zero fires.
+    let (run_start, run_exact) = match last_substantive_turn_end(snap, counterpart_of(spec.speaker))
+    {
+        Some(r) if r >= origin_t => (r, true),
+        _ => (origin_t, false),
+    };
+    if t - run_start < spec.run_min_secs {
+        return None;
+    }
+    // The run must carry real voiced activity from the watched speaker
+    // (dead air isn't a monologue) and stay near-free of other-party
+    // voice (substantive turns already reset the run; this bounds
+    // accumulated backchannel). Both are measured over the trailing
+    // window at most — the snapshot can't see further anyway.
+    let from = run_start.max(t - spec.window_secs);
+    let span = t - from;
+    if speech_secs(&snap.recent, spec.speaker, from) >= ACTIVITY_MIN_FRACTION * span
         && speech_secs(&snap.recent, counterpart_of(spec.speaker), from) <= spec.other_max_secs
     {
         *last_fired_t = Some(t);
         // Compiled rules keep the author's own nudge_action verbatim; only
         // the universal pacing rule states a measured duration, floored at
-        // what THIS spec's threshold guarantees (2 min standard, 4 min
+        // what THIS spec's threshold guarantees (2 min standard, 5 min
         // fundraising long-form).
         let text = if spec.rule_id == PACING_RULE_ID {
-            let floor_mins = (spec.speech_min_secs / 60.0).round().max(1.0);
+            let floor_mins = (spec.run_min_secs / 60.0).floor().max(1.0);
             format!(
                 "{}{}",
-                pacing_body(snap, spec.speaker, t, floor_mins),
+                pacing_body(run_start, run_exact, t, floor_mins),
                 spec.body_suffix
             )
         } else {
@@ -382,7 +414,7 @@ fn check_timer(
 
 pub async fn run_timer_observer(
     buffer: Arc<Mutex<TranscriptBuffer>>,
-    nudge_tx: mpsc::UnboundedSender<Nudge>,
+    nudge_tx: mpsc::UnboundedSender<NudgeMsg>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     specs: Vec<TimerSpec>,
     counterpart_captured: bool,
@@ -462,7 +494,7 @@ pub async fn run_timer_observer(
             if let Some(nudge) = check_timer(&snap, spec, fired, origin, counterpart_captured) {
                 tracing::info!(rule = %nudge.rule, text = %nudge.text, "deterministic timer fire");
                 last_emit_wall = Some(Instant::now());
-                let _ = nudge_tx.send(nudge);
+                let _ = nudge_tx.send(NudgeMsg::Live(nudge));
                 break; // at most one per tick
             }
         }
@@ -549,21 +581,61 @@ mod tests {
         assert!(n.evidence_quote.is_empty(), "deterministic fires carry no quote");
         assert_eq!(fired, Some(snap.latest_t_end));
         // The body states the MEASURED run (since the greeting at t=5),
-        // not the 120s threshold — and the long "mm-hmm" is duration-only
+        // not the threshold — and the long "mm-hmm" is duration-only
         // backchannel, so it must not reset the run start.
-        assert_eq!(n.text, "You've had the floor ~4 min.");
+        assert_eq!(n.text, "You've had the floor ~4 min. Hand the floor back.");
     }
 
     #[test]
-    fn pacing_body_claims_a_floor_when_the_run_predates_the_lookback() {
+    fn pacing_body_claims_a_floor_when_the_run_predates_the_watch() {
         // Counterpart absent from the whole snapshot (silent-counterpart
-        // stereo case): the run may extend past what we can see, so the
-        // body says "N+ min" instead of overclaiming a rounded measure.
+        // stereo case): the run start clamps to the observer's origin and
+        // the true run may be longer, so the body says "N+ min" instead
+        // of overclaiming a rounded measure.
         let spec = universal_pacing_spec();
         let mut solo = monologue(240.0, 0.0);
         solo.recent.retain(|u| u.speaker != SpeakerId::Prospect);
-        let n = check_timer(&solo, &spec, &mut None, 0.0, true).expect("should fire");
-        assert_eq!(n.text, "You've had the floor 3+ min.");
+        let n = check_timer(&solo, &spec, &mut None, 30.0, true).expect("should fire");
+        assert_eq!(n.text, "You've had the floor 3+ min. Hand the floor back.");
+    }
+
+    #[test]
+    fn sparse_hesitant_ramble_fires_at_real_speech_density() {
+        // The 2026-07-23 dogfood shape, verbatim in structure: a 5.5-min
+        // unbroken fundraising ramble at ~50% voiced density (thinking
+        // pauses between bursts), counterpart voiced ZERO seconds after
+        // one early substantive answer. The old voiced-in-window
+        // condition needed 71% density and never fired on the entire
+        // call; the run-based condition fires on the floor-holding fact.
+        let spec = fundraising_pacing_spec();
+        let mut utts = vec![utt(27.0, 30.0, SpeakerId::Prospect, "yeah I mean sometimes they go bad")];
+        let mut t = 33.0;
+        while t < 360.0 {
+            utts.push(utt(t, t + 20.0, SpeakerId::Founder, "and it also works for another fruit"));
+            t += 40.0; // 20s voiced per 40s — 50% density
+        }
+        let snap = snapshot(utts);
+        let n = check_timer(&snap, &spec, &mut None, 0.0, true).expect("should fire");
+        // Run measured from the counterpart's answer at t=30 to the
+        // ramble's head (~373s): ~5.7 min.
+        assert_eq!(
+            n.text,
+            "You've had the floor ~6 min. Pause — ask what questions they have."
+        );
+    }
+
+    #[test]
+    fn dead_air_is_not_a_monologue() {
+        // Occasional short sentences with long silences between them hold
+        // the floor by the clock but carry no monologue — the activity
+        // floor keeps the timer quiet.
+        let spec = universal_pacing_spec();
+        let mut utts = vec![utt(0.0, 5.0, SpeakerId::Prospect, "hey, good to see you")];
+        for start in [30.0, 100.0, 170.0, 240.0] {
+            utts.push(utt(start, start + 10.0, SpeakerId::Founder, "still thinking about it"));
+        }
+        let snap = snapshot(utts);
+        assert!(check_timer(&snap, &spec, &mut None, 0.0, true).is_none());
     }
 
     #[test]
@@ -595,10 +667,10 @@ mod tests {
         // Demo lapsed: the origin is the demo's end, not the old 30.0.
         let origin = anchors.on_tick(305.0, false).expect("tick evaluates");
         assert_eq!(origin, 300.0);
-        // 130s of post-demo monologue: inside the window, still quiet.
+        // 130s of post-demo monologue: under the run threshold, still quiet.
         let snap = monologue(430.0, 0.0);
         assert!(check_timer(&snap, &spec, &mut None, origin, true).is_none());
-        // A full window of post-demo monologue: now it's a real fire.
+        // A full run of post-demo monologue: now it's a real fire.
         let snap = monologue(300.0 + PACING_WINDOW + 30.0, 0.0);
         assert!(check_timer(&snap, &spec, &mut None, origin, true).is_some());
     }
@@ -667,11 +739,11 @@ mod tests {
         let spec = &specs[0];
         assert_eq!(spec.rule_id, "TT-01");
         assert_eq!(spec.speaker, SpeakerId::Founder);
-        assert_eq!(spec.speech_min_secs, 180.0);
+        assert_eq!(spec.run_min_secs, 180.0);
         // Tuning ratios may evolve; the invariants are the shape, not the
         // exact constants: slack window, small other-party tolerance, a
         // min gap at least as long as the pacing default.
-        assert!(spec.window_secs > spec.speech_min_secs);
+        assert!(spec.window_secs > spec.run_min_secs);
         assert!(spec.other_max_secs >= 8.0 && spec.other_max_secs <= 20.0);
         assert!(spec.min_gap_secs >= PACING_MIN_GAP);
         assert_eq!(spec.text, "Pause — hand the floor back.");
@@ -690,9 +762,9 @@ mod tests {
 
         // Absurd thresholds are clamped.
         let specs = specs_from_rule(&timer_rule(2, LexicalSpeaker::User));
-        assert_eq!(specs[0].speech_min_secs, 30.0);
+        assert_eq!(specs[0].run_min_secs, 30.0);
         let specs = specs_from_rule(&timer_rule(100_000, LexicalSpeaker::User));
-        assert_eq!(specs[0].speech_min_secs, 900.0);
+        assert_eq!(specs[0].run_min_secs, 900.0);
     }
 
     #[test]
@@ -741,17 +813,17 @@ mod tests {
         // Same family id: debounce, dedup and telemetry treat pacing as
         // one rule regardless of mode.
         assert_eq!(spec.rule_id, PACING_RULE_ID);
-        assert_eq!(spec.speech_min_secs, FUNDRAISING_SPEECH_MIN);
+        assert_eq!(spec.run_min_secs, FUNDRAISING_RUN_MIN);
         // Shape invariants, not exact ratios (they may be retuned): the
         // pitch-length threshold is at least double the conversational
         // one, with a slack window and a bounded engagement tolerance.
-        assert!(spec.speech_min_secs >= 2.0 * PACING_SPEECH_MIN);
-        assert!(spec.window_secs > spec.speech_min_secs);
+        assert!(spec.run_min_secs >= 2.0 * PACING_RUN_MIN);
+        assert!(spec.window_secs > spec.run_min_secs);
         assert!(spec.other_max_secs >= 8.0 && spec.other_max_secs <= 20.0);
         assert!(spec.min_gap_secs >= PACING_MIN_GAP);
 
-        // A 4-minute unbroken ramble past the window fires; a 3-minute
-        // one (fine for a pitch) does not.
+        // A ~7-minute unbroken ramble fires; a ~3.5-minute one (fine for
+        // a pitch) does not.
         let ramble = monologue(420.0, 0.0);
         let n = check_timer(&ramble, spec, &mut None, 0.0, true).expect("ramble fires");
         assert_eq!(n.rule, PACING_RULE_ID);
@@ -764,19 +836,24 @@ mod tests {
         let pitch = monologue(210.0, 0.0);
         assert!(check_timer(&pitch, spec, &mut None, 0.0, true).is_none());
 
-        // The body floor derives from THIS spec's threshold: a brief
-        // substantive investor turn inside the engagement tolerance must
-        // not shrink the claim below the 4 minutes the long-form
-        // threshold guarantees (a "~1 min" or "~2 min" body here is the
-        // broken-time-tracking read the floor exists to prevent).
+        // A SUBSTANTIVE investor turn resets the floor-holding run — the
+        // founder answering a minute-old question is not monopolizing,
+        // even mid-pitch (this is the run semantics: the body's claim and
+        // the trigger measure the same fact).
         let mut interjected = monologue(420.0, 0.0);
         interjected
             .recent
             .push(utt(350.0, 355.0, SpeakerId::Prospect, "and how big is the team"));
-        let n = check_timer(&interjected, spec, &mut None, 0.0, true).expect("still fires");
+        assert!(check_timer(&interjected, spec, &mut None, 0.0, true).is_none());
+
+        // Brief NON-substantive backchannel ("right", "mm-hmm") neither
+        // resets the run nor blocks the fire inside the tolerance.
+        let mut backchanneled = monologue(420.0, 0.0);
+        backchanneled.recent.push(utt(350.0, 354.0, SpeakerId::Prospect, "right"));
+        let n = check_timer(&backchanneled, spec, &mut None, 0.0, true).expect("still fires");
         assert_eq!(
             n.text,
-            "You've had the floor ~4 min. Pause — ask what questions they have."
+            "You've had the floor ~7 min. Pause — ask what questions they have."
         );
     }
 

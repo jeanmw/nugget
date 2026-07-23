@@ -31,7 +31,7 @@ use anyhow::{Context, Result};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::backend;
-use crate::coach::coach_loop::{Nudge, TranscriptBuffer};
+use crate::coach::coach_loop::{Nudge, NudgeMsg, TranscriptBuffer};
 use crate::coach::gate::{SurfaceGate, SurfaceTier};
 use crate::coach::phase::DetSignals;
 use crate::transcribe::SpeakerId;
@@ -194,7 +194,7 @@ pub async fn run_converter(
     install_id: String,
     model: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
-    nudge_tx: mpsc::UnboundedSender<Nudge>,
+    nudge_tx: mpsc::UnboundedSender<NudgeMsg>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     surface_gate: Arc<std::sync::Mutex<SurfaceGate>>,
 ) {
@@ -287,7 +287,7 @@ pub async fn run_converter(
                     nudge_type: Some("commit".to_string()),
                 };
                 arm.consumed(latest_t, true);
-                if nudge_tx.send(nudge).is_err() {
+                if nudge_tx.send(NudgeMsg::Live(nudge)).is_err() {
                     return;
                 }
             }

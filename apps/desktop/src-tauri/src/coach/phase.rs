@@ -61,6 +61,14 @@ const PHASE_WRAP_CUES: &[&str] = &[
     "out of time",
     "thanks for your time",
     "thank you for your time",
+    // "we really appreciate your time, and we will be in touch soon" —
+    // the 2026-07-23 fundraising close the thanks-for-your-time phrasing
+    // missed entirely (no wind-down, no conversion ask, while the founder
+    // stalled waiting for one). Closing register, not mid-call-plausible.
+    "appreciate your time",
+    // "before I go, …" (the leaver announcing their exit) is deliberately
+    // ABSENT: "before I go into the details" is routine presentation
+    // language, and a false strong cue masks 150s unrevocably.
     "before we go",
     "i should go",
     "let's wrap",
@@ -111,6 +119,19 @@ const WEAK_WRAP_GROUPS: &[&[&str]] = &[
     ],
 ];
 const WEAK_WRAP_PAIR_WINDOW_SECS: f64 = 90.0;
+/// A weak-pair confirmation is REVOKED once this much voiced speech (both
+/// parties summed) lands after it — the conversation demonstrably kept
+/// going, so the "closing" was a brush-off, not a wind-down. Calls end
+/// 20–40s of wall-clock after a real closing cue in the corpus, so 45
+/// VOICED seconds is comfortably past every real closing's tail chatter.
+/// Strong cues are never revoked. The motivating miss (2026-07-23
+/// discovery): the prospect's 3:38 brush-off "we can sync up and circle
+/// back and get back to you" hit three distinct weak groups in one
+/// utterance, confirmed a wind-down a quarter into the call, masked the
+/// coach's best "Stop. Ask…" fires for 150s, and deferred the pacing
+/// timer's origin past the entire ramble that followed — exactly the
+/// moment discovery coaching should attack, silenced by it instead.
+const WEAK_WRAP_REVOKE_VOICED_SECS: f64 = 45.0;
 
 /// Screen-mechanics cues: the speaker is narrating the physical act of
 /// sharing. Deferral SUFFIXES never apply to these — "I'll share my
@@ -256,6 +277,9 @@ const SOFT_COMMIT_CUES: &[&str] = &[
     "keep me posted",
     "keep in touch",
     "stay in touch",
+    // "we will be in touch soon" — the 2026-07-23 fundraising brush-off
+    // that never armed the converter (only keep/stay variants matched).
+    "be in touch",
     "get back to you",
     "let's find time",
     "let's find a time",
@@ -399,9 +423,20 @@ pub(crate) fn is_conversion_card(text: &str) -> bool {
         || PHRASE_CUES.iter().any(|c| lower.contains(c))
 }
 
+/// Voiced seconds (both parties summed) strictly after `t` — the
+/// weak-pair revocation's "did the conversation keep going" measure.
+fn voiced_secs_after(utterances: &[Utterance], t: f64) -> f64 {
+    utterances
+        .iter()
+        .filter(|u| u.is_final && u.t_end > t)
+        .map(|u| u.t_end - u.t_start.max(t))
+        .sum()
+}
+
 pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
     let mut latest_t = 0.0f64;
-    let mut last_wrap: Option<f64> = None;
+    let mut strong_wrap: Option<f64> = None;
+    let mut weak_confirms: Vec<f64> = Vec::new();
     let mut last_demo: Option<f64> = None;
     let mut last_booked: Option<f64> = None;
     let mut last_soft: Option<f64> = None;
@@ -414,7 +449,7 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
         latest_t = latest_t.max(u.t_end);
         let lower = u.text.to_lowercase();
         if contains_any(&lower, PHASE_WRAP_CUES) {
-            last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
+            strong_wrap = Some(strong_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
         }
         for (gi, group) in WEAK_WRAP_GROUPS.iter().enumerate() {
             if contains_any(&lower, group) {
@@ -430,7 +465,7 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
                     gj != gi && t.is_some_and(|t| (u.t_end - t).abs() <= WEAK_WRAP_PAIR_WINDOW_SECS)
                 });
                 if paired {
-                    last_wrap = Some(last_wrap.map_or(u.t_end, |t| t.max(u.t_end)));
+                    weak_confirms.push(u.t_end);
                 }
                 weak_last[gi] = Some(weak_last[gi].map_or(u.t_end, |t| t.max(u.t_end)));
             }
@@ -445,6 +480,20 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
             last_soft = Some(last_soft.map_or(u.t_end, |t| t.max(u.t_end)));
         }
     }
+
+    // A weak-pair confirmation only stands while the call is actually
+    // ending: sustained voiced speech after it proves the "closing" was a
+    // brush-off ("email me something… we can sync up and circle back"),
+    // and a revoked confirmation must stop masking immediately. Strong
+    // cues are exempt — an announced hard stop is a fact, not a register.
+    let weak_alive = weak_confirms
+        .iter()
+        .filter(|&&tc| voiced_secs_after(utterances, tc) <= WEAK_WRAP_REVOKE_VOICED_SECS)
+        .fold(None::<f64>, |acc, &tc| Some(acc.map_or(tc, |a| a.max(tc))));
+    let last_wrap = match (strong_wrap, weak_alive) {
+        (Some(s), Some(w)) => Some(s.max(w)),
+        (s, w) => s.or(w),
+    };
 
     DetSignals {
         phase_is_winddown: last_wrap.is_some_and(|t| latest_t - t < WINDDOWN_WINDOW_SECS),
@@ -631,6 +680,76 @@ mod tests {
             utt(300.0, 304.0, SpeakerId::Founder, "okay, so next steps on the integration side"),
         ];
         assert_eq!(det_signals(&stale).phase(), CallPhase::Normal);
+    }
+
+    #[test]
+    fn weak_pair_brushoff_is_revoked_by_continued_conversation() {
+        // 2026-07-23 discovery dogfood, verbatim: the prospect's 3:38
+        // brush-off hit THREE distinct weak groups in one utterance
+        // ("sync up" + "circle back" + "get back to you"), confirmed a
+        // wind-down a quarter into a 15-minute call, masked the coach's
+        // best "Stop. Ask…" fires and deferred the pacing timer past the
+        // entire ramble that followed.
+        let mut utts = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(
+                218.0,
+                226.0,
+                SpeakerId::Prospect,
+                "why don't you like email me something and I can review it with the team. We can sync up and and circle back and get back to you.",
+            ),
+        ];
+        // Freshly confirmed, the pair reads as a closing (a real one ends
+        // ~20-40s later).
+        utts.push(utt(240.0, 244.0, SpeakerId::Founder, "okay, so about next week then"));
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+        // ...but the founder launches a pitch instead: once sustained
+        // voiced speech lands after the "closing", it's refuted and the
+        // mask lifts NOW — not after the 150s window.
+        let mut t = 250.0;
+        while t < 320.0 {
+            utts.push(utt(
+                t,
+                t + 8.0,
+                SpeakerId::Founder,
+                "so the solution uses software to track the work",
+            ));
+            t += 10.0;
+        }
+        assert_eq!(det_signals(&utts).phase(), CallPhase::Normal);
+    }
+
+    #[test]
+    fn weak_pair_survives_normal_goodbye_chatter() {
+        // Real closings carry a tail of goodbyes — well under the
+        // revocation budget, the confirmation must hold.
+        let utts = vec![
+            utt(0.0, 5.0, SpeakerId::Prospect, "so about the pipeline"),
+            utt(300.0, 305.0, SpeakerId::Prospect, "we'll we'll sync, and we can circle back."),
+            utt(310.0, 322.0, SpeakerId::Founder, "sounds good, thanks so much, this was really helpful"),
+            utt(325.0, 340.0, SpeakerId::Prospect, "yeah, likewise, talk soon"),
+        ];
+        assert_eq!(det_signals(&utts).phase(), CallPhase::WindDown);
+    }
+
+    #[test]
+    fn appreciate_your_time_close_arms_winddown_and_the_converter() {
+        // 2026-07-23 fundraising dogfood, verbatim: the investor's close
+        // carried no strong cue in the old lexicon and only ONE weak
+        // group — no wind-down, no soft-commit edge, no conversion ask,
+        // while the founder literally stalled hoping for one.
+        let utts = vec![
+            utt(0.0, 5.0, SpeakerId::Founder, "so our traction this quarter"),
+            utt(
+                309.0,
+                324.0,
+                SpeakerId::Prospect,
+                "I think that we just need to do a little bit more research into the industry. But we really appreciate your time, and we will be in touch soon.",
+            ),
+        ];
+        let s = det_signals(&utts);
+        assert_eq!(s.phase(), CallPhase::WindDown, "strong closing-register cue");
+        assert_eq!(s.last_soft_t, Some(324.0), "'be in touch' arms the converter");
     }
 
     #[test]

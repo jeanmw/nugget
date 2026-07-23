@@ -95,6 +95,17 @@ const CRITICAL_CAP_WINDOW: Duration = Duration::from_secs(900);
 const TOTAL_CAP: usize = 8;
 const TOTAL_CAP_WINDOW: Duration = Duration::from_secs(1800);
 
+// One conversion ask per closing moment, across streams. The 2026-07-23
+// discovery close surfaced a "Lock it in" nudge and then a "book that
+// right now" guidance card 27s later on a DIFFERENT anchor (the founder's
+// own follow-up line) — same intent twice in half a minute, which no
+// anchor or text-similarity memory can see. A commit-tier NUDGE is never
+// blocked by this (the converter's fires and the coach's commit rule are
+// the family's core, already capped upstream); only the lower-trust
+// tiers wait. Deliberately under the converter's 120s re-fire gap so the
+// legit "last call" is never eaten.
+const CONVERSION_COOLDOWN: Duration = Duration::from_secs(90);
+
 /// Per-mode floors. Hardcoded aggressive Phase-1 values; Phase 3 will derive
 /// these from the persisted nudge-volume level instead.
 #[derive(Debug, Clone, Copy)]
@@ -170,6 +181,8 @@ pub struct SurfaceGate {
     recent_texts: VecDeque<Remembered>,
     /// Admission history for the rolling volume caps.
     admitted: VecDeque<(Instant, SurfaceTier)>,
+    /// Newest admitted conversion-intent item (see `CONVERSION_COOLDOWN`).
+    last_conversion_at: Option<Instant>,
 }
 
 impl SurfaceGate {
@@ -179,6 +192,7 @@ impl SurfaceGate {
             last_surfaced: None,
             recent_texts: VecDeque::new(),
             admitted: VecDeque::new(),
+            last_conversion_at: None,
         }
     }
 
@@ -298,8 +312,22 @@ impl SurfaceGate {
         if !source_rationed && self.is_same_anchor(t_anchor, quote, now) {
             return GateVerdict::SameAnchor;
         }
+        // Conversion-intent cooldown: same-intent-different-anchor repeats
+        // in a closing cluster. Commit-tier nudges pass (and re-arm it).
+        let conversion = !source_rationed && crate::coach::phase::is_conversion_card(text);
+        if conversion
+            && tier != SurfaceTier::CriticalNudge
+            && self
+                .last_conversion_at
+                .is_some_and(|at| now.saturating_duration_since(at) < CONVERSION_COOLDOWN)
+        {
+            return GateVerdict::Similar;
+        }
         if !self.would_admit_inner(tier, !source_rationed, now) {
             return GateVerdict::Cadence;
+        }
+        if conversion {
+            self.last_conversion_at = Some(now);
         }
         self.last_surfaced = Some(now);
         // Record the EFFECTIVE tier: a demoted critical surfaced at ambient
@@ -923,6 +951,75 @@ mod tests {
         assert!(g.would_collide("Ask when that last happened.", 0.0, "", later));
         assert!(g.would_collide("Pin down the budget owner", 110.0, "", later));
         assert!(!g.would_collide("Pin down the budget owner", 400.0, "", later));
+    }
+
+    #[test]
+    fn conversion_cooldown_blocks_same_intent_cards_not_commit_nudges() {
+        // 2026-07-23 discovery close: a "Lock it in" nudge surfaced, then
+        // a "book that right now" card 27s later on a DIFFERENT anchor —
+        // same intent twice in half a minute.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "What's the next step—can we set a time this week?",
+                558.0,
+                "",
+                false,
+                t0
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Can we book that right now — what does Thursday look like?",
+                585.0,
+                "",
+                false,
+                t0 + Duration::from_secs(27)
+            ),
+            GateVerdict::Similar,
+            "conversion-intent card inside the cooldown"
+        );
+        // Non-conversion guidance at the same moment still flows.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Ask what their team decision process is",
+                585.0,
+                "",
+                false,
+                t0 + Duration::from_secs(27)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // A commit-tier nudge (the converter's "last call") is NEVER
+        // cooldown-blocked — the family's core is upstream-capped.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Before you hang up — book the 15 minutes for Tuesday",
+                700.0,
+                "",
+                false,
+                t0 + Duration::from_secs(60)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // And past the cooldown, conversion guidance flows again.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Confirm the calendar invite before you drop",
+                900.0,
+                "",
+                false,
+                t0 + Duration::from_secs(200)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
     }
 
     #[test]
