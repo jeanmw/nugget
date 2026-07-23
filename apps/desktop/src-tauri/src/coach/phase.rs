@@ -339,6 +339,9 @@ pub(crate) struct DetSignals {
     /// A soft-commit cue appeared AFTER the newest BOOKED cue — the
     /// conversion family re-arms.
     pub soft_commit_after_secured: bool,
+    /// t_end of the newest soft-commit cue, if any — the commitment
+    /// converter's arming edge (`coach::convert`).
+    pub last_soft_t: Option<f64>,
 }
 
 impl DetSignals {
@@ -441,6 +444,7 @@ pub(crate) fn det_signals(utterances: &[Utterance]) -> DetSignals {
             (Some(b), Some(s)) => s > b,
             _ => false,
         },
+        last_soft_t: last_soft,
     }
 }
 

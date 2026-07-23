@@ -1310,6 +1310,7 @@ pub(crate) async fn spawn_coach_layer(
     let gen_rx_state = gen_tx.subscribe();
     let gen_rx_observer = gen_tx.subscribe();
     let gen_rx_timers = gen_tx.subscribe();
+    let gen_rx_convert = gen_tx.subscribe();
     let (kill_tx, kill_rx) = watch::channel(false);
 
     tokio::spawn(run_generation_cancel_combiner(
@@ -1449,6 +1450,37 @@ pub(crate) async fn spawn_coach_layer(
                 Arc::clone(&ctx.surface_gate),
             ));
         }
+    }
+
+    // Wind-down commitment converter (Track D): deterministic armer +
+    // one phrasing call, riding the shared nudge channel. Curated
+    // conversion modes plus custom modes whose author shipped a
+    // CommercialAction rule (they signaled commitments matter); never
+    // General — a conversion ask is content advice, which the
+    // observation-only mode structurally never produces.
+    let converter_eligible = match &target {
+        CoachTarget::Builtin(
+            crate::coach::BuiltinMode::Discovery
+            | crate::coach::BuiltinMode::Sales
+            | crate::coach::BuiltinMode::Fundraising,
+        ) => true,
+        CoachTarget::Builtin(crate::coach::BuiltinMode::General) => false,
+        CoachTarget::Custom(cm) => cm.coach_rules.iter().any(|r| {
+            matches!(
+                r.family,
+                crate::coach::custom_mode::RuleFamily::CommercialAction
+            )
+        }),
+    };
+    if converter_eligible {
+        tokio::spawn(crate::coach::convert::run_converter(
+            ctx.install_id.clone(),
+            ctx.coach_model.clone(),
+            Arc::clone(&ctx.buffer),
+            ctx.nudge_tx.clone(),
+            gen_rx_convert,
+            Arc::clone(&ctx.surface_gate),
+        ));
     }
 
     // Per-mode pre-check policy (answer-grace + probe-hold rule sets),
