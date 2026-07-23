@@ -216,7 +216,68 @@ encryption + key mgmt, RAG pipeline, legal, admin/enterprise controls).
 
 ---
 
-## 4. Tradeoff matrix
+## 4. Storage cost & backend substrate
+
+### Raw storage is a rounding error — size the right cost
+
+Call content is text, not audio (raw audio is never persisted, and that wouldn't change). A 1-hour
+call at ~150 wpm is ~9k words ≈ 50–60 KB of text; stored as utterance rows with timestamps,
+speaker labels, and JSON metadata plus the audit report, budget **~250 KB per call-hour**
+(encryption overhead negligible).
+
+| Scale | Content volume | R2 ($0.015/GB/mo) | Fly volume ($0.15/GB/mo) |
+|---|---|---|---|
+| Dogfood/beta: 50 users × 15 calls/mo | ~190 MB/mo, ~2.3 GB/yr | pennies | pennies |
+| 1,000 users × 20 calls/mo | ~5 GB/mo, ~60 GB/yr | ~$1/mo | ~$9/mo |
+| 10,000 users × 20 calls/mo | ~50 GB/mo, ~600 GB/yr | ~$9/mo | ~$90/mo |
+
+(R2 has zero egress fees and we already run an R2 account for releases.) So **storage $ never
+decides between these options**. The costs that actually scale with the decision are:
+
+1. **Datastore/ops posture** — see below; this is the real "migration" question.
+2. **Durability obligation** — the moment we hold call content users can't regenerate, backup/DR
+   stops being optional. Today a dead volume loses custom modes and tokens (annoying,
+   recoverable); with transcripts it's a user-facing catastrophe. This is an engineering-time and
+   on-call cost, not a $/GB cost.
+3. **RAG/query COGS** (Option C's `query_my_calls`) — embeddings are trivial (~12–15k tokens per
+   call-hour; fractions of a cent per call at current embedding pricing), but every answer is an
+   LLM completion. Same COGS discipline as the live surfaces applies (server-side model choice via
+   the existing model-surface mechanism, prompt caching, capped retrieval context).
+
+### Does the backend need to migrate?
+
+Current substrate: **one Fly machine (shared 2-CPU / 1 GB), better-sqlite3 on a single mounted
+volume, `auto_stop_machines` on, no streaming backup** — a deliberately thin, stateless-ish proxy
+that happens to have a small SQLite file. `fly.toml` already flags the constraint ("once we move
+off single-volume SQLite to multiple machines").
+
+- **Option A: no backend involvement at all.** Zero migration, zero new infra cost.
+- **Option B: current stack survives — hardened, not replaced.** Shared artifacts are discrete
+  sealed blobs; SQLite handles that fine at beta scale. Two cheap hardening moves when call
+  content lands: (1) put artifact **ciphertext in R2**, keep only metadata rows in SQLite (keeps
+  the DB tiny, R2 cost ~nothing); (2) add **streaming backup** (e.g. Litestream → R2, ~$0) because
+  of the durability obligation above. Days of work, **~$5–20/mo** infra. No re-platform. Also do
+  the key separation then: shared-call content under its own encryption key, not
+  `ARTIFACT_ENCRYPTION_KEY` (which also encrypts provider keys).
+- **Option C: this is where a real migration lives.** Full sync means per-user corpora,
+  continuous write load from sync, concurrent read load from MCP + RAG, FTS/vector indexes, and
+  HA expectations (holding user data on one auto-stopping machine in one region is not a posture
+  you can defend). better-sqlite3 is also *synchronous* — big corpus queries block the Node event
+  loop, which the proxy traffic shares. Realistic target: **managed Postgres (+pgvector) + R2 for
+  blobs + multi-machine Fly**, with a table migration and cutover for the existing data.
+  ~$50–150/mo infra at 1k-user scale — cheap — but the migration engineering, backup/DR, retention
+  tooling, and on-call burden are folded into (and dominate) Option C's 2–3 month estimate. This
+  is precisely the "thin backend so we don't run a data service" decision (DECISIONS.md) being
+  reversed — the infra bill is fine; the operational identity change is the cost.
+
+One more asymmetry worth naming: **Option A shifts storage cost to zero forever** (the user's disk
+holds the corpus), while B/C put us on a slope where storage, backup, and query COGS all scale
+with usage. Pre-PMF, A's cost curve is flat at $0; that's not the deciding factor, but it
+compounds with its privacy story.
+
+---
+
+## 5. Tradeoff matrix
 
 | | A: Local MCP | B: Explicit-share remote | C: Full cloud sync |
 |---|---|---|---|
@@ -227,12 +288,17 @@ encryption + key mgmt, RAG pipeline, legal, admin/enterprise controls).
 | Violates current non-goals / thin-backend rule | No | No (uses the explicit-share door) | Yes |
 | New identity/OAuth work | None | Large (user accounts + OAuth provider) | Large |
 | Cross-call RAG ("query my calls") | Local FTS only (LLM-RAG possible later via proxy) | Over shared subset | ✅ full |
+| Backend storage of call content | None | Sealed blobs, explicit-share only (→ R2) | Full per-user corpus |
+| Backend migration required | None | None — harden in place (blobs → R2, Litestream backup, key separation) | Yes — Postgres(+pgvector) + R2 + multi-machine HA re-platform |
+| Infra cost @ 1k users | $0 (user's disk) | ~$5–20/mo | ~$50–150/mo + on-call/DR burden |
+| Backup/DR obligation | User's problem (their machine, their Time Machine) | Real but small (revocable blobs) | Full data-service obligations (retention, deletion guarantees, DR) |
+| New per-query COGS | None (FTS is free; optional RAG rides existing proxy) | None beyond existing proxy | Embeddings (negligible) + LLM per `query_my_calls` answer |
 | Effort | ~1–2 wk | ~4–6 wk | ~2–3 mo |
 | Differentiation | High (nobody local-first) | Medium | None (parity) |
 
 ---
 
-## 5. Recommendation
+## 6. Recommendation
 
 **Phase 1 — Local MCP (Option A).** It's the only option with no privacy/legal cost, it's small,
 and it converts our architectural constraint (local-first) into the marketing story instead of an
@@ -254,7 +320,7 @@ because they don't have a methodology layer.
 
 **Do regardless:** JSON/markdown session export (hours of work, unlocks manual workflows today).
 
-## 6. Open questions
+## 7. Open questions
 
 1. Who is actually asking? Zero dogfood signal yet on "I want my calls in Claude/ChatGPT" — worth
    one round of user asks before Phase 2's bigger spend.
