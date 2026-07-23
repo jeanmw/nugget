@@ -790,6 +790,7 @@ fn spawn_guidance_pipeline(
         initial_cursor,
         Arc::clone(&drop_counters),
         shape_enforced,
+        Arc::clone(&surface_gate),
     ));
 
     let app_for_cards = app.clone();
@@ -838,12 +839,19 @@ fn spawn_guidance_pipeline(
             } else {
                 crate::coach::gate::SurfaceTier::Normal
             };
+            // Verified anchors only (see gate_admit_nudge): a quoteless
+            // card's anchor is the snapshot tail, not a real moment.
+            let card_gate_anchor = if card.evidence_quote.trim().is_empty() {
+                0.0
+            } else {
+                card.t_anchor
+            };
             let verdict = {
                 let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
                 gate.admit_at(
                     tier,
                     &card.text,
-                    card.t_anchor,
+                    card_gate_anchor,
                     &card.evidence_quote,
                     false,
                     std::time::Instant::now(),
@@ -959,15 +967,18 @@ struct NudgeAdmission {
     demoted: bool,
 }
 
-/// Demotion rendering, applied AFTER persist and BEFORE emit. The DB row
-/// keeps the upstream severity — audit prompts, critical-flag counts and
-/// the review UI read severity as violation-vs-suggestion SEMANTICS, and
-/// the demoted-rendering sign-off needs the original preserved — while
-/// the live event softens to ambient and the OS notification (the
-/// loudest channel) is skipped entirely, so interrupt visuals stay as
-/// rare as the interrupt budget. Returns whether the notification may
-/// fire. Shared by the three forwarders so the rendering contract can't
-/// drift per path.
+/// Demotion rendering, applied AFTER persist and BEFORE emit: a
+/// budget-demoted critical's live event softens to ambient while the DB
+/// row keeps the tier it EARNED (post-Track-A, severity everywhere is
+/// the Rust-derived tier — interrupt vs ambient — never a model
+/// self-label; violation-vs-positive semantics ride the rule id and
+/// `nudge_type`, not severity). Returns whether the OS notification may
+/// fire: never for demoted items, and never for ambient ("suggestion")
+/// tiers at all — the OS ping is the loudest channel, and Track A moved
+/// most violation rules to ambient, so notifying them would rebind the
+/// interrupt channel to the ambient cap (deterministic "warn"/"info"
+/// sources keep their pre-existing notification behavior). Shared by
+/// the three forwarders so the rendering contract can't drift per path.
 fn apply_demotion_rendering(nudge: &mut Nudge, demoted: bool) -> bool {
     if demoted {
         tracing::info!(
@@ -977,7 +988,7 @@ fn apply_demotion_rendering(nudge: &mut Nudge, demoted: bool) -> bool {
         );
         nudge.severity = "suggestion".to_string();
     }
-    !demoted
+    !demoted && nudge.severity != "suggestion"
 }
 
 /// Gate one nudge at the session's shared surface gate, counting drops
@@ -1007,12 +1018,23 @@ fn gate_admit_nudge(
     // sources are already quieted at their source.
     let source_rationed = nudge.severity == "warn" || nudge.severity == "info";
     let dedup_text = if source_rationed { "" } else { nudge.text.as_str() };
+    // Only VERIFIED anchors participate in the anchor memory: a non-empty
+    // quote survived the hygiene verbatim check, so its anchor is real; an
+    // empty-quote item's t_anchor is the window TAIL — a fabricated
+    // "moment" that advances with the transcript and would collide with
+    // every fresh item near the head (incl. blocking deterministic PACE
+    // fires, whose quote is empty by design).
+    let gate_anchor = if nudge.evidence_quote.trim().is_empty() {
+        0.0
+    } else {
+        nudge.t_anchor
+    };
     let verdict = {
         let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
         gate.admit_at(
             tier,
             dedup_text,
-            nudge.t_anchor,
+            gate_anchor,
             &nudge.evidence_quote,
             source_rationed,
             std::time::Instant::now(),

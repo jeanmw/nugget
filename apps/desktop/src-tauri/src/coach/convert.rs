@@ -46,6 +46,10 @@ const SOFT_ARM_TTL_SECS: f64 = 90.0;
 /// The wind-down "last call" re-fire needs this much distance from the
 /// mid-call fire (never ask twice in the same breath).
 const REFIRE_MIN_GAP_SECS: f64 = 120.0;
+/// Phrasing-call failures tolerated per arm before it's consumed
+/// uncounted — without this cap a latched WindDown arm during a backend
+/// outage would retry the API every tick for the whole closing.
+const MAX_PHRASE_FAILURES: u32 = 3;
 /// Transcript context handed to the phrasing call.
 const CONTEXT_LOOKBACK_SECS: f64 = 120.0;
 const MAX_TOKENS: u32 = 200;
@@ -82,6 +86,11 @@ pub(crate) struct ConvertArm {
     last_fire_t: Option<f64>,
     last_fire_was_winddown: bool,
     armed: Option<(ArmReason, f64)>,
+    /// A soft commitment that landed WHILE a wind-down arm held the slot:
+    /// if that arm expires unconsumed (phase flap, closed gate), the soft
+    /// moment must still get its chance inside its own TTL — otherwise a
+    /// flap eats exactly the moment this module exists to capture.
+    pending_soft: Option<f64>,
 }
 
 impl ConvertArm {
@@ -111,19 +120,30 @@ impl ConvertArm {
         // Wind-down outranks a live soft arm — the closing IS the moment.
         if wind_entry {
             self.armed = Some((ArmReason::WindDown, latest_t));
-        } else if soft_event && self.armed.is_none() {
-            self.armed = Some((ArmReason::SoftCommit, latest_t));
+        } else if soft_event {
+            if self.armed.is_none() {
+                self.armed = Some((ArmReason::SoftCommit, latest_t));
+            } else {
+                // Slot occupied (wind-down arm): park the soft moment so
+                // an unconsumed wind arm expiring doesn't swallow it.
+                self.pending_soft = Some(latest_t);
+            }
         }
 
         // Stale arms expire: a soft arm after its TTL, a wind arm when
-        // the phase lapsed unconsumed.
+        // the phase lapsed unconsumed — promoting any parked soft moment
+        // still inside its own TTL.
         if let Some((reason, at)) = self.armed {
             let stale = match reason {
                 ArmReason::SoftCommit => latest_t - at > SOFT_ARM_TTL_SECS,
                 ArmReason::WindDown => !wind_now,
             };
             if stale {
-                self.armed = None;
+                self.armed = self
+                    .pending_soft
+                    .take()
+                    .filter(|&t| latest_t - t <= SOFT_ARM_TTL_SECS)
+                    .map(|t| (ArmReason::SoftCommit, t));
             }
         }
 
@@ -154,13 +174,15 @@ impl ConvertArm {
     }
 
     /// The caller emitted a conversion ask (or the model returned null —
-    /// either way this arm is consumed).
+    /// either way this arm is consumed, along with any parked soft
+    /// moment: it belongs to the same closing the ask just covered).
     pub(crate) fn consumed(&mut self, latest_t: f64, counted: bool) {
         if let Some((reason, _)) = self.armed.take() {
             if counted {
                 self.last_fire_was_winddown = reason == ArmReason::WindDown;
             }
         }
+        self.pending_soft = None;
         if counted {
             self.fires += 1;
             self.last_fire_t = Some(latest_t);
@@ -178,6 +200,7 @@ pub async fn run_converter(
 ) {
     let client = reqwest::Client::new();
     let mut arm = ConvertArm::default();
+    let mut phrase_failures: u32 = 0;
 
     loop {
         tokio::select! {
@@ -230,6 +253,28 @@ pub async fn run_converter(
 
         match phrase_conversion(&client, &install_id, &model, &context).await {
             Ok(Some((text, quote))) => {
+                phrase_failures = 0;
+                // The moment may already be taken — the LLM coach's own
+                // commit rule races this fire on the SAME soft-commit
+                // line, and the forwarder's SameAnchor drop is invisible
+                // to the would_admit peek. A collided ask is consumed
+                // UNCOUNTED: the founder already has an item on the
+                // moment, and the fire budget must survive for the
+                // closing (a counted invisible fire would no-op the
+                // whole feature for the call).
+                let collided = surface_gate
+                    .lock()
+                    .expect("surface gate mutex poisoned")
+                    .would_collide(&text, latest_t, &quote, std::time::Instant::now());
+                if collided {
+                    tracing::info!(
+                        rule = CONVERT_RULE_ID,
+                        %text,
+                        "converter: moment already has an item — arm consumed uncounted"
+                    );
+                    arm.consumed(latest_t, false);
+                    continue;
+                }
                 tracing::info!(rule = CONVERT_RULE_ID, %text, "commitment converter fire");
                 let nudge = Nudge {
                     emoji: "🔒".to_string(),
@@ -250,11 +295,21 @@ pub async fn run_converter(
                 // The model judged the moment unconvertible (already
                 // agreed / declined). Consume the arm WITHOUT counting a
                 // fire, so a later real moment still gets its ask.
+                phrase_failures = 0;
                 tracing::info!("converter: model returned null — arm consumed uncounted");
                 arm.consumed(latest_t, false);
             }
             Err(e) => {
-                tracing::warn!("converter phrasing call failed (will retry): {e}");
+                phrase_failures += 1;
+                if phrase_failures >= MAX_PHRASE_FAILURES {
+                    tracing::warn!(
+                        "converter phrasing failed {phrase_failures}x — arm consumed uncounted: {e}"
+                    );
+                    phrase_failures = 0;
+                    arm.consumed(latest_t, false);
+                } else {
+                    tracing::warn!("converter phrasing call failed (will retry): {e}");
+                }
             }
         }
     }
@@ -431,6 +486,34 @@ mod tests {
         assert_eq!(arm.on_tick(&s, 150.0), Some(ArmReason::SoftCommit));
         // ...gone after it.
         assert_eq!(arm.on_tick(&s, 200.0), None);
+    }
+
+    #[test]
+    fn soft_commit_during_winddown_arm_survives_a_phase_flap() {
+        // A wind-down arm holds the slot when the soft commitment lands;
+        // the phase flaps back to Normal with the arm unconsumed (gate
+        // stayed closed). The parked soft moment must still arm inside
+        // its own TTL — a flap must not eat the module's whole reason to
+        // exist.
+        let mut arm = ConvertArm::default();
+        arm.on_tick(&signals(false, None, None, false), 10.0);
+        // Wind-down enters and arms.
+        assert_eq!(
+            arm.on_tick(&signals(true, None, None, false), 100.0),
+            Some(ArmReason::WindDown)
+        );
+        // Soft commitment lands mid-wind-down (arm not consumed — gate
+        // closed); the wind phase then lapses.
+        assert_eq!(
+            arm.on_tick(&signals(true, Some(110.0), None, false), 112.0),
+            Some(ArmReason::WindDown)
+        );
+        assert_eq!(
+            arm.on_tick(&signals(false, Some(110.0), None, false), 160.0),
+            Some(ArmReason::SoftCommit),
+            "parked soft moment promotes when the wind arm expires"
+        );
+        arm.consumed(160.0, true);
     }
 
     #[test]

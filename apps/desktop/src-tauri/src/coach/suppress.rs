@@ -180,8 +180,10 @@ fn set_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
 
 /// Minimum token count on the SHORTER side before the containment path
 /// engages — below this, generic stubs ("ask about budget") would match
-/// half the card stream.
-const CONTAINMENT_MIN_TOKENS: usize = 5;
+/// half the card stream. Shared with the gate's quote-overlap check
+/// (same failure mode: a 3-token quote fragment "contains" into
+/// everything).
+pub(crate) const CONTAINMENT_MIN_TOKENS: usize = 5;
 
 /// Text similarity in [0, 1]: max of normalized token-set Jaccard and
 /// char-trigram Jaccard (tokens catch reordered phrasings, trigrams

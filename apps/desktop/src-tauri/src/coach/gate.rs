@@ -227,9 +227,12 @@ impl SurfaceGate {
 
     /// One item per anchor moment: an incoming item collides with a
     /// remembered one when their transcript anchors sit within
-    /// `ANCHOR_SLOT_SECS` (both anchored), or their evidence quotes
-    /// token-overlap (anchors can drift past the slot when one item is a
-    /// late catch of the same utterance).
+    /// `ANCHOR_SLOT_SECS` (both anchored — 0.0 = unverified/unanchored,
+    /// never participates), or their evidence quotes token-overlap
+    /// (anchors can drift past the slot when one item is a late catch of
+    /// the same utterance). The containment path needs the shorter quote
+    /// to carry at least `CONTAINMENT_MIN_TOKENS` — a 3-token fragment
+    /// ("we tried that") contains into half the transcript.
     fn is_same_anchor(&self, t_anchor: f64, quote: &str, now: Instant) -> bool {
         let q_tokens = crate::coach::suppress::token_set(quote);
         self.recent_texts
@@ -238,20 +241,29 @@ impl SurfaceGate {
             .any(|r| {
                 let anchor_hit =
                     t_anchor > 0.0 && r.t_anchor > 0.0 && (t_anchor - r.t_anchor).abs() <= ANCHOR_SLOT_SECS;
-                let quote_hit = !q_tokens.is_empty() && {
+                let quote_hit = {
                     let r_tokens = crate::coach::suppress::token_set(&r.quote);
-                    !r_tokens.is_empty() && {
-                        let (small, large) = if q_tokens.len() <= r_tokens.len() {
-                            (&q_tokens, &r_tokens)
-                        } else {
-                            (&r_tokens, &q_tokens)
-                        };
-                        crate::coach::suppress::set_containment(small, large)
+                    let (small, large) = if q_tokens.len() <= r_tokens.len() {
+                        (&q_tokens, &r_tokens)
+                    } else {
+                        (&r_tokens, &q_tokens)
+                    };
+                    small.len() >= crate::coach::suppress::CONTAINMENT_MIN_TOKENS
+                        && crate::coach::suppress::set_containment(small, large)
                             >= ANCHOR_QUOTE_CONTAINMENT
-                    }
                 };
                 anchor_hit || quote_hit
             })
+    }
+
+    /// Non-mutating collision peek for producers that spend real cost
+    /// before their item reaches `admit_at` (the converter's phrasing
+    /// call, the guidance loop's re-offers): whether this content would
+    /// be rejected as a repeat (`Similar`) or an already-taken moment
+    /// (`SameAnchor`). Unlike `would_admit`, this DOES consult the
+    /// content/anchor memories — that's its whole purpose.
+    pub fn would_collide(&self, text: &str, t_anchor: f64, quote: &str, now: Instant) -> bool {
+        self.is_similar_to_recent(text, now) || self.is_same_anchor(t_anchor, quote, now)
     }
 
     /// Whether an item of `tier` with body `text`, anchored at transcript
@@ -863,6 +875,54 @@ mod tests {
             ),
             GateVerdict::Admitted { .. }
         ));
+    }
+
+    #[test]
+    fn short_quote_fragments_never_quote_collide() {
+        // "we tried that" (3 tokens) is contained in half the transcript —
+        // the containment path needs the CONTAINMENT_MIN_TOKENS floor,
+        // same as text_similarity.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Ask what broke when they tried it",
+                100.0,
+                "yeah we tried that last quarter and it broke the export",
+                false,
+                t0
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Pin down the rollout timeline",
+                300.0,
+                "we tried that",
+                false,
+                t0 + Duration::from_secs(80)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+    }
+
+    #[test]
+    fn would_collide_peeks_content_and_anchor_without_recording() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(!g.would_collide("Ask when that last happened", 100.0, "", t0));
+        assert!(matches!(
+            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", 100.0, "", false, t0),
+            GateVerdict::Admitted { .. }
+        ));
+        // Near-verbatim repeat AND same-anchor both collide; a fresh
+        // moment with fresh text does not — and peeking recorded nothing.
+        let later = t0 + Duration::from_secs(30);
+        assert!(g.would_collide("Ask when that last happened.", 0.0, "", later));
+        assert!(g.would_collide("Pin down the budget owner", 110.0, "", later));
+        assert!(!g.would_collide("Pin down the budget owner", 400.0, "", later));
     }
 
     #[test]

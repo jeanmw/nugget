@@ -110,36 +110,52 @@ pub struct TypingPolicy {
 impl TypingPolicy {
     pub fn for_mode(mode_wire: &str, custom: Option<&CustomMode>) -> Self {
         use NudgeType::*;
-        let mut map: HashMap<String, (NudgeType, &'static str)> = HashMap::new();
-        let mut insert = |ids: &[&str], ty: NudgeType| {
+        fn put(
+            map: &mut HashMap<String, (NudgeType, &'static str)>,
+            ids: &[&str],
+            ty: NudgeType,
+        ) {
             for id in ids {
                 map.insert(normalize_rule(id), (ty, ty.builtin_severity()));
             }
-        };
+        }
+        let mut map: HashMap<String, (NudgeType, &'static str)> = HashMap::new();
         match mode_wire {
             "discovery" => {
-                insert(&["soft_commit"], LockItIn);
-                insert(
+                put(&mut map, &["soft_commit"], LockItIn);
+                put(
+                    &mut map,
                     &["vague_answer", "hypothetical", "no_past_example", "proactive"],
                     PinItDown,
                 );
-                insert(
+                put(
+                    &mut map,
                     &["pitching", "leading", "approval_seeking", "compliment"],
                     HeadsUp,
                 );
             }
             "sales" => {
-                insert(&["S-04", "S-09", "S-11", "S-12b"], LockItIn);
-                insert(&["S-05", "S-06", "S-07"], PinItDown);
-                insert(&["S-01", "S-02", "S-03", "S-08", "S-10", "S-12a"], HeadsUp);
+                put(&mut map, &["S-04", "S-09", "S-11", "S-12b"], LockItIn);
+                put(&mut map, &["S-05", "S-06", "S-07"], PinItDown);
+                put(
+                    &mut map,
+                    &["S-01", "S-02", "S-03", "S-08", "S-10", "S-12a"],
+                    HeadsUp,
+                );
             }
             "fundraising" => {
-                insert(&["F-03a", "F-03b", "F-06"], LockItIn);
-                insert(&["F-02", "F-03c"], PinItDown);
-                insert(&["F-01", "F-04"], HeadsUp);
+                put(&mut map, &["F-03a", "F-03b", "F-06"], LockItIn);
+                put(&mut map, &["F-02", "F-03c"], PinItDown);
+                put(&mut map, &["F-01"], HeadsUp);
                 // F-05 is the turn-structure rule — the pacing family's
                 // LLM half in the one mode without a standard PACE-01.
-                insert(&["F-05"], LetThemTalk);
+                put(&mut map, &["F-05"], LetThemTalk);
+                // F-04 (unsolicited weakness disclosure) keeps interrupt
+                // tier despite its Heads-up type: the rulebook ranks it
+                // top priority ("2 seconds to not finish a damaging
+                // sentence") — the §8.3 author-says-interrupt arm,
+                // mode-authored by us.
+                map.insert(normalize_rule("F-04"), (HeadsUp, "critical"));
             }
             "general" => {
                 return Self::default();
@@ -247,6 +263,12 @@ mod tests {
         let mut n = nudge("F-02", "Numbers evasion", "critical");
         p.apply(&mut n);
         assert_eq!((n.severity.as_str(), n.label.as_str()), ("suggestion", "Pin it down"));
+        // F-04 keeps interrupt tier despite its Heads-up type — the
+        // rulebook's top-priority stop-mid-sentence rule (§8.3
+        // author-says-interrupt arm).
+        let mut n = nudge("F-04", "Unforced error", "suggestion");
+        p.apply(&mut n);
+        assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Heads up"));
     }
 
     #[test]

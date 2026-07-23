@@ -21,13 +21,6 @@ use crate::backend;
 use crate::coach::coach_loop::TranscriptBuffer;
 
 const GUIDANCE_TICK: Duration = Duration::from_secs(15);
-/// Offer-time debounce window. The 2026-07-22 dogfood showed the model
-/// re-emitting a persistent intent ("book 30 minutes") 3× DESPITE the
-/// recent-cards prompt block — prompt-only enforcement fails here the
-/// same way it failed for severity and exclusions, so the drop is
-/// enforced in Rust (mirrors the nudge loop's debounce). Window matches
-/// the gate's content memory.
-const GUIDANCE_DEBOUNCE: Duration = Duration::from_secs(240);
 pub const DEFAULT_GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
 /// Budget for up to 2 cards + some slack. Each card is ~100–150 tokens.
 const MAX_TOKENS: u32 = 700;
@@ -77,10 +70,6 @@ pub struct GuidanceCard {
 struct RecentCard {
     kind: String,
     text: String,
-    /// Corrected transcript anchor (0.0 when the card had no verifiable
-    /// quote) — same-kind-same-moment re-offers debounce on this.
-    t_anchor: f64,
-    offered_at: Instant,
 }
 
 /// Run the guidance loop. Polls the transcript buffer every 15s, skips if no
@@ -100,6 +89,7 @@ pub async fn run_guidance_loop(
     // builtin modes; false for custom (authored register) and never
     // reached for General (no guidance pipeline).
     shape_enforced: bool,
+    surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();
@@ -199,21 +189,27 @@ pub async fn run_guidance_loop(
                         }
                     }
 
-                    // Offer-time debounce: the model re-emits persistent
-                    // intents despite the prompt block, and gate cadence
-                    // drops turn them into latency, not removal. Same
-                    // advice, or the same kind on the same moment, within
-                    // the window = one offer.
-                    let repeat = recent_cards.iter().any(|r| {
-                        r.offered_at.elapsed() < GUIDANCE_DEBOUNCE
-                            && (crate::coach::suppress::text_similarity(&r.text, &card.text)
-                                >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
-                                || (r.kind == card.kind
-                                    && r.t_anchor > 0.0
-                                    && card.t_anchor > 0.0
-                                    && (r.t_anchor - card.t_anchor).abs()
-                                        <= crate::coach::gate::ANCHOR_SLOT_SECS))
-                    });
+                    // Offer-time debounce against the gate's ADMITTED
+                    // memory only: the model re-emits persistent intents
+                    // despite the prompt block, and a re-offer of
+                    // something the founder already SAW must die here
+                    // (the 2026-07-22 "book 30 minutes" ×3 class). Keying
+                    // on admitted state — not on this loop's own offers —
+                    // is what preserves the retry property: an intent the
+                    // gate dropped by cadence was never seen, and its
+                    // re-emission is the retry mechanism, not a repeat.
+                    // Verified anchors only (quoteless cards carry the
+                    // snapshot tail, not a real moment).
+                    let collide_anchor = if quote_matched { card.t_anchor } else { 0.0 };
+                    let repeat = surface_gate
+                        .lock()
+                        .expect("surface gate mutex poisoned")
+                        .would_collide(
+                            &card.text,
+                            collide_anchor,
+                            &card.evidence_quote,
+                            Instant::now(),
+                        );
                     if repeat {
                         drop_counters
                             .debounce_guidance
@@ -222,7 +218,7 @@ pub async fn run_guidance_loop(
                             kind = %card.kind,
                             t_anchor = card.t_anchor,
                             text = %card.text,
-                            "debounce: dropped re-offered guidance intent"
+                            "debounce: re-offer of an already-surfaced intent"
                         );
                         continue;
                     }
@@ -236,8 +232,6 @@ pub async fn run_guidance_loop(
                     recent_cards.push(RecentCard {
                         kind: card.kind.clone(),
                         text: card.text.clone(),
-                        t_anchor: card.t_anchor,
-                        offered_at: Instant::now(),
                     });
                     if recent_cards.len() > RECENT_CARDS_REMEMBERED {
                         recent_cards.remove(0);
