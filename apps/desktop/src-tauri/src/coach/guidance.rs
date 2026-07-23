@@ -14,13 +14,20 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::backend;
 use crate::coach::coach_loop::TranscriptBuffer;
 
 const GUIDANCE_TICK: Duration = Duration::from_secs(15);
+/// Offer-time debounce window. The 2026-07-22 dogfood showed the model
+/// re-emitting a persistent intent ("book 30 minutes") 3× DESPITE the
+/// recent-cards prompt block — prompt-only enforcement fails here the
+/// same way it failed for severity and exclusions, so the drop is
+/// enforced in Rust (mirrors the nudge loop's debounce). Window matches
+/// the gate's content memory.
+const GUIDANCE_DEBOUNCE: Duration = Duration::from_secs(240);
 pub const DEFAULT_GUIDANCE_MODEL: &str = "claude-sonnet-4-6";
 /// Budget for up to 2 cards + some slack. Each card is ~100–150 tokens.
 const MAX_TOKENS: u32 = 700;
@@ -70,6 +77,10 @@ pub struct GuidanceCard {
 struct RecentCard {
     kind: String,
     text: String,
+    /// Corrected transcript anchor (0.0 when the card had no verifiable
+    /// quote) — same-kind-same-moment re-offers debounce on this.
+    t_anchor: f64,
+    offered_at: Instant,
 }
 
 /// Run the guidance loop. Polls the transcript buffer every 15s, skips if no
@@ -84,6 +95,7 @@ pub async fn run_guidance_loop(
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
     initial_cursor: usize,
+    drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();
@@ -100,7 +112,7 @@ pub async fn run_guidance_loop(
             }
         }
 
-        let (user_prompt, anchor) = {
+        let (user_prompt, anchor, window_utterances) = {
             let buf = buffer.lock().await;
             let snapshot = buf.snapshot_for_guidance();
             if snapshot.utterance_count <= last_coached_len {
@@ -126,7 +138,7 @@ pub async fn run_guidance_loop(
                     prompt.push_str(&format!("- [{}] {}\n", c.kind, c.text));
                 }
             }
-            (prompt, snapshot.anchor_t_end)
+            (prompt, snapshot.anchor_t_end, snapshot.window_utterances)
         };
 
         match call_anthropic(&client, &install_id, &model, &system_prompt, &user_prompt).await {
@@ -135,7 +147,68 @@ pub async fn run_guidance_loop(
             }
             Ok(cards) => {
                 for mut card in cards.into_iter().take(MAX_CARDS_PER_TICK) {
-                    card.t_anchor = anchor;
+                    // Anchor to the CITED moment when the quote verifies
+                    // against the window the model saw; only quoteless
+                    // cards fall back to the snapshot tail. An accurate
+                    // anchor is what makes the gate's same-anchor
+                    // arbitration meaningful for the card stream.
+                    let anchor_u = crate::coach::coach_loop::anchor_utterance(
+                        &card.evidence_quote,
+                        &window_utterances,
+                    );
+                    let quote_matched = anchor_u.is_some();
+                    card.t_anchor = anchor_u.map(|u| u.t_end).unwrap_or(anchor);
+
+                    // Same hygiene as nudges (leaked internals, fabricated
+                    // quotes) — kind-keyed exclusion exemptions simply
+                    // never match card kinds. Rejects are not recorded:
+                    // a fabricated card isn't advice the founder saw.
+                    if let Some(reason) = crate::coach::suppress::hygiene_rejection(
+                        &card.kind,
+                        &card.text,
+                        &card.evidence_quote,
+                        quote_matched,
+                    ) {
+                        drop_counters
+                            .exclusion
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            kind = %card.kind,
+                            text = %card.text,
+                            reason,
+                            "hygiene: dropped guidance card"
+                        );
+                        continue;
+                    }
+
+                    // Offer-time debounce: the model re-emits persistent
+                    // intents despite the prompt block, and gate cadence
+                    // drops turn them into latency, not removal. Same
+                    // advice, or the same kind on the same moment, within
+                    // the window = one offer.
+                    let repeat = recent_cards.iter().any(|r| {
+                        r.offered_at.elapsed() < GUIDANCE_DEBOUNCE
+                            && (crate::coach::suppress::text_similarity(&r.text, &card.text)
+                                >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
+                                || (r.kind == card.kind
+                                    && r.t_anchor > 0.0
+                                    && card.t_anchor > 0.0
+                                    && (r.t_anchor - card.t_anchor).abs()
+                                        <= crate::coach::gate::ANCHOR_SLOT_SECS))
+                    });
+                    if repeat {
+                        drop_counters
+                            .debounce_guidance
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            kind = %card.kind,
+                            t_anchor = card.t_anchor,
+                            text = %card.text,
+                            "debounce: dropped re-offered guidance intent"
+                        );
+                        continue;
+                    }
+
                     tracing::info!(
                         kind = %card.kind,
                         text = %card.text,
@@ -145,6 +218,8 @@ pub async fn run_guidance_loop(
                     recent_cards.push(RecentCard {
                         kind: card.kind.clone(),
                         text: card.text.clone(),
+                        t_anchor: card.t_anchor,
+                        offered_at: Instant::now(),
                     });
                     if recent_cards.len() > RECENT_CARDS_REMEMBERED {
                         recent_cards.remove(0);

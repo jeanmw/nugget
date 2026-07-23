@@ -438,6 +438,12 @@ impl TranscriptBuffer {
             .map(|d| d.as_secs() as f64 / 60.0);
         GuidanceSnapshot {
             transcript_block: self.build_user_prompt(),
+            // The same window the prompt shows — the card's evidence quote
+            // must verify against what the model was actually shown, and a
+            // matched quote gives the card an ACCURATE anchor (cards used
+            // to anchor to the snapshot tail, which poisons the gate's
+            // same-anchor arbitration for anything citing an earlier line).
+            window_utterances: self.rolling_window().into_iter().cloned().collect(),
             utterance_count: self.utterances.len(),
             anchor_t_end: anchor,
             elapsed_min: elapsed,
@@ -591,6 +597,9 @@ pub struct GeneralSnapshot {
 
 pub struct GuidanceSnapshot {
     pub transcript_block: String,
+    /// Finalized utterances of the prompt's rolling window — the quote
+    /// verification / anchor-correction search space.
+    pub window_utterances: Vec<Utterance>,
     pub utterance_count: usize,
     pub anchor_t_end: f64,
     pub elapsed_min: f64,

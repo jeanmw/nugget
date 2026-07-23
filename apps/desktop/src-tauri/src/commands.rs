@@ -784,6 +784,7 @@ fn spawn_guidance_pipeline(
         cancel_rx_guidance,
         call_state,
         initial_cursor,
+        Arc::clone(&drop_counters),
     ));
 
     let app_for_cards = app.clone();
@@ -834,7 +835,14 @@ fn spawn_guidance_pipeline(
             };
             let verdict = {
                 let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-                gate.admit_at(tier, &card.text, false, std::time::Instant::now())
+                gate.admit_at(
+                    tier,
+                    &card.text,
+                    card.t_anchor,
+                    &card.evidence_quote,
+                    false,
+                    std::time::Instant::now(),
+                )
             };
             match verdict {
                 crate::coach::gate::GateVerdict::Admitted { .. } => {}
@@ -859,6 +867,24 @@ fn spawn_guidance_pipeline(
                         kind = %card.kind,
                         text = %card.text,
                         "surface-gated: guidance card dropped (repeats a recent item)"
+                    );
+                    continue;
+                }
+                crate::coach::gate::GateVerdict::SameAnchor => {
+                    drop_counters
+                        .anchor_guidance
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // FULL text logged deliberately (B2 approval caveat):
+                    // dogfood must be able to judge whether the dropped
+                    // second item was better-phrased than the survivor
+                    // before any displacement mechanism is built.
+                    tracing::info!(
+                        kind = %card.kind,
+                        priority = %card.priority,
+                        t_anchor = card.t_anchor,
+                        text = %card.text,
+                        quote = %card.evidence_quote,
+                        "same-anchor: guidance card dropped (moment already has an item)"
                     );
                     continue;
                 }
@@ -978,7 +1004,14 @@ fn gate_admit_nudge(
     let dedup_text = if source_rationed { "" } else { nudge.text.as_str() };
     let verdict = {
         let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-        gate.admit_at(tier, dedup_text, source_rationed, std::time::Instant::now())
+        gate.admit_at(
+            tier,
+            dedup_text,
+            nudge.t_anchor,
+            &nudge.evidence_quote,
+            source_rationed,
+            std::time::Instant::now(),
+        )
     };
     match verdict {
         crate::coach::gate::GateVerdict::Admitted { demoted } => {
@@ -1005,6 +1038,24 @@ fn gate_admit_nudge(
                 rule = %nudge.rule,
                 text = %nudge.text,
                 "surface-gated: nudge dropped (repeats a recent item)"
+            );
+            None
+        }
+        crate::coach::gate::GateVerdict::SameAnchor => {
+            drop_counters
+                .anchor_nudge
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // FULL text logged deliberately (B2 approval caveat): dogfood
+            // must be able to judge whether the dropped second item was
+            // better-phrased than the survivor before any displacement
+            // mechanism is built.
+            tracing::info!(
+                rule = %nudge.rule,
+                severity = %nudge.severity,
+                t_anchor = nudge.t_anchor,
+                text = %nudge.text,
+                quote = %nudge.evidence_quote,
+                "same-anchor: nudge dropped (moment already has an item)"
             );
             None
         }
@@ -3965,6 +4016,9 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_secured_dropped: drop_snapshot.map(|s| s.secured),
                 coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
+                coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
+                coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
+                coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4600,6 +4654,9 @@ pub async fn stop_practice_session(
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_secured_dropped: drop_snapshot.map(|s| s.secured),
                 coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
+                coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
+                coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
+                coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -6288,6 +6345,9 @@ pub async fn stop_live_session(
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_secured_dropped: drop_snapshot.map(|s| s.secured),
                 coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
+                coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
+                coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
+                coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,

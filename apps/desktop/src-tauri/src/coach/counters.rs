@@ -44,6 +44,15 @@ pub struct CoachDropCounters {
     pub secured: AtomicU32,
     /// Items masked during Demo/WindDown phases (nudges + cards).
     pub phase_mask: AtomicU32,
+    /// Nudges dropped by the gate's anchor memory (the moment already
+    /// surfaced an item on either stream — Track B first-wins).
+    pub anchor_nudge: AtomicU32,
+    /// Guidance cards dropped by the gate's anchor memory.
+    pub anchor_guidance: AtomicU32,
+    /// Guidance cards dropped by the guidance loop's offer-time debounce
+    /// (persistent re-emitted intent — same kind on the same moment, or
+    /// near-verbatim same advice).
+    pub debounce_guidance: AtomicU32,
 }
 
 impl CoachDropCounters {
@@ -60,6 +69,9 @@ impl CoachDropCounters {
             exclusion: self.exclusion.load(Ordering::Relaxed),
             secured: self.secured.load(Ordering::Relaxed),
             phase_mask: self.phase_mask.load(Ordering::Relaxed),
+            anchor_nudge: self.anchor_nudge.load(Ordering::Relaxed),
+            anchor_guidance: self.anchor_guidance.load(Ordering::Relaxed),
+            debounce_guidance: self.debounce_guidance.load(Ordering::Relaxed),
         }
     }
 }
@@ -79,6 +91,9 @@ pub struct CoachDropSnapshot {
     pub exclusion: u32,
     pub secured: u32,
     pub phase_mask: u32,
+    pub anchor_nudge: u32,
+    pub anchor_guidance: u32,
+    pub debounce_guidance: u32,
 }
 
 #[cfg(test)]
@@ -106,7 +121,7 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize snapshot");
         assert_eq!(
             json,
-            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0,\"secured\":0,\"phase_mask\":0}"
+            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0,\"secured\":0,\"phase_mask\":0,\"anchor_nudge\":0,\"anchor_guidance\":0,\"debounce_guidance\":0}"
         );
     }
 }
