@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS nudges (
     t_anchor REAL NOT NULL DEFAULT 0,
     created_at TEXT,
     dismissed INTEGER NOT NULL DEFAULT 0,
-    expanded INTEGER NOT NULL DEFAULT 0
+    expanded INTEGER NOT NULL DEFAULT 0,
+    nudge_type TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_nudges_session ON nudges(session_id);
 
@@ -466,6 +467,10 @@ impl Store {
         add_column_if_missing(&conn, "nudges", "created_at", "TEXT")?;
         add_column_if_missing(&conn, "nudges", "dismissed", "INTEGER NOT NULL DEFAULT 0")?;
         add_column_if_missing(&conn, "nudges", "expanded", "INTEGER NOT NULL DEFAULT 0")?;
+        // Typed nudge vocabulary slug (Track A: "pacing"|"commit"|"pin"|
+        // "unanswered"|"flag"). Nullable — General observations, lexical
+        // count-updates and pre-Track-A rows have none.
+        add_column_if_missing(&conn, "nudges", "nudge_type", "TEXT")?;
         // Per-session coach suppression-drop counts, serialized
         // `{"gate_nudge":n,"gate_guidance":n,"debounce":n,"dwell":n}` at
         // session stop. Nullable — sessions predating the column (or
@@ -856,6 +861,7 @@ impl Store {
     /// frontend (dismiss/expand need it). `created_at` is stamped here in
     /// the same RFC3339 convention as `guidance_cards.created_at`, giving
     /// true delivery-time measurement against the transcript's `t_anchor`.
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_nudge(
         &self,
         session_id: &str,
@@ -866,12 +872,13 @@ impl Store {
         rule: &str,
         evidence_quote: &str,
         t_anchor: f64,
+        nudge_type: Option<&str>,
     ) -> Result<i64> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let created_at = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at],
+            "INSERT INTO nudges (session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at, nudge_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![session_id, emoji, label, text, severity, rule, evidence_quote, t_anchor, created_at, nudge_type],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -1831,7 +1838,7 @@ mod tests {
             .expect("create session");
 
         let id = store
-            .insert_nudge("sess-n", "⚠️", "Pitching", "Stop pitching", "critical", "pitching", "we love it", 12.5)
+            .insert_nudge("sess-n", "⚠️", "Pitching", "Stop pitching", "critical", "pitching", "we love it", 12.5, Some("flag"))
             .expect("insert nudge");
         assert!(id > 0);
 
@@ -1907,7 +1914,7 @@ mod tests {
         }
 
         let id = store
-            .insert_nudge("sess-old", "⚠️", "Dig deeper", "Ask for a specific example", "suggestion", "vague", "", 33.0)
+            .insert_nudge("sess-old", "⚠️", "Dig deeper", "Ask for a specific example", "suggestion", "vague", "", 33.0, None)
             .expect("insert after migration");
         store.dismiss_nudge(id).expect("dismiss nudge");
         store.mark_nudge_expanded(id).expect("expand nudge");

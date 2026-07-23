@@ -356,6 +356,9 @@ fn check_timer(
             rule: spec.rule_id.clone(),
             evidence_quote: String::new(),
             t_anchor: t,
+            // Every timer fire IS the pacing type — compiled custom
+            // timers included (they're monologue watches by construction).
+            nudge_type: Some("pacing".to_string()),
         });
     }
     None

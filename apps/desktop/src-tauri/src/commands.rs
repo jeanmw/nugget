@@ -725,6 +725,9 @@ struct NudgeEvent {
     rule: String,
     evidence_quote: String,
     t_anchor: f64,
+    /// Typed-vocabulary slug (Track A); absent for General observations,
+    /// lexical count-updates and legacy paths.
+    nudge_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -771,6 +774,7 @@ fn spawn_guidance_pipeline(
     surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
     drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
     initial_cursor: usize,
+    shape_enforced: bool,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -785,6 +789,7 @@ fn spawn_guidance_pipeline(
         call_state,
         initial_cursor,
         Arc::clone(&drop_counters),
+        shape_enforced,
     ));
 
     let app_for_cards = app.clone();
@@ -1080,6 +1085,7 @@ async fn persist_nudge_row(db: &Arc<Store>, session_id: &str, nudge: &Nudge) -> 
             &n.rule,
             &n.evidence_quote,
             n.t_anchor,
+            n.nudge_type.as_deref(),
         )
     })
     .await;
@@ -1520,6 +1526,9 @@ pub(crate) async fn spawn_coach_layer(
             Arc::clone(&ctx.surface_gate),
             Arc::clone(&ctx.drop_counters),
             initial_cursor,
+            // Teleprompter shape applies to builtin cards; authored custom
+            // bodies follow the author's register (General never gets here).
+            matches!(&target, CoachTarget::Builtin(_)),
         );
     }
 
@@ -3968,6 +3977,7 @@ pub async fn start_file_session(
                 rule: nudge.rule.clone(),
                 evidence_quote: nudge.evidence_quote.clone(),
                 t_anchor: nudge.t_anchor,
+                nudge_type: nudge.nudge_type.clone(),
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
@@ -4435,6 +4445,7 @@ pub async fn start_practice_session(
                     rule: nudge.rule.clone(),
                     evidence_quote: nudge.evidence_quote.clone(),
                     t_anchor: nudge.t_anchor,
+                    nudge_type: nudge.nudge_type.clone(),
                 };
                 let _ = app_for_nudges.emit("coach:nudge", &event);
 
@@ -6177,6 +6188,7 @@ async fn run_live_recording(
                 rule: nudge.rule.clone(),
                 evidence_quote: nudge.evidence_quote.clone(),
                 t_anchor: nudge.t_anchor,
+                nudge_type: nudge.nudge_type.clone(),
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 

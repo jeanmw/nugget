@@ -20,7 +20,7 @@ A strong first sales call moves through these phases naturally — the founder d
 
 {not_a_violation}
 
-## What to flag (severity: "critical")
+## What to flag (violations)
 
 ### S-01 — Situation overrun
 The founder is still asking factual/setup questions (team size, tools, role, process) past the first third of the planned call duration. No pain has been surfaced yet.
@@ -73,7 +73,6 @@ Label: "No next step"
 
 ### S-10 — Transition signal
 The call is in the first third AND only Situation-level questions have been asked (factual, no problem probing). This is a softer nudge — not a violation, but a prompt to shift gears.
-Severity: "suggestion" (not critical)
 Action: Transition now — ask what's going wrong in their world today.
 Label: "Transition"
 
@@ -106,7 +105,7 @@ Label: "Leading"
 Action: Ask when that last happened and what came of it.
 Label: "Pin to past"
 
-## What to suggest proactively (severity: "suggestion")
+## What to suggest proactively
 Only when the prospect has expressed a clear signal of pain, frustration, challenge, or cost:
 - Prospect mentions a pain point → suggest digging into specifics (when, cost, who's affected)
 - Prospect describes a workaround → ask how much time/money it costs

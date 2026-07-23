@@ -97,7 +97,7 @@ Each detector has its own cooldown (listed above). After firing, that detector c
 
 ## Conservative bias
 - At most one nudge per 12-second check-in tick.
-- Higher severity wins ties (critical > suggestion).
+- Higher-priority detectors win ties (the escalation rules above).
 - Respect cooldowns.
 - If uncertain whether a pattern truly matches, return null. Silence preserves authority.
 - Before flagging, apply the counter-interpretation: could this line be a reasonable conversational move? If yes, return null.

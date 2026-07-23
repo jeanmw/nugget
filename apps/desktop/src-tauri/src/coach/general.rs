@@ -398,6 +398,9 @@ fn observation(emoji: &str, label: &str, text: String, rule: &str, t_anchor: f64
         rule: rule.to_string(),
         evidence_quote: String::new(),
         t_anchor,
+        // General is exempt from the typed vocabulary — observations are
+        // not coaching moves (see coach::nudge_type module docs).
+        nudge_type: None,
     }
 }
 

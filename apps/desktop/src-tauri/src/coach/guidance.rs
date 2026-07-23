@@ -96,6 +96,10 @@ pub async fn run_guidance_loop(
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
     initial_cursor: usize,
     drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
+    // Teleprompter body-shape enforcement (§8.7 — cards too). True for
+    // builtin modes; false for custom (authored register) and never
+    // reached for General (no guidance pipeline).
+    shape_enforced: bool,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();
@@ -179,6 +183,20 @@ pub async fn run_guidance_loop(
                             "hygiene: dropped guidance card"
                         );
                         continue;
+                    }
+                    if shape_enforced {
+                        if let Some(reason) = crate::coach::suppress::shape_rejection(&card.text) {
+                            drop_counters
+                                .exclusion
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            tracing::info!(
+                                kind = %card.kind,
+                                text = %card.text,
+                                reason,
+                                "shape: dropped non-teleprompter card body"
+                            );
+                            continue;
+                        }
                     }
 
                     // Offer-time debounce: the model re-emits persistent

@@ -13,6 +13,7 @@ pub mod gate;
 pub mod general;
 pub mod guidance;
 pub mod lexical;
+pub mod nudge_type;
 pub(crate) mod phase;
 pub mod prompts;
 pub mod providers;

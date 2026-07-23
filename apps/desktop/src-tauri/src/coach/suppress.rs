@@ -261,6 +261,10 @@ pub struct PrecheckCfg {
     /// `FUNDRAISING_ANSWER_GRACE_SECS`. The derived Default is 0.0, which
     /// is inert because the default `grace_rules` set is empty.
     pub grace_secs: f64,
+    /// Typed-vocabulary policy (Track A): rule→type/severity mapping,
+    /// fixed-label + teleprompter-shape flags. Lives here so the live
+    /// loop and the eval replay apply IDENTICAL typing.
+    pub typing: crate::coach::nudge_type::TypingPolicy,
 }
 
 impl PrecheckCfg {
@@ -335,6 +339,7 @@ impl PrecheckCfg {
             } else {
                 ANSWER_GRACE_SECS
             },
+            typing: crate::coach::nudge_type::TypingPolicy::for_mode(mode_wire, custom),
         }
     }
 
@@ -494,6 +499,39 @@ pub(crate) fn leaks_internals(text: &str) -> bool {
 }
 
 /// Why an LLM nudge was rejected by the hygiene pass, or None to keep it.
+/// Teleprompter body-shape enforcement (Track A, strategy §8.3): the
+/// body is the literal next thing to say — every rating-1 in both review
+/// corpora was a voicable sentence read nearly verbatim, and
+/// "advice-about-advice" was never acted on. Prompted AND enforced,
+/// because prompt-only contracts fail here (severity, exclusions). The
+/// word cap sits above the prompted 20 so enforcement only catches real
+/// prose drift, not honest sentence-length variance. Builtin modes only
+/// — authored custom bodies follow the author's register.
+pub(crate) fn shape_rejection(text: &str) -> Option<&'static str> {
+    const BANNED_OPENERS: &[&str] = &[
+        "consider ",
+        "try to ",
+        "try asking",
+        "you could ",
+        "you should ",
+        "you might ",
+        "think about ",
+        "make sure ",
+        "maybe ask",
+        "it would be",
+        "remember to ",
+        "don't forget",
+    ];
+    let lower = text.trim().to_lowercase();
+    if BANNED_OPENERS.iter().any(|b| lower.starts_with(b)) {
+        return Some("advice-about-advice opener (body must be the sentence to say)");
+    }
+    if lower.split_whitespace().count() > 24 {
+        return Some("body exceeds the speakable-length cap");
+    }
+    None
+}
+
 pub(crate) fn hygiene_rejection(
     rule: &str,
     text: &str,
@@ -733,6 +771,7 @@ mod tests {
             rule: rule.into(),
             evidence_quote: String::new(),
             t_anchor,
+            nudge_type: None,
         }
     }
 

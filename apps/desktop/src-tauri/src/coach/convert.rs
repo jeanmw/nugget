@@ -239,6 +239,7 @@ pub async fn run_converter(
                     rule: CONVERT_RULE_ID.to_string(),
                     evidence_quote: quote,
                     t_anchor: latest_t,
+                    nudge_type: Some("commit".to_string()),
                 };
                 arm.consumed(latest_t, true);
                 if nudge_tx.send(nudge).is_err() {

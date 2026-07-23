@@ -44,11 +44,23 @@ pub struct Nudge {
     #[serde(default)]
     pub label: String,
     pub text: String,
+    /// Derived tier string for rendering ("critical" | "suggestion" |
+    /// "warn" | "info"). No longer model-authored for typed modes — the
+    /// model's self-label carried no signal (96% "critical") and
+    /// `TypingPolicy::apply` overwrites it — but the JSON field still
+    /// deserializes leniently for older prompts and stored rows.
+    #[serde(default)]
     pub severity: String,
     pub rule: String,
     pub evidence_quote: String,
     #[serde(default)]
     pub t_anchor: f64,
+    /// Typed-vocabulary slug ("pacing" | "commit" | "pin" | "unanswered"
+    /// | "flag"), stamped by `TypingPolicy` / deterministic sources.
+    /// `None` for General observations, lexical count-updates and legacy
+    /// rows.
+    #[serde(default)]
+    pub nudge_type: Option<String>,
 }
 
 /// Speaker ratio stats emitted alongside each coach tick.
@@ -764,6 +776,24 @@ pub async fn run_coach_loop(
                 // model's free-text spelling (the review found "VC-09" vs
                 // "VC-09 variant — …" never debounced).
                 nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
+                // Typed vocabulary (Track A): type/severity/label derive
+                // from the RULE, never from the model's self-assessment.
+                precheck.typing.apply(&mut nudge);
+                // Teleprompter shape: the body must BE the next sentence.
+                if precheck.typing.shape_enforced {
+                    if let Some(reason) = suppress::shape_rejection(&nudge.text) {
+                        drop_counters
+                            .exclusion
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            rule = %nudge.rule,
+                            text = %nudge.text,
+                            reason,
+                            "shape: dropped non-teleprompter nudge body"
+                        );
+                        continue;
+                    }
+                }
 
                 // General-mode dwell backstop: the prompt asks the model to
                 // verify a question's age before flagging it, but it fires
