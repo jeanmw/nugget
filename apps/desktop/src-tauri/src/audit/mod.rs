@@ -18,9 +18,12 @@ pub const DEFAULT_AUDIT_MODEL: &str = "claude-sonnet-4-6";
 // plan coverage + call summary), so its completion is the largest of any
 // mode. 4_000 truncated long calls mid-string — the model hit the cap before
 // closing the JSON, producing invalid output that failed to parse and left
-// the report stuck. 8_000 covers a long (30-min+) call with headroom and is
-// well within every flagship model's output limit.
-const AUDIT_MAX_TOKENS: u32 = 8_000;
+// the report stuck. 8_000 still truncated dense calls (dogfood 2026-07-24),
+// so this is the FIRST-TRY budget; `call_anthropic_audit` retries once at
+// double this on a `max_tokens` truncation (capped at AUDIT_MAX_TOKENS_CEILING).
+// 12_000 covers a long (30-min+) call with headroom, well within every
+// flagship model's output limit.
+const AUDIT_MAX_TOKENS: u32 = 12_000;
 
 const SYSTEM_PROMPT: &str = r###"You are a post-call methodology auditor for customer-discovery interviews. You analyze the FULL transcript of a discovery call and produce a structured assessment rooted in rigorous-interview methodology.
 
@@ -706,13 +709,79 @@ pub async fn generate_audit(
 /// `cache_control: ephemeral` marker and the proxy forwards the body
 /// verbatim.
 pub(crate) async fn call_anthropic_audit(
-    _client: &reqwest::Client,
+    client: &reqwest::Client,
     install_id: &str,
     model: &str,
     system: &str,
     user: &str,
     max_tokens: u32,
 ) -> Result<(String, crate::telemetry::events::ModelUsage)> {
+    let attempt =
+        run_one_audit_stream(client, install_id, model, system, user, max_tokens).await?;
+
+    // Truncation resilience. A `max_tokens` stop means the model ran out of
+    // budget mid-JSON, so the report is unrecoverable as-is. Rather than fail
+    // the whole report (dogfood 2026-07-24: a dense custom-mode call truncated
+    // at its budget and produced NO report), retry ONCE with a doubled budget.
+    // The system prompt is prompt-cached, so the retry re-reads it cheaply and
+    // pays only for the longer completion. A dropped stream (stop_reason None)
+    // is a transport failure, not a budget one, and is not retried here.
+    let attempt = match (attempt.stop_reason.as_deref(), retry_budget(max_tokens)) {
+        (Some("max_tokens"), Some(bigger)) => {
+            tracing::warn!(
+                model,
+                first_budget = max_tokens,
+                retry_budget = bigger,
+                output_tokens = attempt.usage.completion_tokens,
+                "audit truncated at budget; retrying once with a larger budget"
+            );
+            run_one_audit_stream(client, install_id, model, system, user, bigger).await?
+        }
+        _ => attempt,
+    };
+
+    // Final guard. A complete response ends with stop_reason="end_turn".
+    // "max_tokens" here means even the retried (or ceiling) budget was
+    // exhausted mid-token; surface an honest, classifiable truncation error
+    // instead of letting the downstream serde parse fail on cut-off JSON.
+    match attempt.stop_reason.as_deref() {
+        Some("max_tokens") => anyhow::bail!(
+            "audit response truncated: the report exceeded its {}-token output budget before finishing",
+            attempt.usage.completion_tokens
+        ),
+        None => anyhow::bail!("audit response truncated: stream ended before completion"),
+        _ => Ok((attempt.text, attempt.usage)),
+    }
+}
+
+/// Ceiling for a single audit completion across the one budget-doubling retry.
+/// Well within every flagship model's output limit; caps runaway COGS.
+const AUDIT_MAX_TOKENS_CEILING: u32 = 32_000;
+
+/// Next output budget to try after a `max_tokens` truncation, or `None` when
+/// the current budget is already at the ceiling (a retry cannot grow it).
+fn retry_budget(current: u32) -> Option<u32> {
+    let next = current.saturating_mul(2).min(AUDIT_MAX_TOKENS_CEILING);
+    (next > current).then_some(next)
+}
+
+struct AuditAttempt {
+    text: String,
+    usage: crate::telemetry::events::ModelUsage,
+    stop_reason: Option<String>,
+}
+
+/// One streaming audit completion. Hard failures (network, stream error, empty
+/// completion) bail; a finished-or-truncated response returns its text, usage,
+/// and terminal `stop_reason` for the caller to act on.
+async fn run_one_audit_stream(
+    _client: &reqwest::Client,
+    install_id: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<AuditAttempt> {
     let body = serde_json::json!({
         "model": model,
         "max_tokens": max_tokens,
@@ -790,22 +859,11 @@ pub(crate) async fn call_anthropic_audit(
         );
     }
 
-    // Truncation guard. A complete response ends with stop_reason="end_turn".
-    // "max_tokens" means the model ran out of budget mid-token, so the JSON is
-    // cut off and the downstream serde parse fails with an opaque
-    // "EOF while parsing" — surface it here as an honest, classifiable
-    // truncation error instead. A missing stop_reason means the stream ended
-    // before completion (dropped upstream); same broken outcome for the caller.
-    match acc.stop_reason.as_deref() {
-        Some("max_tokens") => anyhow::bail!(
-            "audit response truncated: the report exceeded its {}-token output budget before finishing",
-            acc.usage.completion_tokens
-        ),
-        None => anyhow::bail!("audit response truncated: stream ended before completion"),
-        _ => {}
-    }
-
-    Ok((acc.text, acc.usage))
+    Ok(AuditAttempt {
+        text: acc.text,
+        usage: acc.usage,
+        stop_reason: acc.stop_reason,
+    })
 }
 
 /// Reassembles an Anthropic streaming (SSE) response into the final text
@@ -1018,6 +1076,18 @@ mod stream_tests {
     fn malformed_data_line_errors() {
         let mut acc = AnthropicStreamAccumulator::default();
         assert!(acc.ingest_line("data: {not json").is_err());
+    }
+
+    #[test]
+    fn retry_budget_doubles_until_ceiling() {
+        use super::{retry_budget, AUDIT_MAX_TOKENS_CEILING};
+        // First-try budget doubles.
+        assert_eq!(retry_budget(12_000), Some(24_000));
+        // Doubling past the ceiling clamps to the ceiling.
+        assert_eq!(retry_budget(20_000), Some(AUDIT_MAX_TOKENS_CEILING));
+        // Already at the ceiling — a retry cannot grow it, so no retry.
+        assert_eq!(retry_budget(AUDIT_MAX_TOKENS_CEILING), None);
+        assert_eq!(retry_budget(AUDIT_MAX_TOKENS_CEILING + 1), None);
     }
 }
 

@@ -11,8 +11,11 @@ use crate::store::{NudgeRow, UtteranceRow};
 // the most verbose report surface — uncapped keyTakeaways/nextSteps plus one
 // quote-carrying assessment per user-defined rule — so a low cap truncates
 // even short calls. 4_500 was the lowest budget of any surface and caused
-// mid-JSON truncation on dense multi-rule modes; 8_000 gives it real headroom.
-const AUDIT_MAX_TOKENS: u32 = 8_000;
+// mid-JSON truncation on dense multi-rule modes; 8_000 still truncated a dense
+// 217-utterance dogfood call (2026-07-24). 12_000 is the first-try budget;
+// `call_anthropic_audit` retries once at double this on a `max_tokens`
+// truncation, so a runaway call completes instead of losing the whole report.
+const AUDIT_MAX_TOKENS: u32 = 12_000;
 
 /// Static framing shared by every custom-mode audit, spliced after the
 /// mode-derived role line and rubric. Carries the non-negotiable
