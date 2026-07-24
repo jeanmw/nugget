@@ -191,12 +191,38 @@ pub struct PlanCoverageEntry {
     pub better_version: Option<String>,
 }
 
+/// Deserialize a field the report treats as a single string, tolerating an
+/// LLM that emits it as a JSON array of lines. The audit prompts ask `summary`
+/// to be a markdown bullet list ("each line MUST start with `- `"), and models
+/// sometimes encode that list as a JSON array — which a plain `String` field
+/// rejects with "invalid type: sequence, expected a string", failing the whole
+/// report with no recovery. Joining the array with newlines preserves the
+/// intended markdown. (Dogfood 2026-07-24: a custom-mode `summary` came back as
+/// an array on a dense call and nuked report generation.)
+pub(crate) fn string_or_lines<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(s) => s,
+        OneOrMany::Many(v) => v.join("\n"),
+    })
+}
+
 /// Raw shape returned by the LLM (camelCase keys matching the prompt schema)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AuditLlmResponse {
     #[serde(default, rename = "callSummary")]
     call_summary: Option<CallSummary>,
+    #[serde(deserialize_with = "string_or_lines")]
     headline: String,
+    #[serde(deserialize_with = "string_or_lines")]
     summary: String,
     scorecard: Scorecard,
     highlights: Vec<AuditHighlight>,
@@ -992,5 +1018,49 @@ mod stream_tests {
     fn malformed_data_line_errors() {
         let mut acc = AnthropicStreamAccumulator::default();
         assert!(acc.ingest_line("data: {not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod string_or_lines_tests {
+    use super::AuditLlmResponse;
+
+    #[derive(serde::Deserialize)]
+    struct Wrapper {
+        #[serde(deserialize_with = "super::string_or_lines")]
+        field: String,
+    }
+
+    #[test]
+    fn accepts_plain_string() {
+        let w: Wrapper = serde_json::from_str(r#"{"field":"- one\n- two"}"#).unwrap();
+        assert_eq!(w.field, "- one\n- two");
+    }
+
+    #[test]
+    fn joins_array_of_lines_with_newlines() {
+        let w: Wrapper = serde_json::from_str(r#"{"field":["- one","- two"]}"#).unwrap();
+        assert_eq!(w.field, "- one\n- two");
+    }
+
+    #[test]
+    fn discovery_response_tolerates_array_summary() {
+        // The discovery audit shares the same fragility as the custom audit.
+        let raw = r#"{
+  "headline": "You accepted two hypotheticals.",
+  "summary": ["- You didn't pin the churn claim.", "- You led the pricing question."],
+  "scorecard": {
+    "specificityScore": 0.5, "pastEvidenceScore": 0.4, "founderTalkRatio": 0.6,
+    "leadingQuestionRate": 0.3, "hypotheticalAcceptanceRate": 0.5
+  },
+  "highlights": [],
+  "missedFollowups": [],
+  "recommendedNextQuestions": []
+}"#;
+        let resp: AuditLlmResponse = serde_json::from_str(raw).expect("array summary must parse");
+        assert_eq!(
+            resp.summary,
+            "- You didn't pin the churn claim.\n- You led the pricing question."
+        );
     }
 }
