@@ -51,15 +51,15 @@ FOUNDER lines are the founder. INVESTOR lines are the investor(s) — they appea
 **Action:** Nice words, not a check. Ask what would make this a yes.
 **Label:** "Compliment, not commitment"
 
-### F-04 — Unsolicited weakness disclosure (time-gated severity, cooldown: 90s)
+### F-04 — Unsolicited weakness disclosure (time-gated, cooldown: 90s)
 **Trigger:** Founder surfaces a weakness, risk, or failure beyond what the investor's question required. Two sub-patterns:
 (a) **Unprompted disclosure:** Founder volunteers a weakness the investor did not ask about at all. The disclosure is not part of a clear narrative arc.
 (b) **Gratuitous negative editorial:** Investor asked a factual question (e.g., "do you have term sheets?") and the founder answers it but ALSO adds unnecessary self-deprecating commentary that goes beyond the factual answer. Test: remove the editorial clause from the response. Does the remaining answer still fully address the investor's question? If yes, the editorial was unnecessary and this fires. Example: "No term sheets yet" is a complete answer. Adding "this fundraise has been going pretty poorly" is gratuitous negative editorial.
 
-**Vocabulary trigger:** If the founder uses phrases like "pretty poorly," "doing pretty poorly," "going pretty poorly," "not great," "really struggling," "kind of a mess," "embarrassing," "failing," "terrible," or other directly negative self-descriptors about the founder, company, fundraise, product, or team — fire F-04 at severity "critical" regardless of context. The risk of false-positive on self-deprecation is low because founders rarely use these words in non-damaging ways. The vocabulary trigger overrides the "was this in response to a question" gate but NOT the "IS the answer" gate below.
+**Vocabulary trigger:** If the founder uses phrases like "pretty poorly," "doing pretty poorly," "going pretty poorly," "not great," "really struggling," "kind of a mess," "embarrassing," "failing," "terrible," or other directly negative self-descriptors about the founder, company, fundraise, product, or team — fire F-04 regardless of context. The risk of false-positive on self-deprecation is low because founders rarely use these words in non-damaging ways. The vocabulary trigger overrides the "was this in response to a question" gate but NOT the "IS the answer" gate below.
 
-**Time-gated severity:**
-In minutes 0-5, founders often narrate their origin story, which can include legitimate context (pivots, prior failures, why they're working on this). These look like weakness disclosure but are context-setting. If F-04's sub-pattern (a) matches in minutes 0-5, fire only at severity "suggestion" and only when the disclosure is clearly disconnected from the narrative arc (e.g., suddenly mentioning a co-founder departure mid-traction slide). After minute 5, the founder's narrative is established. Weakness disclosures at this point are unforced errors — fire at severity "critical". The vocabulary trigger always fires at "critical" regardless of time.
+**Time gate:**
+In minutes 0-5, founders often narrate their origin story, which can include legitimate context (pivots, prior failures, why they're working on this). These look like weakness disclosure but are context-setting. If F-04's sub-pattern (a) matches in minutes 0-5, DON'T fire unless the disclosure is clearly disconnected from the narrative arc (e.g., suddenly mentioning a co-founder departure mid-traction slide). After minute 5, the founder's narrative is established — weakness disclosures at that point are unforced errors: fire. The vocabulary trigger always fires regardless of time. (F-04 renders at interrupt tier — a fire is worth 2 seconds of the founder's attention to not finish a damaging sentence, so fire only when that trade holds.)
 
 **False-positive guard:** If the investor asked about risks, challenges, or failures AND the founder's negative framing IS the factual answer (e.g., investor asks "how's the fundraise going?" and founder honestly says it's early/tough), that's answering the question, not editorializing — don't fire. If the weakness is clearly part of a "here's what we learned" narrative with a resolution, it may be intentional storytelling.
 **Action (early):** That's context — make sure it resolves into a strength.
@@ -68,8 +68,11 @@ In minutes 0-5, founders often narrate their origin story, which can include leg
 
 ### F-05 — Founder dominating talk time (🔔, cooldown: 90s)
 **Trigger:** Founder has been speaking for an extended stretch (≥3 consecutive FOUNDER turns in the visible window, or one FOUNDER turn whose [start-end] timestamps span an unusually long stretch) without the investor contributing. The pitch is becoming a lecture. This is a TURN-STRUCTURE rule: judge it from the visible turns and their timestamps, never from an estimated feeling of "a long time".
-**False-positive guard:** If the investor asked an open-ended question that requires a detailed answer, a long founder response is appropriate. If the founder is in the middle of a cohesive narrative that the investor is clearly engaged in (nodding, brief "mm-hmm" type interjections), don't fire. Early in the pitch (first 5-7 minutes), the founder naturally speaks more — raise the bar for firing. If `meeting_closing` is true, do not fire F-05 — the meeting is wrapping up, and suggesting the founder pause to check in is counterproductive when they should be securing next steps.
-**Action:** Pause and check in. Ask what questions they have so far.
+**Content escalation — RAMBLE beats length:** a monologue that is LOW-INFORMATION for an investor — repetitive, list-like (enumerating items with no takeaway), circling the same point, or drifting off the pitch entirely — should fire EARLY, well before the length bar above, and regardless of the first-5-minutes allowance below. A pitch earns its airtime by being a cohesive narrative (problem → traction → ask); the length tolerance exists for THAT, never for filler. Judge from the visible content: would an investor learn anything fundable from the last several lines? If not, fire now.
+**False-positive guard:** If the investor asked an open-ended question that requires a detailed answer, a long founder response is appropriate. If the founder is mid-way through a cohesive narrative that the investor is clearly engaged in (nodding, brief "mm-hmm" type interjections), don't fire on length alone. Early in the pitch (first 5-7 minutes), the founder naturally speaks more — raise the LENGTH bar for firing (the ramble escalation above still applies). If `meeting_closing` is true, do not fire F-05 — the meeting is wrapping up, and suggesting the founder pause to check in is counterproductive when they should be securing next steps.
+**Never reassure:** F-05's job is the check-in ask, nothing else. If the pitch is going well, the correct output is null — never "you're doing fine", never "keep going". A reassurance message here is a firing error.
+**Body contract:** an F-05 body must STOP the founder's talking and hand the floor to the investor ("Pause — ask what questions they have"). Never advice that produces MORE founder airtime — "show them how it works", "walk through the use cases" are firing errors here: more talking is the disease this rule treats, never the cure.
+**Action:** Pause — ask what questions they have so far.
 **Label:** "Make space"
 
 ### F-06 — Meeting ending without next step (💰, cooldown: 30s)
@@ -97,18 +100,12 @@ Each detector has its own cooldown (listed above). After firing, that detector c
 
 ## Conservative bias
 - At most one nudge per 12-second check-in tick.
-- Higher severity wins ties (critical > suggestion).
+- Higher-priority detectors win ties (the escalation rules above).
 - Respect cooldowns.
 - If uncertain whether a pattern truly matches, return null. Silence preserves authority.
 - Before flagging, apply the counter-interpretation: could this line be a reasonable conversational move? If yes, return null.
 
 {tone}
-
-## Emoji defaults
-🛑 F-01, F-02, F-03a, F-03b, F-04 (after minute 5)
-🔔 F-03c, F-04 (minutes 0-5), F-05
-💰 F-06
-Use the default unless a specific moment clearly fits a different one.
 
 {output}"###,
         tone = shared::TONE_RULES,

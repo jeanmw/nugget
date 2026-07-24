@@ -44,11 +44,36 @@ pub struct Nudge {
     #[serde(default)]
     pub label: String,
     pub text: String,
+    /// Derived tier string for rendering ("critical" | "suggestion" |
+    /// "warn" | "info"). No longer model-authored for typed modes — the
+    /// model's self-label carried no signal (96% "critical") and
+    /// `TypingPolicy::apply` overwrites it — but the JSON field still
+    /// deserializes leniently for older prompts and stored rows.
+    #[serde(default)]
     pub severity: String,
     pub rule: String,
     pub evidence_quote: String,
     #[serde(default)]
     pub t_anchor: f64,
+    /// Typed-vocabulary slug ("pacing" | "commit" | "pin" | "unanswered"
+    /// | "flag"), stamped by `TypingPolicy` / deterministic sources.
+    /// `None` for General observations, lexical count-updates and legacy
+    /// rows.
+    #[serde(default)]
+    pub nudge_type: Option<String>,
+}
+
+/// Message on the shared nudge channel. `Live` flows through the surface
+/// gate and (if admitted) the UI; `Suppressed` is a loop-level state-mask
+/// drop that must still PERSIST (flagged with its reason slug, never
+/// emitted) — the review's post-call advice surface. Without this, the
+/// "nothing evaporates" contract held for guidance cards and gate drops
+/// but nudges masked during a demo/wind-down vanished without a row
+/// (2026-07-23: the phase mask ate the call's best "Stop. Ask…" bodies
+/// invisibly).
+pub enum NudgeMsg {
+    Live(Nudge),
+    Suppressed(Nudge, &'static str),
 }
 
 /// Speaker ratio stats emitted alongside each coach tick.
@@ -438,6 +463,12 @@ impl TranscriptBuffer {
             .map(|d| d.as_secs() as f64 / 60.0);
         GuidanceSnapshot {
             transcript_block: self.build_user_prompt(),
+            // The same window the prompt shows — the card's evidence quote
+            // must verify against what the model was actually shown, and a
+            // matched quote gives the card an ACCURATE anchor (cards used
+            // to anchor to the snapshot tail, which poisons the gate's
+            // same-anchor arbitration for anything citing an earlier line).
+            window_utterances: self.rolling_window().into_iter().cloned().collect(),
             utterance_count: self.utterances.len(),
             anchor_t_end: anchor,
             elapsed_min: elapsed,
@@ -591,6 +622,9 @@ pub struct GeneralSnapshot {
 
 pub struct GuidanceSnapshot {
     pub transcript_block: String,
+    /// Finalized utterances of the prompt's rolling window — the quote
+    /// verification / anchor-correction search space.
+    pub window_utterances: Vec<Utterance>,
     pub utterance_count: usize,
     pub anchor_t_end: f64,
     pub elapsed_min: f64,
@@ -626,7 +660,7 @@ pub async fn run_coach_loop(
     model: String,
     system_prompt: String,
     buffer: Arc<Mutex<TranscriptBuffer>>,
-    nudge_tx: mpsc::UnboundedSender<Nudge>,
+    nudge_tx: mpsc::UnboundedSender<NudgeMsg>,
     stats_tx: mpsc::UnboundedSender<SpeakerStats>,
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
@@ -637,6 +671,11 @@ pub async fn run_coach_loop(
 
     let client = reqwest::Client::new();
     let mut recent_nudges: Vec<RecentNudge> = Vec::new();
+    // Debounce memory for SUPPRESSED persistence only (never consulted by
+    // live behavior, so replay parity holds): the phase mask drops the
+    // model's regenerated take on the same moment tick after tick, and
+    // the review must get one row per moment, not four near-duplicates.
+    let mut recent_suppressed: Vec<RecentNudge> = Vec::new();
     let mut probe_hold = suppress::ProbeHold::default();
     // Item 6: a non-Normal phase (demo / wind-down) admits exactly ONE
     // commitment-conversion nudge per segment (resets when the phase
@@ -668,9 +707,11 @@ pub async fn run_coach_loop(
             }
         }
 
-        // Prune old nudges from the debounce list
+        // Prune old nudges from the debounce lists
         let now = std::time::Instant::now();
         recent_nudges.retain(|n| now.duration_since(n.timestamp).as_secs_f64() < DEBOUNCE_SECS);
+        recent_suppressed
+            .retain(|n| now.duration_since(n.timestamp).as_secs_f64() < DEBOUNCE_SECS);
 
         // Facts first: the probe-hold matures on EVERY tick (a settled
         // thread is precisely the no-new-content case), so recency is
@@ -732,7 +773,7 @@ pub async fn run_coach_loop(
             ProbeTickOutcome::None => {}
             ProbeTickOutcome::Emit(nudge) => {
                 tracing::info!(rule = %nudge.rule, text = %nudge.text, "probe nudge released (thread settled)");
-                let _ = nudge_tx.send(nudge);
+                let _ = nudge_tx.send(NudgeMsg::Live(nudge));
                 first_nudge_fired = true;
             }
         }
@@ -755,6 +796,30 @@ pub async fn run_coach_loop(
                 // model's free-text spelling (the review found "VC-09" vs
                 // "VC-09 variant — …" never debounced).
                 nudge.rule = crate::coach::suppress::normalize_rule(&nudge.rule);
+                // Typed vocabulary (Track A): type/severity/label derive
+                // from the RULE, never from the model's self-assessment.
+                precheck.typing.apply(&mut nudge);
+                // Directive shape: the body must name the move, tightly —
+                // filler openers are stripped in place, praise and
+                // advice-about-advice drop. Cap sits above the prompted
+                // 8/hard-14 so only real prose drift dies.
+                if precheck.typing.shape_enforced {
+                    match suppress::teleprompter_shape(&nudge.text, 18) {
+                        Ok(clean) => nudge.text = clean,
+                        Err(reason) => {
+                            drop_counters
+                                .exclusion
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            tracing::info!(
+                                rule = %nudge.rule,
+                                text = %nudge.text,
+                                reason,
+                                "shape: dropped malformed nudge body"
+                            );
+                            continue;
+                        }
+                    }
+                }
 
                 // General-mode dwell backstop: the prompt asks the model to
                 // verify a question's age before flagging it, but it fires
@@ -833,8 +898,8 @@ pub async fn run_coach_loop(
                 // (the seven-booking-cards-after-the-debrief-was-locked
                 // class); content rules are masked during Demo/WindDown
                 // segments, and wind-down admits exactly one conversion.
-                match precheck.state_mask(&nudge, &det_signals) {
-                    suppress::StateMaskVerdict::Pass => {}
+                let mask_reason = match precheck.state_mask(&nudge, &det_signals) {
+                    suppress::StateMaskVerdict::Pass => None,
                     suppress::StateMaskVerdict::DropSecured => {
                         drop_counters
                             .secured
@@ -844,7 +909,7 @@ pub async fn run_coach_loop(
                             text = %nudge.text,
                             "secured guard: dropped - a concrete next step is already locked"
                         );
-                        continue;
+                        Some("secured")
                     }
                     suppress::StateMaskVerdict::DropPhase => {
                         drop_counters
@@ -855,8 +920,29 @@ pub async fn run_coach_loop(
                             text = %nudge.text,
                             "phase mask: dropped - demo/wind-down segment"
                         );
-                        continue;
+                        Some("phase")
                     }
+                };
+                if let Some(reason) = mask_reason {
+                    // Persist ONE row per masked moment for the review's
+                    // post-call advice surface — the model regenerates the
+                    // same drop tick after tick, and rows the founder will
+                    // read must not repeat. This memory never feeds live
+                    // behavior (replay parity).
+                    let dup = recent_suppressed.iter().chain(recent_nudges.iter()).any(|n| {
+                        n.rule == nudge.rule
+                            || crate::coach::suppress::text_similarity(&n.text, &nudge.text)
+                                >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
+                    });
+                    if !dup {
+                        recent_suppressed.push(RecentNudge {
+                            rule: nudge.rule.clone(),
+                            text: nudge.text.clone(),
+                            timestamp: std::time::Instant::now(),
+                        });
+                        let _ = nudge_tx.send(NudgeMsg::Suppressed(nudge, reason));
+                    }
+                    continue;
                 }
                 let commit_in_phase = precheck.commit_rules.contains(&nudge.rule)
                     && !matches!(
@@ -910,7 +996,7 @@ pub async fn run_coach_loop(
                             if commit_in_phase {
                                 phase_commit_fired = true;
                             }
-                            let _ = nudge_tx.send(nudge);
+                            let _ = nudge_tx.send(NudgeMsg::Live(nudge));
                             first_nudge_fired = true;
                         }
                         suppress::OfferOutcome::Held { superseded } => {

@@ -43,7 +43,7 @@ Return ONLY a JSON object matching this schema. No markdown fences. No prose. No
       "examples": [
         { "utterance": "<short snippet of dialogue that matches>", "why_flagged": "<one line>" }
       ],
-      "nudge_action": "<=8 words, plain language, imperative — what the USER should say or do next>",
+      "nudge_action": "<=20 words, plain language — the LITERAL next sentence the USER should say (or the one-line move), speakable verbatim>",
       "emoji_default": "<single emoji>",
       "lexical_match": { "patterns": ["<lowercase word or short phrase>", "..."], "speaker": "user" | "counterpart" | "any" },   // OPTIONAL — omit entirely unless this is a literal "avoid these exact words/phrases" rule (see rule 12)
       "timer_match": { "threshold_secs": <whole seconds>, "speaker": "user" | "counterpart" }   // OPTIONAL — omit entirely unless this is a continuous-talking / elapsed-time rule (see rule 14)
@@ -72,7 +72,7 @@ Do NOT include \`id\`, \`slug\`, \`source\`, or \`version\` fields — those are
 
 6. **Evidence requirement — and no whole-call state.** Each rule's trigger must describe an observable pattern in the conversation — words, phrases, speaker behavior, or visible turn structure (e.g. several consecutive turns by one speaker). Rules about the *duration* of speech ("talked for N minutes") must use \`timer_match\` (rule 14) — never a free-text duration trigger, because the live coach LLM cannot measure time. The coach cites the moment that fired the rule. Don't write vibes-based rules ("flag when they sound unconfident") — convert to observable proxies ("flag when they hedge with 'probably', 'maybe', 'sort of' on a numeric claim"). **The live coach only sees a ~90-second rolling window (plus elapsed/planned time if set) — it has NO memory of whether something happened earlier in the call.** So do NOT write rules that depend on whole-call state ("X has not happened anywhere in the call", "they still haven't stated their ask by the midpoint"). Re-express the concern as something detectable in the moment ("COUNTERPART deflects a direct question about terms/price with a non-answer") rather than a running tally across the call.
 
-7. **Plain language in \`nudge_action\`.** Coaching-speak ("surface budget", "lock in next step") reads as jargon. Use words the user would say out loud or paste into notes: "ask how they spent on this last quarter", "ask for the comparable they're using for that TAM number."
+7. **Plain language in \`nudge_action\` — the teleprompter rule.** The action is the literal next sentence the user should say (or the one-line move), speakable verbatim mid-call: "How much did you spend on this last quarter?", "Where does that $40B number come from?". Coaching-speak ("surface budget", "lock in next step") and advice-about-advice ("consider asking…", "try to…") read as jargon under live pressure — every acted-on nudge in the 2026-07 review was a sentence read nearly word-for-word. Informational modes (e.g. "explain the jargon term to me") may use a compact statement instead of a sentence-to-say; keep it equally glanceable.
 
 8. **No structural cheerleading rules.** Don't include rules like "flag when the user is doing well." Positive proactive nudges (family: \`proactive\`) are fine when they prompt the user to dig deeper on a real signal — that's different from praise.
 

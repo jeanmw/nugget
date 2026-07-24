@@ -35,15 +35,23 @@ pub enum SurfaceTier {
 /// Why an item was (not) admitted — forwarders count drops by reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateVerdict {
-    Admitted,
+    /// May surface. `demoted`: a critical admitted past its spent
+    /// interrupt budget — it cleared the ambient (high) floor, not the
+    /// critical one, and should RENDER ambient too: interrupt visuals are
+    /// earned by rarity, so a queue-jumper that lost its budget slot
+    /// keeps its standing but not its siren.
+    Admitted { demoted: bool },
     /// Inside the tier's cadence floor.
     Cadence,
     /// Near-verbatim similar to something that surfaced recently, on
     /// EITHER stream (nudge ↔ card) — the cross-surface redundancy class.
     Similar,
+    /// Anchored to the same transcript moment as a recently surfaced item
+    /// on EITHER stream — one slot per moment, first arrival wins.
+    SameAnchor,
 }
 
-/// Content-memory shape: how many recently-surfaced item texts the gate
+/// Content-memory shape: how many recently-surfaced items the gate
 /// remembers, and for how long. Short-windowed and near-verbatim-only by
 /// design — generic good advice ("Ask when that last happened")
 /// legitimately recurs on new topics later in a call. The window sits
@@ -53,6 +61,19 @@ pub enum GateVerdict {
 const CONTENT_MEMORY_ITEMS: usize = 10;
 const CONTENT_MEMORY_WINDOW: Duration = Duration::from_secs(240);
 
+// One item per anchor moment (Phase 2 Track B). All 6 duplicate pairs in
+// the 2026-07-22 dogfood shared an anchor moment while scoring only
+// 0.25–0.71 text similarity (under the 0.8 memory threshold), and the
+// non-duplicate pairs did NOT share anchors — the anchor separates what
+// no lexical threshold can. An item is same-anchor when its transcript
+// anchor lands within this window of an admitted item's, or its evidence
+// quote token-overlaps one. First arrival wins (approved 2026-07-22);
+// dropped items are logged in FULL at the forwarders so dogfood can
+// adjudicate whether the loser was better-phrased before any
+// displacement mechanism gets built.
+pub(crate) const ANCHOR_SLOT_SECS: f64 = 20.0;
+const ANCHOR_QUOTE_CONTAINMENT: f64 = 0.7;
+
 // Rolling volume caps (Phase 1 item 7). The strategy's push target is a
 // RATE — ~3–6 items per 30 min sustained over the whole call — and the
 // interrupt tier must stay rare enough to keep earning attention (~2 per
@@ -60,13 +81,30 @@ const CONTENT_MEMORY_WINDOW: Duration = Duration::from_secs(240);
 // call is coached in its second half exactly like its first. The total
 // cap sits slightly above the target band as a backstop (the primary
 // volume control is upstream precision); critical overflow DEMOTES to the
-// Normal floor rather than dropping — the item still matters, it just
-// stops jumping the queue once interrupts are frequent enough to stop
-// reading as interrupts.
+// HighGuidance floor rather than dropping — the item still matters, it
+// just stops jumping the queue once interrupts are frequent enough to
+// stop reading as interrupts. High, NOT Normal: demoting below the
+// self-assessed high-card tier inverted priority in the 2026-07-22
+// dogfood (spent budget made criticals wait the 75–150s normal interval
+// while chatty-model high cards cleared at 13–20s — killed F-03a at the
+// fundraising close and PR-02 in a card-first race in the press call).
+// An upstream-trusted critical must never queue behind the one stream
+// whose labels are known to inflate.
 const CRITICAL_CAP: usize = 2;
 const CRITICAL_CAP_WINDOW: Duration = Duration::from_secs(900);
 const TOTAL_CAP: usize = 8;
 const TOTAL_CAP_WINDOW: Duration = Duration::from_secs(1800);
+
+// One conversion ask per closing moment, across streams. The 2026-07-23
+// discovery close surfaced a "Lock it in" nudge and then a "book that
+// right now" guidance card 27s later on a DIFFERENT anchor (the founder's
+// own follow-up line) — same intent twice in half a minute, which no
+// anchor or text-similarity memory can see. A commit-tier NUDGE is never
+// blocked by this (the converter's fires and the coach's commit rule are
+// the family's core, already capped upstream); only the lower-trust
+// tiers wait. Deliberately under the converter's 120s re-fire gap so the
+// legit "last call" is never eaten.
+const CONVERSION_COOLDOWN: Duration = Duration::from_secs(90);
 
 /// Per-mode floors. Hardcoded aggressive Phase-1 values; Phase 3 will derive
 /// these from the persisted nudge-volume level instead.
@@ -122,16 +160,29 @@ impl GateConfig {
     }
 }
 
+/// One remembered admission: the content memory (near-verbatim repeats)
+/// and the anchor memory (one item per moment) share these entries.
+struct Remembered {
+    text: String,
+    /// Transcript anchor of the admitted item; 0.0 = unanchored (never
+    /// participates in same-anchor matching).
+    t_anchor: f64,
+    quote: String,
+    at: Instant,
+}
+
 /// Shared (behind a `Mutex`) by the nudge and guidance emit loops so the
 /// floor is enforced ACROSS streams, not per-stream.
 pub struct SurfaceGate {
     config: GateConfig,
     last_surfaced: Option<Instant>,
-    /// Texts of recently-admitted items (both streams) — the content
-    /// memory that rejects near-verbatim repeats regardless of tier.
-    recent_texts: VecDeque<(String, Instant)>,
+    /// Recently-admitted items (both streams) — rejects near-verbatim
+    /// repeats and same-anchor duplicates regardless of tier.
+    recent_texts: VecDeque<Remembered>,
     /// Admission history for the rolling volume caps.
     admitted: VecDeque<(Instant, SurfaceTier)>,
+    /// Newest admitted conversion-intent item (see `CONVERSION_COOLDOWN`).
+    last_conversion_at: Option<Instant>,
 }
 
 impl SurfaceGate {
@@ -141,6 +192,7 @@ impl SurfaceGate {
             last_surfaced: None,
             recent_texts: VecDeque::new(),
             admitted: VecDeque::new(),
+            last_conversion_at: None,
         }
     }
 
@@ -154,13 +206,14 @@ impl SurfaceGate {
     }
 
     /// The tier an item actually competes at: critical overflow demotes
-    /// to Normal once the interrupt budget for the window is spent.
+    /// to HighGuidance once the interrupt budget for the window is spent
+    /// (never below it — see the cap comment on the priority inversion).
     fn effective_tier(&self, tier: SurfaceTier, now: Instant) -> SurfaceTier {
         if tier == SurfaceTier::CriticalNudge
             && self.admitted_within(CRITICAL_CAP_WINDOW, now, Some(SurfaceTier::CriticalNudge))
                 >= CRITICAL_CAP
         {
-            SurfaceTier::Normal
+            SurfaceTier::HighGuidance
         } else {
             tier
         }
@@ -182,45 +235,109 @@ impl SurfaceGate {
             && self
                 .recent_texts
                 .iter()
-                .filter(|(_, at)| now.saturating_duration_since(*at) < CONTENT_MEMORY_WINDOW)
-                .any(|(t, _)| text_similarity(t, text) >= CONTENT_SIM_THRESHOLD)
+                .filter(|r| now.saturating_duration_since(r.at) < CONTENT_MEMORY_WINDOW)
+                .any(|r| text_similarity(&r.text, text) >= CONTENT_SIM_THRESHOLD)
     }
 
-    /// Whether an item of `tier` with body `text` may surface at `now`.
-    /// On allow, records `now` as the new last-surfaced time and `text`
-    /// in the content memory. The clock is passed in so the policy is
+    /// One item per anchor moment: an incoming item collides with a
+    /// remembered one when their transcript anchors sit within
+    /// `ANCHOR_SLOT_SECS` (both anchored — 0.0 = unverified/unanchored,
+    /// never participates), or their evidence quotes token-overlap
+    /// (anchors can drift past the slot when one item is a late catch of
+    /// the same utterance). The containment path needs the shorter quote
+    /// to carry at least `CONTAINMENT_MIN_TOKENS` — a 3-token fragment
+    /// ("we tried that") contains into half the transcript.
+    fn is_same_anchor(&self, t_anchor: f64, quote: &str, now: Instant) -> bool {
+        let q_tokens = crate::coach::suppress::token_set(quote);
+        self.recent_texts
+            .iter()
+            .filter(|r| now.saturating_duration_since(r.at) < CONTENT_MEMORY_WINDOW)
+            .any(|r| {
+                let anchor_hit =
+                    t_anchor > 0.0 && r.t_anchor > 0.0 && (t_anchor - r.t_anchor).abs() <= ANCHOR_SLOT_SECS;
+                let quote_hit = {
+                    let r_tokens = crate::coach::suppress::token_set(&r.quote);
+                    let (small, large) = if q_tokens.len() <= r_tokens.len() {
+                        (&q_tokens, &r_tokens)
+                    } else {
+                        (&r_tokens, &q_tokens)
+                    };
+                    small.len() >= crate::coach::suppress::CONTAINMENT_MIN_TOKENS
+                        && crate::coach::suppress::set_containment(small, large)
+                            >= ANCHOR_QUOTE_CONTAINMENT
+                };
+                anchor_hit || quote_hit
+            })
+    }
+
+    /// Non-mutating collision peek for producers that spend real cost
+    /// before their item reaches `admit_at` (the converter's phrasing
+    /// call, the guidance loop's re-offers): whether this content would
+    /// be rejected as a repeat (`Similar`) or an already-taken moment
+    /// (`SameAnchor`). Unlike `would_admit`, this DOES consult the
+    /// content/anchor memories — that's its whole purpose.
+    pub fn would_collide(&self, text: &str, t_anchor: f64, quote: &str, now: Instant) -> bool {
+        self.is_similar_to_recent(text, now) || self.is_same_anchor(t_anchor, quote, now)
+    }
+
+    /// Whether an item of `tier` with body `text`, anchored at transcript
+    /// time `t_anchor` citing `quote`, may surface at `now`. On allow,
+    /// records `now` as the new last-surfaced time and the item in the
+    /// content/anchor memory. The clock is passed in so the policy is
     /// unit-testable. A surfaced item of any tier resets the shared
     /// clock, so a marginal item that just went out delays the next
     /// *normal* item — but a critical nudge only ever waits the short
-    /// critical floor. Content similarity outranks tier: a repeat is a
-    /// repeat even when the cadence floor is clear.
+    /// critical floor. Content similarity and anchor collisions outrank
+    /// tier: a repeat is a repeat even when the cadence floor is clear.
     /// `source_rationed`: the item comes from a deterministic source that
     /// is already rationed at its origin (lexical count-updates, General
     /// observations) — it neither consumes nor is blocked by the rolling
-    /// volume caps, only the cadence floors. Without this, a filler-word
-    /// coach's count-updates would eat the whole 8/30min budget and
-    /// freeze the semantic coach (and a General call could lose fire-once
-    /// GEN-05/06 to cap saturation at the close).
+    /// volume caps, only the cadence floors, and it skips the content and
+    /// anchor memories both ways. Without this, a filler-word coach's
+    /// count-updates would eat the whole 8/30min budget and freeze the
+    /// semantic coach (and a General call could lose fire-once GEN-05/06
+    /// to cap saturation at the close).
     pub fn admit_at(
         &mut self,
         tier: SurfaceTier,
         text: &str,
+        t_anchor: f64,
+        quote: &str,
         source_rationed: bool,
         now: Instant,
     ) -> GateVerdict {
         if self.is_similar_to_recent(text, now) {
             return GateVerdict::Similar;
         }
-        if !self.would_admit_inner(tier, !source_rationed, now) {
+        if !source_rationed && self.is_same_anchor(t_anchor, quote, now) {
+            return GateVerdict::SameAnchor;
+        }
+        // Conversion-intent cooldown: same-intent-different-anchor repeats
+        // in a closing cluster. Commit-tier nudges pass (and re-arm it).
+        let conversion = !source_rationed && crate::coach::phase::is_conversion_card(text);
+        if conversion
+            && tier != SurfaceTier::CriticalNudge
+            && self
+                .last_conversion_at
+                .is_some_and(|at| now.saturating_duration_since(at) < CONVERSION_COOLDOWN)
+        {
+            return GateVerdict::Similar;
+        }
+        if !self.would_admit_inner(tier, !source_rationed, conversion, now) {
             return GateVerdict::Cadence;
+        }
+        if conversion {
+            self.last_conversion_at = Some(now);
         }
         self.last_surfaced = Some(now);
         // Record the EFFECTIVE tier: a demoted critical surfaced at ambient
         // cadence, so it must not consume the interrupt budget (recording
         // the original tier would keep the budget pinned at the cap until
         // the window empties).
+        let mut demoted = false;
         if !source_rationed {
             let effective = self.effective_tier(tier, now);
+            demoted = effective != tier;
             self.admitted.push_back((now, effective));
         }
         while self
@@ -233,12 +350,17 @@ impl SurfaceGate {
         // Empty text = the caller opted this item out of the content
         // memory (deterministic sources); don't burn a memory slot on it.
         if !text.trim().is_empty() {
-            self.recent_texts.push_back((text.to_string(), now));
+            self.recent_texts.push_back(Remembered {
+                text: text.to_string(),
+                t_anchor,
+                quote: quote.to_string(),
+                at: now,
+            });
             while self.recent_texts.len() > CONTENT_MEMORY_ITEMS {
                 self.recent_texts.pop_front();
             }
         }
-        GateVerdict::Admitted
+        GateVerdict::Admitted { demoted }
     }
 
     /// Non-mutating peek: whether an item of `tier` WOULD be admitted at
@@ -246,21 +368,40 @@ impl SurfaceGate {
     /// timer observer check this before consuming fire state so they can
     /// defer to their next tick instead of emitting into a drop — the
     /// forwarder's `admit_at` stays the single authoritative admission.
-    /// Evaluates the SAME policy as `admit_at` minus content similarity
-    /// (the peekers' texts are deterministic and exempted there anyway).
+    /// Evaluates the SAME policy as `admit_at` minus the content and
+    /// anchor memories (the peekers' items are deterministic and
+    /// exempted there anyway).
     /// The General observer peeks with `capped=false` (its items are
     /// source-rationed); the timer observer peeks `capped=true` (PACE
     /// fires are push volume like any interrupt).
     pub fn would_admit(&self, tier: SurfaceTier, now: Instant) -> bool {
-        self.would_admit_inner(tier, true, now)
+        self.would_admit_inner(tier, true, false, now)
     }
 
     pub fn would_admit_uncapped(&self, tier: SurfaceTier, now: Instant) -> bool {
-        self.would_admit_inner(tier, false, now)
+        self.would_admit_inner(tier, false, false, now)
     }
 
-    fn would_admit_inner(&self, tier: SurfaceTier, capped: bool, now: Instant) -> bool {
-        if capped && self.admitted_within(TOTAL_CAP_WINDOW, now, None) >= TOTAL_CAP {
+    /// Peek for producers whose output is conversion-intent by
+    /// construction (the commitment converter): shares the conversion
+    /// criticals' TOTAL_CAP bypass below.
+    pub fn would_admit_commit(&self, tier: SurfaceTier, now: Instant) -> bool {
+        self.would_admit_inner(tier, true, true, now)
+    }
+
+    fn would_admit_inner(&self, tier: SurfaceTier, capped: bool, conversion: bool, now: Instant) -> bool {
+        // CONVERSION-intent criticals bypass the TOTAL volume cap (they
+        // remain bounded by the interrupt budget's demotion, the cadence
+        // floors, the conversion cooldown, and the converter's own 2/call
+        // cap): the Pass-2.2 sales dogfood burned all 8 rolling slots on
+        // ramble coaching, then the cap starved the CLOSE — the S-09
+        // commit nudge and the converter's gate peek both dropped at the
+        // single most valuable moment of the call. Narrowed to the
+        // conversion class deliberately: a blanket critical bypass would
+        // let demoted (ambient-rendered) criticals refill the window
+        // indefinitely and pin the cap shut against guidance.
+        let bypass = conversion && tier == SurfaceTier::CriticalNudge;
+        if capped && !bypass && self.admitted_within(TOTAL_CAP_WINDOW, now, None) >= TOTAL_CAP {
             return false;
         }
         let tier = if capped {
@@ -286,7 +427,10 @@ mod tests {
     /// Admission helper: distinct texts per call so the content memory
     /// never interferes with cadence-focused tests.
     fn admit(g: &mut SurfaceGate, tier: SurfaceTier, text: &str, at: Instant) -> bool {
-        g.admit_at(tier, text, false, at) == GateVerdict::Admitted
+        matches!(
+            g.admit_at(tier, text, 0.0, "", false, at),
+            GateVerdict::Admitted { .. }
+        )
     }
 
     #[test]
@@ -319,6 +463,8 @@ mod tests {
             g.admit_at(
                 SurfaceTier::HighGuidance,
                 "what broke last week",
+                0.0,
+                "",
                 false,
                 t0 + Duration::from_secs(5)
             ),
@@ -341,6 +487,8 @@ mod tests {
             g.admit_at(
                 SurfaceTier::Normal,
                 "what broke last week",
+                0.0,
+                "",
                 false,
                 t0 + Duration::from_secs(40)
             ),
@@ -418,6 +566,8 @@ mod tests {
             g.admit_at(
                 SurfaceTier::Normal,
                 "before you wrap: pricing is open",
+                0.0,
+                "",
                 false,
                 t0 + Duration::from_secs(5)
             ),
@@ -449,6 +599,8 @@ mod tests {
             g.admit_at(
                 SurfaceTier::CriticalNudge,
                 "Ask when that last happened.",
+                0.0,
+                "",
                 false,
                 t0 + Duration::from_secs(120)
             ),
@@ -488,7 +640,7 @@ mod tests {
         assert!(admit(&mut g, SurfaceTier::Normal, "Ask when that last happened", t0));
         let mid = t0 + Duration::from_secs(200);
         assert_eq!(
-            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", false, mid),
+            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", 0.0, "", false, mid),
             GateVerdict::Similar
         );
         // Past the window from the ORIGINAL admit, the advice may recur —
@@ -519,7 +671,7 @@ mod tests {
         // Distinct text inside the floor: Cadence, and NOT recorded — a
         // never-surfaced text must not poison the memory.
         assert_eq!(
-            g.admit_at(SurfaceTier::Normal, "Pin down the budget owner", false, t0 + Duration::from_secs(10)),
+            g.admit_at(SurfaceTier::Normal, "Pin down the budget owner", 0.0, "", false, t0 + Duration::from_secs(10)),
             GateVerdict::Cadence
         );
         assert!(
@@ -532,6 +684,8 @@ mod tests {
             g.admit_at(
                 SurfaceTier::Normal,
                 "Pin down the budget owner",
+                0.0,
+                "",
                 false,
                 t0 + Duration::from_secs(80)
             ),
@@ -542,7 +696,7 @@ mod tests {
     // ── Rolling volume caps ──
 
     #[test]
-    fn third_critical_in_the_window_demotes_to_the_normal_floor() {
+    fn third_critical_in_the_window_demotes_to_the_high_floor() {
         let mut g = SurfaceGate::new(discovery());
         let t0 = Instant::now();
         assert!(admit(&mut g, SurfaceTier::CriticalNudge, "pin the date down now", t0));
@@ -553,29 +707,72 @@ mod tests {
             t0 + Duration::from_secs(60)
         ));
         // Interrupt budget (2/15min) spent: a third critical no longer
-        // clears the 4s critical floor — it waits the 75s Normal interval.
+        // clears the 4s critical floor — it waits the 13s high floor.
         assert_eq!(
             g.admit_at(
                 SurfaceTier::CriticalNudge,
                 "stop selling and ask them",
+                0.0,
+                "",
                 false,
                 t0 + Duration::from_secs(70)
             ),
             GateVerdict::Cadence,
-            "demoted critical must wait the normal interval"
+            "demoted critical must wait the high floor"
         );
+        // The demoted admit reports its demotion so the forwarder can
+        // render it at ambient severity.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "stop selling and ask them",
+                0.0,
+                "",
+                false,
+                t0 + Duration::from_secs(74)
+            ),
+            GateVerdict::Admitted { demoted: true }
+        );
+        // Past the 15-min window the interrupt budget refills — and a
+        // budget-clear critical is NOT demoted.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "circle back to their churn worry",
+                0.0,
+                "",
+                false,
+                t0 + Duration::from_secs(1000)
+            ),
+            GateVerdict::Admitted { demoted: false }
+        );
+    }
+
+    #[test]
+    fn demoted_critical_never_waits_longer_than_a_high_card() {
+        // The 2026-07-22 priority inversion: with the interrupt budget
+        // spent, criticals used to demote to the NORMAL floor (150s in
+        // fundraising) while self-labeled high cards cleared at 20s — a
+        // chatty-model card could surface at the exact moment a demoted
+        // critical was dropped (killed F-03a at the fundraising close).
+        let mut g = SurfaceGate::new(GateConfig::for_mode("fundraising")); // 5 / 20 / 150
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::CriticalNudge, "pin the check size", t0));
         assert!(admit(
             &mut g,
             SurfaceTier::CriticalNudge,
-            "stop selling and ask them",
-            t0 + Duration::from_secs(135)
+            "they asked about runway",
+            t0 + Duration::from_secs(30)
         ));
-        // Past the 15-min window the interrupt budget refills.
+        // 21s after the last surface: a high card would clear the 20s
+        // floor — the demoted critical must clear it too, not wait 150s.
+        let t = t0 + Duration::from_secs(51);
+        assert!(g.would_admit(SurfaceTier::HighGuidance, t));
         assert!(admit(
             &mut g,
             SurfaceTier::CriticalNudge,
-            "circle back to their churn worry",
-            t0 + Duration::from_secs(1000)
+            "lock the follow-up before you hang up",
+            t
         ));
     }
 
@@ -604,17 +801,298 @@ mod tests {
             t += Duration::from_secs(80);
             assert!(admit(&mut g, tier, text, t), "{text}");
         }
-        // 9th item inside the 30-min window: over the rate cap — and the
-        // peek agrees, so observers defer instead of consuming episodes.
+        // 9th AMBIENT item inside the 30-min window: over the rate cap —
+        // and the peek agrees, so observers defer instead of consuming
+        // episodes.
         let over = t + Duration::from_secs(80);
-        assert!(!g.would_admit(SurfaceTier::CriticalNudge, over));
         assert_eq!(
-            g.admit_at(SurfaceTier::CriticalNudge, "why the pilot stalled out", false, over),
+            g.admit_at(SurfaceTier::Normal, "why the pilot stalled out", 0.0, "", false, over),
             GateVerdict::Cadence
         );
-        // Once the oldest admissions age out of the window, flow resumes.
-        let later = t0 + TOTAL_CAP_WINDOW + Duration::from_secs(81);
-        assert!(admit(&mut g, SurfaceTier::Normal, "why the pilot stalled out", later));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "who owns the budget for this",
+                0.0,
+                "",
+                false,
+                over
+            ),
+            GateVerdict::Cadence
+        );
+        // A NON-conversion critical still respects the cap (a blanket
+        // bypass would let demoted ambient-rendered criticals pin the
+        // window shut against guidance)...
+        assert!(!g.would_admit(SurfaceTier::CriticalNudge, over));
+        assert_eq!(
+            g.admit_at(SurfaceTier::CriticalNudge, "why the pilot stalled out", 0.0, "", false, over),
+            GateVerdict::Cadence
+        );
+        // ...but a CONVERSION critical bypasses: the Pass-2.2 sales close
+        // starved exactly here — 8 slots spent on ramble coaching, then
+        // the S-09 commit nudge (and the converter's peek) dropped at the
+        // most valuable moment of the call. Bounded by the interrupt-
+        // budget demotion, floors, cooldown, and the converter's own cap.
+        assert!(g.would_admit_commit(SurfaceTier::CriticalNudge, over));
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Get a specific date — Tuesday or Friday",
+                0.0,
+                "",
+                false,
+                over
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // Once the admissions (including the bypassing critical at `over`)
+        // age out of the window, ambient flow resumes.
+        let later = t0 + TOTAL_CAP_WINDOW + Duration::from_secs(800);
+        assert!(admit(&mut g, SurfaceTier::Normal, "when the outage last hit them", later));
+    }
+
+    // ── Same-anchor arbitration (Track B) ──
+
+    #[test]
+    fn same_anchor_cross_stream_first_wins() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        // A card admitted on the moment at anchor ~300s...
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Ask who owns the budget for this",
+                300.0,
+                "we don't really have budget for tools",
+                false,
+                t0
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // ...blocks a nudge on the same moment seconds later — the
+        // measured duplicate class sits at 0.25–0.71 text similarity
+        // (under the 0.8 memory threshold); the ANCHOR is the separator.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Pin down the budget owner now",
+                310.0,
+                "",
+                false,
+                t0 + Duration::from_secs(6)
+            ),
+            GateVerdict::SameAnchor
+        );
+        // A different moment passes at the same wall-clock time.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Pin down the budget owner now",
+                400.0,
+                "",
+                false,
+                t0 + Duration::from_secs(6)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+    }
+
+    #[test]
+    fn quote_overlap_is_same_anchor_even_past_the_slot() {
+        // Late catch: anchors drifted past the 20s slot but both items
+        // cite the same utterance — still one moment, one slot.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Ask what the workaround costs them",
+                100.0,
+                "we just export it to a spreadsheet every friday",
+                false,
+                t0
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Dig into the spreadsheet export pain",
+                140.0,
+                "export it to a spreadsheet every friday",
+                false,
+                t0 + Duration::from_secs(80)
+            ),
+            GateVerdict::SameAnchor
+        );
+    }
+
+    #[test]
+    fn unanchored_and_expired_anchors_never_collide() {
+        // t_anchor 0.0 = unanchored: two of them are not "the same moment"
+        // (the helper passes 0.0 — every cadence test above relies on this).
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(admit(&mut g, SurfaceTier::Normal, "ask about the budget", t0));
+        assert!(admit(
+            &mut g,
+            SurfaceTier::Normal,
+            "what broke last week",
+            t0 + Duration::from_secs(75)
+        ));
+
+        // And a real anchor collision lapses with the memory window.
+        let mut g = SurfaceGate::new(discovery());
+        assert!(matches!(
+            g.admit_at(SurfaceTier::Normal, "Ask what the workaround costs", 100.0, "", false, t0),
+            GateVerdict::Admitted { .. }
+        ));
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Ask about the fallout from that",
+                105.0,
+                "",
+                false,
+                t0 + CONTENT_MEMORY_WINDOW + Duration::from_secs(1)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+    }
+
+    #[test]
+    fn short_quote_fragments_never_quote_collide() {
+        // "we tried that" (3 tokens) is contained in half the transcript —
+        // the containment path needs the CONTAINMENT_MIN_TOKENS floor,
+        // same as text_similarity.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Ask what broke when they tried it",
+                100.0,
+                "yeah we tried that last quarter and it broke the export",
+                false,
+                t0
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::Normal,
+                "Pin down the rollout timeline",
+                300.0,
+                "we tried that",
+                false,
+                t0 + Duration::from_secs(80)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+    }
+
+    #[test]
+    fn would_collide_peeks_content_and_anchor_without_recording() {
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(!g.would_collide("Ask when that last happened", 100.0, "", t0));
+        assert!(matches!(
+            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", 100.0, "", false, t0),
+            GateVerdict::Admitted { .. }
+        ));
+        // Near-verbatim repeat AND same-anchor both collide; a fresh
+        // moment with fresh text does not — and peeking recorded nothing.
+        let later = t0 + Duration::from_secs(30);
+        assert!(g.would_collide("Ask when that last happened.", 0.0, "", later));
+        assert!(g.would_collide("Pin down the budget owner", 110.0, "", later));
+        assert!(!g.would_collide("Pin down the budget owner", 400.0, "", later));
+    }
+
+    #[test]
+    fn conversion_cooldown_blocks_same_intent_cards_not_commit_nudges() {
+        // 2026-07-23 discovery close: a "Lock it in" nudge surfaced, then
+        // a "book that right now" card 27s later on a DIFFERENT anchor —
+        // same intent twice in half a minute.
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "What's the next step—can we set a time this week?",
+                558.0,
+                "",
+                false,
+                t0
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Can we book that right now — what does Thursday look like?",
+                585.0,
+                "",
+                false,
+                t0 + Duration::from_secs(27)
+            ),
+            GateVerdict::Similar,
+            "conversion-intent card inside the cooldown"
+        );
+        // Non-conversion guidance at the same moment still flows.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Ask what their team decision process is",
+                585.0,
+                "",
+                false,
+                t0 + Duration::from_secs(27)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // A commit-tier nudge (the converter's "last call") is NEVER
+        // cooldown-blocked — the family's core is upstream-capped.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Before you hang up — book the 15 minutes for Tuesday",
+                700.0,
+                "",
+                false,
+                t0 + Duration::from_secs(60)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // And past the cooldown, conversion guidance flows again.
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "Confirm the calendar invite before you drop",
+                900.0,
+                "",
+                false,
+                t0 + Duration::from_secs(200)
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+    }
+
+    #[test]
+    fn source_rationed_items_skip_the_anchor_memory() {
+        // Deterministic sources are rationed at their origin: a lexical
+        // count-update landing on the same moment as an admitted LLM item
+        // must not be anchor-blocked (nor block later anchored items —
+        // its empty dedup text keeps it out of the memory).
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        assert!(matches!(
+            g.admit_at(SurfaceTier::Normal, "Ask when that last happened", 200.0, "", false, t0),
+            GateVerdict::Admitted { .. }
+        ));
+        assert!(matches!(
+            g.admit_at(SurfaceTier::Normal, "", 205.0, "", true, t0 + Duration::from_secs(76)),
+            GateVerdict::Admitted { .. }
+        ));
     }
 
     #[test]

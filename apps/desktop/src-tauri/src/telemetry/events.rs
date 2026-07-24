@@ -191,6 +191,15 @@ pub struct SessionEndedAttrs {
     /// Items masked during Demo/WindDown phases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coach_phase_dropped: Option<u32>,
+    /// Nudges dropped by the gate's anchor memory (moment already taken).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_anchor_dropped_nudges: Option<u32>,
+    /// Guidance cards dropped by the gate's anchor memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_anchor_dropped_cards: Option<u32>,
+    /// Guidance cards dropped by the guidance loop's offer-time debounce.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_debounce_dropped_cards: Option<u32>,
     pub completed: bool,
     /// Live stereo (mic + system) sessions only: `true` when the system-audio
     /// channel (the remote party) never carried audio while the founder's mic
@@ -978,6 +987,9 @@ mod tests {
             coach_exclusion_dropped: None,
             coach_secured_dropped: None,
             coach_phase_dropped: None,
+            coach_anchor_dropped_nudges: None,
+            coach_anchor_dropped_cards: None,
+            coach_debounce_dropped_cards: None,
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1016,6 +1028,9 @@ mod tests {
             coach_exclusion_dropped: None,
             coach_secured_dropped: None,
             coach_phase_dropped: None,
+            coach_anchor_dropped_nudges: None,
+            coach_anchor_dropped_cards: None,
+            coach_debounce_dropped_cards: None,
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
@@ -1052,6 +1067,9 @@ mod tests {
             coach_exclusion_dropped: Some(5),
             coach_secured_dropped: Some(6),
             coach_phase_dropped: Some(7),
+            coach_anchor_dropped_nudges: Some(8),
+            coach_anchor_dropped_cards: Some(9),
+            coach_debounce_dropped_cards: Some(10),
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1076,6 +1094,9 @@ mod tests {
         assert_eq!(v["attrs"]["coach_exclusion_dropped"], 5);
         assert_eq!(v["attrs"]["coach_secured_dropped"], 6);
         assert_eq!(v["attrs"]["coach_phase_dropped"], 7);
+        assert_eq!(v["attrs"]["coach_anchor_dropped_nudges"], 8);
+        assert_eq!(v["attrs"]["coach_anchor_dropped_cards"], 9);
+        assert_eq!(v["attrs"]["coach_debounce_dropped_cards"], 10);
     }
 
     #[test]
@@ -1103,6 +1124,9 @@ mod tests {
                 coach_exclusion_dropped: None,
                 coach_secured_dropped: None,
                 coach_phase_dropped: None,
+                coach_anchor_dropped_nudges: None,
+                coach_anchor_dropped_cards: None,
+                coach_debounce_dropped_cards: None,
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,

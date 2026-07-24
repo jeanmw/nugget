@@ -324,6 +324,15 @@ export interface NudgeRow {
   rule: string;
   evidenceQuote: string;
   tAnchor: number;
+  /** Typed-vocabulary slug ("pacing"|"commit"|"pin"|"unanswered"|"flag");
+   *  null/absent for pre-Track-A rows and deterministic observations. */
+  nudgeType?: string | null;
+  /** Drop-reason slug when this item never surfaced live; null/absent =
+   *  the founder saw it. Suppressed rows render only in the review's
+   *  suppressed-moments section. */
+  suppressed?: string | null;
+  /** Review-surface "I'd have wanted this live" tap. */
+  wantedLive?: boolean;
 }
 
 export type GuidanceKind =
@@ -340,11 +349,19 @@ export interface GuidanceCardRow {
   /** Model-assigned importance. "high" pins to the overlay/panel. */
   priority: "high" | "normal";
   emoji: string;
+  /** Rust-stamped family title (same four-word vocabulary as nudges);
+   *  empty for rows persisted before 2026-07-23. */
+  label?: string;
   text: string;
   evidenceQuote: string;
   tAnchor: number;
   createdAt: string;
   dismissed: boolean;
+  /** Drop-reason slug when the card never surfaced live; null/absent =
+   *  surfaced. */
+  suppressed?: string | null;
+  /** Review-surface "I'd have wanted this live" tap. */
+  wantedLive?: boolean;
 }
 
 export type AskProvider = "anthropic" | "google" | "openai";

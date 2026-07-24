@@ -16,7 +16,7 @@ use crate::audio::file_source;
 use crate::audio::{AudioChannel, AudioLayout, AudioSource, PlatformAudioSource};
 use crate::audit::{self, MethodologyAudit};
 use crate::backend;
-use crate::coach::coach_loop::{self, Nudge, SpeakerStats, TranscriptBuffer};
+use crate::coach::coach_loop::{self, Nudge, NudgeMsg, SpeakerStats, TranscriptBuffer};
 use crate::coach::guidance::{self, GuidanceCard};
 use crate::store::settings as settings_mod;
 use crate::store::{self, Store};
@@ -725,6 +725,9 @@ struct NudgeEvent {
     rule: String,
     evidence_quote: String,
     t_anchor: f64,
+    /// Typed-vocabulary slug (Track A); absent for General observations,
+    /// lexical count-updates and legacy paths.
+    nudge_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -739,6 +742,8 @@ struct GuidanceCardEvent {
     kind: String,
     priority: String,
     emoji: String,
+    /// Family title (same four-word vocabulary as nudges).
+    label: String,
     text: String,
     #[serde(rename = "evidenceQuote")]
     evidence_quote: String,
@@ -771,6 +776,7 @@ fn spawn_guidance_pipeline(
     surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
     drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
     initial_cursor: usize,
+    shape_enforced: bool,
 ) {
     let (card_tx, mut card_rx) = tokio::sync::mpsc::unbounded_channel::<GuidanceCard>();
 
@@ -784,11 +790,54 @@ fn spawn_guidance_pipeline(
         cancel_rx_guidance,
         call_state,
         initial_cursor,
+        Arc::clone(&drop_counters),
+        shape_enforced,
+        Arc::clone(&surface_gate),
     ));
 
     let app_for_cards = app.clone();
     tokio::spawn(async move {
-        while let Some(card) = card_rx.recv().await {
+        // One post-call advice item per moment: at a busy close the model
+        // regenerates the same dropped intent tick after tick (Pass-2.2:
+        // four same-intent conversion cards inside 30s — two read as
+        // not-helpful repeats in review). Near-verbatim repeats and
+        // repeat conversion asks persist with the duplicate-class
+        // "similar" reason instead, which the review never displays.
+        // Live admission is untouched.
+        const SUPPRESSED_DEDUP_WINDOW: std::time::Duration =
+            std::time::Duration::from_secs(240);
+        let mut recent_suppressed: Vec<(String, std::time::Instant)> = Vec::new();
+        let mut last_suppressed_conversion: Option<std::time::Instant> = None;
+        let mut advice_reason = |text: &str, conversion: bool, reason: &'static str| {
+            if !matches!(reason, "cadence" | "phase") {
+                return reason;
+            }
+            let now = std::time::Instant::now();
+            recent_suppressed.retain(|(_, at)| now.duration_since(*at) < SUPPRESSED_DEDUP_WINDOW);
+            let dup_text = recent_suppressed.iter().any(|(t, _)| {
+                crate::coach::suppress::text_similarity(t, text)
+                    >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
+            });
+            let dup_conversion = conversion
+                && last_suppressed_conversion
+                    .is_some_and(|at| now.duration_since(at) < SUPPRESSED_DEDUP_WINDOW);
+            if dup_text || dup_conversion {
+                return "similar";
+            }
+            recent_suppressed.push((text.to_string(), now));
+            if conversion {
+                last_suppressed_conversion = Some(now);
+            }
+            reason
+        };
+        while let Some(mut card) = card_rx.recv().await {
+            // Family title + fixed emoji: cards speak the same four-word
+            // vocabulary as nudges (Pass-2.1 — untitled cards with
+            // model-chosen emoji read as broken nudges). Stamped before
+            // any branch so suppressed rows carry it too.
+            let family = crate::coach::nudge_type::card_family(&card.kind, &card.text);
+            card.label = family.label().to_string();
+            card.emoji = family.emoji().to_string();
             // Deterministic-state masks (items 4+6), mirroring the nudge
             // path: cards are content coaching, so Demo/WindDown segments
             // mask them — except a conversion-shaped card during
@@ -809,7 +858,8 @@ fn spawn_guidance_pipeline(
                 }
             };
             if masked {
-                let counter = if conversion && signals.commit_already_secured(card.t_anchor) {
+                let secured_drop = conversion && signals.commit_already_secured(card.t_anchor);
+                let counter = if secured_drop {
                     &drop_counters.secured
                 } else {
                     &drop_counters.phase_mask
@@ -821,6 +871,12 @@ fn spawn_guidance_pipeline(
                     phase = ?signals.phase(),
                     "state mask: guidance card dropped"
                 );
+                let reason = advice_reason(
+                    &card.text,
+                    conversion,
+                    if secured_drop { "secured" } else { "phase" },
+                );
+                let _ = persist_card_row(&db, &session_id, &card, reason).await;
                 continue;
             }
             // Cross-stream surface gate (see coach::gate). High-priority
@@ -832,12 +888,26 @@ fn spawn_guidance_pipeline(
             } else {
                 crate::coach::gate::SurfaceTier::Normal
             };
+            // Verified anchors only (see gate_admit_nudge): a quoteless
+            // card's anchor is the snapshot tail, not a real moment.
+            let card_gate_anchor = if card.evidence_quote.trim().is_empty() {
+                0.0
+            } else {
+                card.t_anchor
+            };
             let verdict = {
                 let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-                gate.admit_at(tier, &card.text, false, std::time::Instant::now())
+                gate.admit_at(
+                    tier,
+                    &card.text,
+                    card_gate_anchor,
+                    &card.evidence_quote,
+                    false,
+                    std::time::Instant::now(),
+                )
             };
-            match verdict {
-                crate::coach::gate::GateVerdict::Admitted => {}
+            let suppress_reason = match verdict {
+                crate::coach::gate::GateVerdict::Admitted { .. } => None,
                 crate::coach::gate::GateVerdict::Cadence => {
                     drop_counters
                         .gate_guidance
@@ -849,7 +919,7 @@ fn spawn_guidance_pipeline(
                         text = %card.text,
                         "surface-gated: guidance card dropped (cadence)"
                     );
-                    continue;
+                    Some("cadence")
                 }
                 crate::coach::gate::GateVerdict::Similar => {
                     drop_counters
@@ -860,8 +930,31 @@ fn spawn_guidance_pipeline(
                         text = %card.text,
                         "surface-gated: guidance card dropped (repeats a recent item)"
                     );
-                    continue;
+                    Some("similar")
                 }
+                crate::coach::gate::GateVerdict::SameAnchor => {
+                    drop_counters
+                        .anchor_guidance
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // FULL text logged deliberately (B2 approval caveat):
+                    // dogfood must be able to judge whether the dropped
+                    // second item was better-phrased than the survivor
+                    // before any displacement mechanism is built.
+                    tracing::info!(
+                        kind = %card.kind,
+                        priority = %card.priority,
+                        t_anchor = card.t_anchor,
+                        text = %card.text,
+                        quote = %card.evidence_quote,
+                        "same-anchor: guidance card dropped (moment already has an item)"
+                    );
+                    Some("anchor")
+                }
+            };
+            if let Some(reason) = suppress_reason {
+                let reason = advice_reason(&card.text, conversion, reason);
+                let _ = persist_card_row(&db, &session_id, &card, reason).await;
+                continue;
             }
             let created_at = chrono::Utc::now().to_rfc3339();
             // Persist first so the emitted event can carry the real DB id
@@ -871,6 +964,7 @@ fn spawn_guidance_pipeline(
             let kind = card.kind.clone();
             let priority = card.priority.clone();
             let emoji = card.emoji.clone();
+            let label = card.label.clone();
             let text = card.text.clone();
             let quote = card.evidence_quote.clone();
             let t_anchor = card.t_anchor;
@@ -882,10 +976,12 @@ fn spawn_guidance_pipeline(
                     &kind,
                     &priority,
                     &emoji,
+                    &label,
                     &text,
                     &quote,
                     t_anchor,
                     &created_at_for_db,
+                    None,
                 )
             })
             .await;
@@ -907,6 +1003,7 @@ fn spawn_guidance_pipeline(
                 kind: card.kind.clone(),
                 priority: card.priority.clone(),
                 emoji: card.emoji.clone(),
+                label: card.label.clone(),
                 text: card.text.clone(),
                 evidence_quote: card.evidence_quote.clone(),
                 t_anchor: card.t_anchor,
@@ -921,17 +1018,133 @@ fn spawn_guidance_pipeline(
     });
 }
 
+/// Persist a suppressed guidance card (flagged with its drop reason,
+/// never emitted live) — the review's "suppressed moments" section.
+async fn persist_card_row(
+    db: &Arc<Store>,
+    session_id: &str,
+    card: &GuidanceCard,
+    reason: &'static str,
+) -> Option<i64> {
+    let db = Arc::clone(db);
+    let sid = session_id.to_string();
+    let c = card.clone();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let result = tokio::task::spawn_blocking(move || {
+        db.insert_guidance_card(
+            &sid,
+            &c.kind,
+            &c.priority,
+            &c.emoji,
+            &c.label,
+            &c.text,
+            &c.evidence_quote,
+            c.t_anchor,
+            &created_at,
+            Some(reason),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(id)) => Some(id),
+        Ok(Err(e)) => {
+            tracing::error!("failed to persist suppressed card: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::error!("suppressed card insert task panicked: {e}");
+            None
+        }
+    }
+}
+
+/// Displayable post-call advice CARDS join the audit's nudge stream as
+/// synthetic rows (rule `guidance:<kind>`) — the generators consume only
+/// nudges, and the Pass-2.2 rated post-call items were mostly cards. The
+/// prompt builder partitions on `suppressed`, so these land in its
+/// post-call section, never in "fired". In-memory only, never persisted.
+fn merge_advice_cards_for_audit(session_data: &mut store::SessionDetail) {
+    let mut rows: Vec<store::NudgeRow> = session_data
+        .guidance
+        .iter()
+        .filter(|g| g.suppressed.is_some())
+        .map(|g| store::NudgeRow {
+            id: 0,
+            emoji: g.emoji.clone(),
+            label: g.label.clone(),
+            text: g.text.clone(),
+            severity: String::new(),
+            rule: format!("guidance:{}", g.kind),
+            evidence_quote: g.evidence_quote.clone(),
+            t_anchor: g.t_anchor,
+            nudge_type: None,
+            suppressed: g.suppressed.clone(),
+            wanted_live: g.wanted_live,
+        })
+        .collect();
+    session_data.nudges.append(&mut rows);
+    session_data
+        .nudges
+        .sort_by(|a, b| a.t_anchor.total_cmp(&b.t_anchor));
+}
+
+/// Admission of one nudge: surfaced (with the gate's demotion fact) or
+/// suppressed with a reason. Suppressed items are PERSISTED (flagged,
+/// never emitted live) so the post-call review can show what the founder
+/// missed — the Pass-2 dogfood's "suppressed nudges did not appear in
+/// the transcript at all".
+enum NudgeGateOutcome {
+    Admit {
+        /// A critical past its spent interrupt budget — see
+        /// `apply_demotion_rendering`.
+        demoted: bool,
+    },
+    Suppress {
+        /// Drop-reason slug for the row ("cadence"|"similar"|"anchor").
+        reason: &'static str,
+    },
+}
+
+/// The admit-path fields a forwarder holds after matching the outcome.
+struct NudgeAdmissionView {
+    demoted: bool,
+}
+
+/// Demotion rendering, applied AFTER persist and BEFORE emit: a
+/// budget-demoted critical's live event softens to ambient while the DB
+/// row keeps the tier it EARNED (post-Track-A, severity everywhere is
+/// the Rust-derived tier — interrupt vs ambient — never a model
+/// self-label; violation-vs-positive semantics ride the rule id and
+/// `nudge_type`, not severity). Returns whether the OS notification may
+/// fire: never for demoted items, and never for ambient ("suggestion")
+/// tiers at all — the OS ping is the loudest channel, and Track A moved
+/// most violation rules to ambient, so notifying them would rebind the
+/// interrupt channel to the ambient cap (deterministic "warn"/"info"
+/// sources keep their pre-existing notification behavior). Shared by
+/// the three forwarders so the rendering contract can't drift per path.
+fn apply_demotion_rendering(nudge: &mut Nudge, demoted: bool) -> bool {
+    if demoted {
+        tracing::info!(
+            rule = %nudge.rule,
+            text = %nudge.text,
+            "interrupt budget spent: critical renders at ambient severity"
+        );
+        nudge.severity = "suggestion".to_string();
+    }
+    !demoted && nudge.severity != "suggestion"
+}
+
 /// Gate one nudge at the session's shared surface gate, counting drops
-/// by reason. Returns whether the nudge may surface. Shared by the three
-/// nudge forwarders (file / practice / live) so admission semantics
-/// can't drift per path. Critical nudges clear a short floor; suggestions
-/// wait the per-mode interval; near-verbatim repeats of recently surfaced
-/// items (either stream) are rejected regardless of tier.
+/// by reason. Shared by the three nudge forwarders (file / practice /
+/// live) so admission semantics can't drift per path. Critical nudges
+/// clear a short floor; suggestions wait the per-mode interval;
+/// near-verbatim repeats of recently surfaced items (either stream) are
+/// rejected regardless of tier.
 fn gate_admit_nudge(
     surface_gate: &std::sync::Mutex<crate::coach::gate::SurfaceGate>,
     drop_counters: &crate::coach::counters::CoachDropCounters,
     nudge: &Nudge,
-) -> bool {
+) -> NudgeGateOutcome {
     let tier = if nudge.severity == "critical" {
         crate::coach::gate::SurfaceTier::CriticalNudge
     } else {
@@ -947,12 +1160,32 @@ fn gate_admit_nudge(
     // sources are already quieted at their source.
     let source_rationed = nudge.severity == "warn" || nudge.severity == "info";
     let dedup_text = if source_rationed { "" } else { nudge.text.as_str() };
+    // Only VERIFIED anchors participate in the anchor memory: a non-empty
+    // quote survived the hygiene verbatim check, so its anchor is real; an
+    // empty-quote item's t_anchor is the window TAIL — a fabricated
+    // "moment" that advances with the transcript and would collide with
+    // every fresh item near the head (incl. blocking deterministic PACE
+    // fires, whose quote is empty by design).
+    let gate_anchor = if nudge.evidence_quote.trim().is_empty() {
+        0.0
+    } else {
+        nudge.t_anchor
+    };
     let verdict = {
         let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-        gate.admit_at(tier, dedup_text, source_rationed, std::time::Instant::now())
+        gate.admit_at(
+            tier,
+            dedup_text,
+            gate_anchor,
+            &nudge.evidence_quote,
+            source_rationed,
+            std::time::Instant::now(),
+        )
     };
     match verdict {
-        crate::coach::gate::GateVerdict::Admitted => true,
+        crate::coach::gate::GateVerdict::Admitted { demoted } => {
+            NudgeGateOutcome::Admit { demoted }
+        }
         crate::coach::gate::GateVerdict::Cadence => {
             drop_counters
                 .gate_nudge
@@ -964,7 +1197,7 @@ fn gate_admit_nudge(
                 text = %nudge.text,
                 "surface-gated: nudge dropped (cadence)"
             );
-            false
+            NudgeGateOutcome::Suppress { reason: "cadence" }
         }
         crate::coach::gate::GateVerdict::Similar => {
             drop_counters
@@ -975,7 +1208,25 @@ fn gate_admit_nudge(
                 text = %nudge.text,
                 "surface-gated: nudge dropped (repeats a recent item)"
             );
-            false
+            NudgeGateOutcome::Suppress { reason: "similar" }
+        }
+        crate::coach::gate::GateVerdict::SameAnchor => {
+            drop_counters
+                .anchor_nudge
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // FULL text logged deliberately (B2 approval caveat): dogfood
+            // must be able to judge whether the dropped second item was
+            // better-phrased than the survivor before any displacement
+            // mechanism is built.
+            tracing::info!(
+                rule = %nudge.rule,
+                severity = %nudge.severity,
+                t_anchor = nudge.t_anchor,
+                text = %nudge.text,
+                quote = %nudge.evidence_quote,
+                "same-anchor: nudge dropped (moment already has an item)"
+            );
+            NudgeGateOutcome::Suppress { reason: "anchor" }
         }
     }
 }
@@ -984,7 +1235,14 @@ fn gate_admit_nudge(
 /// caller still emits the event — a nudge the founder can't dismiss beats
 /// a nudge that never surfaces). Shared by the three nudge forwarders
 /// (file / practice / live) so insert-before-emit can't drift per path.
-async fn persist_nudge_row(db: &Arc<Store>, session_id: &str, nudge: &Nudge) -> Option<i64> {
+/// `suppressed`: the drop-reason slug for gate-suppressed items (they
+/// persist for the review surface but never emit live).
+async fn persist_nudge_row(
+    db: &Arc<Store>,
+    session_id: &str,
+    nudge: &Nudge,
+    suppressed: Option<&'static str>,
+) -> Option<i64> {
     let db = Arc::clone(db);
     let sid = session_id.to_string();
     let n = nudge.clone();
@@ -998,6 +1256,8 @@ async fn persist_nudge_row(db: &Arc<Store>, session_id: &str, nudge: &Nudge) -> 
             &n.rule,
             &n.evidence_quote,
             n.t_anchor,
+            n.nudge_type.as_deref(),
+            suppressed,
         )
     })
     .await;
@@ -1084,17 +1344,23 @@ impl CoachTarget {
         }
     }
 
-    /// Whether this mode gets the universal deterministic pacing timer
+    /// Which universal deterministic pacing timer this mode gets
     /// (`coach::timers::PACING_RULE_ID`). Mode-derived policy, kept on the
     /// target like `seat_labels` so a new mode makes this decision at the
-    /// enum, not at a buried spawn site. Fundraising is excluded — a pitch
-    /// is a monologue by format (its F-05 stays a turn-structure LLM rule);
-    /// General never reaches this (it runs GEN-01 via its own observer).
-    fn wants_universal_pacing(&self) -> bool {
-        !matches!(
+    /// enum, not at a buried spawn site. Fundraising runs the LONG-form
+    /// variant — a pitch is a monologue by format (its F-05 stays a
+    /// turn-structure LLM rule), but a past-pitch-length ramble still
+    /// deserves the deterministic backstop; General never reaches this
+    /// (it runs GEN-01 via its own observer).
+    fn universal_pacing(&self) -> crate::coach::timers::UniversalPacing {
+        if matches!(
             self,
             CoachTarget::Builtin(crate::coach::BuiltinMode::Fundraising)
-        )
+        ) {
+            crate::coach::timers::UniversalPacing::LongForm
+        } else {
+            crate::coach::timers::UniversalPacing::Standard
+        }
     }
 }
 
@@ -1135,7 +1401,7 @@ pub(crate) struct CoachLayerCtx {
     founder_context: Option<String>,
     context_for_prompts: Option<String>,
     buffer: Arc<Mutex<TranscriptBuffer>>,
-    nudge_tx: tokio::sync::mpsc::UnboundedSender<Nudge>,
+    nudge_tx: tokio::sync::mpsc::UnboundedSender<NudgeMsg>,
     stats_tx: tokio::sync::mpsc::UnboundedSender<SpeakerStats>,
     session_id: String,
     db: Arc<Store>,
@@ -1222,6 +1488,7 @@ pub(crate) async fn spawn_coach_layer(
     let gen_rx_state = gen_tx.subscribe();
     let gen_rx_observer = gen_tx.subscribe();
     let gen_rx_timers = gen_tx.subscribe();
+    let gen_rx_convert = gen_tx.subscribe();
     let (kill_tx, kill_rx) = watch::channel(false);
 
     tokio::spawn(run_generation_cancel_combiner(
@@ -1341,16 +1608,16 @@ pub(crate) async fn spawn_coach_layer(
         }
     } else {
         // Every other coached mode gets the deterministic timer observer:
-        // the universal pacing rule (per `wants_universal_pacing`) plus any
-        // compiled `timer_match` rules. The LLM never asserts elapsed time
-        // (0/28 valid timer fires in the 2026-07 review); turn-taking lives
-        // here instead. General keeps its own GEN-01 observer above.
+        // the mode's universal pacing variant (per `universal_pacing`) plus
+        // any compiled `timer_match` rules. The LLM never asserts elapsed
+        // time (0/28 valid timer fires in the 2026-07 review); turn-taking
+        // lives here instead. General keeps its own GEN-01 observer above.
         let custom_rules = match &target {
             CoachTarget::Custom(cm) => Some(cm.coach_rules.as_slice()),
             _ => None,
         };
         let specs =
-            crate::coach::timers::specs_for_mode(custom_rules, target.wants_universal_pacing());
+            crate::coach::timers::specs_for_mode(custom_rules, target.universal_pacing());
         if !specs.is_empty() {
             tokio::spawn(crate::coach::timers::run_timer_observer(
                 Arc::clone(&ctx.buffer),
@@ -1361,6 +1628,37 @@ pub(crate) async fn spawn_coach_layer(
                 Arc::clone(&ctx.surface_gate),
             ));
         }
+    }
+
+    // Wind-down commitment converter (Track D): deterministic armer +
+    // one phrasing call, riding the shared nudge channel. Curated
+    // conversion modes plus custom modes whose author shipped a
+    // CommercialAction rule (they signaled commitments matter); never
+    // General — a conversion ask is content advice, which the
+    // observation-only mode structurally never produces.
+    let converter_eligible = match &target {
+        CoachTarget::Builtin(
+            crate::coach::BuiltinMode::Discovery
+            | crate::coach::BuiltinMode::Sales
+            | crate::coach::BuiltinMode::Fundraising,
+        ) => true,
+        CoachTarget::Builtin(crate::coach::BuiltinMode::General) => false,
+        CoachTarget::Custom(cm) => cm.coach_rules.iter().any(|r| {
+            matches!(
+                r.family,
+                crate::coach::custom_mode::RuleFamily::CommercialAction
+            )
+        }),
+    };
+    if converter_eligible {
+        tokio::spawn(crate::coach::convert::run_converter(
+            ctx.install_id.clone(),
+            ctx.coach_model.clone(),
+            Arc::clone(&ctx.buffer),
+            ctx.nudge_tx.clone(),
+            gen_rx_convert,
+            Arc::clone(&ctx.surface_gate),
+        ));
     }
 
     // Per-mode pre-check policy (answer-grace + probe-hold rule sets),
@@ -1400,6 +1698,9 @@ pub(crate) async fn spawn_coach_layer(
             Arc::clone(&ctx.surface_gate),
             Arc::clone(&ctx.drop_counters),
             initial_cursor,
+            // Teleprompter shape applies to builtin cards; authored custom
+            // bodies follow the author's register (General never gets here).
+            matches!(&target, CoachTarget::Builtin(_)),
         );
     }
 
@@ -1857,11 +2158,14 @@ async fn perform_swap(
             Ok(Ok(false)) => {
                 // The user relabelled between the guard and this write:
                 // their DB choice stands. The swapped-in coach keeps
-                // running (no rollback path this pass) — loud log so
-                // dogfooding notices the divergence.
+                // running (no rollback path this pass — accepted
+                // 2026-07-22) — loud log so dogfooding notices the
+                // divergence, incl. that the coach's FULL task set
+                // (timers, commitment converter) stays live in a session
+                // now stored as General.
                 tracing::warn!(
                     session_id = %ctx.session_id,
-                    "coach auto-select: user relabel landed mid-swap; keeping their stored mode"
+                    "coach auto-select: user relabel landed mid-swap; keeping their stored mode — swapped coach (incl. converter/timers) keeps running"
                 );
             }
             Ok(Err(e)) => {
@@ -2934,7 +3238,7 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
             tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
                 .await;
 
-        let session_data = match session_data {
+        let mut session_data = match session_data {
             Ok(Ok(data)) => data,
             Ok(Err(e)) => {
                 tracing::error!(session_id, "failed to load session data for audit: {e}");
@@ -2945,6 +3249,19 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 return;
             }
         };
+        // Post-call advice (cadence/phase) IS audit material — the report
+        // exists to coach on what live rationing deferred (Pass-2.2
+        // feedback) — and the prompt builder renders it in its own
+        // never-count-as-ignored section. Duplicate-class drops
+        // (similar/anchor/secured — blocked repeats the user never sees
+        // anywhere) stay out entirely.
+        session_data
+            .nudges
+            .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        session_data
+            .guidance
+            .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        merge_advice_cards_for_audit(&mut session_data);
 
         if session_data.utterances.is_empty() {
             tracing::info!(session_id = %session_id, reason = "no_transcript", "audit.skipped");
@@ -3693,7 +4010,7 @@ pub async fn start_file_session(
     let buffer = Arc::new(Mutex::new(TranscriptBuffer::new()));
 
     // Coach output channels
-    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<NudgeMsg>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
     // Lexical matcher fires nudges into the same channel as the coach loop.
     let lexical_nudge_tx = nudge_tx.clone();
@@ -3789,7 +4106,7 @@ pub async fn start_file_session(
                 // off the LLM tick / debounce.
                 if let Some(matcher) = lexical_matcher.as_mut() {
                     for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
-                        let _ = lexical_nudge_tx.send(nudge);
+                        let _ = lexical_nudge_tx.send(NudgeMsg::Live(nudge));
                     }
                 }
                 let db = Arc::clone(&db_for_utterances);
@@ -3826,14 +4143,37 @@ pub async fn start_file_session(
     let surface_gate_nudges = Arc::clone(&surface_gate);
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
-        while let Some(nudge) = nudge_rx.recv().await {
-            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
-                continue;
-            }
+        while let Some(msg) = nudge_rx.recv().await {
+            let mut nudge = match msg {
+                NudgeMsg::Live(n) => n,
+                // Loop-level state-mask drop: persisted flagged, never
+                // emitted (the review's post-call advice surface).
+                NudgeMsg::Suppressed(n, reason) => {
+                    let _ = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &n, Some(reason))
+                        .await;
+                    continue;
+                }
+            };
+            let admission = match gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+            {
+                NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
+                NudgeGateOutcome::Suppress { reason } => {
+                    // Persisted flagged, never emitted — the review's
+                    // post-call advice section shows what the live
+                    // rationing withheld.
+                    let _ =
+                        persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, Some(reason))
+                            .await;
+                    continue;
+                }
+            };
             // Persist first so the emitted event carries the real DB id
             // (dismiss/expand need it) — same pattern as guidance cards.
+            // Persist BEFORE demotion rendering: the row keeps the
+            // upstream severity.
             let nudge_id =
-                persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+                persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, None).await;
+            let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
             let event = NudgeEvent {
                 id: nudge_id,
                 emoji: nudge.emoji.clone(),
@@ -3843,10 +4183,11 @@ pub async fn start_file_session(
                 rule: nudge.rule.clone(),
                 evidence_quote: nudge.evidence_quote.clone(),
                 t_anchor: nudge.t_anchor,
+                nudge_type: nudge.nudge_type.clone(),
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
-            if coach_notify_file {
+            if coach_notify_file && notify_allowed {
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
         }
@@ -3923,6 +4264,9 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_secured_dropped: drop_snapshot.map(|s| s.secured),
                 coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
+                coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
+                coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
+                coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4237,7 +4581,7 @@ pub async fn start_practice_session(
     // spawn. Deterministic metrics come from the practice engine + DB in
     // both arms, never from the coach tick.
     if coached {
-        let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+        let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<NudgeMsg>();
         let (stats_tx, stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
         // The coach tick's speaker stats are NOT forwarded to the UI for
         // practice: the utterance forwarder computes identical stats for
@@ -4285,14 +4629,40 @@ pub async fn start_practice_session(
         let surface_gate_nudges = Arc::clone(&surface_gate);
         let drop_counters_nudges = Arc::clone(&drop_counters);
         tokio::spawn(async move {
-            while let Some(nudge) = nudge_rx.recv().await {
-                if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
-                    continue;
-                }
+            while let Some(msg) = nudge_rx.recv().await {
+                let mut nudge = match msg {
+                    NudgeMsg::Live(n) => n,
+                    NudgeMsg::Suppressed(n, reason) => {
+                        let _ =
+                            persist_nudge_row(&db_for_nudges, &sid_for_nudges, &n, Some(reason))
+                                .await;
+                        continue;
+                    }
+                };
+                let admission = match gate_admit_nudge(
+                    &surface_gate_nudges,
+                    &drop_counters_nudges,
+                    &nudge,
+                ) {
+                    NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
+                    NudgeGateOutcome::Suppress { reason } => {
+                        let _ = persist_nudge_row(
+                            &db_for_nudges,
+                            &sid_for_nudges,
+                            &nudge,
+                            Some(reason),
+                        )
+                        .await;
+                        continue;
+                    }
+                };
                 // Persist first so the emitted event carries the real DB id
                 // (dismiss/expand need it) — same pattern as guidance cards.
+                // Persist BEFORE demotion rendering: the row keeps the
+                // upstream severity.
                 let nudge_id =
-                    persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+                    persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, None).await;
+                let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
                 let event = NudgeEvent {
                     id: nudge_id,
                     emoji: nudge.emoji.clone(),
@@ -4302,10 +4672,11 @@ pub async fn start_practice_session(
                     rule: nudge.rule.clone(),
                     evidence_quote: nudge.evidence_quote.clone(),
                     t_anchor: nudge.t_anchor,
+                    nudge_type: nudge.nudge_type.clone(),
                 };
                 let _ = app_for_nudges.emit("coach:nudge", &event);
 
-                if coach_notify_practice {
+                if coach_notify_practice && notify_allowed {
                     fire_nudge_notification(&app_for_nudges, &nudge);
                 }
             }
@@ -4490,6 +4861,12 @@ pub async fn stop_practice_session(
                 let nudges: Vec<MetricNudge> = detail
                     .nudges
                     .iter()
+                    // Fired only: `nudges_fired` and the response-latency/
+                    // compliance vector are defined over coaching the user
+                    // SAW (the pre-suppression-persistence semantic —
+                    // suppressed rows joined the table later and must not
+                    // shift the frozen metrics).
+                    .filter(|n| n.suppressed.is_none())
                     .map(|n| MetricNudge {
                         rule: n.rule.clone(),
                         t_anchor: n.t_anchor,
@@ -4553,6 +4930,9 @@ pub async fn stop_practice_session(
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_secured_dropped: drop_snapshot.map(|s| s.secured),
                 coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
+                coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
+                coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
+                coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -5372,7 +5752,7 @@ async fn run_live_recording(
     }
     let buffer = Arc::new(Mutex::new(initial_buffer));
 
-    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<Nudge>();
+    let (nudge_tx, mut nudge_rx) = tokio::sync::mpsc::unbounded_channel::<NudgeMsg>();
     let (stats_tx, mut stats_rx) = tokio::sync::mpsc::unbounded_channel::<SpeakerStats>();
     // Lexical matcher fires nudges into the same channel as the coach loop.
     let lexical_nudge_tx = nudge_tx.clone();
@@ -5960,7 +6340,7 @@ async fn run_live_recording(
                 // off the LLM tick / debounce. After echo-dedup above.
                 if let Some(matcher) = lexical_matcher.as_mut() {
                     for nudge in matcher.on_utterance(&u.text, u.speaker, u.t_end) {
-                        let _ = lexical_nudge_tx.send(nudge);
+                        let _ = lexical_nudge_tx.send(NudgeMsg::Live(nudge));
                     }
                 }
                 let db = Arc::clone(&db_for_utterances);
@@ -6020,13 +6400,36 @@ async fn run_live_recording(
     let surface_gate_nudges = Arc::clone(&surface_gate);
     let drop_counters_nudges = Arc::clone(&coach_drop_counters);
     tokio::spawn(async move {
-        while let Some(nudge) = nudge_rx.recv().await {
-            if !gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge) {
-                continue;
-            }
+        while let Some(msg) = nudge_rx.recv().await {
+            let mut nudge = match msg {
+                NudgeMsg::Live(n) => n,
+                // Loop-level state-mask drop: persisted flagged, never
+                // emitted (the review's post-call advice surface).
+                NudgeMsg::Suppressed(n, reason) => {
+                    let _ = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &n, Some(reason))
+                        .await;
+                    continue;
+                }
+            };
+            let admission = match gate_admit_nudge(&surface_gate_nudges, &drop_counters_nudges, &nudge)
+            {
+                NudgeGateOutcome::Admit { demoted } => NudgeAdmissionView { demoted },
+                NudgeGateOutcome::Suppress { reason } => {
+                    // Persisted flagged, never emitted — the review's
+                    // post-call advice section shows what the live
+                    // rationing withheld.
+                    let _ =
+                        persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, Some(reason))
+                            .await;
+                    continue;
+                }
+            };
             // Persist first so the emitted event carries the real DB id
             // (dismiss/expand need it) — same pattern as guidance cards.
-            let nudge_id = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge).await;
+            // Persist BEFORE demotion rendering: the row keeps the
+            // upstream severity.
+            let nudge_id = persist_nudge_row(&db_for_nudges, &sid_for_nudges, &nudge, None).await;
+            let notify_allowed = apply_demotion_rendering(&mut nudge, admission.demoted);
             let event = NudgeEvent {
                 id: nudge_id,
                 emoji: nudge.emoji.clone(),
@@ -6036,10 +6439,11 @@ async fn run_live_recording(
                 rule: nudge.rule.clone(),
                 evidence_quote: nudge.evidence_quote.clone(),
                 t_anchor: nudge.t_anchor,
+                nudge_type: nudge.nudge_type.clone(),
             };
             let _ = app_for_nudges.emit("coach:nudge", &event);
 
-            if coach_notify {
+            if coach_notify && notify_allowed {
                 fire_nudge_notification(&app_for_nudges, &nudge);
             }
         }
@@ -6236,6 +6640,9 @@ pub async fn stop_live_session(
                 coach_exclusion_dropped: drop_snapshot.map(|s| s.exclusion),
                 coach_secured_dropped: drop_snapshot.map(|s| s.secured),
                 coach_phase_dropped: drop_snapshot.map(|s| s.phase_mask),
+                coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
+                coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
+                coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,
@@ -7393,6 +7800,25 @@ pub async fn mark_nudge_expanded(app: tauri::AppHandle, nudge_id: i64) -> Result
         .map_err(|e| format!("db error: {e}"))
 }
 
+/// Review-surface "I'd have wanted this live" toggle on a suppressed
+/// nudge or card. Preference data only for now (rows are queryable for
+/// tuning; per-tap telemetry deliberately follows the dismiss/expand
+/// convention of riding aggregates, not events).
+#[tauri::command]
+pub async fn set_wanted_live(
+    app: tauri::AppHandle,
+    kind: String,
+    id: i64,
+    wanted: bool,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db.set_wanted_live(&kind, id, wanted))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
 #[tauri::command]
 pub async fn update_session_title(
     app: tauri::AppHandle,
@@ -7631,11 +8057,20 @@ async fn render_session_export(
 
     let db_for_load = Arc::clone(&db);
     let sid_for_load = id.clone();
-    let session_data =
+    let mut session_data =
         tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid_for_load))
             .await
             .map_err(|e| ExportError::Task(e.to_string()))?
             .map_err(|e| ExportError::Db(e.to_string()))?;
+    // Exports mirror the review view: fired coaching plus post-call
+    // advice (rendered with an explicit tag + counted separately in the
+    // header). Duplicate-class drops never render anywhere.
+    session_data
+        .nudges
+        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+    session_data
+        .guidance
+        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
 
     let audit_json = {
         let db_for_audit = Arc::clone(&db);
@@ -8043,15 +8478,25 @@ fn render_transcript_coaching_md(
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", session.session.title));
+    // Post-call advice interleaves like the review view but must never be
+    // counted or read as coaching that fired live.
+    let fired_nudges = session.nudges.iter().filter(|n| n.suppressed.is_none()).count();
+    let fired_cards = session.guidance.iter().filter(|g| g.suppressed.is_none()).count();
+    let advice = (session.nudges.len() - fired_nudges) + (session.guidance.len() - fired_cards);
     out.push_str(&format!(
-        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}\n\n",
+        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}{}\n\n",
         session.session.started_at,
         session.session.duration_sec,
         session.utterances.len(),
-        session.nudges.len(),
-        if session.nudges.len() == 1 { "" } else { "s" },
-        session.guidance.len(),
-        if session.guidance.len() == 1 { "" } else { "s" },
+        fired_nudges,
+        if fired_nudges == 1 { "" } else { "s" },
+        fired_cards,
+        if fired_cards == 1 { "" } else { "s" },
+        if advice > 0 {
+            format!(", {advice} post-call advice item{}", if advice == 1 { "" } else { "s" })
+        } else {
+            String::new()
+        },
     ));
     out.push_str("## Transcript\n\n");
 
@@ -8102,13 +8547,14 @@ fn render_transcript_coaching_md(
 }
 
 fn push_coaching_item_md(out: &mut String, item: &CoachingItem) {
-    let (t_anchor, emoji, text) = match item {
-        CoachingItem::Nudge(n) => (n.t_anchor, &n.emoji, n.text.trim()),
-        CoachingItem::Card(c) => (c.t_anchor, &c.emoji, c.text.trim()),
+    let (t_anchor, emoji, text, suppressed) = match item {
+        CoachingItem::Nudge(n) => (n.t_anchor, &n.emoji, n.text.trim(), n.suppressed.is_some()),
+        CoachingItem::Card(c) => (c.t_anchor, &c.emoji, c.text.trim(), c.suppressed.is_some()),
     };
     out.push_str(&format!(
-        "> [{}] {} {}\n\n",
+        "> [{}]{} {} {}\n\n",
         format_mmss(t_anchor),
+        if suppressed { " *(post-call advice)*" } else { "" },
         emoji,
         text
     ));
@@ -9078,11 +9524,20 @@ async fn regenerate_audit_run(
     let db = Arc::clone(&db);
     let db_for_load = Arc::clone(&db);
     let sid = session_id.clone();
-    let session_data =
+    let mut session_data =
         tokio::task::spawn_blocking(move || db_for_load.get_session_with_data(&sid))
             .await
             .map_err(|e| format!("spawn_blocking panicked: {e}"))?
             .map_err(|e| format!("load session: {e}"))?;
+    // Fired coaching + post-call advice; duplicate-class drops excluded
+    // (see spawn_audit_generation — the prompt builder separates the two).
+    session_data
+        .nudges
+        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+    session_data
+        .guidance
+        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+    merge_advice_cards_for_audit(&mut session_data);
 
     if session_data.utterances.is_empty() {
         return Err("no transcript to summarize".to_string());
@@ -9251,6 +9706,9 @@ pub async fn replay_session_nudges(
             rule: n.rule,
             evidence_quote: n.evidence_quote,
             t_anchor: n.t_anchor,
+            nudge_type: n.nudge_type,
+            suppressed: None,
+            wanted_live: false,
         })
         .collect())
 }
@@ -12035,17 +12493,23 @@ mod export_tests {
             rule: "Accepting hypotheticals".into(),
             evidence_quote: "I would totally use it.".into(),
             t_anchor: 15.0,
+            nudge_type: None,
+            suppressed: None,
+            wanted_live: false,
         }];
         session.guidance = vec![store::GuidanceCardRow {
             id: 9,
             kind: "follow_up".into(),
             priority: "high".into(),
             emoji: "🔍".into(),
+            label: "Get specific".into(),
             text: "Tell me about the last time that happened.".into(),
             evidence_quote: "I would totally use it.".into(),
             t_anchor: 15.5,
             created_at: "2026-06-01T10:00:20Z".into(),
             dismissed: false,
+            suppressed: None,
+            wanted_live: false,
         }];
 
         let out = md(render_export_content(&session, None, "transcript_coaching_md"));

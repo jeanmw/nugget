@@ -4,6 +4,7 @@ import { markNudgeExpanded } from "@/lib/ipc";
 import type { GuidanceCardRow } from "@/lib/types";
 import {
   hasMultipleRemotes,
+  isPositiveCoaching,
   numberedCounterpart,
   type ReviewNudge,
   type TranscriptLine,
@@ -18,15 +19,21 @@ function formatAgo(lagSec: number): string {
 }
 
 /** Derive the headline label shown ahead of the action text. Prefers
- *  the model-supplied 1–3 word `label` field; falls back to a
- *  severity-based default for legacy nudges where the model didn't
- *  emit one yet. Title-cased; we trust the model's choice when present. */
+ *  the Rust-stamped family `label`; falls back to a severity-based
+ *  default for legacy rows persisted before the typed vocabulary. */
 function headlineFor(nudge: ReviewNudge): string {
   const fromModel = nudge.label?.trim();
   if (fromModel) return fromModel;
-  const isSuggestion =
-    nudge.severity === "suggestion" || nudge.severity === "info";
-  return isSuggestion ? "Suggestion" : "Heads up";
+  return isPositiveCoaching(nudge) ? "Suggestion" : "Pause";
+}
+
+/** Family title for a guidance card: the Rust-stamped `label` (same
+ *  four-word vocabulary as nudges), with a kind-derived fallback for
+ *  rows persisted before 2026-07-23. */
+export function guidanceTitle(card: Pick<GuidanceCardRow, "label" | "kind">): string {
+  const stamped = card.label?.trim();
+  if (stamped) return stamped;
+  return card.kind === "anticipate" ? "Pause" : "Get specific";
 }
 
 /** Rich nudge card used in the live-call primary feed. Shows the
@@ -91,8 +98,8 @@ export function LiveNudgeCard({
       <div className="flex items-start gap-3">
         <span className="mt-0.5 text-xl leading-none">{nudge.emoji}</span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-text-faint">
-            <span className="font-semibold text-text-muted">{headline}</span>
+          <div className="flex items-center gap-2 text-xs uppercase tracking-[0.14em] text-text-faint">
+            <span className="font-bold text-text-primary">{headline}</span>
             {lagSec > 6 && (
               <span
                 className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-muted"
@@ -163,11 +170,14 @@ export function LiveNudgeCard({
 
 /** Compact nudge card shown in the right gutter next to the transcript
  *  line it anchors to. Drops the evidence quote — the adjacent line IS
- *  the evidence — and the rule label, which the bottom summary already
- *  surfaces. Color-coded by severity. */
+ *  the evidence — but KEEPS the title: without the category ("Pause",
+ *  "Confirm next steps", the author's rule name) a bare body reads as a
+ *  free-floating question with no explanation of why it exists (the
+ *  2026-07-22 dogfood's top complaint). Color-coded by
+ *  violation-vs-positive semantics. */
 export function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element {
-  const isSuggestion =
-    nudge.severity === "suggestion" || nudge.severity === "info";
+  const isSuggestion = isPositiveCoaching(nudge);
+  const title = nudge.label?.trim() || headlineFor(nudge);
   return (
     <div
       className={`rounded-md border px-2.5 py-1.5 text-xs leading-snug ${
@@ -176,15 +186,19 @@ export function NudgeMarginCard({ nudge }: { nudge: ReviewNudge }): JSX.Element 
           : "border-signal-warn/25 bg-signal-warn/5"
       }`}
     >
-      <div className="flex items-start gap-1.5">
-        <span className="text-sm leading-none">{nudge.emoji}</span>
-        <span
-          className={`flex-1 font-medium ${
-            isSuggestion ? "text-accent" : "text-signal-warn"
-          }`}
-        >
-          {nudge.text}
-        </span>
+      <div
+        className={`mb-0.5 text-[11px] font-bold uppercase tracking-[0.14em] ${
+          isSuggestion ? "text-accent" : "text-signal-warn"
+        }`}
+      >
+        {nudge.emoji} {title}
+      </div>
+      <div
+        className={`font-medium ${
+          isSuggestion ? "text-accent" : "text-signal-warn"
+        }`}
+      >
+        {nudge.text}
       </div>
     </div>
   );
@@ -201,10 +215,10 @@ export function GuidanceMarginCard({
 }): JSX.Element {
   return (
     <div className="rounded-md border border-text-muted/30 bg-transparent px-2.5 py-1.5 text-xs leading-snug">
-      <div className="flex items-start gap-1.5">
-        <span className="text-sm leading-none">{card.emoji}</span>
-        <span className="flex-1 italic text-text-primary">{card.text}</span>
+      <div className="mb-0.5 text-[11px] font-bold uppercase tracking-[0.14em] text-text-muted">
+        {card.emoji} {guidanceTitle(card)}
       </div>
+      <div className="italic text-text-primary">{card.text}</div>
     </div>
   );
 }
@@ -228,8 +242,8 @@ export function LiveGuidanceCard({
       <div className="flex items-start gap-3">
         <span className="mt-0.5 text-xl leading-none">{card.emoji}</span>
         <div className="min-w-0 flex-1">
-          <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-            Ask next
+          <div className="text-xs font-bold uppercase tracking-[0.14em] text-text-primary">
+            {guidanceTitle(card)}
           </div>
           <p className="mt-1 text-sm italic leading-relaxed text-text-primary">
             {card.text}

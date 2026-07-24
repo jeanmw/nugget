@@ -14,7 +14,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::backend;
@@ -54,6 +54,11 @@ pub struct GuidanceCard {
     #[serde(default = "default_normal_priority")]
     pub priority: String,
     pub emoji: String,
+    /// Family title (the same four-word vocabulary as nudges), stamped by
+    /// the forwarder from `nudge_type::card_family` — the model never
+    /// emits it, so it must default.
+    #[serde(default)]
+    pub label: String,
     pub text: String,
     pub evidence_quote: String,
     /// End-timestamp (seconds) of the most recent utterance the card is
@@ -84,6 +89,12 @@ pub async fn run_guidance_loop(
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     call_state: Option<Arc<tokio::sync::RwLock<crate::coach::state::AnyCallState>>>,
     initial_cursor: usize,
+    drop_counters: Arc<crate::coach::counters::CoachDropCounters>,
+    // Teleprompter body-shape enforcement (§8.7 — cards too). True for
+    // builtin modes; false for custom (authored register) and never
+    // reached for General (no guidance pipeline).
+    shape_enforced: bool,
+    surface_gate: Arc<std::sync::Mutex<crate::coach::gate::SurfaceGate>>,
 ) {
     let client = reqwest::Client::new();
     let mut recent_cards: Vec<RecentCard> = Vec::new();
@@ -100,7 +111,7 @@ pub async fn run_guidance_loop(
             }
         }
 
-        let (user_prompt, anchor) = {
+        let (user_prompt, anchor, window_utterances) = {
             let buf = buffer.lock().await;
             let snapshot = buf.snapshot_for_guidance();
             if snapshot.utterance_count <= last_coached_len {
@@ -126,7 +137,7 @@ pub async fn run_guidance_loop(
                     prompt.push_str(&format!("- [{}] {}\n", c.kind, c.text));
                 }
             }
-            (prompt, snapshot.anchor_t_end)
+            (prompt, snapshot.anchor_t_end, snapshot.window_utterances)
         };
 
         match call_anthropic(&client, &install_id, &model, &system_prompt, &user_prompt).await {
@@ -135,7 +146,94 @@ pub async fn run_guidance_loop(
             }
             Ok(cards) => {
                 for mut card in cards.into_iter().take(MAX_CARDS_PER_TICK) {
-                    card.t_anchor = anchor;
+                    // Anchor to the CITED moment when the quote verifies
+                    // against the window the model saw; only quoteless
+                    // cards fall back to the snapshot tail. An accurate
+                    // anchor is what makes the gate's same-anchor
+                    // arbitration meaningful for the card stream.
+                    let anchor_u = crate::coach::coach_loop::anchor_utterance(
+                        &card.evidence_quote,
+                        &window_utterances,
+                    );
+                    let quote_matched = anchor_u.is_some();
+                    card.t_anchor = anchor_u.map(|u| u.t_end).unwrap_or(anchor);
+
+                    // Same hygiene as nudges (leaked internals, fabricated
+                    // quotes) — kind-keyed exclusion exemptions simply
+                    // never match card kinds. Rejects are not recorded:
+                    // a fabricated card isn't advice the founder saw.
+                    if let Some(reason) = crate::coach::suppress::hygiene_rejection(
+                        &card.kind,
+                        &card.text,
+                        &card.evidence_quote,
+                        quote_matched,
+                    ) {
+                        drop_counters
+                            .exclusion
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            kind = %card.kind,
+                            text = %card.text,
+                            reason,
+                            "hygiene: dropped guidance card"
+                        );
+                        continue;
+                    }
+                    if shape_enforced {
+                        // Cards keep the question voice (they're literal
+                        // asks) and a longer cap than nudges — prompted
+                        // ≤20 words, drift-cap 24.
+                        match crate::coach::suppress::teleprompter_shape(&card.text, 24) {
+                            Ok(clean) => card.text = clean,
+                            Err(reason) => {
+                                drop_counters
+                                    .exclusion
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                tracing::info!(
+                                    kind = %card.kind,
+                                    text = %card.text,
+                                    reason,
+                                    "shape: dropped malformed card body"
+                                );
+                                continue;
+                            }
+                        }
+                    }
+
+                    // Offer-time debounce against the gate's ADMITTED
+                    // memory only: the model re-emits persistent intents
+                    // despite the prompt block, and a re-offer of
+                    // something the founder already SAW must die here
+                    // (the 2026-07-22 "book 30 minutes" ×3 class). Keying
+                    // on admitted state — not on this loop's own offers —
+                    // is what preserves the retry property: an intent the
+                    // gate dropped by cadence was never seen, and its
+                    // re-emission is the retry mechanism, not a repeat.
+                    // Verified anchors only (quoteless cards carry the
+                    // snapshot tail, not a real moment).
+                    let collide_anchor = if quote_matched { card.t_anchor } else { 0.0 };
+                    let repeat = surface_gate
+                        .lock()
+                        .expect("surface gate mutex poisoned")
+                        .would_collide(
+                            &card.text,
+                            collide_anchor,
+                            &card.evidence_quote,
+                            Instant::now(),
+                        );
+                    if repeat {
+                        drop_counters
+                            .debounce_guidance
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            kind = %card.kind,
+                            t_anchor = card.t_anchor,
+                            text = %card.text,
+                            "debounce: re-offer of an already-surfaced intent"
+                        );
+                        continue;
+                    }
+
                     tracing::info!(
                         kind = %card.kind,
                         text = %card.text,

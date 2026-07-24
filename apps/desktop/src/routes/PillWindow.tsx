@@ -50,8 +50,13 @@ type FeedItem = {
   /** Persisted row id for dismiss; absent when the Rust insert failed. */
   dbId?: number;
   emoji: string;
+  /** Recognition title ("Confirm next steps", "Pause", the author's rule
+   *  name) — the glanceable "what kind of moment" layer. The title
+   *  carries the category so the body can be pure advice. */
+  title: string;
   text: string;
-  /** "critical" | "warn" | "info" for nudges; guidance is always "info". */
+  /** "critical" | "suggestion" | "warn" | "info" — critical is the
+   *  interrupt tier and renders louder. */
   severity: string;
   /** A short slice of the evidence quote, for reference at a glance. */
   quote?: string;
@@ -65,6 +70,20 @@ const severityColor: Record<string, string> = {
 
 function dotColor(severity: string): string {
   return severityColor[severity] ?? severityColor.info!;
+}
+
+/** Interrupt tier — the rare, earned-attention class (pacing, commitment
+ *  moments). Everything else is ambient and stays visually quiet. */
+function isInterrupt(severity: string): boolean {
+  return severity === "critical";
+}
+
+/** Fallback family titles for guidance cards whose event predates the
+ *  Rust-stamped `label` (same four-word vocabulary as nudges). */
+function cardTitle(label: string | undefined, kind: string): string {
+  const stamped = label?.trim();
+  if (stamped) return stamped;
+  return kind === "anticipate" ? "Pause" : "Get specific";
 }
 
 function formatElapsed(seconds: number): string {
@@ -347,6 +366,7 @@ export default function PillWindow(): JSX.Element {
           kind: "nudge",
           dbId: n.id ?? undefined,
           emoji: n.emoji,
+          title: (n.label ?? "").trim(),
           text: n.text,
           severity: n.severity,
           quote: quoteSnippet(n.evidence_quote),
@@ -366,6 +386,7 @@ export default function PillWindow(): JSX.Element {
           kind: "guidance",
           dbId: g.id,
           emoji: g.emoji,
+          title: cardTitle(g.label, g.kind),
           text: g.text,
           // High-priority guidance stands out from normal "info" cards.
           severity: g.priority === "high" ? "warn" : "info",
@@ -504,9 +525,11 @@ export default function PillWindow(): JSX.Element {
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.18 }}
-                      className={`group relative mb-1.5 rounded-lg border-l-[3px] bg-surface-2 px-3 py-2.5 ${
-                        isNewest ? "" : "opacity-80"
-                      }`}
+                      className={`group relative mb-1.5 rounded-lg border-l-[3px] px-3 py-2.5 ${
+                        isInterrupt(item.severity)
+                          ? "bg-surface-2 ring-1 ring-inset ring-signal-critical/30"
+                          : "bg-surface-2"
+                      } ${isNewest ? "" : "opacity-70"}`}
                       style={{ borderLeftColor: dotColor(item.severity) }}
                     >
                       {/* Per-item dismiss — absolutely positioned so the
@@ -539,14 +562,34 @@ export default function PillWindow(): JSX.Element {
                           />
                         </svg>
                       </button>
+                      {/* Title line: the recognition layer — the plain-word
+                          category is what the attention-poor founder glances
+                          at first, so it renders LARGER than the body's
+                          supporting advice (Pass-2.1). Interrupt titles take
+                          the tier color; ambient stay muted. */}
+                      {item.title ? (
+                        <div
+                          className={`mb-0.5 font-bold uppercase tracking-[0.12em] ${
+                            isNewest ? "text-[13px]" : "text-[11px]"
+                          }`}
+                          style={{
+                            color: isInterrupt(item.severity)
+                              ? dotColor(item.severity)
+                              : "var(--color-text-muted)",
+                          }}
+                        >
+                          {item.emoji ? `${item.emoji} ` : ""}
+                          {item.title}
+                        </div>
+                      ) : null}
                       <div
                         className={`leading-snug text-text-primary ${
                           isNewest
-                            ? "text-[15px] font-semibold"
-                            : "text-[13px] font-medium"
+                            ? "text-[14px] font-medium"
+                            : "text-[12px] font-normal"
                         }`}
                       >
-                        {item.emoji ? `${item.emoji} ` : ""}
+                        {!item.title && item.emoji ? `${item.emoji} ` : ""}
                         {item.text}
                       </div>
                       {item.quote ? (

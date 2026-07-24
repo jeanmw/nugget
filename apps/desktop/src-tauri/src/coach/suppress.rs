@@ -26,6 +26,9 @@ pub const DISCOVERY_RULE_IDS: &[&str] = &[
     "vague_answer",
     "soft_commit",
     "no_past_example",
+    // Damage prevention (Pass-2.1: the demo-masked "we'll scam you"
+    // paragraph got nothing) — shared id with sales, mask-exempt.
+    "unforced_error",
     "proactive",
 ];
 
@@ -180,8 +183,10 @@ fn set_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
 
 /// Minimum token count on the SHORTER side before the containment path
 /// engages — below this, generic stubs ("ask about budget") would match
-/// half the card stream.
-const CONTAINMENT_MIN_TOKENS: usize = 5;
+/// half the card stream. Shared with the gate's quote-overlap check
+/// (same failure mode: a 3-token quote fragment "contains" into
+/// everything).
+pub(crate) const CONTAINMENT_MIN_TOKENS: usize = 5;
 
 /// Text similarity in [0, 1]: max of normalized token-set Jaccard and
 /// char-trigram Jaccard (tokens catch reordered phrasings, trigrams
@@ -257,10 +262,22 @@ pub struct PrecheckCfg {
     /// General — its GEN-05/06 observations ARE the wind-down feature and
     /// its rules are structural, not content coaching.
     pub phase_masks_enabled: bool,
+    /// Damage-prevention rules that stay live through Demo/WindDown
+    /// (2026-07-22 Pass-2 dogfood: the demo mask silenced a press mode's
+    /// own don't-say-that rules while the founder discussed a lawsuit on
+    /// a screen-share). A sanctioned monologue sanctions the FORMAT, not
+    /// the content: structure coaching pauses, "stop — you're hurting
+    /// yourself" never does. Fundraising: F-04; custom: the author's
+    /// StopAndRedirect rules.
+    pub mask_exempt: HashSet<String>,
     /// Per-mode grace window (secs). Fundraising runs a shorter one — see
     /// `FUNDRAISING_ANSWER_GRACE_SECS`. The derived Default is 0.0, which
     /// is inert because the default `grace_rules` set is empty.
     pub grace_secs: f64,
+    /// Typed-vocabulary policy (Track A): rule→type/severity mapping,
+    /// fixed-label + teleprompter-shape flags. Lives here so the live
+    /// loop and the eval replay apply IDENTICAL typing.
+    pub typing: crate::coach::nudge_type::TypingPolicy,
 }
 
 impl PrecheckCfg {
@@ -268,6 +285,21 @@ impl PrecheckCfg {
         let mut grace: HashSet<String> = HashSet::new();
         let mut commit: HashSet<String> = HashSet::new();
         let mut hold_exempt: HashSet<String> = HashSet::new();
+        let mut mask_exempt: HashSet<String> = HashSet::new();
+        if mode_wire == "fundraising" {
+            // Unsolicited-weakness disclosure is damage-prevention — a
+            // founder can hurt themselves mid-demo/mid-close as easily as
+            // mid-pitch.
+            mask_exempt.insert("F-04".into());
+        }
+        if matches!(mode_wire, "discovery" | "sales") {
+            // Discovery/sales damage prevention (Pass-2.1: the demo mask
+            // silenced everything while the founder joked about scamming
+            // the prospect and broke an NDA on a screen-share) — same
+            // rationale as F-04: a sanctioned monologue sanctions the
+            // FORMAT, never self-damage.
+            mask_exempt.insert("unforced_error".into());
+        }
         match mode_wire {
             "discovery" => {
                 grace.insert("pitching".into());
@@ -312,10 +344,16 @@ impl PrecheckCfg {
             for r in &cm.coach_rules {
                 let id = normalize_rule(&r.id);
                 match r.family {
-                    RuleFamily::StopAndRedirect if r.target == RuleTarget::User => {
-                        let hay = format!("{} {}", r.name, r.trigger).to_lowercase();
-                        if TALKING_HINTS.iter().any(|h| hay.contains(h)) {
-                            grace.insert(id);
+                    RuleFamily::StopAndRedirect => {
+                        // The author's stop-NOW rules are damage
+                        // prevention: they never pause for a demo or a
+                        // wind-down.
+                        mask_exempt.insert(id.clone());
+                        if r.target == RuleTarget::User {
+                            let hay = format!("{} {}", r.name, r.trigger).to_lowercase();
+                            if TALKING_HINTS.iter().any(|h| hay.contains(h)) {
+                                grace.insert(id);
+                            }
                         }
                     }
                     RuleFamily::CommercialAction => {
@@ -330,11 +368,13 @@ impl PrecheckCfg {
             commit_rules: commit,
             hold_exempt,
             phase_masks_enabled: mode_wire != "general",
+            mask_exempt,
             grace_secs: if mode_wire == "fundraising" {
                 FUNDRAISING_ANSWER_GRACE_SECS
             } else {
                 ANSWER_GRACE_SECS
             },
+            typing: crate::coach::nudge_type::TypingPolicy::for_mode(mode_wire, custom),
         }
     }
 
@@ -357,6 +397,7 @@ impl PrecheckCfg {
         }
         if self.phase_masks_enabled
             && !matches!(signals.phase(), crate::coach::phase::CallPhase::Normal)
+            && !self.mask_exempt.contains(&nudge.rule)
         {
             return StateMaskVerdict::DropPhase;
         }
@@ -493,7 +534,148 @@ pub(crate) fn leaks_internals(text: &str) -> bool {
         || lower.contains("t_anchor")
 }
 
-/// Why an LLM nudge was rejected by the hygiene pass, or None to keep it.
+/// Body-shape enforcement (Track A §8.3; revised to the DIRECTIVE voice
+/// after the 2026-07-23 Pass-2.1 dogfood — the body is tight advice
+/// naming the move, no longer a first-person teleprompter script).
+/// Three layers, in order:
+///
+/// 1. STRIP filler openers ("Got it—", "Hold on—", "Before you go,"):
+///    the dogfood's rating-1 nudges were good advice wearing filler hats
+///    — dropping them for the hat would be wrong, so the hat comes off
+///    instead. Attention-grabber hats strip on punctuation only ("Tell
+///    me about the last time…" is a legitimate card body).
+/// 2. DROP praise/reassurance anywhere in the body ("you're doing fine —
+///    keep going" shipped to a founder listing every country on Earth).
+///    Silence IS the positive signal; a reassurance nudge is the
+///    agreeability failure the prompts are armored against, enforced.
+/// 3. DROP advice-about-advice openers and over-length bodies
+///    (`max_words` sits above each surface's prompted target so only
+///    real prose drift is caught: nudges prompt 8/hard-14, cards ≤20).
+///
+/// Returns the cleaned body, or Err(reason) when the item must drop.
+/// Builtin modes only — authored custom bodies follow the author's
+/// register.
+pub(crate) fn teleprompter_shape(text: &str, max_words: usize) -> Result<String, &'static str> {
+    const FILLER_OPENERS: &[&str] = &[
+        "got it",
+        "great question",
+        "great",
+        "okay",
+        "ok",
+        "alright",
+        "sure",
+        "nice",
+        "perfect",
+        "good",
+        "understood",
+        "makes sense",
+        "fair enough",
+        "love it",
+    ];
+    // Attention-grabber hats ("Hold on—before you pitch more…", "Before
+    // you go, can we…", "Tell me — what's the biggest…") — Pass-2.1's
+    // leaked filler class. These strip only when followed by PUNCTUATION:
+    // a plain space would mangle legitimate bodies ("Tell me about the
+    // last time…" is a prescribed guidance-card shape).
+    const PUNCT_ONLY_FILLERS: &[&str] = &[
+        "before you go",
+        "hold on",
+        "hang on",
+        "wait",
+        "listen",
+        "look",
+        "one more thing",
+        "real quick",
+        "quick thing",
+        "by the way",
+        "tell me",
+    ];
+    const PRAISE: &[&str] = &[
+        "you're doing fine",
+        "you're doing great",
+        "you're doing well",
+        "youre doing fine",
+        "keep going",
+        "keep it up",
+        "well done",
+        "good job",
+        "great job",
+        "nailing it",
+        "on the right track",
+        "you got this",
+        "doing a great job",
+    ];
+    const BANNED_OPENERS: &[&str] = &[
+        "consider ",
+        "try to ",
+        "try asking",
+        "you could ",
+        "you should ",
+        "you might ",
+        "think about ",
+        "make sure ",
+        "maybe ask",
+        "it would be",
+        "remember to ",
+        "don't forget",
+    ];
+
+    let mut body = text.trim().to_string();
+    // Peel filler hats (at most a few — "Got it — okay, so ask…").
+    for _ in 0..3 {
+        let lower = body.to_lowercase();
+        let filler = FILLER_OPENERS
+            .iter()
+            .find(|f| {
+                lower.starts_with(**f)
+                    && matches!(
+                        lower[f.len()..].chars().next(),
+                        Some('—' | '-' | ',' | ':' | '!' | '.' | ' ')
+                    )
+            })
+            .or_else(|| {
+                PUNCT_ONLY_FILLERS.iter().find(|f| {
+                    // Skip spaces before the punctuation check: "Tell me —
+                    // what's…" has a space before its em-dash, while plain
+                    // "tell me about…" (space then a word) stays intact.
+                    lower.starts_with(**f)
+                        && matches!(
+                            lower[f.len()..].trim_start_matches(' ').chars().next(),
+                            Some('—' | '-' | ',' | ':' | '!' | '.')
+                        )
+                })
+            });
+        let Some(filler) = filler else {
+            break;
+        };
+        let rest = body[filler.len()..]
+            .trim_start_matches(['—', '-', ',', ':', '!', '.', ' '])
+            .to_string();
+        if rest.is_empty() {
+            break;
+        }
+        body = rest;
+    }
+    // Capitalize the surviving sentence head so a stripped body still
+    // reads clean ("when works best…" → "When works best…").
+    let mut chars = body.chars();
+    if let Some(first) = chars.next() {
+        body = first.to_uppercase().collect::<String>() + chars.as_str();
+    }
+
+    let lower = body.to_lowercase();
+    if PRAISE.iter().any(|p| lower.contains(p)) {
+        return Err("praise/reassurance body (silence is the positive signal)");
+    }
+    if BANNED_OPENERS.iter().any(|b| lower.starts_with(b)) {
+        return Err("advice-about-advice opener (body must name the move)");
+    }
+    if lower.split_whitespace().count() > max_words {
+        return Err("body exceeds the glanceable-length cap");
+    }
+    Ok(body)
+}
+
 pub(crate) fn hygiene_rejection(
     rule: &str,
     text: &str,
@@ -631,6 +813,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shape_strips_filler_hats_and_attention_grabbers() {
+        // Acknowledgment fillers strip on any separator (incl. space).
+        assert_eq!(
+            teleprompter_shape("Perfect—ask them to circle back Friday", 14).unwrap(),
+            "Ask them to circle back Friday"
+        );
+        // Attention-grabber hats strip on PUNCTUATION only — the
+        // 2026-07-23 leaked class.
+        assert_eq!(
+            teleprompter_shape("Before you go, ask for a specific time", 14).unwrap(),
+            "Ask for a specific time"
+        );
+        assert_eq!(
+            teleprompter_shape("Hold on—ask what chlorine problem they face", 14).unwrap(),
+            "Ask what chlorine problem they face"
+        );
+        assert_eq!(
+            teleprompter_shape("Tell me — what's the biggest blocker today?", 24).unwrap(),
+            "What's the biggest blocker today?"
+        );
+        // ...but a SPACE after an attention-grabber is a real sentence:
+        // "Tell me about the last time…" is a prescribed card shape.
+        assert_eq!(
+            teleprompter_shape("Tell me about the last time that happened", 24).unwrap(),
+            "Tell me about the last time that happened"
+        );
+    }
+
+    #[test]
+    fn shape_drops_praise_and_overlength() {
+        assert!(teleprompter_shape("You're doing fine — keep going", 14).is_err());
+        assert!(teleprompter_shape("Consider asking about their budget process", 14).is_err());
+        let long = "Ask them about every single one of the many things they mentioned earlier in this very long call today";
+        assert!(teleprompter_shape(long, 14).is_err());
+        assert!(teleprompter_shape(long, 24).is_ok(), "cap is per-surface");
+    }
+
+    #[test]
     fn rule_id_token_wins_and_uppercases() {
         assert_eq!(normalize_rule("VC-09: traction inflation"), "VC-09");
         assert_eq!(normalize_rule("gen-05 wind-down"), "GEN-05");
@@ -733,6 +953,7 @@ mod tests {
             rule: rule.into(),
             evidence_quote: String::new(),
             t_anchor,
+            nudge_type: None,
         }
     }
 

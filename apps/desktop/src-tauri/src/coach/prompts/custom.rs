@@ -1,7 +1,9 @@
 use crate::coach::custom_mode::{
-    CustomMode, MethodologyRule, RuleFamily, RuleTarget, SharedTrigger, DEFAULT_COUNTERPART_LABEL,
+    CustomMode, MethodologyRule, RuleTarget, SharedTrigger, DEFAULT_COUNTERPART_LABEL,
     DEFAULT_USER_LABEL,
 };
+#[cfg(test)]
+use crate::coach::custom_mode::RuleFamily;
 use crate::coach::prompts::shared;
 use std::fmt::Write;
 
@@ -197,20 +199,11 @@ fn write_rule(
     };
     let _ = writeln!(out, "Label: \"{}\"", label);
 
-    // Severity IS the gate tier (critical = interrupt, jumps the queue).
-    // Only the two act-NOW families earn it: a redirect while the user is
-    // mid-mistake, and a commercial moment about to evaporate. The
-    // observe-and-probe families (test-the-signal, pin-to-past, re-anchor)
-    // lose nothing surfacing at ambient cadence — 96% of nudges
-    // self-labelling critical is what flooded the gate (2026-07 review).
-    let severity = match rule.family {
-        RuleFamily::StopAndRedirect | RuleFamily::CommercialAction => "critical",
-        RuleFamily::TestTheSignal
-        | RuleFamily::PinToPast
-        | RuleFamily::Proactive
-        | RuleFamily::ReAnchor => "suggestion",
-    };
-    let _ = writeln!(out, "Severity: \"{}\"", severity);
+    // Severity is no longer written into the prompt: it derives from the
+    // rule FAMILY in Rust (`coach::nudge_type::TypingPolicy` — same map
+    // as before: only StopAndRedirect and CommercialAction interrupt),
+    // because the model's self-labelled severity carried no signal (96%
+    // critical, 2026-07 review).
 
     if !rule.examples.is_empty() {
         out.push_str("Examples:\n");
@@ -434,12 +427,19 @@ mod tests {
     fn coach_prompt_has_output_schema() {
         let prompt = coach_system_prompt(&vc_mode());
         assert!(
-            prompt.contains("\"severity\""),
+            prompt.contains("\"evidence_quote\""),
             "missing JSON output schema"
         );
         assert!(
             prompt.contains("Return ONLY valid JSON"),
             "missing output format header"
+        );
+        // Track A: severity died as a model field — it derives from the
+        // rule family in Rust (TypingPolicy), so the prompt must not ask
+        // the model for it (96% self-labelled critical carried no signal).
+        assert!(
+            !prompt.contains("\"severity\""),
+            "severity must not be model-authored"
         );
     }
 
@@ -483,33 +483,45 @@ mod tests {
                     timer_match: None,
         });
         let prompt = coach_system_prompt(&m);
-        let proactive_section_start = prompt.find("VC-P1").expect("VC-P1 missing");
-        let after = &prompt[proactive_section_start..];
+        assert!(prompt.contains("VC-P1"), "VC-P1 missing");
+        // Severity moved out of the prompt entirely (Track A) — the
+        // family→tier map lives in TypingPolicy and is tested there.
         assert!(
-            after.contains("\"suggestion\""),
-            "proactive rule should be marked severity: suggestion"
+            !prompt.contains("Severity:"),
+            "per-rule severity lines must not be in the prompt"
         );
     }
 
     #[test]
     fn severity_maps_families_to_interrupt_vs_ambient() {
-        // Phase 1 item 7: only the act-NOW families render critical.
-        // 96% self-labelled-critical was what flooded the gate; this
-        // mapping is a deliberate behavior change for shipped modes
-        // (noted in the commit) and must not silently drift back.
+        // Phase 1 item 7's map, now enforced in Rust (Track A): only the
+        // act-NOW families render critical — and it no longer depends on
+        // the model honoring a prompt instruction at all. This guards
+        // the TypingPolicy wiring for custom modes end to end.
         let mut m = vc_mode();
         m.coach_rules[0].family = RuleFamily::StopAndRedirect;
         m.coach_rules[1].family = RuleFamily::TestTheSignal;
         m.coach_rules[2].family = RuleFamily::CommercialAction;
-        let p = coach_system_prompt(&m);
-        let seg = |id: &str| {
-            let start = p.find(id).unwrap();
-            let end = p[start..].find("\n\n").map(|e| start + e).unwrap_or(p.len());
-            p[start..end].to_string()
+        let typing =
+            crate::coach::nudge_type::TypingPolicy::for_mode(&format!("custom:{}", m.id), Some(&m));
+        let mut check = |idx: usize, severity: &str, slug: &str| {
+            let mut n = crate::coach::coach_loop::Nudge {
+                emoji: "🎯".into(),
+                label: m.coach_rules[idx].name.clone(),
+                text: "Ask them the question now.".into(),
+                severity: "critical".into(),
+                rule: crate::coach::suppress::normalize_rule(&m.coach_rules[idx].id),
+                evidence_quote: String::new(),
+                t_anchor: 1.0,
+                nudge_type: None,
+            };
+            typing.apply(&mut n);
+            assert_eq!(n.severity, severity, "rule {}", m.coach_rules[idx].id);
+            assert_eq!(n.nudge_type.as_deref(), Some(slug));
         };
-        assert!(seg("VC-01").contains("Severity: \"critical\""));
-        assert!(seg("VC-02").contains("Severity: \"suggestion\""));
-        assert!(seg("VC-03").contains("Severity: \"critical\""));
+        check(0, "critical", "flag");
+        check(1, "suggestion", "pin");
+        check(2, "critical", "commit");
     }
 
     #[test]

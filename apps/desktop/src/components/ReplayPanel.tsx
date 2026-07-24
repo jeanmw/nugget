@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import CollapsibleSection from "@/components/CollapsibleSection";
 import Button from "@/components/Button";
 import { listCustomModes, replaySessionNudges } from "@/lib/ipc";
+import { isPositiveCoaching } from "@/lib/transcript";
 import type { CustomMode, NudgeRow, SessionMode } from "@/lib/types";
 
 /**
@@ -115,7 +116,7 @@ export default function ReplayPanel({ sessionId }: ReplayPanelProps): JSX.Elemen
                   <div
                     key={i}
                     className={`flex items-start gap-3 rounded-xl border px-4 py-3 ${
-                      nudge.severity === "suggestion" || nudge.severity === "info"
+                      isPositiveCoaching(nudge)
                         ? "border-accent/20 bg-accent/5"
                         : "border-signal-warn/20 bg-signal-warn/5"
                     }`}
@@ -129,7 +130,7 @@ export default function ReplayPanel({ sessionId }: ReplayPanelProps): JSX.Elemen
                       )}
                       <div
                         className={`text-sm font-medium ${
-                          nudge.severity === "suggestion" || nudge.severity === "info"
+                          isPositiveCoaching(nudge)
                             ? "text-accent"
                             : "text-signal-warn"
                         }`}

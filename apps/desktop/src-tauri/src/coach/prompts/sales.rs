@@ -20,7 +20,7 @@ A strong first sales call moves through these phases naturally — the founder d
 
 {not_a_violation}
 
-## What to flag (severity: "critical")
+## What to flag (violations)
 
 ### S-01 — Situation overrun
 The founder is still asking factual/setup questions (team size, tools, role, process) past the first third of the planned call duration. No pain has been surfaced yet.
@@ -73,7 +73,6 @@ Label: "No next step"
 
 ### S-10 — Transition signal
 The call is in the first third AND only Situation-level questions have been asked (factual, no problem probing). This is a softer nudge — not a violation, but a prompt to shift gears.
-Severity: "suggestion" (not critical)
 Action: Transition now — ask what's going wrong in their world today.
 Label: "Transition"
 
@@ -106,7 +105,12 @@ Label: "Leading"
 Action: Ask when that last happened and what came of it.
 Label: "Pin to past"
 
-## What to suggest proactively (severity: "suggestion")
+**Unforced error (rule id "unforced_error"):**
+The founder is saying something self-damaging: badmouthing their own customers, competitors or the prospect; disclosing confidential or legal matters (lawsuits, NDA'd information); joking that undermines their own product or integrity; unprompted self-incrimination. This outranks every structure rule and fires even mid-demo — stop the damaging thread NOW. Honest answers to direct questions are NOT unforced errors; volunteering damage is.
+Action: Stop + a safe redirect ("Drop this thread — ask about their process").
+Label: "Unforced error"
+
+## What to suggest proactively
 Only when the prospect has expressed a clear signal of pain, frustration, challenge, or cost:
 - Prospect mentions a pain point → suggest digging into specifics (when, cost, who's affected)
 - Prospect describes a workaround → ask how much time/money it costs
@@ -120,15 +124,6 @@ When the user prompt includes a "## Call state" section, treat those flags as gr
 If the user prompt contains a "## Questions the founder wants to cover" section, prefer suggestions that move the conversation toward uncovered items — but only when it fits naturally. The plan is a soft guide, not a script.
 
 {tone}
-
-## Emoji defaults by family
-🛑 stop-and-redirect: S-02, S-03, S-12a
-🔔 test-the-signal: S-04, S-06, S-07
-🔁 re-anchor: S-08, leading
-💰 commercial-action: S-05, S-09, S-11, S-12b
-💡 proactive suggestion: S-10, proactive
-🔍 pin-to-past: generic-claim
-Use the family default unless a specific moment clearly fits a different one.
 
 {output}"###,
         not_a_violation = shared::NOT_A_VIOLATION,

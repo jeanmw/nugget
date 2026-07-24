@@ -6,12 +6,14 @@ pub mod ask;
 #[path = "loop.rs"]
 pub mod coach_loop;
 pub mod context;
+pub mod convert;
 pub mod counters;
 pub mod custom_mode;
 pub mod gate;
 pub mod general;
 pub mod guidance;
 pub mod lexical;
+pub mod nudge_type;
 pub(crate) mod phase;
 pub mod prompts;
 pub mod providers;

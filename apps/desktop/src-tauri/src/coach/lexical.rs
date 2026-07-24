@@ -143,6 +143,9 @@ impl LexicalMatcher {
                 rule: rule.rule_id.clone(),
                 evidence_quote: snippet(text),
                 t_anchor,
+                // Lexical count-updates are their own deterministic
+                // surface, not one of the five coaching moves.
+                nudge_type: None,
             });
         }
         out
