@@ -187,7 +187,11 @@ fn universal_pacing_spec() -> TimerSpec {
         run_min_secs: PACING_RUN_MIN,
         other_max_secs: PACING_OTHER_MAX,
         min_gap_secs: PACING_MIN_GAP,
-        body_suffix: " Hand the floor back.".to_string(),
+        // No action suffix: the measured fact IS the nudge — "Hand the
+        // floor back." read as unnecessary words (Pass-2.2, twice).
+        // Fundraising's check-in suffix stays (it carries the mode's
+        // cheap-if-wrong framing).
+        body_suffix: String::new(),
     }
 }
 
@@ -335,6 +339,7 @@ fn check_timer(
     spec: &TimerSpec,
     last_fired_t: &mut Option<f64>,
     origin_t: f64,
+    tracked_substantive_end: Option<f64>,
     counterpart_captured: bool,
 ) -> Option<Nudge> {
     let t = snap.latest_t_end;
@@ -359,29 +364,23 @@ fn check_timer(
     // Floor-holding run: wall-clock since the counterpart's last
     // substantive turn — clamped by the origin so speech that predates
     // this observer's watch (resume preload, coach swap, deferred-through
-    // demo) never anchors a fire. The 2026-07-23 dogfood killed the old
-    // voiced-seconds-in-window condition: it demanded a speech density
-    // (71%) that real hesitant monologue (~50%) can never reach, so a
-    // 6.5-minute unbroken ramble produced zero fires.
-    let (run_start, run_exact) = match last_substantive_turn_end(snap, counterpart_of(spec.speaker))
-    {
+    // demo) never anchors a fire. The turn is TRACKED across ticks by the
+    // observer loop (`tracked_substantive_end`), not recomputed from the
+    // snapshot: min_gap (300s) exceeds the lookback, so by every re-fire
+    // the anchoring turn has aged out of `snap.recent`, and a
+    // snapshot-only fallback either overclaims ("17+ min" since origin)
+    // or underclaims ("4+ min" of visible window on a real ~8-min run —
+    // the Pass-2.2 flag). With tracking, re-fires state the true run.
+    // The 2026-07-23 dogfood killed the older voiced-seconds-in-window
+    // condition: it demanded a speech density (71%) that real hesitant
+    // monologue (~50%) can never reach.
+    let (run_start, run_exact) = match tracked_substantive_end {
         Some(r) if r >= origin_t => (r, true),
         _ => (origin_t, false),
     };
     if t - run_start < spec.run_min_secs {
         return None;
     }
-    // The body's "N+ min" claim must be bounded by what the snapshot can
-    // PROVE: on a re-fire the counterpart's last turn has always aged out
-    // of the lookback (min_gap > lookback), and claiming the time since
-    // origin would say "17+ min" about a 7-minute run — the exact
-    // broken-time-tracking read the measured body exists to prevent.
-    let claim_start = if run_exact {
-        run_start
-    } else {
-        let earliest_visible = snap.recent.iter().map(|u| u.t_start).fold(t, f64::min);
-        run_start.max(earliest_visible)
-    };
     // The run must carry real voiced activity from the watched speaker
     // (dead air isn't a monologue) and stay near-free of other-party
     // voice (substantive turns already reset the run; this bounds
@@ -399,6 +398,18 @@ fn check_timer(
         // fundraising long-form).
         let text = if spec.rule_id == PACING_RULE_ID {
             let floor_mins = (spec.run_min_secs / 60.0).floor().max(1.0);
+            // Exact arm: the tracked turn is an observed fact — claim the
+            // true run (the Pass-2.2 fix; a silence gap inside it is still
+            // the founder's floor). Floor arm: no substantive turn ever
+            // observed — a dead system channel makes "since origin"
+            // untrustworthy, so bound the "N+" claim by the window the
+            // snapshot actually proves (an honest under-claim).
+            let claim_start = if run_exact {
+                run_start
+            } else {
+                let earliest_visible = snap.recent.iter().map(|u| u.t_start).fold(t, f64::min);
+                run_start.max(earliest_visible)
+            };
             format!(
                 "{}{}",
                 pacing_body(claim_start, run_exact, t, floor_mins),
@@ -440,6 +451,11 @@ pub async fn run_timer_observer(
         .fold(0.0f64, f64::max)
         + 60.0;
     let mut last_fired: Vec<Option<f64>> = vec![None; specs.len()];
+    // Per-spec newest substantive counterpart turn, tracked across ticks:
+    // the 5s tick against a 240s+ lookback means no turn is ever missed,
+    // and re-fire bodies can state the TRUE floor-holding run after the
+    // turn ages out of the snapshot (Pass-2.2: "4+ min" on a ~8-min run).
+    let mut tracked_sub: Vec<Option<f64>> = vec![None; specs.len()];
     let mut anchors = TickAnchors::default();
     let mut last_emit_wall: Option<Instant> = None;
 
@@ -472,6 +488,15 @@ pub async fn run_timer_observer(
                 signals.phase_is_demo || signals.phase_is_winddown,
             )
         };
+        // Track the newest substantive counterpart turn per spec BEFORE
+        // any deferral branch — a turn observed during a sanctioned
+        // segment must still reset the run.
+        for (spec, tracked) in specs.iter().zip(tracked_sub.iter_mut()) {
+            if let Some(t) = last_substantive_turn_end(&snap, counterpart_of(spec.speaker)) {
+                *tracked = Some(tracked.map_or(t, |p: f64| p.max(t)));
+            }
+        }
+
         // A demo (or closing) segment IS a sanctioned monologue — "let
         // them talk" during an agreed screen-share is the one tester-class
         // misread ("but YOU were telling the story"). Deferral, not
@@ -501,8 +526,12 @@ pub async fn run_timer_observer(
             continue;
         }
 
-        for (spec, fired) in specs.iter().zip(last_fired.iter_mut()) {
-            if let Some(nudge) = check_timer(&snap, spec, fired, origin, counterpart_captured) {
+        for ((spec, fired), tracked) in
+            specs.iter().zip(last_fired.iter_mut()).zip(tracked_sub.iter())
+        {
+            if let Some(nudge) =
+                check_timer(&snap, spec, fired, origin, *tracked, counterpart_captured)
+            {
                 tracing::info!(rule = %nudge.rule, text = %nudge.text, "deterministic timer fire");
                 last_emit_wall = Some(Instant::now());
                 let _ = nudge_tx.send(NudgeMsg::Live(nudge));
@@ -558,6 +587,13 @@ mod tests {
         snapshot(utts)
     }
 
+    /// Tests track the substantive turn from the same snapshot they
+    /// evaluate (single-tick semantics); the observer loop does this
+    /// across ticks.
+    fn tracked_for(snap: &GeneralSnapshot, spec: &TimerSpec) -> Option<f64> {
+        last_substantive_turn_end(snap, counterpart_of(spec.speaker))
+    }
+
     fn monologue(until: f64, backchannel_secs: f64) -> GeneralSnapshot {
         monologue_by(SpeakerId::Founder, until, backchannel_secs)
     }
@@ -585,7 +621,7 @@ mod tests {
         let spec = universal_pacing_spec();
         let snap = monologue(240.0, 8.0); // 8s of "mm-hmm" doesn't save it
         let mut fired = None;
-        let n = check_timer(&snap, &spec, &mut fired, 0.0, true).expect("should fire");
+        let n = check_timer(&snap, &spec, &mut fired, 0.0, tracked_for(&snap, &spec), true).expect("should fire");
         assert_eq!(n.rule, "PACE-01");
         assert_eq!(n.severity, "critical");
         assert_eq!(n.label, "Let them talk");
@@ -594,7 +630,7 @@ mod tests {
         // The body states the MEASURED run (since the greeting at t=5),
         // not the threshold — and the long "mm-hmm" is duration-only
         // backchannel, so it must not reset the run start.
-        assert_eq!(n.text, "You've had the floor ~4 min. Hand the floor back.");
+        assert_eq!(n.text, "You've had the floor ~4 min.");
     }
 
     #[test]
@@ -606,8 +642,8 @@ mod tests {
         let spec = universal_pacing_spec();
         let mut solo = monologue(240.0, 0.0);
         solo.recent.retain(|u| u.speaker != SpeakerId::Prospect);
-        let n = check_timer(&solo, &spec, &mut None, 30.0, true).expect("should fire");
-        assert_eq!(n.text, "You've had the floor 3+ min. Hand the floor back.");
+        let n = check_timer(&solo, &spec, &mut None, 30.0, tracked_for(&solo, &spec), true).expect("should fire");
+        assert_eq!(n.text, "You've had the floor 3+ min.");
     }
 
     #[test]
@@ -626,7 +662,7 @@ mod tests {
             t += 40.0; // 20s voiced per 40s — 50% density
         }
         let snap = snapshot(utts);
-        let n = check_timer(&snap, &spec, &mut None, 0.0, true).expect("should fire");
+        let n = check_timer(&snap, &spec, &mut None, 0.0, tracked_for(&snap, &spec), true).expect("should fire");
         // Run measured from the counterpart's answer at t=30 to the
         // ramble's head (~373s): ~5.7 min.
         assert_eq!(
@@ -636,23 +672,35 @@ mod tests {
     }
 
     #[test]
-    fn refire_body_claim_is_bounded_by_the_visible_window() {
-        // Re-fire scenario: min_gap (300s) exceeds the lookback, so the
-        // counterpart's last substantive turn has ALWAYS aged out of the
-        // snapshot by the second fire. The "N+ min" claim must bound to
-        // what the visible window proves — claiming since-origin would
-        // say "15+ min" about a shorter run (the broken-time-tracking
-        // read the measured body exists to prevent).
+    fn refire_body_states_the_true_run_after_the_turn_ages_out() {
+        // Pass-2.2 flag, verbatim scenario: the counterpart's last
+        // substantive turn ended at ~t=600 and the founder held the floor
+        // to ~t=1080 (~8 min). min_gap (300s) exceeds the lookback, so by
+        // the re-fire that turn is GONE from the snapshot — only the
+        // cross-tick tracked value can state the true "~8 min" (a
+        // snapshot-only fallback either underclaims the visible window or
+        // overclaims since-origin).
         let spec = universal_pacing_spec();
         let mut utts = Vec::new();
-        let mut t = 600.0;
-        while t < 900.0 {
+        let mut t = 840.0;
+        while t < 1080.0 {
             utts.push(utt(t, t + 25.0, SpeakerId::Founder, "and another thing about our approach"));
             t += 30.0;
         }
         let snap = snapshot(utts);
-        let n = check_timer(&snap, &spec, &mut None, 0.0, true).expect("fires");
-        assert_eq!(n.text, "You've had the floor 4+ min. Hand the floor back.");
+        assert!(
+            tracked_for(&snap, &spec).is_none(),
+            "the anchoring turn must be outside the snapshot for this test"
+        );
+        let n = check_timer(&snap, &spec, &mut None, 0.0, Some(600.0), true).expect("fires");
+        assert_eq!(n.text, "You've had the floor ~8 min.");
+
+        // And when NO substantive turn was ever observed, the "N+" claim
+        // bounds to the window the snapshot proves — a dead system
+        // channel makes since-origin untrustworthy, and the fire itself
+        // is the message.
+        let n = check_timer(&snap, &spec, &mut None, 0.0, None, true).expect("fires");
+        assert_eq!(n.text, "You've had the floor 3+ min.");
     }
 
     #[test]
@@ -666,7 +714,7 @@ mod tests {
             utts.push(utt(start, start + 10.0, SpeakerId::Founder, "still thinking about it"));
         }
         let snap = snapshot(utts);
-        assert!(check_timer(&snap, &spec, &mut None, 0.0, true).is_none());
+        assert!(check_timer(&snap, &spec, &mut None, 0.0, tracked_for(&snap, &spec), true).is_none());
     }
 
     #[test]
@@ -675,11 +723,11 @@ mod tests {
         // Counterpart spoke 20s inside the window → not a monologue.
         let mut snap = monologue(240.0, 0.0);
         snap.recent.push(utt(200.0, 220.0, SpeakerId::Prospect, "well, from our side"));
-        assert!(check_timer(&snap, &spec, &mut None, 0.0, true).is_none());
+        assert!(check_timer(&snap, &spec, &mut None, 0.0, tracked_for(&snap, &spec), true).is_none());
 
         // Too early in the call: window not yet elapsed.
         let early = monologue(100.0, 0.0);
-        assert!(check_timer(&early, &spec, &mut None, 0.0, true).is_none());
+        assert!(check_timer(&early, &spec, &mut None, 0.0, tracked_for(&early, &spec), true).is_none());
     }
 
     #[test]
@@ -700,10 +748,10 @@ mod tests {
         assert_eq!(origin, 300.0);
         // 130s of post-demo monologue: under the run threshold, still quiet.
         let snap = monologue(430.0, 0.0);
-        assert!(check_timer(&snap, &spec, &mut None, origin, true).is_none());
+        assert!(check_timer(&snap, &spec, &mut None, origin, tracked_for(&snap, &spec), true).is_none());
         // A full run of post-demo monologue: now it's a real fire.
         let snap = monologue(300.0 + PACING_WINDOW + 30.0, 0.0);
-        assert!(check_timer(&snap, &spec, &mut None, origin, true).is_some());
+        assert!(check_timer(&snap, &spec, &mut None, origin, tracked_for(&snap, &spec), true).is_some());
     }
 
     #[test]
@@ -724,13 +772,13 @@ mod tests {
         let snap = monologue(240.0, 0.0);
         let origin = snap.latest_t_end; // observer started here
         assert!(
-            check_timer(&snap, &spec, &mut None, origin, true).is_none(),
+            check_timer(&snap, &spec, &mut None, origin, tracked_for(&snap, &spec), true).is_none(),
             "pre-observer speech must not anchor a fire"
         );
         // The monologue continues for another full window after the swap:
         // now it's this observer's own observation.
         let later = monologue(240.0 + PACING_WINDOW + 30.0, 0.0);
-        assert!(check_timer(&later, &spec, &mut None, origin, true).is_some());
+        assert!(check_timer(&later, &spec, &mut None, origin, tracked_for(&later, &spec), true).is_some());
     }
 
     #[test]
@@ -740,9 +788,9 @@ mod tests {
         solo.recent.retain(|u| u.speaker != SpeakerId::Prospect);
         solo.has_prospect_ever = false;
         // Stereo capture: a silent counterpart is exactly the reportable fact.
-        assert!(check_timer(&solo, &spec, &mut None, 0.0, true).is_some());
+        assert!(check_timer(&solo, &spec, &mut None, 0.0, tracked_for(&solo, &spec), true).is_some());
         // Mic-only: a solo recording is not a monologue at anyone.
-        assert!(check_timer(&solo, &spec, &mut None, 0.0, false).is_none());
+        assert!(check_timer(&solo, &spec, &mut None, 0.0, tracked_for(&solo, &spec), false).is_none());
     }
 
     #[test]
@@ -752,15 +800,19 @@ mod tests {
         // (and this also bounds the loss if a fire is gate-dropped).
         let spec = universal_pacing_spec();
         let mut fired = None;
-        assert!(check_timer(&monologue(240.0, 0.0), &spec, &mut fired, 0.0, true).is_some());
+        let first = monologue(240.0, 0.0);
+        assert!(
+            check_timer(&first, &spec, &mut fired, 0.0, tracked_for(&first, &spec), true)
+                .is_some()
+        );
 
         // 100s later: inside min_gap, still monologuing → quiet.
         let snap = monologue(340.0, 0.0);
-        assert!(check_timer(&snap, &spec, &mut fired, 0.0, true).is_none());
+        assert!(check_timer(&snap, &spec, &mut fired, 0.0, tracked_for(&snap, &spec), true).is_none());
 
         // 310s later: min_gap cleared, monologue unbroken → re-fires.
         let snap = monologue(560.0, 0.0);
-        assert!(check_timer(&snap, &spec, &mut fired, 0.0, true).is_some());
+        assert!(check_timer(&snap, &spec, &mut fired, 0.0, tracked_for(&snap, &spec), true).is_some());
     }
 
     #[test]
@@ -856,7 +908,7 @@ mod tests {
         // A ~7-minute unbroken ramble fires; a ~3.5-minute one (fine for
         // a pitch) does not.
         let ramble = monologue(420.0, 0.0);
-        let n = check_timer(&ramble, spec, &mut None, 0.0, true).expect("ramble fires");
+        let n = check_timer(&ramble, spec, &mut None, 0.0, tracked_for(&ramble, spec), true).expect("ramble fires");
         assert_eq!(n.rule, PACING_RULE_ID);
         // Check-in framing: the ask is cheap even mid-good-pitch, which
         // is what makes an imprecise time threshold trustworthy.
@@ -865,7 +917,7 @@ mod tests {
             "You've had the floor ~7 min. Pause — ask what questions they have."
         );
         let pitch = monologue(210.0, 0.0);
-        assert!(check_timer(&pitch, spec, &mut None, 0.0, true).is_none());
+        assert!(check_timer(&pitch, spec, &mut None, 0.0, tracked_for(&pitch, spec), true).is_none());
 
         // A SUBSTANTIVE investor turn resets the floor-holding run — the
         // founder answering a minute-old question is not monopolizing,
@@ -875,13 +927,13 @@ mod tests {
         interjected
             .recent
             .push(utt(350.0, 355.0, SpeakerId::Prospect, "and how big is the team"));
-        assert!(check_timer(&interjected, spec, &mut None, 0.0, true).is_none());
+        assert!(check_timer(&interjected, spec, &mut None, 0.0, tracked_for(&interjected, spec), true).is_none());
 
         // Brief NON-substantive backchannel ("right", "mm-hmm") neither
         // resets the run nor blocks the fire inside the tolerance.
         let mut backchanneled = monologue(420.0, 0.0);
         backchanneled.recent.push(utt(350.0, 354.0, SpeakerId::Prospect, "right"));
-        let n = check_timer(&backchanneled, spec, &mut None, 0.0, true).expect("still fires");
+        let n = check_timer(&backchanneled, spec, &mut None, 0.0, tracked_for(&backchanneled, spec), true).expect("still fires");
         assert_eq!(
             n.text,
             "You've had the floor ~7 min. Pause — ask what questions they have."
@@ -892,7 +944,7 @@ mod tests {
     fn custom_counterpart_timer_fires_on_their_monologue() {
         let specs = specs_from_rule(&timer_rule(120, LexicalSpeaker::Counterpart));
         let snap = monologue_by(SpeakerId::Prospect, 220.0, 0.0);
-        let n = check_timer(&snap, &specs[0], &mut None, 0.0, true).expect("should fire");
+        let n = check_timer(&snap, &specs[0], &mut None, 0.0, tracked_for(&snap, &specs[0]), true).expect("should fire");
         assert_eq!(n.rule, "TT-01");
     }
 }

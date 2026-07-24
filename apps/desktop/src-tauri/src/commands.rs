@@ -797,6 +797,39 @@ fn spawn_guidance_pipeline(
 
     let app_for_cards = app.clone();
     tokio::spawn(async move {
+        // One post-call advice item per moment: at a busy close the model
+        // regenerates the same dropped intent tick after tick (Pass-2.2:
+        // four same-intent conversion cards inside 30s — two read as
+        // not-helpful repeats in review). Near-verbatim repeats and
+        // repeat conversion asks persist with the duplicate-class
+        // "similar" reason instead, which the review never displays.
+        // Live admission is untouched.
+        const SUPPRESSED_DEDUP_WINDOW: std::time::Duration =
+            std::time::Duration::from_secs(240);
+        let mut recent_suppressed: Vec<(String, std::time::Instant)> = Vec::new();
+        let mut last_suppressed_conversion: Option<std::time::Instant> = None;
+        let mut advice_reason = |text: &str, conversion: bool, reason: &'static str| {
+            if !matches!(reason, "cadence" | "phase") {
+                return reason;
+            }
+            let now = std::time::Instant::now();
+            recent_suppressed.retain(|(_, at)| now.duration_since(*at) < SUPPRESSED_DEDUP_WINDOW);
+            let dup_text = recent_suppressed.iter().any(|(t, _)| {
+                crate::coach::suppress::text_similarity(t, text)
+                    >= crate::coach::suppress::CONTENT_SIM_THRESHOLD
+            });
+            let dup_conversion = conversion
+                && last_suppressed_conversion
+                    .is_some_and(|at| now.duration_since(at) < SUPPRESSED_DEDUP_WINDOW);
+            if dup_text || dup_conversion {
+                return "similar";
+            }
+            recent_suppressed.push((text.to_string(), now));
+            if conversion {
+                last_suppressed_conversion = Some(now);
+            }
+            reason
+        };
         while let Some(mut card) = card_rx.recv().await {
             // Family title + fixed emoji: cards speak the same four-word
             // vocabulary as nudges (Pass-2.1 — untitled cards with
@@ -838,13 +871,12 @@ fn spawn_guidance_pipeline(
                     phase = ?signals.phase(),
                     "state mask: guidance card dropped"
                 );
-                let _ = persist_card_row(
-                    &db,
-                    &session_id,
-                    &card,
+                let reason = advice_reason(
+                    &card.text,
+                    conversion,
                     if secured_drop { "secured" } else { "phase" },
-                )
-                .await;
+                );
+                let _ = persist_card_row(&db, &session_id, &card, reason).await;
                 continue;
             }
             // Cross-stream surface gate (see coach::gate). High-priority
@@ -920,6 +952,7 @@ fn spawn_guidance_pipeline(
                 }
             };
             if let Some(reason) = suppress_reason {
+                let reason = advice_reason(&card.text, conversion, reason);
                 let _ = persist_card_row(&db, &session_id, &card, reason).await;
                 continue;
             }
@@ -1023,6 +1056,36 @@ async fn persist_card_row(
             None
         }
     }
+}
+
+/// Displayable post-call advice CARDS join the audit's nudge stream as
+/// synthetic rows (rule `guidance:<kind>`) — the generators consume only
+/// nudges, and the Pass-2.2 rated post-call items were mostly cards. The
+/// prompt builder partitions on `suppressed`, so these land in its
+/// post-call section, never in "fired". In-memory only, never persisted.
+fn merge_advice_cards_for_audit(session_data: &mut store::SessionDetail) {
+    let mut rows: Vec<store::NudgeRow> = session_data
+        .guidance
+        .iter()
+        .filter(|g| g.suppressed.is_some())
+        .map(|g| store::NudgeRow {
+            id: 0,
+            emoji: g.emoji.clone(),
+            label: g.label.clone(),
+            text: g.text.clone(),
+            severity: String::new(),
+            rule: format!("guidance:{}", g.kind),
+            evidence_quote: g.evidence_quote.clone(),
+            t_anchor: g.t_anchor,
+            nudge_type: None,
+            suppressed: g.suppressed.clone(),
+            wanted_live: g.wanted_live,
+        })
+        .collect();
+    session_data.nudges.append(&mut rows);
+    session_data
+        .nudges
+        .sort_by(|a, b| a.t_anchor.total_cmp(&b.t_anchor));
 }
 
 /// Admission of one nudge: surfaced (with the gate's demotion fact) or
@@ -3186,13 +3249,19 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
                 return;
             }
         };
-        // Suppressed rows exist for the review surface only — every audit
-        // prompt says "nudges that fired during the call", and the custom
-        // audit treats repeated unaddressed fires as ground truth for
-        // "handled POORLY". Feeding it advice the founder never saw would
-        // penalize them for ignoring the invisible.
-        session_data.nudges.retain(|n| n.suppressed.is_none());
-        session_data.guidance.retain(|g| g.suppressed.is_none());
+        // Post-call advice (cadence/phase) IS audit material — the report
+        // exists to coach on what live rationing deferred (Pass-2.2
+        // feedback) — and the prompt builder renders it in its own
+        // never-count-as-ignored section. Duplicate-class drops
+        // (similar/anchor/secured — blocked repeats the user never sees
+        // anywhere) stay out entirely.
+        session_data
+            .nudges
+            .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        session_data
+            .guidance
+            .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        merge_advice_cards_for_audit(&mut session_data);
 
         if session_data.utterances.is_empty() {
             tracing::info!(session_id = %session_id, reason = "no_transcript", "audit.skipped");
@@ -7993,11 +8062,15 @@ async fn render_session_export(
             .await
             .map_err(|e| ExportError::Task(e.to_string()))?
             .map_err(|e| ExportError::Db(e.to_string()))?;
-    // Exports say "coaching nudges" and count them in the header —
-    // suppressed rows never fired, so they don't belong in a shared
-    // artifact (they render only in the review's post-call advice).
-    session_data.nudges.retain(|n| n.suppressed.is_none());
-    session_data.guidance.retain(|g| g.suppressed.is_none());
+    // Exports mirror the review view: fired coaching plus post-call
+    // advice (rendered with an explicit tag + counted separately in the
+    // header). Duplicate-class drops never render anywhere.
+    session_data
+        .nudges
+        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+    session_data
+        .guidance
+        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
 
     let audit_json = {
         let db_for_audit = Arc::clone(&db);
@@ -8405,15 +8478,25 @@ fn render_transcript_coaching_md(
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", session.session.title));
+    // Post-call advice interleaves like the review view but must never be
+    // counted or read as coaching that fired live.
+    let fired_nudges = session.nudges.iter().filter(|n| n.suppressed.is_none()).count();
+    let fired_cards = session.guidance.iter().filter(|g| g.suppressed.is_none()).count();
+    let advice = (session.nudges.len() - fired_nudges) + (session.guidance.len() - fired_cards);
     out.push_str(&format!(
-        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}\n\n",
+        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}{}\n\n",
         session.session.started_at,
         session.session.duration_sec,
         session.utterances.len(),
-        session.nudges.len(),
-        if session.nudges.len() == 1 { "" } else { "s" },
-        session.guidance.len(),
-        if session.guidance.len() == 1 { "" } else { "s" },
+        fired_nudges,
+        if fired_nudges == 1 { "" } else { "s" },
+        fired_cards,
+        if fired_cards == 1 { "" } else { "s" },
+        if advice > 0 {
+            format!(", {advice} post-call advice item{}", if advice == 1 { "" } else { "s" })
+        } else {
+            String::new()
+        },
     ));
     out.push_str("## Transcript\n\n");
 
@@ -8464,13 +8547,14 @@ fn render_transcript_coaching_md(
 }
 
 fn push_coaching_item_md(out: &mut String, item: &CoachingItem) {
-    let (t_anchor, emoji, text) = match item {
-        CoachingItem::Nudge(n) => (n.t_anchor, &n.emoji, n.text.trim()),
-        CoachingItem::Card(c) => (c.t_anchor, &c.emoji, c.text.trim()),
+    let (t_anchor, emoji, text, suppressed) = match item {
+        CoachingItem::Nudge(n) => (n.t_anchor, &n.emoji, n.text.trim(), n.suppressed.is_some()),
+        CoachingItem::Card(c) => (c.t_anchor, &c.emoji, c.text.trim(), c.suppressed.is_some()),
     };
     out.push_str(&format!(
-        "> [{}] {} {}\n\n",
+        "> [{}]{} {} {}\n\n",
         format_mmss(t_anchor),
+        if suppressed { " *(post-call advice)*" } else { "" },
         emoji,
         text
     ));
@@ -9445,10 +9529,15 @@ async fn regenerate_audit_run(
             .await
             .map_err(|e| format!("spawn_blocking panicked: {e}"))?
             .map_err(|e| format!("load session: {e}"))?;
-    // Fired coaching only — suppressed rows are the review's post-call
-    // advice, never audit input (see spawn_audit_generation).
-    session_data.nudges.retain(|n| n.suppressed.is_none());
-    session_data.guidance.retain(|g| g.suppressed.is_none());
+    // Fired coaching + post-call advice; duplicate-class drops excluded
+    // (see spawn_audit_generation — the prompt builder separates the two).
+    session_data
+        .nudges
+        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+    session_data
+        .guidance
+        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+    merge_advice_cards_for_audit(&mut session_data);
 
     if session_data.utterances.is_empty() {
         return Err("no transcript to summarize".to_string());

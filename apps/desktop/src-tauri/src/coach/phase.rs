@@ -151,6 +151,16 @@ const DEMO_MECHANIC_CUES: &[&str] = &[
 /// suffixes ("do a demo later") make the mention inert.
 const DEMO_TALK_CUES: &[&str] = &[
     "walk you through the deck",
+    // "let me walk you through a slideshow" started a real demo the mask
+    // missed (Pass-2.2: F-05 fired 30s into it). Narrow walk-you-through
+    // variants only — bare "walk you through" is generic mid-call talk
+    // ("walk me through the last time…" is a coaching phrase).
+    "walk you through a deck",
+    "walk you through a slideshow",
+    "walk you through the slideshow",
+    "walk you through the slides",
+    "walk you through a demo",
+    "walk you through the demo",
     "show you a demo",
     "give you a demo",
     "quick demo",
@@ -183,6 +193,11 @@ const DEMO_ANNOUNCE_BEFORE: &[&str] = &[
     "do you want",
     "would you like",
     "should i",
+    // "Can I walk you through a demo?" is an OFFER, not a start — the
+    // actual start narrates its own mechanics.
+    "can i",
+    "could i",
+    "mind if i",
 ];
 const DEMO_ANNOUNCE_AFTER: &[&str] = &[
     "later",
@@ -282,6 +297,10 @@ const SOFT_COMMIT_CUES: &[&str] = &[
     // that never armed the converter (only keep/stay variants matched).
     "be in touch",
     "get back to you",
+    // "let me take this back to the team" — the Pass-2.2 sales soft
+    // non-commit the converter slept through (twice in one close).
+    "take this back to the team",
+    "take it back to the team",
     "let's find time",
     "let's find a time",
     "touch base",
@@ -406,13 +425,20 @@ impl DetSignals {
 /// Single words match on TOKEN boundaries ("book" must not hit
 /// "playbook"); phrases match as substrings.
 pub(crate) fn is_conversion_card(text: &str) -> bool {
-    const WORD_CUES: &[&str] = &["book", "schedule", "calendar", "invite", "booking"];
+    // "date" joined for the commit-nudge class ("Get a specific date —
+    // 'next Tuesday' or 'Friday'"): the Pass-2.2 starved close's S-09
+    // body carried no other cue. Token-bounded, so "data"/"update" don't
+    // hit.
+    const WORD_CUES: &[&str] = &["book", "schedule", "calendar", "invite", "booking", "date"];
     const PHRASE_CUES: &[&str] = &[
         "next step",
         "follow-up",
         "follow up",
         "minutes next",
         "minutes on",
+        "specific day",
+        "what day",
+        "which day",
         "sign off",
         "intro me",
         "intro us",
@@ -789,6 +815,44 @@ mod tests {
             utt(465.0, 467.0, SpeakerId::Prospect, "circle back."),
         ];
         assert_eq!(det_signals(&closing).phase(), CallPhase::WindDown);
+    }
+
+    #[test]
+    fn take_it_back_to_the_team_is_a_soft_commit_cue() {
+        // Pass-2.2 sales close, verbatim: the converter slept through this
+        // twice while the user was asking "are you willing to buy it".
+        let utts = vec![
+            utt(0.0, 5.0, SpeakerId::Founder, "so about the rollout"),
+            utt(
+                620.0,
+                628.0,
+                SpeakerId::Prospect,
+                "Like I said, let me take this back to the team. I'm not sure.",
+            ),
+        ];
+        assert_eq!(det_signals(&utts).last_soft_t, Some(628.0));
+    }
+
+    #[test]
+    fn walk_you_through_a_slideshow_arms_the_demo_and_can_i_is_an_offer() {
+        // Pass-2.2: "let me walk you through a slideshow" started a real
+        // demo the mask missed (an F-05 fired 30 seconds into it).
+        let start = vec![utt(
+            0.0,
+            4.0,
+            SpeakerId::Founder,
+            "sure, yeah, let me walk you through a slideshow about our farm",
+        )];
+        assert_eq!(det_signals(&start).phase(), CallPhase::Demo);
+        // ...while "Can I walk you through a demo?" is an OFFER — inert
+        // until the walkthrough actually starts.
+        let offer = vec![utt(
+            0.0,
+            4.0,
+            SpeakerId::Founder,
+            "sure. yeah. can I walk you through a demo? maybe it includes all of that",
+        )];
+        assert_eq!(det_signals(&offer).phase(), CallPhase::Normal);
     }
 
     #[test]

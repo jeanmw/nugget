@@ -323,7 +323,7 @@ impl SurfaceGate {
         {
             return GateVerdict::Similar;
         }
-        if !self.would_admit_inner(tier, !source_rationed, now) {
+        if !self.would_admit_inner(tier, !source_rationed, conversion, now) {
             return GateVerdict::Cadence;
         }
         if conversion {
@@ -375,15 +375,33 @@ impl SurfaceGate {
     /// source-rationed); the timer observer peeks `capped=true` (PACE
     /// fires are push volume like any interrupt).
     pub fn would_admit(&self, tier: SurfaceTier, now: Instant) -> bool {
-        self.would_admit_inner(tier, true, now)
+        self.would_admit_inner(tier, true, false, now)
     }
 
     pub fn would_admit_uncapped(&self, tier: SurfaceTier, now: Instant) -> bool {
-        self.would_admit_inner(tier, false, now)
+        self.would_admit_inner(tier, false, false, now)
     }
 
-    fn would_admit_inner(&self, tier: SurfaceTier, capped: bool, now: Instant) -> bool {
-        if capped && self.admitted_within(TOTAL_CAP_WINDOW, now, None) >= TOTAL_CAP {
+    /// Peek for producers whose output is conversion-intent by
+    /// construction (the commitment converter): shares the conversion
+    /// criticals' TOTAL_CAP bypass below.
+    pub fn would_admit_commit(&self, tier: SurfaceTier, now: Instant) -> bool {
+        self.would_admit_inner(tier, true, true, now)
+    }
+
+    fn would_admit_inner(&self, tier: SurfaceTier, capped: bool, conversion: bool, now: Instant) -> bool {
+        // CONVERSION-intent criticals bypass the TOTAL volume cap (they
+        // remain bounded by the interrupt budget's demotion, the cadence
+        // floors, the conversion cooldown, and the converter's own 2/call
+        // cap): the Pass-2.2 sales dogfood burned all 8 rolling slots on
+        // ramble coaching, then the cap starved the CLOSE — the S-09
+        // commit nudge and the converter's gate peek both dropped at the
+        // single most valuable moment of the call. Narrowed to the
+        // conversion class deliberately: a blanket critical bypass would
+        // let demoted (ambient-rendered) criticals refill the window
+        // indefinitely and pin the cap shut against guidance.
+        let bypass = conversion && tier == SurfaceTier::CriticalNudge;
+        if capped && !bypass && self.admitted_within(TOTAL_CAP_WINDOW, now, None) >= TOTAL_CAP {
             return false;
         }
         let tier = if capped {
@@ -783,17 +801,54 @@ mod tests {
             t += Duration::from_secs(80);
             assert!(admit(&mut g, tier, text, t), "{text}");
         }
-        // 9th item inside the 30-min window: over the rate cap — and the
-        // peek agrees, so observers defer instead of consuming episodes.
+        // 9th AMBIENT item inside the 30-min window: over the rate cap —
+        // and the peek agrees, so observers defer instead of consuming
+        // episodes.
         let over = t + Duration::from_secs(80);
+        assert_eq!(
+            g.admit_at(SurfaceTier::Normal, "why the pilot stalled out", 0.0, "", false, over),
+            GateVerdict::Cadence
+        );
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::HighGuidance,
+                "who owns the budget for this",
+                0.0,
+                "",
+                false,
+                over
+            ),
+            GateVerdict::Cadence
+        );
+        // A NON-conversion critical still respects the cap (a blanket
+        // bypass would let demoted ambient-rendered criticals pin the
+        // window shut against guidance)...
         assert!(!g.would_admit(SurfaceTier::CriticalNudge, over));
         assert_eq!(
             g.admit_at(SurfaceTier::CriticalNudge, "why the pilot stalled out", 0.0, "", false, over),
             GateVerdict::Cadence
         );
-        // Once the oldest admissions age out of the window, flow resumes.
-        let later = t0 + TOTAL_CAP_WINDOW + Duration::from_secs(81);
-        assert!(admit(&mut g, SurfaceTier::Normal, "why the pilot stalled out", later));
+        // ...but a CONVERSION critical bypasses: the Pass-2.2 sales close
+        // starved exactly here — 8 slots spent on ramble coaching, then
+        // the S-09 commit nudge (and the converter's peek) dropped at the
+        // most valuable moment of the call. Bounded by the interrupt-
+        // budget demotion, floors, cooldown, and the converter's own cap.
+        assert!(g.would_admit_commit(SurfaceTier::CriticalNudge, over));
+        assert!(matches!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Get a specific date — Tuesday or Friday",
+                0.0,
+                "",
+                false,
+                over
+            ),
+            GateVerdict::Admitted { .. }
+        ));
+        // Once the admissions (including the bypassing critical at `over`)
+        // age out of the window, ambient flow resumes.
+        let later = t0 + TOTAL_CAP_WINDOW + Duration::from_secs(800);
+        assert!(admit(&mut g, SurfaceTier::Normal, "when the outage last hit them", later));
     }
 
     // ── Same-anchor arbitration (Track B) ──

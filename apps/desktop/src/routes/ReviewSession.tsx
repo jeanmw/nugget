@@ -136,19 +136,14 @@ function PostCallAdviceCard({
         <button
           type="button"
           onClick={() => onWantedLive(item)}
-          className={`shrink-0 leading-none transition-colors ${
+          className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none transition-colors ${
             item.wantedLive
-              ? "text-accent"
-              : "text-text-faint hover:text-text-muted"
+              ? "border-accent bg-accent/15 text-accent"
+              : "border-border-subtle text-text-faint hover:text-text-muted"
           }`}
-          title={
-            item.wantedLive
-              ? "Marked: you'd want this live"
-              : "I'd want this live"
-          }
-          aria-label="I'd want this live"
+          title="Record that you'd want this during the call"
         >
-          {item.wantedLive ? "★" : "☆"}
+          {item.wantedLive ? "★ Want it live" : "☆ I'd want this live"}
         </button>
       </div>
       <div className="mb-0.5 text-[11px] font-bold uppercase tracking-[0.14em] text-text-muted">

@@ -552,13 +552,37 @@ pub fn build_user_prompt_with_labels(
         total
     ));
 
-    if !nudges.is_empty() {
+    // Fired coaching and post-call advice are DIFFERENT facts: the user
+    // acted (or didn't) on the first, and never had the chance on the
+    // second. Both are audit material — the report exists to coach on
+    // what live rationing deliberately deferred — but a post-call item
+    // counted as "ignored live advice" would penalize the user for the
+    // system's own restraint (custom audits grade repeated unaddressed
+    // fires as handled-poorly).
+    let (fired, post_call): (Vec<&NudgeRow>, Vec<&NudgeRow>) =
+        nudges.iter().partition(|n| n.suppressed.is_none());
+    if !fired.is_empty() {
         lines.push(String::new());
         lines.push("## Coaching nudges that fired during the call".to_string());
-        for n in nudges {
+        for n in fired {
             lines.push(format!(
                 "- {} {} [{}] (rule: {}) quote: \"{}\"",
                 n.emoji, n.text, n.severity, n.rule, n.evidence_quote
+            ));
+        }
+    }
+    if !post_call.is_empty() {
+        lines.push(String::new());
+        lines.push(
+            "## Post-call advice (surfaced to the user ONLY after the call ended)".to_string(),
+        );
+        lines.push(
+            "The user never saw these live and could not act on them during the call. Use them as material for the report's coaching; NEVER count them as advice the user saw, followed, or ignored.".to_string(),
+        );
+        for n in post_call {
+            lines.push(format!(
+                "- {} {} (rule: {}) quote: \"{}\"",
+                n.emoji, n.text, n.rule, n.evidence_quote
             ));
         }
     }
