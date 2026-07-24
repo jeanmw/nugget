@@ -10884,8 +10884,8 @@ pub async fn compile_custom_mode_preview(
     if trimmed.is_empty() {
         return Err("description is empty".into());
     }
-    if trimmed.len() > 8_000 {
-        return Err("description exceeds 8000 character limit".into());
+    if trimmed.len() > 100_000 {
+        return Err("description exceeds 100000 character limit".into());
     }
     let install_id_str = install_id(&app);
     let source_count = url_summaries.as_ref().map_or(0, |v| v.len()) as u32;

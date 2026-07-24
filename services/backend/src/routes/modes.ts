@@ -109,7 +109,11 @@ const bodySchema = z.object({
 });
 
 const compileSchema = z.object({
-  description: z.string().min(1).max(8000),
+  // Matches the desktop caps (ModeEditor maxLength + the Rust guard in
+  // compile_custom_mode_preview). Input isn't the constraint — Opus 4.8's
+  // 1M context swallows it and the rulebook output is bounded by the rule
+  // cap — so a generous limit lets users paste whole methodology docs.
+  description: z.string().min(1).max(100000),
   // `.nullish()` (= optional + nullable). The desktop's Rust `Option<T>`
   // serializes as JSON `null` when None — `.optional()` alone would
   // reject those bodies as invalid_body even though the field is absent
@@ -708,10 +712,11 @@ export function createModesRoutes(
       // mode, and latency/cost don't matter for a one-time compile. (The
       // URL-ingestion summarizer below stays on Haiku — cheap text work.)
       model: 'claude-opus-4-8',
-      // Bumped from 6144 (a Sonnet-era value) — Opus 4.8 + lexical_match make
-      // the compiled rulebook longer, so the old cap could truncate. A response
-      // cut off at the cap is now reported distinctly as compile_truncated.
-      max_tokens: 8192,
+      // Bumped 6144 → 8192 → 12000. Long descriptions (now up to 100k chars)
+      // invite richer 12-rule rulebooks; the output is still bounded by the
+      // rule cap (~5k tokens worst case), so 12000 is headroom, not a target.
+      // A response cut off at the cap is reported distinctly as compile_truncated.
+      max_tokens: 12000,
       system: [
         {
           type: 'text',

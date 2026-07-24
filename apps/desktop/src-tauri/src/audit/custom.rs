@@ -11,8 +11,11 @@ use crate::store::{NudgeRow, UtteranceRow};
 // the most verbose report surface — uncapped keyTakeaways/nextSteps plus one
 // quote-carrying assessment per user-defined rule — so a low cap truncates
 // even short calls. 4_500 was the lowest budget of any surface and caused
-// mid-JSON truncation on dense multi-rule modes; 8_000 gives it real headroom.
-const AUDIT_MAX_TOKENS: u32 = 8_000;
+// mid-JSON truncation on dense multi-rule modes; 8_000 still truncated a dense
+// 217-utterance dogfood call (2026-07-24). 12_000 is the first-try budget;
+// `call_anthropic_audit` retries once at double this on a `max_tokens`
+// truncation, so a runaway call completes instead of losing the whole report.
+const AUDIT_MAX_TOKENS: u32 = 12_000;
 
 /// Static framing shared by every custom-mode audit, spliced after the
 /// mode-derived role line and rubric. Carries the non-negotiable
@@ -72,7 +75,9 @@ pub struct RuleAssessment {
 struct CustomAuditLlmResponse {
     #[serde(default, rename = "callSummary")]
     call_summary: Option<CallSummary>,
+    #[serde(deserialize_with = "crate::audit::string_or_lines")]
     headline: String,
+    #[serde(deserialize_with = "crate::audit::string_or_lines")]
     summary: String,
     vitals: CustomVitals,
     #[serde(rename = "ruleAssessments")]
@@ -440,6 +445,50 @@ mod tests {
                 "output schema missing field {field}"
             );
         }
+    }
+
+    #[test]
+    fn parses_summary_returned_as_array() {
+        // Dogfood 2026-07-24: the model emitted the `summary` bullet list as a
+        // JSON array instead of a single string, failing the whole report with
+        // "invalid type: sequence, expected a string at ... column 13". The
+        // tolerant deserializer must accept the array and join it with newlines.
+        let raw = r#"{
+  "callSummary": {
+    "headline": "Ellen is pre-revenue.",
+    "keyTakeaways": ["Ran a food brand ~7 years.", "Exited an AI company."],
+    "nextSteps": ["Send financials."]
+  },
+  "headline": "You let hype pass unchallenged.",
+  "summary": [
+    "- You accepted the TAM without a source.",
+    "- You didn't pin the CIO interest to a commitment."
+  ],
+  "vitals": { "founderTalkRatio": 0.4, "questionCount": 10 },
+  "ruleAssessments": []
+}"#;
+
+        let resp: CustomAuditLlmResponse =
+            serde_json::from_str(raw).expect("summary-as-array must parse");
+        assert_eq!(
+            resp.summary,
+            "- You accepted the TAM without a source.\n- You didn't pin the CIO interest to a commitment."
+        );
+        assert_eq!(resp.headline, "You let hype pass unchallenged.");
+    }
+
+    #[test]
+    fn parses_summary_returned_as_string() {
+        // The common, well-formed shape must still parse unchanged.
+        let raw = r#"{
+  "headline": "You let hype pass.",
+  "summary": "- You accepted the TAM without a source.",
+  "vitals": { "founderTalkRatio": 0.4, "questionCount": 10 },
+  "ruleAssessments": []
+}"#;
+        let resp: CustomAuditLlmResponse =
+            serde_json::from_str(raw).expect("summary-as-string must parse");
+        assert_eq!(resp.summary, "- You accepted the TAM without a source.");
     }
 
     #[test]

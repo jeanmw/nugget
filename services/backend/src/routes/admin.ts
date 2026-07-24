@@ -83,11 +83,19 @@ interface RawEventRow {
   client_ts: number;
   server_ts: number;
   attrs_json: string;
-  // Joined from install_allowlist at query time. NULL for pre-activation
-  // dogfood installs that were never bound to an email. The telemetry
-  // event itself never carries an email — it's resolved server-side here
-  // and only on the admin-authed dashboard.
+  // Resolved server-side (admin-authed only) via COALESCE(install_allowlist
+  // .email, install_attribution.email). NULL for installs that neither
+  // activated with an email nor have a manual attribution row. The
+  // telemetry event itself never carries an email.
   email: string | null;
+}
+
+interface AttributionEntry {
+  install_id: string;
+  email: string;
+  note: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
 interface RecentProviderErrorRow {
@@ -644,9 +652,11 @@ function buildSummary(db: DB): MetricsSummary {
   const recentEvents = db
     .prepare<[], RawEventRow>(
       `SELECT te.id, te.install_id, te.event_type, te.app_version, te.os, te.os_version,
-              te.client_ts, te.server_ts, te.attrs_json, ia.email AS email
+              te.client_ts, te.server_ts, te.attrs_json,
+              COALESCE(ia.email, attr.email) AS email
        FROM telemetry_events te
        LEFT JOIN install_allowlist ia ON ia.install_id = te.install_id
+       LEFT JOIN install_attribution attr ON attr.install_id = te.install_id
        ORDER BY te.server_ts DESC
        LIMIT 200`,
     )
@@ -656,12 +666,13 @@ function buildSummary(db: DB): MetricsSummary {
     .prepare<[], RecentProviderErrorRow>(
       `SELECT te.server_ts AS server_ts,
               te.install_id AS install_id,
-              ia.email AS email,
+              COALESCE(ia.email, attr.email) AS email,
               te.app_version AS app_version,
               json_extract(te.attrs_json, '$.surface') AS surface,
               json_extract(te.attrs_json, '$.code') AS code
        FROM telemetry_events te
        LEFT JOIN install_allowlist ia ON ia.install_id = te.install_id
+       LEFT JOIN install_attribution attr ON attr.install_id = te.install_id
        WHERE te.event_type = 'provider_error'
        ORDER BY te.server_ts DESC
        LIMIT 100`,
@@ -1162,6 +1173,11 @@ const installBody = z.object({
 const revokeBody = z.object({
   reason: z.string().max(280).optional(),
 });
+const attributionBody = z.object({
+  install_id: installIdSchema,
+  email: z.string().email(),
+  note: z.string().max(280).optional(),
+});
 const versionBody = z.object({
   value: z.string().regex(/^\d+\.\d+\.\d+(-[\w.]+)?$/),
 });
@@ -1352,9 +1368,66 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     return c.json({ removed: installs.remove(id) });
   });
 
+  // ── Manual attribution (dashboard-only, grants NO access) ──────
+  // Binds a telemetry install_id to an email when it doesn't resolve
+  // to an activated allowlist row (diverged desktop install ids). The
+  // metrics email joins COALESCE onto this table; the proxy gate never
+  // reads it. See migrations/0013_install_attribution.sql.
+  const listAttribution = (): AttributionEntry[] =>
+    db
+      .prepare<[], AttributionEntry>(
+        `SELECT install_id, email, note, created_at, updated_at
+           FROM install_attribution ORDER BY updated_at DESC`,
+      )
+      .all();
+
+  const upsertAttribution = (
+    id: string,
+    email: string,
+    note: string | null,
+  ): void => {
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO install_attribution (install_id, email, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(install_id) DO UPDATE SET
+         email = excluded.email,
+         note = excluded.note,
+         updated_at = excluded.updated_at`,
+    ).run(id, email, note, now, now);
+  };
+
+  app.get('/attribution', (c) => {
+    return c.json({ attribution: listAttribution() });
+  });
+
+  app.put('/attribution/:id', zValidator('json', attributionBody), (c) => {
+    const id = c.req.param('id');
+    if (!installIdSchema.safeParse(id).success) {
+      return c.json({ error: 'invalid_install_id' }, 400);
+    }
+    const body = c.req.valid('json');
+    if (body.install_id !== id) {
+      return c.json({ error: 'install_id_mismatch' }, 400);
+    }
+    upsertAttribution(id, body.email, body.note ?? null);
+    return c.json({ install_id: id, email: body.email, note: body.note ?? null });
+  });
+
+  app.delete('/attribution/:id', (c) => {
+    const id = c.req.param('id');
+    if (!installIdSchema.safeParse(id).success) {
+      return c.json({ error: 'invalid_install_id' }, 400);
+    }
+    const r = db
+      .prepare('DELETE FROM install_attribution WHERE install_id = ?')
+      .run(id);
+    return c.json({ removed: r.changes > 0 });
+  });
+
   app.get('/installs-ui', (c) => {
     const flash = c.req.query('msg') ?? null;
-    return c.html(renderInstallsForm(installs.list(), flash));
+    return c.html(renderInstallsForm(installs.list(), listAttribution(), flash));
   });
 
   app.post('/installs-ui', async (c) => {
@@ -1377,6 +1450,19 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
     if (action === 'remove') {
       installs.remove(id);
       return c.redirect('/admin/installs-ui?msg=removed');
+    }
+    if (action === 'attribute') {
+      const email = typeof form.email === 'string' ? form.email.trim() : '';
+      if (!z.string().email().safeParse(email).success) {
+        return c.redirect('/admin/installs-ui?msg=invalid_email');
+      }
+      const note = typeof form.note === 'string' ? form.note.trim() : '';
+      upsertAttribution(id, email, note || null);
+      return c.redirect('/admin/installs-ui?msg=attributed');
+    }
+    if (action === 'unattribute') {
+      db.prepare('DELETE FROM install_attribution WHERE install_id = ?').run(id);
+      return c.redirect('/admin/installs-ui?msg=unattributed');
     }
     return c.redirect('/admin/installs-ui?msg=unknown_action');
   });
@@ -1679,15 +1765,37 @@ ${flashLine}
 
 function renderInstallsForm(
   rows: ReturnType<InstallService['list']>,
+  attributions: AttributionEntry[],
   flash: string | null,
 ): string {
   const flashLine =
     flash === 'added' ? '<p class="ok">Install added.</p>'
     : flash === 'revoked' ? '<p class="ok">Install revoked.</p>'
     : flash === 'removed' ? '<p class="ok">Install removed.</p>'
+    : flash === 'attributed' ? '<p class="ok">Attribution saved.</p>'
+    : flash === 'unattributed' ? '<p class="ok">Attribution removed.</p>'
+    : flash === 'invalid_email' ? '<p class="err">A valid email is required.</p>'
     : flash === 'invalid_id' ? '<p class="err">install_id must be a UUID.</p>'
     : flash === 'unknown_action' ? '<p class="err">Unknown action.</p>'
     : '';
+
+  const attrRowHtml = attributions
+    .map(
+      (a) => `<tr>
+      <td><code>${escapeHtml(a.install_id)}</code></td>
+      <td>${escapeHtml(a.email)}</td>
+      <td>${escapeHtml(a.note ?? '')}</td>
+      <td>${new Date(a.updated_at).toISOString()}</td>
+      <td>
+        <form method="POST" action="/admin/installs-ui" style="display:inline" onsubmit="return confirm('Remove this attribution?');">
+          <input type="hidden" name="install_id" value="${escapeHtml(a.install_id)}" />
+          <input type="hidden" name="action" value="unattribute" />
+          <button type="submit">Remove</button>
+        </form>
+      </td>
+    </tr>`,
+    )
+    .join('');
 
   const rowHtml = rows
     .map(
@@ -1755,6 +1863,30 @@ ${flashLine}
 <table>
   <tr><th>install_id</th><th>status</th><th>note</th><th>added</th><th>revoked</th><th>actions</th></tr>
   ${rowHtml || '<tr><td colspan="6">no installs yet</td></tr>'}
+</table>
+
+<h2 style="margin-top:32px">Manual attribution</h2>
+<p class="desc">
+  Binds a telemetry <code>install_id</code> to an email when a tester's events
+  show <code>—</code> because their desktop stamps telemetry with a different
+  <code>install_id</code> than the one they activated with. This is
+  dashboard-only — it resolves the <em>Recent events</em> / custom-mode owner
+  columns and grants <strong>no</strong> proxy access.
+</p>
+${flashLine}
+
+<form class="add" method="POST" action="/admin/installs-ui">
+  <strong>Attribute install</strong><br />
+  <input name="install_id" placeholder="telemetry UUID (from Recent events)" required />
+  <input name="email" type="email" placeholder="email to attribute to" required />
+  <input name="note" placeholder="who / why (optional)" />
+  <input type="hidden" name="action" value="attribute" />
+  <button type="submit">Attribute</button>
+</form>
+
+<table>
+  <tr><th>install_id</th><th>email</th><th>note</th><th>updated</th><th>actions</th></tr>
+  ${attrRowHtml || '<tr><td colspan="5">no manual attributions</td></tr>'}
 </table>
 </body></html>`;
 }
@@ -2356,7 +2488,7 @@ function customModeAdminRows(db: DB): CustomModeAdminRow[] {
       `SELECT cm.id                              AS id,
               cm.label                           AS label,
               cm.install_id                      AS install_id,
-              ia.email                           AS owner_email,
+              COALESCE(ia.email, attr.email)     AS owner_email,
               cm.share_token                     AS share_token,
               cm.share_revoked_at                AS share_revoked_at,
               cm.subscribed_to_mode_id           AS subscribed_to_mode_id,
@@ -2364,6 +2496,7 @@ function customModeAdminRows(db: DB): CustomModeAdminRow[] {
               cm.created_at                      AS created_at
          FROM custom_modes cm
          LEFT JOIN install_allowlist ia ON ia.install_id = cm.install_id
+         LEFT JOIN install_attribution attr ON attr.install_id = cm.install_id
         WHERE cm.deleted_at IS NULL
         ORDER BY cm.created_at DESC`,
     )

@@ -489,12 +489,12 @@ export default function ModeEditor({
             }}
             placeholder={`e.g. I'm a seed VC taking founder pitches. I want to catch when I'm getting wooed by hype instead of probing the business — fuzzy TAM math, traction claims without comparables, founder-market-fit handwaving, no clear ask.`}
             rows={6}
-            maxLength={4000}
+            maxLength={100000}
             disabled={compiling || saving}
             className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-60"
           />
           <div className="mt-1 text-right text-[10px] text-text-faint">
-            {description.length}/4000
+            {description.length.toLocaleString()}/100,000
           </div>
 
           <div className="mt-5">
