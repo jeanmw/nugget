@@ -53,6 +53,13 @@ pub struct GuidanceCard {
     /// rationed by the gate. Defaults to "normal" (see `default_normal_priority`).
     #[serde(default = "default_normal_priority")]
     pub priority: String,
+    /// Model-emitted glyph — but the forwarder OVERWRITES it from
+    /// `nudge_type::card_family` (fixed per-family emoji, Pass-2.1), so it
+    /// must DEFAULT: the model omits `emoji` on some ticks, and without a
+    /// default the whole card failed `Vec<GuidanceCard>` deserialization
+    /// and was silently lost (2026-07-24 guidance JSON parse warnings
+    /// dropped several would-be post-call-advice cards).
+    #[serde(default)]
     pub emoji: String,
     /// Family title (the same four-word vocabulary as nudges), stamped by
     /// the forwarder from `nudge_type::card_family` — the model never
@@ -345,4 +352,25 @@ async fn call_anthropic(
     }
     tracing::warn!(raw = trimmed, "failed to parse guidance JSON");
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_deserializes_without_emoji() {
+        // The forwarder stamps the fixed per-family emoji (Pass-2.1), so
+        // the model omits `emoji` on some ticks. Before the serde default,
+        // an emoji-less card failed BOTH the Vec and the object parse and
+        // was silently lost (2026-07-24 "failed to parse guidance JSON"
+        // warnings dropped real would-be post-call advice).
+        let raw = r#"[{"kind":"anticipate","priority":"high","text":"They'll push on traction — have a number ready","evidence_quote":"all organizations stand to win"}]"#;
+        let cards: Vec<GuidanceCard> =
+            serde_json::from_str(raw).expect("emoji-less card must parse");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].kind, "anticipate");
+        assert_eq!(cards[0].priority, "high");
+        assert_eq!(cards[0].emoji, "", "emoji defaults empty; the forwarder fills it");
+    }
 }
