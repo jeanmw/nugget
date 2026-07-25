@@ -141,30 +141,4 @@ describe("AskBar", () => {
     expect(screen.getByPlaceholderText(/Ask about this call/i)).toHaveFocus();
   });
 
-  it("pins a live guidance card above the input", () => {
-    render(
-      <AskBar
-        sessionId="s1"
-        asks={[]}
-        onAsk={vi.fn()}
-        pinned={{ id: 7, emoji: "💡", text: "Ask what they pay today." }}
-      />,
-    );
-    expect(screen.getByText("Ask what they pay today.")).toBeInTheDocument();
-  });
-
-  it("dismisses the pinned guidance card", () => {
-    const onDismissPinned = vi.fn();
-    render(
-      <AskBar
-        sessionId="s1"
-        asks={[]}
-        onAsk={vi.fn()}
-        pinned={{ id: 7, emoji: "💡", text: "Ask what they pay today." }}
-        onDismissPinned={onDismissPinned}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /dismiss guidance/i }));
-    expect(onDismissPinned).toHaveBeenCalledWith(7);
-  });
 });

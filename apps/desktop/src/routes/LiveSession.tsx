@@ -6,7 +6,6 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   askSession,
   copySessionExport,
-  dismissGuidanceCard,
   getCustomMode,
   getSession,
   recordReportSurfaceOpened,
@@ -1212,20 +1211,6 @@ export default function LiveSession(): JSX.Element {
     return m;
   }, [reviewNudges, findLineForNudge]);
 
-  /** The one live card worth keeping in front of the user: the most recent
-   *  undismissed high-priority guidance. The transcript gutter carries every
-   *  card, but it scrolls away mid-call — this is the pin board the slide-in
-   *  panel used to provide, folded into the ask bar. */
-  const pinnedGuidance = useMemo(() => {
-    const live = guidanceCards.filter(
-      (c) => !c.dismissed && c.priority === "high",
-    );
-    const latest = live[live.length - 1];
-    return latest
-      ? { id: latest.id, emoji: latest.emoji, text: latest.text }
-      : null;
-  }, [guidanceCards]);
-
   /** Active (non-dismissed) guidance cards grouped by the merged-line
    *  index they anchor to. Dismissed cards vanish from the gutter so the
    *  right margin doesn't accumulate dead cards across a long call. */
@@ -1322,25 +1307,6 @@ export default function LiveSession(): JSX.Element {
       setAsks((prev) => (prev.some((a) => a.id === row.id) ? prev : [...prev, row]));
     },
     [sessionId],
-  );
-
-  const handleDismissGuidance = useCallback(
-    async (cardId: number) => {
-      // Optimistic: hide immediately so the animation runs even if the IPC is slow.
-      setGuidanceCards((prev) =>
-        prev.map((c) => (c.id === cardId ? { ...c, dismissed: true } : c)),
-      );
-      try {
-        await dismissGuidanceCard(cardId);
-      } catch (e) {
-        // Revert on failure so the card isn't lost.
-        setGuidanceCards((prev) =>
-          prev.map((c) => (c.id === cardId ? { ...c, dismissed: false } : c)),
-        );
-        console.error("failed to dismiss guidance card", e);
-      }
-    },
-    [],
   );
 
   /** `reason` defaults to a manual stop — the AutoStopBanner's `onStop`
@@ -1802,8 +1768,6 @@ export default function LiveSession(): JSX.Element {
         asks={asks}
         onAsk={handleAsk}
         endedAt={null}
-        pinned={pinnedGuidance}
-        onDismissPinned={handleDismissGuidance}
         focusSignal={askFocusSignal}
         onHistoryOpened={() => {
           void recordReportSurfaceOpened("ask_history").catch(() => {});

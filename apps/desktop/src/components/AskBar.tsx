@@ -6,15 +6,6 @@ import { useShortcut } from "@/lib/useShortcut";
 
 const EXPANDED_KEY = "nugget.askbar.expanded";
 
-/** Highest-priority live guidance, pinned above the input. The live
- *  slide-in panel used to be the only place guidance stayed put while the
- *  transcript scrolled; folding it into the bar keeps that job alive. */
-export interface PinnedGuidance {
-  id: number;
-  emoji: string;
-  text: string;
-}
-
 interface AskBarProps {
   /** null when there's no session context — the input stays visible but
    *  disabled rather than vanishing. */
@@ -25,8 +16,6 @@ interface AskBarProps {
    *  during-call ask. Comparing against this is how the during/after labels
    *  are derived — `origin` is never persisted, so there is nothing to read. */
   endedAt?: string | null;
-  pinned?: PinnedGuidance | null;
-  onDismissPinned?: (id: number) => void;
   /** Bump to expand the bar and focus the input — the pill's ask action
    *  fires `coaching:focus_ask` from a different window, so there is no
    *  shared state to drive this, only an event. */
@@ -67,8 +56,6 @@ export default function AskBar({
   asks,
   onAsk,
   endedAt,
-  pinned,
-  onDismissPinned,
   focusSignal,
   onHistoryOpened,
 }: AskBarProps): JSX.Element {
@@ -150,32 +137,6 @@ export default function AskBar({
 
   return (
     <div className="sticky bottom-0 z-30 border-t border-border-subtle bg-surface-0/95 backdrop-blur">
-      {pinned && (
-        <div className="flex items-start gap-2 border-b border-border-subtle bg-accent/5 px-5 py-2">
-          <span className="text-sm leading-none">{pinned.emoji}</span>
-          <span className="min-w-0 flex-1 text-xs leading-snug text-text-primary">
-            {pinned.text}
-          </span>
-          {onDismissPinned && (
-            <button
-              type="button"
-              onClick={() => onDismissPinned(pinned.id)}
-              aria-label="Dismiss guidance"
-              className="shrink-0 rounded p-0.5 text-text-faint transition-colors hover:text-text-primary"
-            >
-              <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
-                <path
-                  d="M3.5 3.5l7 7M10.5 3.5l-7 7"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-          )}
-        </div>
-      )}
-
       <AnimatePresence initial={false}>
         {expanded && (
           <motion.div
