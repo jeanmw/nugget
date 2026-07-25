@@ -305,6 +305,19 @@ const SOFT_COMMIT_CUES: &[&str] = &[
     "let's find a time",
     "touch base",
     "follow up with you",
+    // The 2026-07-24 sales close: "…a follow-up conversation where we
+    // scope out our use cases… towards the end of this month" agreed a
+    // NEXT meeting with no date — the converter never armed and Aylon
+    // flagged the missing Confirm-next-steps nudge. Deliberately narrow to
+    // the "follow-up conversation" phrasing: bare "another meeting" /
+    // "later meeting" / "next conversation" are unbounded substrings that
+    // also match mid-call excusals ("I've got another meeting"), declines
+    // ("no later meeting works") and agenda self-reference ("this is just
+    // a follow-up") — a false arm nags the founder for a date that isn't
+    // owed. "end of the month" is not a BOOKED day token, so the arm on a
+    // real follow-up survives to prompt for a specific date.
+    "follow-up conversation",
+    "follow up conversation",
 ];
 
 /// Day/time-agreement pattern: an explicit scheduling move plus a concrete
@@ -831,6 +844,35 @@ mod tests {
             ),
         ];
         assert_eq!(det_signals(&utts).last_soft_t, Some(628.0));
+    }
+
+    #[test]
+    fn follow_up_conversation_arms_the_converter_but_excusals_do_not() {
+        // The 2026-07-24 sales close, verbatim: a next meeting was agreed
+        // with only "the end of this month" — no concrete date — and the
+        // converter never armed, so the Confirm-next-steps nudge Aylon
+        // expected was absent. The follow-up-conversation proposal now
+        // arms it, and "end of this month" is not a BOOKED day token so the
+        // arm is not disarmed as already-secured.
+        for phrase in [
+            "i would love to have a follow-up conversation where we scope use cases toward the end of this month",
+            "why don't we do a follow up conversation to go deeper",
+        ] {
+            let utts = vec![utt(600.0, 610.0, SpeakerId::Prospect, phrase)];
+            let s = det_signals(&utts);
+            assert_eq!(s.last_soft_t, Some(610.0), "'{phrase}' must arm the converter");
+            assert!(!s.commit_already_secured(620.0), "'{phrase}' is not a dated booking");
+        }
+        // The narrowing: bare mid-call excusals must NOT arm — these were
+        // the false-positive risk that killed "another meeting"/"later
+        // meeting" as cues.
+        for phrase in [
+            "sorry, i've got another meeting in five minutes so let's wrap",
+            "no later meeting works for me this quarter",
+        ] {
+            let utts = vec![utt(600.0, 610.0, SpeakerId::Prospect, phrase)];
+            assert_eq!(det_signals(&utts).last_soft_t, None, "'{phrase}' must not arm");
+        }
     }
 
     #[test]
