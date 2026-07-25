@@ -5,6 +5,7 @@ import {
   askSession,
   clearSessionAutoCoach,
   getAudit,
+  recordReportSurfaceOpened,
   getSession,
   resumeLiveSession,
   regenerateAudit,
@@ -1165,6 +1166,9 @@ export default function ReviewSession(): JSX.Element {
           asks={asks}
           onAsk={handleAsk}
           endedAt={reviewData.endedAt}
+          onHistoryOpened={() => {
+            void recordReportSurfaceOpened("ask_history").catch(() => {});
+          }}
         />
       </>
     );

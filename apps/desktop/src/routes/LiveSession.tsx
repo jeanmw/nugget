@@ -9,6 +9,7 @@ import {
   dismissGuidanceCard,
   getCustomMode,
   getSession,
+  recordReportSurfaceOpened,
   startFileSession,
   stopFileSession,
   stopLiveSession,
@@ -1804,6 +1805,9 @@ export default function LiveSession(): JSX.Element {
         pinned={pinnedGuidance}
         onDismissPinned={handleDismissGuidance}
         focusSignal={askFocusSignal}
+        onHistoryOpened={() => {
+          void recordReportSurfaceOpened("ask_history").catch(() => {});
+        }}
       />
 
       <ModePickerModal

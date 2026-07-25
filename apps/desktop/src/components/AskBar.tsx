@@ -31,6 +31,9 @@ interface AskBarProps {
    *  fires `coaching:focus_ask` from a different window, so there is no
    *  shared state to drive this, only an event. */
   focusSignal?: number;
+  /** Fired when the history is opened. Host-supplied so this component
+   *  stays IPC-free — the telemetry call lives at the call site. */
+  onHistoryOpened?: () => void;
 }
 
 function readExpandedPref(): boolean {
@@ -67,6 +70,7 @@ export default function AskBar({
   pinned,
   onDismissPinned,
   focusSignal,
+  onHistoryOpened,
 }: AskBarProps): JSX.Element {
   const [expanded, setExpanded] = useState(readExpandedPref);
   const [question, setQuestion] = useState("");
@@ -86,9 +90,10 @@ export default function AskBar({
       } catch {
         /* ignore */
       }
+      if (next) onHistoryOpened?.();
       return next;
     });
-  }, []);
+  }, [onHistoryOpened]);
 
   // Inherited from the review sidebar this bar replaces, so the chord keeps
   // meaning "show me the side content" rather than silently dying.

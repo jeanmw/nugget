@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
+import {
+  getAudit,
+  getSession,
+  recordReportSurfaceOpened,
+  regenerateAudit,
+} from "@/lib/ipc";
 import CollapsibleSection from "@/components/CollapsibleSection";
 import DiscoveryReport from "@/components/DiscoveryReport";
 import SalesReport from "@/components/SalesReport";
@@ -47,6 +52,9 @@ export default function CoachingReport({
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [regenerating, setRegenerating] = useState(false);
   const [regenMenuOpen, setRegenMenuOpen] = useState(false);
+  // Controlled so opening it is measurable — the digest is a bet that most
+  // readers never come down here, and this is how we check.
+  const [deeperOpen, setDeeperOpen] = useState(false);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -386,7 +394,21 @@ export default function CoachingReport({
         {reclassify}
 
         <div className="mt-12">
-          <CollapsibleSection title="Deeper report" preview={deeperPreview}>
+          <CollapsibleSection
+            title="Deeper report"
+            preview={deeperPreview}
+            isOpen={deeperOpen}
+            onToggle={() => {
+              const next = !deeperOpen;
+              setDeeperOpen(next);
+              if (next) {
+                void recordReportSurfaceOpened(
+                  "deeper_report",
+                  audit.mode,
+                ).catch(() => {});
+              }
+            }}
+          >
             <div className="px-5 pb-6 pt-2">{deeperBody}</div>
           </CollapsibleSection>
         </div>

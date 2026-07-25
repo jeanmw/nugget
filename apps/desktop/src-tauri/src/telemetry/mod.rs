@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{self, Sender};
 use tokio::time::Instant;
 
 pub mod events;
-pub use events::Event;
+pub use events::{Event, ReportSurfaceOpenedAttrs};
 
 /// Compile-time backend URL. Distributable builds set this via
 /// `NUGGET_TELEMETRY_URL` at build time; local dev falls back to
