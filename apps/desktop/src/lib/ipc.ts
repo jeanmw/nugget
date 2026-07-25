@@ -344,6 +344,20 @@ export async function markOnboardingComplete(): Promise<void> {
   await invoke("mark_onboarding_complete");
 }
 
+/// Which collapsed post-call surface the user opened. Telemetry only — no
+/// content, and a custom mode reports `custom`, never its label.
+export type ReportSurface = "deeper_report" | "ask_history";
+
+/// Best-effort: records that a collapsed surface was opened. The digest-first
+/// report assumes most readers never need the full report; this is how we
+/// check. Never block a UI toggle on it.
+export async function recordReportSurfaceOpened(
+  surface: ReportSurface,
+  mode = "",
+): Promise<void> {
+  await invoke("record_report_surface_opened", { surface, mode });
+}
+
 export async function getAudit(id: SessionId): Promise<Audit> {
   return invoke<Audit>("get_audit", { id });
 }

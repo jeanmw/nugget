@@ -368,6 +368,18 @@ pub struct AuditExportedAttrs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ReportSurfaceOpenedAttrs {
+    /// Which collapsed surface was opened — `deeper_report` or
+    /// `ask_history`. A fixed slug set we choose.
+    pub surface: String,
+    /// Audit mode slug for `deeper_report` (`discovery`, `sales`,
+    /// `fundraising`, `custom`, `flex`). Empty for surfaces that have no
+    /// mode. Never a label the user typed — a custom mode reports
+    /// `custom`, not its name.
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ExportFailedAttrs {
     /// Same format slug set as `AuditExportedAttrs::format`.
     pub format: String,
@@ -622,6 +634,11 @@ pub enum Event {
     /// happen in the very first session before any relaunch aren't
     /// counted; the common permissions-relaunch path is.
     OnboardingCompleted {},
+    /// A collapsed post-call surface was opened: the digest-first report's
+    /// "Deeper report" section, or the ask bar's history. The digest is a
+    /// bet that most readers never need the full report — this is how we
+    /// find out whether that's true, and for which modes.
+    ReportSurfaceOpened(ReportSurfaceOpenedAttrs),
     /// A post-call artifact was exported to a file or copied to the
     /// clipboard. `format` is a short slug, never the content.
     AuditExported(AuditExportedAttrs),

@@ -3741,6 +3741,24 @@ pub async fn mark_onboarding_complete(app: tauri::AppHandle) -> Result<(), Strin
     Ok(())
 }
 
+/// Records that the user opened a collapsed post-call surface (the report's
+/// "Deeper report", or the ask bar's history). Telemetry is Rust-only, so the
+/// webview calls this rather than emitting directly. Best-effort: never block
+/// a UI toggle on it.
+#[tauri::command]
+pub async fn record_report_surface_opened(
+    app: tauri::AppHandle,
+    surface: String,
+    mode: String,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::ReportSurfaceOpened(
+            telemetry::ReportSurfaceOpenedAttrs { surface, mode },
+        ));
+    }
+    Ok(())
+}
+
 /// Per-permission status returned to the frontend from
 /// `request_onboarding_permissions`. Strings keep the wire shape stable
 /// even as we add platforms / permission kinds.

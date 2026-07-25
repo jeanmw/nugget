@@ -4,8 +4,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   askSession,
   clearSessionAutoCoach,
-  dismissGuidanceCard,
   getAudit,
+  recordReportSurfaceOpened,
   getSession,
   resumeLiveSession,
   regenerateAudit,
@@ -22,6 +22,7 @@ import type {
   SessionDetail,
 } from "@/lib/types";
 import AgendaList from "@/components/AgendaList";
+import AskBar from "@/components/AskBar";
 import Button from "@/components/Button";
 import CallSummarySection from "@/components/CallSummarySection";
 import CoachingReport from "@/components/CoachingReport";
@@ -29,10 +30,8 @@ import CollapsibleSection from "@/components/CollapsibleSection";
 import ExportMenu from "@/components/ExportMenu";
 import FollowupEmailSection from "@/components/FollowupEmailSection";
 import ModeBadge from "@/components/ModeBadge";
-import GuidancePanel from "@/components/GuidancePanel";
 import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
-import Sidebar from "@/components/Sidebar";
 import Tabs, { type TabSpec } from "@/components/Tabs";
 import {
   GuidanceMarginCard,
@@ -207,9 +206,6 @@ export default function ReviewSession(): JSX.Element {
     null,
   );
   const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
-  // Panel starts closed by default — the count badge on the tab signals
-  // "there's stuff in here".
-  const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -510,8 +506,8 @@ export default function ReviewSession(): JSX.Element {
   }, [reviewNudges, findLineForNudge]);
 
   /** Active (non-dismissed) guidance cards grouped by the merged-line
-   *  index they anchor to. Dismissed cards stay in the GuidancePanel
-   *  history but vanish from the gutter so the right margin doesn't
+   *  index they anchor to. Dismissed cards stay in the coaching history
+   *  but vanish from the gutter so the right margin doesn't
    *  accumulate dead cards across a long call. */
   const guidanceByLineIdx = useMemo(() => {
     const m = new Map<number, GuidanceCardRow[]>();
@@ -616,25 +612,6 @@ export default function ReviewSession(): JSX.Element {
       setAsks((prev) => [...prev, row]);
     },
     [sessionId],
-  );
-
-  const handleDismissGuidance = useCallback(
-    async (cardId: number) => {
-      // Optimistic: hide immediately so the animation runs even if the IPC is slow.
-      setGuidanceCards((prev) =>
-        prev.map((c) => (c.id === cardId ? { ...c, dismissed: true } : c)),
-      );
-      try {
-        await dismissGuidanceCard(cardId);
-      } catch (e) {
-        // Revert on failure so the card isn't lost.
-        setGuidanceCards((prev) =>
-          prev.map((c) => (c.id === cardId ? { ...c, dismissed: false } : c)),
-        );
-        console.error("failed to dismiss guidance card", e);
-      }
-    },
-    [],
   );
 
   // Stable identity: passed to CoachingReport's onAuditReady. An inline arrow
@@ -804,18 +781,6 @@ export default function ReviewSession(): JSX.Element {
 
   if (reviewData !== null) {
     const finalCount = mergedLines.filter((l) => l.is_final).length;
-
-    // The first item from the audit's "Ask next time" list (or, for
-    // custom modes, "Do next time"), falling back to the first missed
-    // follow-up — whichever exists — is the always-visible Recommended
-    // Next Action surfaced in the sidebar's pinned slot.
-    const recommendedAction =
-      (audit?.mode === "custom" || audit?.mode === "flex"
-        ? audit.recommendedNextSteps?.[0]
-        : audit?.recommendedNextQuestions?.[0]) ??
-      (audit?.mode === "discovery" ? audit.missedFollowups?.[0]?.prompt : null) ??
-      (audit?.mode === "flex" ? audit.callSummary?.nextSteps?.[0] : null) ??
-      null;
 
     const summaryTab: TabSpec = {
       id: "summary",
@@ -1186,77 +1151,26 @@ export default function ReviewSession(): JSX.Element {
           }
         />
 
-        <div className="flex" ref={scrollRef} onScroll={handleScroll}>
+        <div ref={scrollRef} onScroll={handleScroll}>
           <main className="min-w-0 flex-1 bg-surface-0">
             <Tabs
               tabs={[summaryTab, coachingTab, transcriptTab, emailTab]}
               defaultTabId="summary"
             />
           </main>
-          <Sidebar
-            title="Coaching"
-            pinned={
-              recommendedAction ? (
-                <div>
-                  <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                    Recommended next action
-                  </div>
-                  <p className="mt-1 text-sm leading-snug text-text-primary">
-                    {recommendedAction}
-                  </p>
-                </div>
-              ) : (
-                <div className="text-xs text-text-faint">
-                  Generate the coaching report to see your recommended next action.
-                </div>
-              )
-            }
-          >
-            <div className="space-y-3">
-              <div className="text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                Guidance for this call
-              </div>
-              {guidanceCards.length === 0 ? (
-                <p className="text-xs text-text-faint">
-                  No guidance was surfaced during this session.
-                </p>
-              ) : (
-                <ul className="flex flex-col gap-2">
-                  {guidanceCards.map((card) => (
-                    <li
-                      key={card.id}
-                      className="rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-xs leading-snug"
-                    >
-                      <div className="flex items-start gap-2">
-                        <span className="text-sm leading-none">{card.emoji}</span>
-                        <span className="flex-1 text-text-primary">{card.text}</span>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                className="w-full"
-                onClick={() => setIsGuidanceOpen(true)}
-              >
-                Ask Nugget
-              </Button>
-            </div>
-          </Sidebar>
         </div>
 
-        <GuidancePanel
-          cards={guidanceCards}
-          asks={asks}
+        {/* One ask surface for the whole page — it spans every tab rather
+            than living inside one, so a question is always one click away
+            whether you're reading the report or the transcript. */}
+        <AskBar
           sessionId={activeSessionId}
-          isOpen={isGuidanceOpen}
-          onToggle={() => setIsGuidanceOpen((v) => !v)}
-          onDismiss={handleDismissGuidance}
+          asks={asks}
           onAsk={handleAsk}
-          readOnly={true}
-          hideTrigger={true}
+          endedAt={reviewData.endedAt}
+          onHistoryOpened={() => {
+            void recordReportSurfaceOpened("ask_history").catch(() => {});
+          }}
         />
       </>
     );

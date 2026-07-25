@@ -417,6 +417,7 @@ pub fn run() {
             commands::get_upcoming_calendar_events,
             commands::record_upcoming_call_started,
             commands::mark_onboarding_complete,
+            commands::record_report_surface_opened,
             commands::record_update_accepted,
             commands::record_update_downloaded,
             commands::record_update_installed,

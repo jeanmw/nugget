@@ -168,6 +168,14 @@ Emit one entry per rule, in the same order as the rubric. Do not invent rules or
 - `founderTalkRatio` — 0.0–1.0, the share of talk time taken by the user (the person running the call), computed from the speaker stats in the user prompt.
 - `questionCount` — the number of questions the user asked across the whole call.
 
+## Length discipline
+The report renders as a scannable digest, not prose. Respect these caps exactly:
+- `headline` — ONE sentence, max 25 words. It is the single big-picture takeaway read first.
+- Every win/miss item's `headline` — a punchy full sentence in second person, 10-14 words. NOT a noun-phrase label: write "You accepted a hypothetical instead of asking what happened last time", never "Hypothetical accepted".
+- Every `commentary` — a markdown bullet list, 1-3 lines. Every line starts with `- `, one short sentence, max 25 words. NEVER a paragraph.
+- Every recommended question / next step — max 15 words, the action or question first, no trailing rationale clause.
+Any field described below as prose must still come back as `- ` bullets, one sentence per line. Never emit a paragraph anywhere in this JSON.
+
 ## Output format
 Return ONLY valid JSON (no markdown fences):
 {
@@ -176,16 +184,16 @@ Return ONLY valid JSON (no markdown fences):
     "keyTakeaways": ["Bullet about the counterpart's world", "...as many as the call warrants"],
     "nextSteps": ["Imperative phrase for an agreed next step", "..."]
   },
-  "headline": "One sentence: the single biggest methodology takeaway from this call.",
+  "headline": "The single biggest methodology takeaway. ONE sentence, max 25 words, second person.",
   "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief exchange might need 3, a substantive call 10+. Cover every load-bearing moment tied to the rules above — what worked, what was missed — but don't pad. Cite specific quotes where they sharpen the point. Pair each miss with the move that would have worked.",
   "vitals": { "founderTalkRatio": 0.0-1.0, "questionCount": 0 },
   "ruleAssessments": [
-    { "ruleId": "...", "ruleName": "...", "arose": true, "handling": "well|mixed|poorly", "note": "...", "quote": "exact transcript quote" }
+    { "ruleId": "...", "ruleName": "...", "arose": true, "handling": "well|mixed|poorly", "note": "- One short sentence per line, never a paragraph", "quote": "exact transcript quote" }
   ],
   "highlights": [
-    { "kind": "win"|"miss", "headline": "Short label", "quote": "Exact quote from transcript", "commentary": "Why this matters" }
+    { "kind": "win"|"miss", "headline": "Punchy second-person sentence, 10-14 words", "quote": "Exact quote from transcript", "commentary": "- One short sentence per line\n- Max 25 words each, 1-3 lines, never a paragraph" }
   ],
-  "recommendedNextSteps": ["Concrete next step or question for the follow-up", "..."]
+  "recommendedNextSteps": ["Concrete next step or question, max 15 words", "..."]
 }
 
 Include 2-4 highlights (mix of wins and misses; at least one miss if the call had one). 3-5 recommendedNextSteps that would convert vague signal into concrete evidence or a real commitment. Every quote must be a real substring from the transcript."###);

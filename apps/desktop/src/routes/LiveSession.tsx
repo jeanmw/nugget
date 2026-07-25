@@ -9,6 +9,7 @@ import {
   dismissGuidanceCard,
   getCustomMode,
   getSession,
+  recordReportSurfaceOpened,
   startFileSession,
   stopFileSession,
   stopLiveSession,
@@ -40,7 +41,7 @@ import AgendaPanel from "@/components/AgendaPanel";
 import AutoStopBanner from "@/components/AutoStopBanner";
 import Breadcrumb from "@/components/Breadcrumb";
 import Button from "@/components/Button";
-import GuidancePanel from "@/components/GuidancePanel";
+import AskBar from "@/components/AskBar";
 import ModeConfirmBanner from "@/components/ModeConfirmBanner";
 import ModePickerModal from "@/components/ModePickerModal";
 import PageHeader from "@/components/PageHeader";
@@ -517,7 +518,8 @@ export default function LiveSession(): JSX.Element {
   const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   // Panel starts closed on live/file; in review we keep it closed by default
   // too — the count badge on the tab signals "there's stuff in here".
-  const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
+  // Bumped by the pill's coaching:focus_ask event to open the ask bar.
+  const [askFocusSignal, setAskFocusSignal] = useState(0);
   // Live view defaults to "coaching feed" — nudge + guidance cards are the
   // primary surface, transcript is a secondary toggle. Reduces mental load
   // mid-call by removing the wall-of-text transcript that was previously
@@ -1210,10 +1212,23 @@ export default function LiveSession(): JSX.Element {
     return m;
   }, [reviewNudges, findLineForNudge]);
 
+  /** The one live card worth keeping in front of the user: the most recent
+   *  undismissed high-priority guidance. The transcript gutter carries every
+   *  card, but it scrolls away mid-call — this is the pin board the slide-in
+   *  panel used to provide, folded into the ask bar. */
+  const pinnedGuidance = useMemo(() => {
+    const live = guidanceCards.filter(
+      (c) => !c.dismissed && c.priority === "high",
+    );
+    const latest = live[live.length - 1];
+    return latest
+      ? { id: latest.id, emoji: latest.emoji, text: latest.text }
+      : null;
+  }, [guidanceCards]);
+
   /** Active (non-dismissed) guidance cards grouped by the merged-line
-   *  index they anchor to. Dismissed cards stay in the GuidancePanel
-   *  history but vanish from the gutter so the right margin doesn't
-   *  accumulate dead cards across a long call. */
+   *  index they anchor to. Dismissed cards vanish from the gutter so the
+   *  right margin doesn't accumulate dead cards across a long call. */
   const guidanceByLineIdx = useMemo(() => {
     const m = new Map<number, GuidanceCardRow[]>();
     for (const c of guidanceCards) {
@@ -1381,7 +1396,7 @@ export default function LiveSession(): JSX.Element {
     const unlisteners: UnlistenFn[] = [];
 
     listen("coaching:focus_ask", () => {
-      setIsGuidanceOpen(true);
+      setAskFocusSignal((n) => n + 1);
     }).then((u) => {
       if (cancelled) u();
       else unlisteners.push(u);
@@ -1776,17 +1791,23 @@ export default function LiveSession(): JSX.Element {
         sessionId={sessionId}
       />
 
-      <GuidancePanel
-        cards={guidanceCards}
-        asks={asks}
+      {/* One ask surface, same component as the review page. The
+          highest-priority live card pins above the input: the transcript
+          gutter still carries every card, but that scrolls away mid-call,
+          and this is what the slide-in panel's pin board used to do. The
+          overlay toggle is NOT passed — it already lives unconditionally in
+          the header subtitle row. */}
+      <AskBar
         sessionId={sessionId}
-        isOpen={isGuidanceOpen}
-        onToggle={() => setIsGuidanceOpen((v) => !v)}
-        onDismiss={handleDismissGuidance}
+        asks={asks}
         onAsk={handleAsk}
-        readOnly={false}
-        overlayVisible={overlayVisible}
-        onToggleOverlay={handleToggleOverlay}
+        endedAt={null}
+        pinned={pinnedGuidance}
+        onDismissPinned={handleDismissGuidance}
+        focusSignal={askFocusSignal}
+        onHistoryOpened={() => {
+          void recordReportSurfaceOpened("ask_history").catch(() => {});
+        }}
       />
 
       <ModePickerModal
