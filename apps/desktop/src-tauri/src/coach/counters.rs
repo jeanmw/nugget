@@ -53,6 +53,12 @@ pub struct CoachDropCounters {
     /// (persistent re-emitted intent — same kind on the same moment, or
     /// near-verbatim same advice).
     pub debounce_guidance: AtomicU32,
+    /// Guidance cards deferred to post-call advice by GENRE (Pass-2.3):
+    /// `anticipate` cards in builtin modes are reflective coaching, not
+    /// live interventions. Distinct from `phase_mask` (Demo/WindDown) so
+    /// the metric doesn't conflate the two — genre is the dominant defer
+    /// reason in a Q&A-heavy pitch.
+    pub genre_guidance: AtomicU32,
 }
 
 impl CoachDropCounters {
@@ -72,6 +78,7 @@ impl CoachDropCounters {
             anchor_nudge: self.anchor_nudge.load(Ordering::Relaxed),
             anchor_guidance: self.anchor_guidance.load(Ordering::Relaxed),
             debounce_guidance: self.debounce_guidance.load(Ordering::Relaxed),
+            genre_guidance: self.genre_guidance.load(Ordering::Relaxed),
         }
     }
 }
@@ -94,6 +101,7 @@ pub struct CoachDropSnapshot {
     pub anchor_nudge: u32,
     pub anchor_guidance: u32,
     pub debounce_guidance: u32,
+    pub genre_guidance: u32,
 }
 
 #[cfg(test)]
@@ -121,7 +129,7 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize snapshot");
         assert_eq!(
             json,
-            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0,\"secured\":0,\"phase_mask\":0,\"anchor_nudge\":0,\"anchor_guidance\":0,\"debounce_guidance\":0}"
+            "{\"gate_nudge\":2,\"gate_guidance\":1,\"similar_nudge\":4,\"similar_guidance\":0,\"debounce\":3,\"dwell\":0,\"answer_grace\":0,\"probe_settle\":0,\"exclusion\":0,\"secured\":0,\"phase_mask\":0,\"anchor_nudge\":0,\"anchor_guidance\":0,\"debounce_guidance\":0,\"genre_guidance\":0}"
         );
     }
 }

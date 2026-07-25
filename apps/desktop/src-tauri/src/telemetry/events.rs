@@ -200,6 +200,11 @@ pub struct SessionEndedAttrs {
     /// Guidance cards dropped by the guidance loop's offer-time debounce.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coach_debounce_dropped_cards: Option<u32>,
+    /// Guidance cards deferred to post-call advice by genre (Pass-2.3:
+    /// `anticipate` cards in builtin modes). Distinct from the phase-mask
+    /// count so the dominant defer reason is measurable on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_genre_dropped_cards: Option<u32>,
     pub completed: bool,
     /// Live stereo (mic + system) sessions only: `true` when the system-audio
     /// channel (the remote party) never carried audio while the founder's mic
@@ -990,6 +995,7 @@ mod tests {
             coach_anchor_dropped_nudges: None,
             coach_anchor_dropped_cards: None,
             coach_debounce_dropped_cards: None,
+            coach_genre_dropped_cards: None,
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1031,6 +1037,7 @@ mod tests {
             coach_anchor_dropped_nudges: None,
             coach_anchor_dropped_cards: None,
             coach_debounce_dropped_cards: None,
+            coach_genre_dropped_cards: None,
             completed: true,
             sys_channel_silent: Some(true),
             sys_active_pct: Some(0),
@@ -1070,6 +1077,7 @@ mod tests {
             coach_anchor_dropped_nudges: Some(8),
             coach_anchor_dropped_cards: Some(9),
             coach_debounce_dropped_cards: Some(10),
+            coach_genre_dropped_cards: Some(11),
             completed: true,
             sys_channel_silent: None,
             sys_active_pct: None,
@@ -1097,6 +1105,7 @@ mod tests {
         assert_eq!(v["attrs"]["coach_anchor_dropped_nudges"], 8);
         assert_eq!(v["attrs"]["coach_anchor_dropped_cards"], 9);
         assert_eq!(v["attrs"]["coach_debounce_dropped_cards"], 10);
+        assert_eq!(v["attrs"]["coach_genre_dropped_cards"], 11);
     }
 
     #[test]
@@ -1127,6 +1136,7 @@ mod tests {
                 coach_anchor_dropped_nudges: None,
                 coach_anchor_dropped_cards: None,
                 coach_debounce_dropped_cards: None,
+            coach_genre_dropped_cards: None,
                 completed: true,
                 sys_channel_silent: None,
                 sys_active_pct: None,

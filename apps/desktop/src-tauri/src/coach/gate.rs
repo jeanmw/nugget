@@ -306,6 +306,44 @@ impl SurfaceGate {
         source_rationed: bool,
         now: Instant,
     ) -> GateVerdict {
+        self.admit_at_inner(tier, text, t_anchor, quote, source_rationed, false, now)
+    }
+
+    /// Commit-family–aware admission. `commit_family`: the CALLER knows,
+    /// from the item's TYPE, that this is a commitment-conversion ask —
+    /// more reliable than its text. A commit-family NUDGE (nudge_type
+    /// "commit": F-03b, S-09, the converter's CONVERT-01) carries no
+    /// lexical booking cue in its body ("Say exactly what you'll send…")
+    /// yet is the call's most valuable moment. Deriving conversion from
+    /// text ALONE (the Pass-2.2 shape) dropped it at the TOTAL cap while
+    /// the converter's own `would_admit_commit` peek said yes — peek and
+    /// admit disagreed and the close starved (2026-07-24 fundraising
+    /// dogfood). The hint is OR'd with the text derivation, so it only
+    /// ever ADMITS more, never less; cards call the plain `admit_at`
+    /// (their text carries the cue).
+    pub fn admit_at_commit_aware(
+        &mut self,
+        tier: SurfaceTier,
+        text: &str,
+        t_anchor: f64,
+        quote: &str,
+        source_rationed: bool,
+        commit_family: bool,
+        now: Instant,
+    ) -> GateVerdict {
+        self.admit_at_inner(tier, text, t_anchor, quote, source_rationed, commit_family, now)
+    }
+
+    fn admit_at_inner(
+        &mut self,
+        tier: SurfaceTier,
+        text: &str,
+        t_anchor: f64,
+        quote: &str,
+        source_rationed: bool,
+        commit_family: bool,
+        now: Instant,
+    ) -> GateVerdict {
         if self.is_similar_to_recent(text, now) {
             return GateVerdict::Similar;
         }
@@ -314,7 +352,8 @@ impl SurfaceGate {
         }
         // Conversion-intent cooldown: same-intent-different-anchor repeats
         // in a closing cluster. Commit-tier nudges pass (and re-arm it).
-        let conversion = !source_rationed && crate::coach::phase::is_conversion_card(text);
+        let conversion =
+            !source_rationed && (commit_family || crate::coach::phase::is_conversion_card(text));
         if conversion
             && tier != SurfaceTier::CriticalNudge
             && self
@@ -849,6 +888,63 @@ mod tests {
         // age out of the window, ambient flow resumes.
         let later = t0 + TOTAL_CAP_WINDOW + Duration::from_secs(800);
         assert!(admit(&mut g, SurfaceTier::Normal, "when the outage last hit them", later));
+    }
+
+    #[test]
+    fn commit_family_hint_bypasses_cap_when_text_carries_no_cue() {
+        // The 2026-07-24 fundraising close: the cap filled with ambient
+        // guidance, then F-03b ("Say exactly what you'll send and when")
+        // and CONVERT-01 ("Send data room by end of week, confirm receipt
+        // Thursday") both dropped at TOTAL cap — their bodies carry no
+        // lexical booking cue, so text-derived conversion missed them, yet
+        // the converter's `would_admit_commit` peek said the gate was open.
+        // The commit-family TYPE hint closes that peek/admit gap.
+        // Distinct texts so the content memory never intervenes — this
+        // test is about the cap, not near-verbatim rejection.
+        let fillers = [
+            "ask about the budget owner",
+            "pin the rollout date down",
+            "what broke last tuesday",
+            "who signs the contract",
+            "how long onboarding took",
+            "what the workaround costs",
+            "when the outage happened",
+            "which vendor they replaced",
+        ];
+        let mut g = SurfaceGate::new(discovery());
+        let t0 = Instant::now();
+        let mut t = t0;
+        for text in fillers {
+            t += Duration::from_secs(80);
+            assert!(admit(&mut g, SurfaceTier::Normal, text, t));
+        }
+        let over = t + Duration::from_secs(80);
+        // Text-derived conversion is blind to this body → capped.
+        assert_eq!(
+            g.admit_at(
+                SurfaceTier::CriticalNudge,
+                "Say exactly what you'll send and when you'll send it.",
+                0.0,
+                "",
+                false,
+                over
+            ),
+            GateVerdict::Cadence,
+            "commit body without a booking keyword is capped without the type hint"
+        );
+        // The commit-family hint restores the bypass the peek assumed.
+        assert!(matches!(
+            g.admit_at_commit_aware(
+                SurfaceTier::CriticalNudge,
+                "Say exactly what you'll send and when you'll send it.",
+                0.0,
+                "",
+                false,
+                true,
+                over
+            ),
+            GateVerdict::Admitted { .. }
+        ));
     }
 
     // ── Same-anchor arbitration (Track B) ──

@@ -106,6 +106,20 @@ pub fn card_family(kind: &str, text: &str) -> NudgeType {
     }
 }
 
+/// Whether a guidance card should be DEFERRED to post-call advice rather
+/// than surfaced live (Pass-2.3). The `anticipate` genre ("They'll push
+/// on X", "They just asked Y — answer it") is reflective coaching, not a
+/// live intervention: every such card across the 2026-07-24 dogfood was
+/// rated "good post-call, not worth live attention" — predicting a
+/// question the founder can't newly answer mid-call isn't actionable, and
+/// the genre flooded a Q&A-heavy pitch while starving the close. A
+/// conversion-shaped anticipate card is a commit move and stays live.
+/// `shape_enforced` scopes this to builtin coaches; authored custom modes
+/// keep their guidance behavior.
+pub fn card_defers_to_post_call(shape_enforced: bool, kind: &str, text: &str) -> bool {
+    shape_enforced && kind == "anticipate" && !crate::coach::phase::is_conversion_card(text)
+}
+
 fn family_type(family: RuleFamily) -> NudgeType {
     match family {
         RuleFamily::StopAndRedirect | RuleFamily::ReAnchor => NudgeType::HeadsUp,
@@ -313,6 +327,25 @@ mod tests {
         let mut n = nudge("F-04", "Unforced error", "suggestion");
         p.apply(&mut n);
         assert_eq!((n.severity.as_str(), n.label.as_str()), ("critical", "Pause"));
+    }
+
+    #[test]
+    fn anticipate_cards_defer_to_post_call_in_builtin_modes_only() {
+        // Reflective anticipation → post-call (the 2026-07-24 fundraising
+        // flood: 6 of 8 live items were anticipate cards, all rated
+        // post-call).
+        assert!(card_defers_to_post_call(true, "anticipate", "They'll push on traction next"));
+        // A conversion-shaped anticipate card is a commit move — stays live.
+        assert!(!card_defers_to_post_call(
+            true,
+            "anticipate",
+            "Ask to book the follow-up call Thursday"
+        ));
+        // Actionable genres (Get specific / ask-back) always stay live.
+        assert!(!card_defers_to_post_call(true, "follow_up", "What did that cost you last quarter?"));
+        assert!(!card_defers_to_post_call(true, "verify", "Has security ever blocked a purchase?"));
+        // Custom/generated coaches keep their authored guidance behavior.
+        assert!(!card_defers_to_post_call(false, "anticipate", "They'll push on traction next"));
     }
 
     #[test]

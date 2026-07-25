@@ -809,7 +809,7 @@ fn spawn_guidance_pipeline(
         let mut recent_suppressed: Vec<(String, std::time::Instant)> = Vec::new();
         let mut last_suppressed_conversion: Option<std::time::Instant> = None;
         let mut advice_reason = |text: &str, conversion: bool, reason: &'static str| {
-            if !matches!(reason, "cadence" | "phase") {
+            if !matches!(reason, "cadence" | "phase" | "genre") {
                 return reason;
             }
             let now = std::time::Instant::now();
@@ -845,6 +845,34 @@ fn spawn_guidance_pipeline(
             // which the secured guard still governs).
             let signals = { buffer_for_card_masks.lock().await.det_signals() };
             let conversion = crate::coach::phase::is_conversion_card(&card.text);
+            // Anticipate cards ("They'll push on X", "They just asked Y —
+            // answer it") are reflective coaching, not live interventions:
+            // every such card across the 2026-07-24 dogfood was rated
+            // "good post-call, not worth live attention" — predicting a
+            // question the founder can't newly answer mid-call isn't
+            // actionable, and the genre flooded a Q&A-heavy pitch (6 of 8
+            // live items) while starving the close. Route the genre to
+            // post-call advice in builtin modes; a conversion-shaped
+            // anticipate card is a commit move and stays live. Custom
+            // modes keep their authored guidance behavior (shape_enforced
+            // is false for them).
+            if crate::coach::nudge_type::card_defers_to_post_call(
+                shape_enforced,
+                &card.kind,
+                &card.text,
+            ) {
+                drop_counters
+                    .genre_guidance
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::info!(
+                    kind = %card.kind,
+                    text = %card.text,
+                    "genre: anticipate card routed to post-call advice"
+                );
+                let reason = advice_reason(&card.text, conversion, "genre");
+                let _ = persist_card_row(&db, &session_id, &card, reason).await;
+                continue;
+            }
             let masked = match signals.phase() {
                 crate::coach::phase::CallPhase::Normal => {
                     conversion && signals.commit_already_secured(card.t_anchor)
@@ -1171,14 +1199,22 @@ fn gate_admit_nudge(
     } else {
         nudge.t_anchor
     };
+    // Commit-family by TYPE, not text: the converter's CONVERT-01, F-03b,
+    // S-09 etc. carry nudge_type "commit" but no lexical booking cue, so
+    // the gate's text-derived `is_conversion_card` misses them and the
+    // TOTAL cap starves the close (2026-07-24 fundraising dogfood). The
+    // hint OR's with the text derivation — a commit-type nudge always
+    // gets the conversion cap-bypass its `would_admit_commit` peek assumed.
+    let commit_family = nudge.nudge_type.as_deref() == Some("commit");
     let verdict = {
         let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-        gate.admit_at(
+        gate.admit_at_commit_aware(
             tier,
             dedup_text,
             gate_anchor,
             &nudge.evidence_quote,
             source_rationed,
+            commit_family,
             std::time::Instant::now(),
         )
     };
@@ -3257,10 +3293,10 @@ fn spawn_audit_generation(app: &tauri::AppHandle, session_id: String) {
         // anywhere) stay out entirely.
         session_data
             .nudges
-            .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+            .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase") | Some("genre")));
         session_data
             .guidance
-            .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+            .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase") | Some("genre")));
         merge_advice_cards_for_audit(&mut session_data);
 
         if session_data.utterances.is_empty() {
@@ -4267,6 +4303,7 @@ pub async fn stop_file_session(app: tauri::AppHandle, session_id: String) -> Res
                 coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
                 coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
                 coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
+                coach_genre_dropped_cards: drop_snapshot.map(|s| s.genre_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -4933,6 +4970,7 @@ pub async fn stop_practice_session(
                 coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
                 coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
                 coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
+                coach_genre_dropped_cards: drop_snapshot.map(|s| s.genre_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent: None,
@@ -6643,6 +6681,7 @@ pub async fn stop_live_session(
                 coach_anchor_dropped_nudges: drop_snapshot.map(|s| s.anchor_nudge),
                 coach_anchor_dropped_cards: drop_snapshot.map(|s| s.anchor_guidance),
                 coach_debounce_dropped_cards: drop_snapshot.map(|s| s.debounce_guidance),
+                coach_genre_dropped_cards: drop_snapshot.map(|s| s.genre_guidance),
                 coach_dwell_dropped: drop_snapshot.map(|s| s.dwell),
                 completed: true,
                 sys_channel_silent,
@@ -8067,10 +8106,10 @@ async fn render_session_export(
     // header). Duplicate-class drops never render anywhere.
     session_data
         .nudges
-        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase") | Some("genre")));
     session_data
         .guidance
-        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase") | Some("genre")));
 
     let audit_json = {
         let db_for_audit = Arc::clone(&db);
@@ -9533,10 +9572,10 @@ async fn regenerate_audit_run(
     // (see spawn_audit_generation — the prompt builder separates the two).
     session_data
         .nudges
-        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        .retain(|n| matches!(n.suppressed.as_deref(), None | Some("cadence") | Some("phase") | Some("genre")));
     session_data
         .guidance
-        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase")));
+        .retain(|g| matches!(g.suppressed.as_deref(), None | Some("cadence") | Some("phase") | Some("genre")));
     merge_advice_cards_for_audit(&mut session_data);
 
     if session_data.utterances.is_empty() {

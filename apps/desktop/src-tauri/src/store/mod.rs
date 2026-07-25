@@ -318,7 +318,7 @@ pub struct GuidanceCardRow {
     pub created_at: String,
     pub dismissed: bool,
     /// Drop-reason slug when the card never surfaced live ("cadence"|
-    /// "similar"|"anchor"|"phase"|"secured"). NULL = surfaced.
+    /// "similar"|"anchor"|"phase"|"secured"|"genre"). NULL = surfaced.
     #[serde(default)]
     pub suppressed: Option<String>,
     /// Review-surface "I'd have wanted this live" tap.

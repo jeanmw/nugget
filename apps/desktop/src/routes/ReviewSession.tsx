@@ -112,11 +112,13 @@ type SuppressedItem = {
 };
 
 /** Only genuinely-withheld advice surfaces post-call: rate-limited
- *  ("cadence") and demo/wind-down-masked ("phase") items. Duplicate-class
- *  drops (similar/anchor/secured — the system blocking a repeat) stay in
- *  the DB for tuning but never render: nobody needs to see that a
- *  duplicate was blocked (Pass-2.1 feedback). */
-const POST_CALL_ADVICE_REASONS = new Set(["cadence", "phase"]);
+ *  ("cadence"), demo/wind-down-masked ("phase"), and genre-routed
+ *  ("genre" — anticipate cards deliberately deferred from live in builtin
+ *  modes, Pass-2.3) items. Duplicate-class drops (similar/anchor/secured —
+ *  the system blocking a repeat) stay in the DB for tuning but never
+ *  render: nobody needs to see that a duplicate was blocked (Pass-2.1
+ *  feedback). */
+const POST_CALL_ADVICE_REASONS = new Set(["cadence", "phase", "genre"]);
 
 /** Inline post-call advice card: same gutter as live coaching, dashed to
  *  read as "this did NOT fire live", with the preference star. */

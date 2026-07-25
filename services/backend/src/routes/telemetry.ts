@@ -145,6 +145,9 @@ const eventSchema = z.discriminatedUnion('type', [
       coach_anchor_dropped_nudges: z.number().int().nonnegative().max(10_000).optional(),
       coach_anchor_dropped_cards: z.number().int().nonnegative().max(10_000).optional(),
       coach_debounce_dropped_cards: z.number().int().nonnegative().max(10_000).optional(),
+      // Guidance cards deferred to post-call advice by genre (Pass-2.3:
+      // anticipate cards in builtin modes). Counts only, like every drop reason.
+      coach_genre_dropped_cards: z.number().int().nonnegative().max(10_000).optional(),
       completed: z.boolean(),
       // Added later — optional so clients predating audio-channel health
       // still validate. Live stereo sessions only: sys_channel_silent=true
