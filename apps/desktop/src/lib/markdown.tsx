@@ -1,5 +1,5 @@
 /** Tiny markdown renderer for ask-answer surfaces (the full-window
- *  GuidancePanel and the compact pill overlay share this).
+ *  the ask bar and the compact pill overlay share this).
  *
  *  The models hand back standard markdown (bold, dash lists, paragraphs
  *  separated by blank lines). We don't need full markdown — no links, no

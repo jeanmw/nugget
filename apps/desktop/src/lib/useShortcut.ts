@@ -9,7 +9,7 @@ import { useEffect, useRef } from "react";
  *   cmd+,           → Settings
  *   cmd+/           → Help
  *   cmd+1..cmd+4    → review-page tabs (Phase B.1)
- *   cmd+\           → review-page sidebar toggle (Phase B.1)
+ *   cmd+\           → ask bar collapse/expand (review + live)
  */
 export function useShortcut(
   chord: string,
