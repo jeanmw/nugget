@@ -119,6 +119,14 @@ These three fields capture what was learned about the investor's perspective and
 - **callSummary.keyTakeaways** — array of substantive bullets, one fact or signal per bullet about the investor's interests, concerns, or the meeting's content. No behavioral observations. **The number of bullets scales with the call: a brief 5-minute exchange might warrant 3 bullets, a dense 45-minute call 12 or more. Capture every substantive thing learned — don't truncate a rich call to a fixed count, and don't pad a short one. Each bullet stays to a single clear line, but there is no cap on how many.**
 - **callSummary.nextSteps** — array of action items as short imperative phrases. ONLY include items explicitly discussed and agreed on during the call. Include as many as were genuinely agreed — no cap. Empty array if no next steps were explicitly discussed — do NOT invent items.
 
+## Length discipline
+The report renders as a scannable digest, not prose. Respect these caps exactly:
+- `headline` — ONE sentence, max 25 words. It is the single big-picture takeaway read first.
+- Every win/miss item's `headline` — a punchy full sentence in second person, 10-14 words. NOT a noun-phrase label: write "You accepted a hypothetical instead of asking what happened last time", never "Hypothetical accepted".
+- Every `commentary` — a markdown bullet list, 1-3 lines. Every line starts with `- `, one short sentence, max 25 words. NEVER a paragraph.
+- Every recommended question / next step — max 15 words, the action or question first, no trailing rationale clause.
+Any field described below as prose must still come back as `- ` bullets, one sentence per line. Never emit a paragraph anywhere in this JSON.
+
 ## Output format
 Return ONLY valid JSON (no markdown fences):
 {
@@ -127,7 +135,7 @@ Return ONLY valid JSON (no markdown fences):
     "keyTakeaways": ["Bullet about investor/meeting substance (max ~25 words)", "..."],
     "nextSteps": ["Imperative phrase for agreed next step", "..."]
   },
-  "headline": "One sentence — the most important honest read on how this meeting went",
+  "headline": "The most important honest read on how this meeting went. ONE sentence, max 25 words.",
   "investorResponse": {
     "engagementTrajectory": "How investor engagement shifted over the meeting, anchored in observable behavior",
     "specificQuestionsAsked": ["Substantive question 1", "..."],
@@ -136,17 +144,17 @@ Return ONLY valid JSON (no markdown fences):
     "attributionCaveat": "string (see attribution caveat rule) or null"
   },
   "behavioralObservations": [
-    {"timestamp": "[mm:ss]", "observation": "What happened", "quote": "Exact transcript quote", "recommendation": "What to do differently or null"}
+    {"timestamp": "[mm:ss]", "observation": "- What happened, one short sentence per line, never a paragraph", "quote": "Exact transcript quote", "recommendation": "What to do differently, max 15 words, or null"}
   ],
   "unvoicedConcerns": [
     {"concern": "What the investor is likely thinking", "reasoning": "Transcript evidence for this inference"}
   ],
   "highlights": [
-    {"kind": "win|miss", "headline": "Short label", "quote": "Exact quote from transcript", "commentary": "Why this matters"}
+    {"kind": "win|miss", "headline": "Punchy second-person sentence, 10-14 words", "quote": "Exact quote from transcript", "commentary": "- One short sentence per line\n- Max 25 words each, 1-3 lines, never a paragraph"}
   ],
   "recommendedFollowupActions": ["Concrete action for next 24-72 hours", "..."],
-  "whatToDoDifferently": ["Specific behavioral change grounded in a transcript moment", "..."],
-  "recommendedNextQuestions": ["Question for next meeting", "..."],
+  "whatToDoDifferently": ["Specific behavioral change, max 15 words", "..."],
+  "recommendedNextQuestions": ["Question for next meeting, max 15 words", "..."],
   "followupEmailContext": {
     "suggestedFollowupType": "concrete_next_step|send_requested_materials|push_for_decision|address_objections|thank_and_step_away",
     "nextStepCaptured": true|false,

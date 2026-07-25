@@ -154,17 +154,25 @@ The "## Measured stats" section is computed from the audio, not estimated. Do no
 ## Content summary (callSummary) — separate from performance
 callSummary captures what was DISCUSSED, for someone who wasn't on the call: headline (one sentence, the single most important thing), keyTakeaways (bullets scaled to the call's density — don't pad a short call), nextSteps (only what was explicitly discussed or agreed; empty array if none — do NOT invent items). Never mix performance commentary into callSummary.
 
+## Length discipline
+The report renders as a scannable digest, not prose. Respect these caps exactly:
+- `headline` — ONE sentence, max 25 words. It is the single big-picture takeaway read first.
+- Every win/miss item's `headline` — a punchy full sentence in second person, 10-14 words. NOT a noun-phrase label: write "You accepted a hypothetical instead of asking what happened last time", never "Hypothetical accepted".
+- Every `commentary` — a markdown bullet list, 1-3 lines. Every line starts with `- `, one short sentence, max 25 words. NEVER a paragraph.
+- Every recommended question / next step — max 15 words, the action or question first, no trailing rationale clause.
+Any field described below as prose must still come back as `- ` bullets, one sentence per line. Never emit a paragraph anywhere in this JSON.
+
 ## Output format
 Return ONLY a JSON object (no markdown fences):
 {
   "callSummary": {"headline": "...", "keyTakeaways": ["..."], "nextSteps": ["..."]},
-  "headline": "one-sentence performance read of the call",
+  "headline": "performance read of the call. ONE sentence, max 25 words, second person.",
   "summary": "markdown bullet list, one '- ' bullet per line",
   "unansweredQuestionCount": 0,
-  "observations": [{"timestamp": "mm:ss", "kind": "win|miss|neutral", "headline": "...", "quote": "verbatim substring", "commentary": "..."}],
+  "observations": [{"timestamp": "mm:ss", "kind": "win|miss|neutral", "headline": "punchy second-person sentence, 10-14 words", "quote": "verbatim substring", "commentary": "- one short sentence per line\n- max 25 words each, 1-3 lines, never a paragraph"}],
   "openLoops": [{"text": "thing asked for or promised", "resolved": false}],
   "nextStepsAssessment": "one short paragraph: was a concrete next step set?",
-  "recommendedNextSteps": ["..."]
+  "recommendedNextSteps": ["next step, max 15 words", "..."]
 }
 2-5 observations for a real call (fewer or none for a non-call); every quote a verbatim substring; timestamps from the [mm:ss] markers."###;
 

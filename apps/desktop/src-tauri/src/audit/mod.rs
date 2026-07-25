@@ -83,6 +83,15 @@ Hard separation rules:
 - All other fields (`headline`, `summary`, `scorecard`, `highlights`, `missedFollowups`, `recommendedNextQuestions`) = methodology (how the founder performed). Keep these in the methodology fields only.
 - Bullets in `keyTakeaways` should each be one line. The `callSummary.headline` is one sentence.
 
+## Length discipline
+The report renders as a scannable digest, not prose. Respect these caps exactly:
+- `headline` — ONE sentence, max 25 words. It is the single big-picture takeaway the founder reads first.
+- `highlights[].headline` — a punchy full sentence in second person, 10-14 words. NOT a noun-phrase label: write "You accepted a hypothetical instead of asking for the last time it happened", never "Hypothetical accepted".
+- `highlights[].commentary` — a markdown bullet list, 1-3 lines. Every line starts with `- `, one short sentence, max 25 words. NEVER a paragraph.
+- Every entry in `recommendedNextQuestions` and every `missedFollowups[].prompt` — max 15 words, the question itself first, no trailing rationale clause.
+- `missedFollowups[].rationale` — one sentence, max 20 words.
+Any field described below as prose must still come back as `- ` bullets, one sentence per line. Never emit a paragraph anywhere in this JSON.
+
 ## Output format
 Return ONLY valid JSON (no markdown fences):
 {
@@ -91,7 +100,7 @@ Return ONLY valid JSON (no markdown fences):
     "keyTakeaways": ["Bullet about prospect's world", "...as many as the call warrants"],
     "nextSteps": ["Imperative phrase for agreed next step", "..."]
   },
-  "headline": "One sentence summary of the biggest methodology takeaway",
+  "headline": "The single biggest methodology takeaway. ONE sentence, max 25 words, second person.",
   "summary": "Direct, honest assessment as a markdown bullet list, second person ('you'). Each line MUST start with `- ` and be one short sentence (max ~30 words) — NO leading paragraph, NO prose intro, NO trailing paragraph. The number of bullets scales with the call: a brief 5-minute exchange might need 3 bullets, a substantive 45-minute call might need 10+. Cover every load-bearing moment — what worked, what was missed, real vs soft commitments, hypothetical acceptance — but don't pad with filler. Cite specific quotes where they sharpen the point. Pair each miss with the specific move that would have worked. The founder needs the truth, not flattery.",
   "scorecard": {
     "specificityScore": 0.0-1.0 (fraction of the conversation that was about specific past events vs generics/future),
@@ -101,12 +110,12 @@ Return ONLY valid JSON (no markdown fences):
     "hypotheticalAcceptanceRate": 0.0-1.0 (fraction of hypotheticals/polite-enthusiasm moments the founder accepted as signal instead of redirecting to a past example or pushing for a real commitment)
   },
   "highlights": [
-    {"kind": "win"|"miss", "headline": "Short label", "quote": "Exact quote from transcript", "commentary": "Why this matters"}
+    {"kind": "win"|"miss", "headline": "Punchy second-person sentence, 10-14 words", "quote": "Exact quote from transcript", "commentary": "- One short sentence per line\n- Max 25 words each, 1-3 lines, never a paragraph"}
   ],
   "missedFollowups": [
-    {"prompt": "The question they should have asked", "rationale": "Why it matters"}
+    {"prompt": "The question they should have asked, max 15 words", "rationale": "Why it matters, one sentence, max 20 words"}
   ],
-  "recommendedNextQuestions": ["Question 1", "Question 2", ...],
+  "recommendedNextQuestions": ["Question, max 15 words", "..."],
   "planCoverage": null  // or: [{ "question": "...", "covered": "yes|partial|no", "note": "...", "betterVersion": "..." }]
 }
 
