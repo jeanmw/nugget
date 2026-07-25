@@ -1,23 +1,12 @@
-import QuoteBlock from "@/components/QuoteBlock";
-import ReclassifyBanner from "@/components/ReclassifyBanner";
+import ProseBullets from "@/components/ProseBullets";
 import SummaryBullets from "@/components/SummaryBullets";
 import type { CustomAudit, RuleHandling } from "@/lib/types";
 
-interface CustomReportProps {
-  audit: CustomAudit;
-  /** "Generate {X} report instead" when classification strongly suggests a
-   *  curated type — the user may have forgotten which mode was running. */
-  onRegenerateAs?: (mode: "discovery" | "sales" | "fundraising") => void;
-  regenerating?: boolean;
-}
-
-/** Visual treatment for each per-rule handling band. Green when the user
- *  handled the pattern well, amber for mixed, red for a miss, grey when
- *  the pattern never came up on the call (arose === false). */
-const HANDLING_BADGE: Record<
-  RuleHandling,
-  { label: string; cls: string }
-> = {
+/** Visual treatment for each per-rule handling band. `not_applicable` has no
+ *  badge here — rules that never arose are accounted for in one line instead
+ *  of getting a card each (a real audit carded five "didn't come up" rules
+ *  against three that fired). */
+const HANDLING_BADGE: Record<RuleHandling, { label: string; cls: string }> = {
   well: {
     label: "Handled well",
     cls: "border-signal-ok/30 bg-signal-ok/10 text-signal-ok",
@@ -36,123 +25,66 @@ const HANDLING_BADGE: Record<
   },
 };
 
+/** Custom modes' Deeper report body — the user's own rulebook, scored
+ *  against the call. The digest above owns the headline, highlights and
+ *  next-steps list. */
 export default function CustomReport({
   audit,
-  onRegenerateAs,
-  regenerating,
-}: CustomReportProps): JSX.Element {
-  // Note-only mismatch surface: classification never reroutes an explicit
-  // custom-mode choice, and the note is gated to HIGH confidence so a
-  // hunch never nags a deliberate rubric.
-  const showReclassify =
-    audit.classification !== undefined &&
-    audit.classification.confidence === "high" &&
-    onRegenerateAs !== undefined;
+}: {
+  audit: CustomAudit;
+}): JSX.Element {
+  const fired = audit.ruleAssessments.filter((r) => r.arose);
+  const quiet = audit.ruleAssessments.length - fired.length;
 
   return (
-    <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
-      <div className="flex items-center gap-3 text-[10px] uppercase tracking-[0.24em] text-text-faint">
-        <span>
-          {new Date(audit.createdAt).toLocaleDateString("en-US", {
-            year: "numeric",
-            month: "long",
-            day: "numeric",
-          })}
-        </span>
-        {audit.modeLabel ? (
-          <>
-            <span className="text-text-faint/40">·</span>
-            <span className="text-accent">{audit.modeLabel}</span>
-          </>
-        ) : null}
-      </div>
-      <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
-        {audit.headline}
-      </h1>
+    <div>
       <SummaryBullets summary={audit.summary} />
 
-      {showReclassify && audit.classification && onRegenerateAs && (
-        <ReclassifyBanner
-          classification={audit.classification}
-          onRegenerateAs={onRegenerateAs}
-          regenerating={regenerating ?? false}
-        />
-      )}
-
-      {/* Per-rule assessments — the rubric is the mode's own rules */}
       {audit.ruleAssessments.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+        <section className="mt-10">
+          <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
             How you held to your rules
           </div>
-          <ul className="flex flex-col gap-5 border-t border-border-subtle pt-6">
-            {audit.ruleAssessments.map((r, i) => {
-              const badge = HANDLING_BADGE[r.handling] ?? HANDLING_BADGE.mixed;
-              return (
-                <li
-                  key={r.ruleId || i}
-                  className="rounded-xl border border-border-subtle bg-surface-1 p-5"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="font-serif text-xl leading-snug text-text-primary">
-                      {r.ruleName}
+
+          {fired.length > 0 && (
+            <ul className="flex flex-col gap-4 border-t border-border-subtle pt-5">
+              {fired.map((r, i) => {
+                const badge = HANDLING_BADGE[r.handling] ?? HANDLING_BADGE.mixed;
+                return (
+                  <li
+                    key={r.ruleId || i}
+                    className="rounded-xl border border-border-subtle bg-surface-1 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="text-[15px] font-medium leading-snug text-text-primary">
+                        {r.ruleName}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.1em] ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
                     </div>
-                    <span
-                      className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.1em] ${badge.cls}`}
-                    >
-                      {badge.label}
-                    </span>
-                  </div>
-                  {r.note && (
-                    <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                      {r.note}
-                    </p>
-                  )}
-                  {r.arose && r.quote && (
-                    <p className="mt-3 border-l-2 border-border-subtle pl-3 font-serif text-sm italic leading-snug text-text-primary">
-                      &ldquo;{r.quote}&rdquo;
-                    </p>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
+                    <ProseBullets className="mt-2" text={r.note} />
+                    {r.quote && (
+                      <p className="mt-3 border-l-2 border-border-subtle pl-3 font-serif text-sm italic leading-snug text-text-primary">
+                        &ldquo;{r.quote}&rdquo;
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
-      {/* Highlights — reuse the shared QuoteBlock renderer */}
-      {audit.highlights.length > 0 && (
-        <section className="mt-20 flex flex-col gap-14">
-          {audit.highlights.map((h, i) => (
-            <QuoteBlock
-              key={i}
-              quote={h.quote}
-              attribution={h.headline}
-              commentary={h.commentary}
-              kind={h.kind}
-            />
-          ))}
+          {quiet > 0 && (
+            <p className="mt-3 text-xs text-text-faint">
+              {quiet} {quiet === 1 ? "rule" : "rules"} didn&rsquo;t come up on
+              this call.
+            </p>
+          )}
         </section>
       )}
-
-      {/* Recommended next steps */}
-      {audit.recommendedNextSteps.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-            Do next time
-          </div>
-          <ul className="flex flex-col gap-4 border-t border-border-subtle pt-6">
-            {audit.recommendedNextSteps.map((q, i) => (
-              <li
-                key={i}
-                className="font-serif text-xl leading-snug text-text-primary"
-              >
-                &ldquo;{q}&rdquo;
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </article>
+    </div>
   );
 }

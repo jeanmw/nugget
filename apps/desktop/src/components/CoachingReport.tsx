@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getAudit, getSession, regenerateAudit } from "@/lib/ipc";
-import ScoreChip from "@/components/ScoreChip";
-import QuoteBlock from "@/components/QuoteBlock";
+import CollapsibleSection from "@/components/CollapsibleSection";
+import DiscoveryReport from "@/components/DiscoveryReport";
 import SalesReport from "@/components/SalesReport";
 import FundraisingReport from "@/components/FundraisingReport";
 import CustomReport from "@/components/CustomReport";
 import FlexReport from "@/components/FlexReport";
-import SummaryBullets from "@/components/SummaryBullets";
+import ReclassifyBanner from "@/components/ReclassifyBanner";
+import ReportDigest from "@/components/ReportDigest";
 import Button from "@/components/Button";
 import { ClassificationFooter, ReportFrameMetaRow } from "@/components/ReportFrameMeta";
+import { toDigest } from "@/lib/reportDigest";
 import type { Audit as AuditType } from "@/lib/types";
 
 type LoadState =
@@ -261,198 +263,58 @@ export default function CoachingReport({
     );
   }
 
-  let reportBody: JSX.Element;
+  // The Deeper report holds everything the digest deliberately leaves out:
+  // the narrative summary, the stats, and each methodology's own structures.
+  // Collapsed by default — the digest is the report; this is the appendix.
+  let deeperBody: JSX.Element;
+  let frameName: string;
+  let deeperPreview: string;
   if (audit.mode === "sales") {
-    reportBody = <SalesReport audit={audit} />;
+    deeperBody = <SalesReport audit={audit} />;
+    frameName = "Sales report";
+    deeperPreview = "MEDDPICC, SPIN, commitment";
   } else if (audit.mode === "fundraising") {
-    reportBody = <FundraisingReport audit={audit} />;
+    deeperBody = <FundraisingReport audit={audit} />;
+    frameName = "Fundraising report";
+    deeperPreview = "Investor read, unvoiced concerns";
   } else if (audit.mode === "flex") {
-    reportBody = (
-      <FlexReport
-        audit={audit}
-        onRegenerateAs={(mode) => void handleRegenerateAs(mode)}
-        regenerating={regenerating}
-      />
-    );
+    deeperBody = <FlexReport audit={audit} />;
+    frameName =
+      audit.frame === "not_a_call"
+        ? "Not a real call"
+        : audit.frame === "typed"
+          ? (audit.callTypeLabel ?? "Call report")
+          : "Call report";
+    deeperPreview = "Vitals, open loops";
   } else if (audit.mode === "custom") {
-    reportBody = (
-      <CustomReport
-        audit={audit}
-        onRegenerateAs={(mode) => void handleRegenerateAs(mode)}
+    deeperBody = <CustomReport audit={audit} />;
+    frameName = audit.modeLabel || "Custom report";
+    deeperPreview = "Your rules, call summary";
+  } else {
+    deeperBody = <DiscoveryReport audit={audit} />;
+    frameName = "Discovery report";
+    deeperPreview = "Scorecard, skipped follow-ups";
+  }
+
+  // Reclassification stays ABOVE the fold. It's the escape hatch for a
+  // misjudged call, so burying it inside the collapsed Deeper report would
+  // make it unreachable exactly when it matters. Custom keeps its own
+  // rubric, so it only offers the swap at high confidence.
+  const reclassify =
+    audit.mode === "flex" ? (
+      <ReclassifyBanner
+        classification={audit.classification}
+        onRegenerateAs={(m) => void handleRegenerateAs(m)}
         regenerating={regenerating}
       />
-    );
-  } else {
-    const discoveryAudit = audit;
-    reportBody = (
-    <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
-      <ReportFrameMetaRow
-        createdAt={discoveryAudit.createdAt}
-        frameName="Discovery report"
+    ) : audit.mode === "custom" &&
+      audit.classification?.confidence === "high" ? (
+      <ReclassifyBanner
+        classification={audit.classification}
+        onRegenerateAs={(m) => void handleRegenerateAs(m)}
+        regenerating={regenerating}
       />
-      <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
-        {discoveryAudit.headline}
-      </h1>
-      <SummaryBullets summary={discoveryAudit.summary} />
-
-      <section className="mt-16">
-        <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-          Scorecard
-        </div>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-          <ScoreChip
-            label="Specificity"
-            value={discoveryAudit.scorecard.specificityScore}
-            format="percent"
-            tone="good"
-            hint="Share of answers grounded in real past events."
-          />
-          <ScoreChip
-            label="Past Evidence"
-            value={discoveryAudit.scorecard.pastEvidenceScore}
-            format="percent"
-            tone="warn"
-            hint="Answers about things that actually happened."
-          />
-          <ScoreChip
-            label="Founder Talk"
-            value={discoveryAudit.scorecard.founderTalkRatio}
-            format="percent"
-            tone="good"
-            hint="Lower is usually better. Target: under 40%."
-          />
-          <ScoreChip
-            label="Leading Qs"
-            value={discoveryAudit.scorecard.leadingQuestionRate}
-            format="percent"
-            tone="warn"
-            hint="Questions that imply the answer you want."
-          />
-          <ScoreChip
-            label="Hypothetical Accept"
-            value={discoveryAudit.scorecard.hypotheticalAcceptanceRate}
-            format="percent"
-            tone="critical"
-            hint="Future-tense promises treated as evidence."
-          />
-        </div>
-      </section>
-
-      <section className="mt-20 flex flex-col gap-14">
-        {discoveryAudit.highlights.map((h, i) => (
-          <QuoteBlock
-            key={i}
-            quote={h.quote}
-            attribution={h.headline}
-            commentary={h.commentary}
-            kind={h.kind}
-          />
-        ))}
-      </section>
-
-      <section className="mt-20">
-        <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-          Follow-ups you skipped
-        </div>
-        <ol className="flex flex-col gap-8">
-          {discoveryAudit.missedFollowups.map((f, i) => (
-            <li
-              key={i}
-              className="grid grid-cols-[32px_1fr] gap-4 border-t border-border-subtle pt-6"
-            >
-              <span className="font-serif text-2xl text-text-faint">
-                {String(i + 1).padStart(2, "0")}
-              </span>
-              <div>
-                <div className="font-serif text-xl leading-snug text-text-primary">
-                  {f.prompt}
-                </div>
-                <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                  {f.rationale}
-                </p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      {discoveryAudit.planCoverage && discoveryAudit.planCoverage.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-            Plan coverage
-          </div>
-          <p className="mb-4 text-sm text-text-muted">
-            Factual readout of which questions from your pre-call plan got a
-            real answer. Not scored — treat as a memo, not a grade.
-          </p>
-          <ul className="flex flex-col gap-5 border-t border-border-subtle pt-6">
-            {discoveryAudit.planCoverage.map((entry, i) => {
-              const tone =
-                entry.covered === "yes"
-                  ? "text-accent"
-                  : entry.covered === "partial"
-                    ? "text-text-muted"
-                    : "text-signal-warn";
-              const glyph =
-                entry.covered === "yes"
-                  ? "✓"
-                  : entry.covered === "partial"
-                    ? "≈"
-                    : "✗";
-              const showBetter =
-                entry.covered !== "yes" &&
-                entry.betterVersion &&
-                entry.betterVersion.trim().length > 0;
-              return (
-                <li key={i} className="flex items-start gap-3">
-                  <span className={`mt-0.5 text-base leading-none ${tone}`}>
-                    {glyph}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm text-text-primary">
-                      {entry.question}
-                    </div>
-                    {entry.note && (
-                      <p className="mt-1 text-xs text-text-faint">{entry.note}</p>
-                    )}
-                    {showBetter && (
-                      <div className="mt-2 rounded-md border border-accent/20 bg-accent/5 px-3 py-2">
-                        <div className="text-[10px] uppercase tracking-[0.12em] text-accent">
-                          Try instead
-                        </div>
-                        <p className="mt-1 font-serif text-sm italic leading-snug text-text-primary">
-                          &ldquo;{entry.betterVersion}&rdquo;
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      <section className="mt-20">
-        <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-          Ask next time
-        </div>
-        <ul className="flex flex-col gap-4 border-t border-border-subtle pt-6">
-          {discoveryAudit.recommendedNextQuestions.map((q, i) => (
-            <li
-              key={i}
-              className="font-serif text-xl leading-snug text-text-primary"
-            >
-              &ldquo;{q}&rdquo;
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <ClassificationFooter classification={discoveryAudit.classification} />
-    </article>
-    );
-  }
+    ) : null;
 
   return (
     <div className="relative">
@@ -497,7 +359,40 @@ export default function CoachingReport({
           </div>
         )}
       </div>
-      {reportBody}
+
+      <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
+        <ReportFrameMetaRow
+          createdAt={audit.createdAt}
+          frameName={frameName}
+        />
+
+        {audit.mode === "flex" && audit.frame === "not_a_call" && (
+          <div className="mt-6 rounded-xl border border-signal-warn/30 bg-signal-warn/10 px-4 py-3">
+            <p className="text-sm font-medium text-signal-warn">
+              This doesn&rsquo;t look like a real call.
+            </p>
+            {audit.classification.reasoning && (
+              <p className="mt-1 text-sm text-text-muted">
+                {audit.classification.reasoning}
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="mt-6">
+          <ReportDigest digest={toDigest(audit)} />
+        </div>
+
+        {reclassify}
+
+        <div className="mt-12">
+          <CollapsibleSection title="Deeper report" preview={deeperPreview}>
+            <div className="px-5 pb-6 pt-2">{deeperBody}</div>
+          </CollapsibleSection>
+        </div>
+
+        <ClassificationFooter classification={audit.classification} />
+      </article>
     </div>
   );
 }

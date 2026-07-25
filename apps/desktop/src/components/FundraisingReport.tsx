@@ -1,24 +1,20 @@
-import QuoteBlock from "@/components/QuoteBlock";
-import { ClassificationFooter, ReportFrameMetaRow } from "@/components/ReportFrameMeta";
+import ProseBullets from "@/components/ProseBullets";
+import PlanCoverageList from "@/components/PlanCoverageList";
 import type { FundraisingAudit } from "@/lib/types";
 
-interface FundraisingReportProps {
-  audit: FundraisingAudit;
-}
-
+/** Fundraising's Deeper report body — the investor read. The digest above
+ *  owns the headline, highlights and ask-next-time list. Every prose field
+ *  here routes through ProseBullets so the investor read can't render as a
+ *  paragraph. */
 export default function FundraisingReport({
   audit,
-}: FundraisingReportProps): JSX.Element {
+}: {
+  audit: FundraisingAudit;
+}): JSX.Element {
   return (
-    <article className="mx-auto max-w-3xl px-10 pb-24 pt-10">
-      <ReportFrameMetaRow createdAt={audit.createdAt} frameName="Fundraising report" />
-      <h1 className="mt-6 font-serif text-5xl leading-[1.05] tracking-tightest text-text-primary">
-        {audit.headline}
-      </h1>
-
-      {/* Investor Response */}
-      <section className="mt-16">
-        <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+    <div>
+      <section>
+        <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
           How the investor responded
         </div>
         {audit.investorResponse.attributionCaveat && (
@@ -26,11 +22,10 @@ export default function FundraisingReport({
             {audit.investorResponse.attributionCaveat}
           </div>
         )}
-        <p className="text-sm leading-relaxed text-text-secondary">
-          {audit.investorResponse.engagementTrajectory}
-        </p>
+        <ProseBullets text={audit.investorResponse.engagementTrajectory} />
+
         {audit.investorResponse.specificQuestionsAsked.length > 0 && (
-          <div className="mt-6">
+          <div className="mt-5">
             <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-faint">
               Questions they asked
             </div>
@@ -46,8 +41,9 @@ export default function FundraisingReport({
             </ul>
           </div>
         )}
+
         {audit.investorResponse.concernsRaised.length > 0 && (
-          <div className="mt-6">
+          <div className="mt-5">
             <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-faint">
               Concerns raised
             </div>
@@ -63,29 +59,27 @@ export default function FundraisingReport({
             </ul>
           </div>
         )}
-        <div className="mt-6">
+
+        <div className="mt-5">
           <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-faint">
             Disposition read
           </div>
-          <p className="text-sm italic text-text-muted">
-            {audit.investorResponse.dispositionRead}
-          </p>
+          <ProseBullets text={audit.investorResponse.dispositionRead} />
         </div>
       </section>
 
-      {/* Behavioral Observations */}
       {audit.behavioralObservations.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+        <section className="mt-10">
+          <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
             Behavioral observations
           </div>
-          <div className="flex flex-col gap-8">
+          <div className="flex flex-col gap-6">
             {audit.behavioralObservations.map((obs, i) => (
               <div key={i} className="border-l-2 border-border-subtle pl-4">
-                <div className="mb-1 text-[10px] font-mono text-text-faint">
+                <div className="mb-1 font-mono text-[10px] text-text-faint">
                   {obs.timestamp}
                 </div>
-                <p className="text-sm text-text-primary">{obs.observation}</p>
+                <ProseBullets text={obs.observation} />
                 <blockquote className="mt-2 border-l-2 border-accent/30 pl-3 text-xs italic text-text-muted">
                   &ldquo;{obs.quote}&rdquo;
                 </blockquote>
@@ -100,13 +94,12 @@ export default function FundraisingReport({
         </section>
       )}
 
-      {/* Unvoiced Concerns */}
       {audit.unvoicedConcerns.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+        <section className="mt-10">
+          <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
             Concerns they likely have but didn&rsquo;t voice
           </div>
-          <ol className="flex flex-col gap-5 border-t border-border-subtle pt-6">
+          <ol className="flex flex-col gap-4 border-t border-border-subtle pt-5">
             {audit.unvoicedConcerns.map((uc, i) => (
               <li key={i} className="flex items-start gap-3">
                 <span className="mt-0.5 text-base leading-none text-signal-warn">
@@ -114,9 +107,10 @@ export default function FundraisingReport({
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-sm text-text-primary">{uc.concern}</div>
-                  <p className="mt-1 text-xs text-text-faint">
-                    {uc.reasoning}
-                  </p>
+                  <ProseBullets
+                    className="mt-1 text-xs"
+                    text={uc.reasoning}
+                  />
                 </div>
               </li>
             ))}
@@ -124,28 +118,12 @@ export default function FundraisingReport({
         </section>
       )}
 
-      {/* Highlights */}
-      {audit.highlights.length > 0 && (
-        <section className="mt-20 flex flex-col gap-14">
-          {audit.highlights.map((h, i) => (
-            <QuoteBlock
-              key={i}
-              quote={h.quote}
-              attribution={h.headline}
-              commentary={h.commentary}
-              kind={h.kind}
-            />
-          ))}
-        </section>
-      )}
-
-      {/* Recommended Follow-up Actions */}
       {audit.recommendedFollowupActions.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+        <section className="mt-10">
+          <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
             Recommended follow-up actions
           </div>
-          <ul className="flex flex-col gap-3 border-t border-border-subtle pt-6">
+          <ul className="flex flex-col gap-3 border-t border-border-subtle pt-5">
             {audit.recommendedFollowupActions.map((action, i) => (
               <li
                 key={i}
@@ -159,13 +137,12 @@ export default function FundraisingReport({
         </section>
       )}
 
-      {/* What to Do Differently */}
       {audit.whatToDoDifferently.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
+        <section className="mt-10">
+          <div className="mb-4 text-xs uppercase tracking-[0.16em] text-text-faint">
             What to do differently
           </div>
-          <ul className="flex flex-col gap-3 border-t border-border-subtle pt-6">
+          <ul className="flex flex-col gap-3 border-t border-border-subtle pt-5">
             {audit.whatToDoDifferently.map((item, i) => (
               <li
                 key={i}
@@ -179,68 +156,7 @@ export default function FundraisingReport({
         </section>
       )}
 
-      {/* Plan Coverage */}
-      {audit.planCoverage && audit.planCoverage.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-            Plan coverage
-          </div>
-          <ul className="flex flex-col gap-5 border-t border-border-subtle pt-6">
-            {audit.planCoverage.map((entry, i) => {
-              const tone =
-                entry.covered === "yes"
-                  ? "text-accent"
-                  : entry.covered === "partial"
-                    ? "text-text-muted"
-                    : "text-signal-warn";
-              const glyph =
-                entry.covered === "yes"
-                  ? "✓"
-                  : entry.covered === "partial"
-                    ? "≈"
-                    : "✗";
-              return (
-                <li key={i} className="flex items-start gap-3">
-                  <span className={`mt-0.5 text-base leading-none ${tone}`}>
-                    {glyph}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm text-text-primary">
-                      {entry.question}
-                    </div>
-                    {entry.note && (
-                      <p className="mt-1 text-xs text-text-faint">
-                        {entry.note}
-                      </p>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      {/* Recommended Next Questions */}
-      {audit.recommendedNextQuestions.length > 0 && (
-        <section className="mt-20">
-          <div className="mb-6 text-xs uppercase tracking-[0.16em] text-text-faint">
-            Ask next time
-          </div>
-          <ul className="flex flex-col gap-4 border-t border-border-subtle pt-6">
-            {audit.recommendedNextQuestions.map((q, i) => (
-              <li
-                key={i}
-                className="font-serif text-xl leading-snug text-text-primary"
-              >
-                &ldquo;{q}&rdquo;
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      <ClassificationFooter classification={audit.classification} />
-    </article>
+      <PlanCoverageList entries={audit.planCoverage} />
+    </div>
   );
 }
