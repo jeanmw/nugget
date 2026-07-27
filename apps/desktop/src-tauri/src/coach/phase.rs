@@ -151,16 +151,6 @@ const DEMO_MECHANIC_CUES: &[&str] = &[
 /// suffixes ("do a demo later") make the mention inert.
 const DEMO_TALK_CUES: &[&str] = &[
     "walk you through the deck",
-    // "let me walk you through a slideshow" started a real demo the mask
-    // missed (Pass-2.2: F-05 fired 30s into it). Narrow walk-you-through
-    // variants only — bare "walk you through" is generic mid-call talk
-    // ("walk me through the last time…" is a coaching phrase).
-    "walk you through a deck",
-    "walk you through a slideshow",
-    "walk you through the slideshow",
-    "walk you through the slides",
-    "walk you through a demo",
-    "walk you through the demo",
     "show you a demo",
     "give you a demo",
     "quick demo",
@@ -193,11 +183,6 @@ const DEMO_ANNOUNCE_BEFORE: &[&str] = &[
     "do you want",
     "would you like",
     "should i",
-    // "Can I walk you through a demo?" is an OFFER, not a start — the
-    // actual start narrates its own mechanics.
-    "can i",
-    "could i",
-    "mind if i",
 ];
 const DEMO_ANNOUNCE_AFTER: &[&str] = &[
     "later",
@@ -297,27 +282,10 @@ const SOFT_COMMIT_CUES: &[&str] = &[
     // that never armed the converter (only keep/stay variants matched).
     "be in touch",
     "get back to you",
-    // "let me take this back to the team" — the Pass-2.2 sales soft
-    // non-commit the converter slept through (twice in one close).
-    "take this back to the team",
-    "take it back to the team",
     "let's find time",
     "let's find a time",
     "touch base",
     "follow up with you",
-    // The 2026-07-24 sales close: "…a follow-up conversation where we
-    // scope out our use cases… towards the end of this month" agreed a
-    // NEXT meeting with no date — the converter never armed and Aylon
-    // flagged the missing Confirm-next-steps nudge. Deliberately narrow to
-    // the "follow-up conversation" phrasing: bare "another meeting" /
-    // "later meeting" / "next conversation" are unbounded substrings that
-    // also match mid-call excusals ("I've got another meeting"), declines
-    // ("no later meeting works") and agenda self-reference ("this is just
-    // a follow-up") — a false arm nags the founder for a date that isn't
-    // owed. "end of the month" is not a BOOKED day token, so the arm on a
-    // real follow-up survives to prompt for a specific date.
-    "follow-up conversation",
-    "follow up conversation",
 ];
 
 /// Day/time-agreement pattern: an explicit scheduling move plus a concrete
@@ -438,20 +406,13 @@ impl DetSignals {
 /// Single words match on TOKEN boundaries ("book" must not hit
 /// "playbook"); phrases match as substrings.
 pub(crate) fn is_conversion_card(text: &str) -> bool {
-    // "date" joined for the commit-nudge class ("Get a specific date —
-    // 'next Tuesday' or 'Friday'"): the Pass-2.2 starved close's S-09
-    // body carried no other cue. Token-bounded, so "data"/"update" don't
-    // hit.
-    const WORD_CUES: &[&str] = &["book", "schedule", "calendar", "invite", "booking", "date"];
+    const WORD_CUES: &[&str] = &["book", "schedule", "calendar", "invite", "booking"];
     const PHRASE_CUES: &[&str] = &[
         "next step",
         "follow-up",
         "follow up",
         "minutes next",
         "minutes on",
-        "specific day",
-        "what day",
-        "which day",
         "sign off",
         "intro me",
         "intro us",
@@ -828,73 +789,6 @@ mod tests {
             utt(465.0, 467.0, SpeakerId::Prospect, "circle back."),
         ];
         assert_eq!(det_signals(&closing).phase(), CallPhase::WindDown);
-    }
-
-    #[test]
-    fn take_it_back_to_the_team_is_a_soft_commit_cue() {
-        // Pass-2.2 sales close, verbatim: the converter slept through this
-        // twice while the user was asking "are you willing to buy it".
-        let utts = vec![
-            utt(0.0, 5.0, SpeakerId::Founder, "so about the rollout"),
-            utt(
-                620.0,
-                628.0,
-                SpeakerId::Prospect,
-                "Like I said, let me take this back to the team. I'm not sure.",
-            ),
-        ];
-        assert_eq!(det_signals(&utts).last_soft_t, Some(628.0));
-    }
-
-    #[test]
-    fn follow_up_conversation_arms_the_converter_but_excusals_do_not() {
-        // The 2026-07-24 sales close, verbatim: a next meeting was agreed
-        // with only "the end of this month" — no concrete date — and the
-        // converter never armed, so the Confirm-next-steps nudge Aylon
-        // expected was absent. The follow-up-conversation proposal now
-        // arms it, and "end of this month" is not a BOOKED day token so the
-        // arm is not disarmed as already-secured.
-        for phrase in [
-            "i would love to have a follow-up conversation where we scope use cases toward the end of this month",
-            "why don't we do a follow up conversation to go deeper",
-        ] {
-            let utts = vec![utt(600.0, 610.0, SpeakerId::Prospect, phrase)];
-            let s = det_signals(&utts);
-            assert_eq!(s.last_soft_t, Some(610.0), "'{phrase}' must arm the converter");
-            assert!(!s.commit_already_secured(620.0), "'{phrase}' is not a dated booking");
-        }
-        // The narrowing: bare mid-call excusals must NOT arm — these were
-        // the false-positive risk that killed "another meeting"/"later
-        // meeting" as cues.
-        for phrase in [
-            "sorry, i've got another meeting in five minutes so let's wrap",
-            "no later meeting works for me this quarter",
-        ] {
-            let utts = vec![utt(600.0, 610.0, SpeakerId::Prospect, phrase)];
-            assert_eq!(det_signals(&utts).last_soft_t, None, "'{phrase}' must not arm");
-        }
-    }
-
-    #[test]
-    fn walk_you_through_a_slideshow_arms_the_demo_and_can_i_is_an_offer() {
-        // Pass-2.2: "let me walk you through a slideshow" started a real
-        // demo the mask missed (an F-05 fired 30 seconds into it).
-        let start = vec![utt(
-            0.0,
-            4.0,
-            SpeakerId::Founder,
-            "sure, yeah, let me walk you through a slideshow about our farm",
-        )];
-        assert_eq!(det_signals(&start).phase(), CallPhase::Demo);
-        // ...while "Can I walk you through a demo?" is an OFFER — inert
-        // until the walkthrough actually starts.
-        let offer = vec![utt(
-            0.0,
-            4.0,
-            SpeakerId::Founder,
-            "sure. yeah. can I walk you through a demo? maybe it includes all of that",
-        )];
-        assert_eq!(det_signals(&offer).phase(), CallPhase::Normal);
     }
 
     #[test]

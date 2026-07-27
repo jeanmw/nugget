@@ -224,18 +224,12 @@ pub async fn run_converter(
         let Some(reason) = arm.on_tick(&signals, latest_t) else {
             continue;
         };
-        // Deliberately NO demo deferral here: a soft commitment mid-demo
-        // is still momentum-critical (the card mask admits conversion
-        // during Demo for the same reason), and a deferral would outlive
-        // the 90s soft-arm TTL under a 240s demo window — a silent drop
-        // dressed as a delay. The one observed mid-demo context miss
-        // (Pass-2.2) is addressed at the phase lexicon instead.
         // Same peek discipline as the timer observer: don't spend an API
         // call into a closed gate — the arm stays latched and retries.
         let gate_open = surface_gate
             .lock()
             .expect("surface gate mutex poisoned")
-            .would_admit_commit(SurfaceTier::CriticalNudge, std::time::Instant::now());
+            .would_admit(SurfaceTier::CriticalNudge, std::time::Instant::now());
         if !gate_open {
             continue;
         }

@@ -1199,22 +1199,14 @@ fn gate_admit_nudge(
     } else {
         nudge.t_anchor
     };
-    // Commit-family by TYPE, not text: the converter's CONVERT-01, F-03b,
-    // S-09 etc. carry nudge_type "commit" but no lexical booking cue, so
-    // the gate's text-derived `is_conversion_card` misses them and the
-    // TOTAL cap starves the close (2026-07-24 fundraising dogfood). The
-    // hint OR's with the text derivation — a commit-type nudge always
-    // gets the conversion cap-bypass its `would_admit_commit` peek assumed.
-    let commit_family = nudge.nudge_type.as_deref() == Some("commit");
     let verdict = {
         let mut gate = surface_gate.lock().expect("surface gate mutex poisoned");
-        gate.admit_at_commit_aware(
+        gate.admit_at(
             tier,
             dedup_text,
             gate_anchor,
             &nudge.evidence_quote,
             source_rationed,
-            commit_family,
             std::time::Instant::now(),
         )
     };
