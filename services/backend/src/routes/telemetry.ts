@@ -273,6 +273,18 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({}),
   }),
   baseEvent.extend({
+    type: z.literal('report_surface_opened'),
+    // A collapsed post-call surface was expanded — the digest-first
+    // report's "Deeper report" body, or the ask bar's history. mode is the
+    // audit's mode slug for deeper_report and empty for surfaces that have
+    // no mode (ask_history), so '' is a valid value, not a bug. A custom
+    // mode reports `custom` — never the user-authored label.
+    attrs: z.object({
+      surface: z.enum(['deeper_report', 'ask_history']),
+      mode: z.enum(['discovery', 'sales', 'fundraising', 'custom', 'flex', '']),
+    }),
+  }),
+  baseEvent.extend({
     type: z.literal('audit_exported'),
     // format is a short slug we choose (e.g. transcript_md, audit_md,
     // audit_pdf). Loose-bounded like other client-chosen codes.

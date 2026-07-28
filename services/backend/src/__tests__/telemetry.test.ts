@@ -301,6 +301,101 @@ describe('POST /telemetry/events', () => {
     expect(limited.status).toBe(429);
     db.close();
   });
+
+  it('accepts report_surface_opened for a deeper_report open with a mode', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'report_surface_opened',
+            attrs: { surface: 'deeper_report', mode: 'flex' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    const row = db.prepare('SELECT event_type FROM telemetry_events').get() as
+      | { event_type: string }
+      | undefined;
+    expect(row?.event_type).toBe('report_surface_opened');
+    db.close();
+  });
+
+  it('accepts report_surface_opened with an empty mode (ask_history has none)', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'report_surface_opened',
+            attrs: { surface: 'ask_history', mode: '' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    db.close();
+  });
+
+  // The regression this schema entry exists to prevent: zValidator rejects
+  // the WHOLE batch on one unknown type, and the desktop drops rather than
+  // retries — so a missing entry silently loses every co-batched event.
+  it('does not drop co-batched events when a report_surface_opened rides along', async () => {
+    const { db, app } = makeApp();
+    const install = randomUUID();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({ install_id: install }),
+          makeEvent({
+            install_id: install,
+            type: 'report_surface_opened',
+            attrs: { surface: 'deeper_report', mode: 'discovery' },
+          }),
+          makeEvent({
+            install_id: install,
+            type: 'audit_exported',
+            attrs: { format: 'audit_md' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    const types = (
+      db.prepare('SELECT event_type FROM telemetry_events').all() as Array<{
+        event_type: string;
+      }>
+    ).map((r) => r.event_type);
+    expect(types).toContain('app_launched');
+    expect(types).toContain('report_surface_opened');
+    expect(types).toContain('audit_exported');
+    db.close();
+  });
+
+  it('rejects a report_surface_opened surface outside the fixed slug set', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({
+            type: 'report_surface_opened',
+            attrs: { surface: 'my custom mode name', mode: 'discovery' },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    db.close();
+  });
 });
 
 describe('GET /admin/metrics', () => {

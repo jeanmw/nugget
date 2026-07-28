@@ -338,6 +338,10 @@ interface MetricsSummary {
   customModeActions: LabelCountRow[];
   /// Post-call export/copy actions grouped by format.
   auditExports: LabelCountRow[];
+  /// Collapsed post-call surfaces expanded, grouped by surface and — for
+  /// the "Deeper report" body — by audit mode. Tests the digest-first bet:
+  /// if the digest answers the question, most readers never open these.
+  reportSurfaceOpens: LabelCountRow[];
   /// Ad-hoc "ask a question" actions grouped by UI origin (pill / full /
   /// review) — shows whether the in-pill ask is actually used. Token/latency
   /// detail rides on tokenUsage's surface=ask row.
@@ -722,6 +726,24 @@ function buildSummary(db: DB): MetricsSummary {
     )
     .all();
 
+  // deeper_report rows carry the audit mode so the digest-first bet can be
+  // read per methodology; ask_history has no mode, so it stays a bare label.
+  const reportSurfaceOpens = db
+    .prepare<[], LabelCountRow>(
+      `SELECT CASE
+                WHEN json_extract(attrs_json, '$.surface') = 'deeper_report'
+                  AND COALESCE(json_extract(attrs_json, '$.mode'), '') <> ''
+                THEN 'deeper_report:' || json_extract(attrs_json, '$.mode')
+                ELSE COALESCE(json_extract(attrs_json, '$.surface'), 'unknown')
+              END AS label,
+              COUNT(*) AS n
+       FROM telemetry_events
+       WHERE event_type = 'report_surface_opened'
+       GROUP BY label
+       ORDER BY n DESC`,
+    )
+    .all();
+
   const askByOrigin = db
     .prepare<[], LabelCountRow>(
       `SELECT COALESCE(json_extract(attrs_json, '$.origin'), 'unknown') AS label,
@@ -812,6 +834,7 @@ function buildSummary(db: DB): MetricsSummary {
     sessionsByMode,
     customModeActions,
     auditExports,
+    reportSurfaceOpens,
     askByOrigin,
     sessionResumesBySource,
     onboardingCompleted,
@@ -871,6 +894,7 @@ function renderHtml(s: MetricsSummary): string {
   const rowsByMode = labelRows(s.sessionsByMode);
   const rowsCustomModes = labelRows(s.customModeActions);
   const rowsAuditExports = labelRows(s.auditExports);
+  const rowsReportSurfaces = labelRows(s.reportSurfaceOpens);
   const rowsAskByOrigin = labelRows(s.askByOrigin);
   const rowsSessionResumes = labelRows(s.sessionResumesBySource);
   const rowsFeatureUsage = labelRows(s.featureUsage);
@@ -1062,6 +1086,10 @@ ${
 <h2>Audit exports</h2>
 <p class="desc">Post-call export/copy actions, grouped by format. Signals whether founders actually take the audit out of the app.</p>
 <table><tr><th>format</th><th>n</th></tr>${collapsible(rowsAuditExports, 2)}</table>
+
+<h2>Collapsed report surfaces opened</h2>
+<p class="desc">The digest-first report bets that the four digest blocks answer the question and most readers never expand further. This is the check. <code>deeper_report:&lt;mode&gt;</code> = the collapsed "Deeper report" body was opened on an audit of that mode; <code>ask_history</code> = the ask bar's past-questions list was opened. Only the mode slug is sent — a custom mode reports <code>custom</code>, never its name. Read against session volume in "Sessions by mode": a low ratio means the digest is carrying the report.</p>
+<table><tr><th>surface</th><th>n</th></tr>${collapsible(rowsReportSurfaces, 3)}</table>
 
 <h2>Ask usage by surface</h2>
 <p class="desc">Ad-hoc "ask a question" actions, grouped by where they were fired from — <code>pill</code> (floating overlay, mid-call), <code>full</code> (main window during a live call), <code>review</code> (completed session). Token cost + success rate for these are in "Token usage by surface + model" under <code>ask</code>.</p>
