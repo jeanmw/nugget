@@ -45,14 +45,10 @@ function HowItWorksPanel({
   n,
   title,
   blurb,
-  src,
-  alt,
 }: {
   n: string;
   title: string;
   blurb: string;
-  src: string;
-  alt: string;
 }): JSX.Element {
   return (
     <motion.div {...fadeSlideUp}>
@@ -60,11 +56,6 @@ function HowItWorksPanel({
         {n} · {title}
       </div>
       <p className="mt-1.5 text-sm leading-relaxed text-text-muted">{blurb}</p>
-      <img
-        src={src}
-        alt={alt}
-        className="mt-3 w-full rounded-lg border border-border-subtle"
-      />
     </motion.div>
   );
 }
@@ -222,27 +213,21 @@ export default function Onboarding(): JSX.Element {
               before, coaching you live, and grading you after.
             </h2>
 
-            <div className="mt-8 space-y-8">
+            <div className="mt-8 space-y-6">
               <HowItWorksPanel
                 n="1"
                 title="Practice mode"
                 blurb="Practice out loud against a lifelike AI persona that talks back with a real voice."
-                src="/onboarding/practice.png"
-                alt="Nugget Practice Mode: a spoken roleplay against an AI persona, with a live coaching nudge and a transcript."
               />
               <HowItWorksPanel
                 n="2"
                 title="Live coaching"
                 blurb="Specific, in-the-moment coaching tuned to the kind of call you're on."
-                src="/onboarding/pill-confirm.png"
-                alt="A Nugget live coaching nudge prompting the founder to confirm next steps before the call ends."
               />
               <HowItWorksPanel
                 n="3"
                 title="After the call"
                 blurb="A transcript, a summary, and a coaching report on how you did."
-                src="/onboarding/report.png"
-                alt="A Nugget coaching report with a big-picture headline, what you did well, what to improve, and what to ask next time."
               />
             </div>
 
