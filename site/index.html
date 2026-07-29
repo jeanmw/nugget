@@ -3,1454 +3,451 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Nugget — An expert coach for every founder call</title>
-  <meta name="description" content="You weren't trained to run discovery, close deals, or pitch investors. Nugget is a live AI coach for the calls that build your company — coaching you in real time, then grading the call when you hang up. Mac & Windows.">
+  <title>Nugget — the AI notetaker that makes you better on your calls</title>
+  <meta name="description" content="Nugget is the AI notetaker built for founders. Practice your fundraising, sales, discovery and hiring calls against a lifelike AI, get coached live during the real thing, and get a coaching report after. Mac & Windows.">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Sound like you've done this a hundred times.">
-  <meta property="og:description" content="A live AI coach for founder calls — discovery, sales, fundraising, and any call you build a coach for. Live nudges, post-call reports, next steps.">
+  <meta property="og:title" content="The AI notetaker that actually makes you better on your calls">
+  <meta property="og:description" content="Built for founders. Practice before, get coached live, and get graded after — on the fundraising, sales, discovery and hiring calls that decide your startup.">
   <meta property="og:url" content="https://nugget.rocks">
   <meta property="og:site_name" content="Nugget">
+  <meta property="og:image" content="https://nugget.rocks/assets/og-image.svg">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Sound like you've done this a hundred times.">
-  <meta name="twitter:description" content="A live AI coach for founder calls — discovery, sales, fundraising, and any call you build a coach for. Live nudges, post-call reports, next steps.">
+  <meta name="twitter:title" content="The AI notetaker that actually makes you better on your calls">
+  <meta name="twitter:description" content="Built for founders. Practice before, get coached live, get graded after.">
+  <meta name="twitter:image" content="https://nugget.rocks/assets/og-image.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..900;1,9..144,300..700&family=Instrument+Sans:ital,wght@0,400..700;1,400..600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
     :root {
-      --gold-bright: #e8b931;
-      --gold-mid: #c9982a;
-      --gold-dark: #a07a1e;
-      --gold-pale: #f5d87a;
-      --gold-glow: rgba(232, 185, 49, 0.15);
-      --rust: #d4632a;
-      --rust-deep: #a84818;
-      --teal: #3eb6d4;
-      --teal-deep: #2a8aa8;
-      --sage: #6a8a4a;
-      --surface-0: #0c0a07;
-      --surface-1: #151209;
-      --surface-2: #1e1a0f;
-      --surface-3: #2a2415;
-      --text-primary: #f5f0e4;
-      --text-muted: #bfb59a;
-      --text-faint: #7d7460;
-      --border-subtle: rgba(232, 185, 49, 0.08);
-      --border-strong: rgba(232, 185, 49, 0.18);
-      --font-display: 'Playfair Display', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
-      --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+      --bg: #fbf7f0;
+      --bg-warm: #f4ecdd;
+      --card: #ffffff;
+      --ink: #1b160f;
+      --body: #574f45;
+      --muted: #8c8275;
+      --line: rgba(27, 22, 15, 0.10);
+      --line-strong: rgba(27, 22, 15, 0.16);
+      --accent: #e8a828;
+      --accent-press: #c9861c;
+      --accent-soft: rgba(232, 168, 40, 0.14);
+      --teal: #1f6f63;
+      --clay: #d9663f;
+      --shadow-sm: 0 2px 8px rgba(60, 40, 10, 0.06);
+      --shadow-md: 0 14px 30px -12px rgba(60, 40, 10, 0.16);
+      --shadow-lg: 0 44px 80px -34px rgba(60, 40, 10, 0.28);
+      --font-display: 'Fraunces', 'Iowan Old Style', Georgia, serif;
+      --font-body: 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
     }
 
     html { scroll-behavior: smooth; }
-
-    body {
-      font-family: var(--font-body);
-      background: var(--surface-0);
-      color: var(--text-primary);
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
-      line-height: 1.6;
-      overflow-x: hidden;
-    }
-
-    /* --- Texture overlay --- */
-    body::before {
-      content: '';
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 9999;
-      background-image: url("data:image/svg+xml,%3Csvg width='200' height='200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
-      opacity: 0.4;
-    }
-
-    .divider-stars {
-      text-align: center;
-      padding: 2rem 0;
-      color: var(--gold-dark);
-      font-size: 0.7rem;
-      letter-spacing: 1em;
-      user-select: none;
-    }
-
-    /* --- Container --- */
-    .container {
-      max-width: 960px;
-      margin: 0 auto;
-      padding: 0 2rem;
-    }
-
-    /* --- Nav --- */
-    nav {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      z-index: 100;
-      padding: 1.25rem 2rem;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      background: rgba(12, 10, 7, 0.78);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .nav-brand {
-      font-family: var(--font-display);
-      font-weight: 700;
-      font-size: 1.35rem;
-      color: var(--gold-bright);
-      text-decoration: none;
-      letter-spacing: -0.02em;
-    }
-
-    .nav-links {
-      display: flex;
-      gap: 2rem;
-      align-items: center;
-      list-style: none;
-    }
-
-    .nav-links a {
-      color: var(--text-muted);
-      text-decoration: none;
-      font-size: 0.875rem;
-      font-weight: 500;
-      transition: color 0.2s;
-    }
-
-    .nav-links a:hover { color: var(--gold-bright); }
-
-    .nav-cta {
-      background: var(--gold-bright);
-      color: var(--surface-0) !important;
-      padding: 0.5rem 1.25rem;
-      border-radius: 6px;
-      font-weight: 600 !important;
-      transition: background 0.2s, transform 0.15s !important;
-    }
-
-    .nav-cta:hover {
-      background: var(--gold-pale) !important;
-      transform: translateY(-1px);
-    }
-
-    /* --- Hero (full-bleed photo) --- */
-    .hero {
-      position: relative;
-      min-height: 100vh;
-      min-height: 100svh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      padding: 9rem 2rem 4rem;
-      overflow: hidden;
-      isolation: isolate;
-      background-color: #2a1810;
-    }
-
-    /* photo layer with slow Ken-Burns drift; if the image is missing, the sunset gradient shows through */
-    .hero-photo {
-      position: absolute;
-      inset: -4%;
-      z-index: -2;
-      background-image:
-        url('assets/hero-desert.jpeg'),
-        linear-gradient(to bottom,
-          #1f1208 0%,
-          #4a2210 16%,
-          #7e3818 32%,
-          #b85820 48%,
-          #e89436 62%,
-          #d46a22 76%,
-          #6a3018 92%,
-          #1a0f06 100%
-        );
-      background-size: cover, cover;
-      background-position: center, center;
-      background-repeat: no-repeat;
-      animation: ken-burns 60s ease-in-out infinite alternate;
-    }
-
-    @keyframes ken-burns {
-      from { transform: scale(1) translate(0, 0); }
-      to   { transform: scale(1.07) translate(-1.5%, -1%); }
-    }
-
-    /* subtle haze + side vignette — gentle breathe */
-    .hero-glow {
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      pointer-events: none;
-      background:
-        radial-gradient(ellipse 60% 28% at 50% 38%, rgba(0, 0, 0, 0.28) 0%, transparent 75%),
-        radial-gradient(ellipse 140% 100% at 50% 50%, transparent 55%, rgba(8, 4, 0, 0.5) 100%);
-      animation: glow-breathe 9s ease-in-out infinite;
-    }
-
-    @keyframes glow-breathe {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.82; }
-    }
-
-    /* dust motes drifting upward across the hero (very subtle) */
-    .hero-dust {
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      pointer-events: none;
-      overflow: hidden;
-    }
-
-    .hero-dust span {
-      position: absolute;
-      bottom: -10px;
-      width: 2px;
-      height: 2px;
-      background: rgba(245, 216, 122, 0.7);
-      border-radius: 50%;
-      box-shadow: 0 0 4px rgba(245, 216, 122, 0.5);
-      animation: dust-rise linear infinite;
-      animation-duration: var(--dur, 18s);
-      animation-delay: var(--delay, 0s);
-      left: var(--x, 50%);
-      opacity: 0;
-    }
-
-    @keyframes dust-rise {
-      0%   { transform: translate(0, 0) scale(0.8); opacity: 0; }
-      10%  { opacity: 0.7; }
-      90%  { opacity: 0.5; }
-      100% { transform: translate(var(--drift, 30px), -110vh) scale(1.2); opacity: 0; }
-    }
-
-    /* bottom fade into dark site */
-    .hero-fade-bottom {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      height: 22vh;
-      pointer-events: none;
-      background: linear-gradient(to bottom, transparent 0%, rgba(12, 10, 7, 0.7) 60%, var(--surface-0) 100%);
-      z-index: 12;
-    }
-
-    /* hero content overlay */
-    .hero-content {
-      position: relative;
-      z-index: 20;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      isolation: isolate;
-    }
-
-    /* soft dark vignette behind text for legibility against the photo */
-    .hero-content::before {
-      content: '';
-      position: absolute;
-      z-index: -1;
-      inset: -4rem -14rem;
-      background: radial-gradient(
-        ellipse at center,
-        rgba(8, 4, 0, 0.7) 0%,
-        rgba(8, 4, 0, 0.5) 38%,
-        rgba(8, 4, 0, 0.25) 65%,
-        rgba(8, 4, 0, 0.08) 82%,
-        transparent 95%
-      );
-      backdrop-filter: blur(2.5px);
-      -webkit-backdrop-filter: blur(2.5px);
-      /* feather the blur edges so it doesn't form a visible rectangle */
-      -webkit-mask-image: radial-gradient(ellipse at center, #000 0%, #000 32%, rgba(0,0,0,0.6) 60%, transparent 90%);
-      mask-image: radial-gradient(ellipse at center, #000 0%, #000 32%, rgba(0,0,0,0.6) 60%, transparent 90%);
-      pointer-events: none;
-    }
-
-    .hero h1 {
-      color: var(--text-primary);
-      text-shadow:
-        0 1px 2px rgba(0, 0, 0, 0.95),
-        0 3px 18px rgba(0, 0, 0, 0.75),
-        0 0 50px rgba(0, 0, 0, 0.45);
-    }
-
-    .hero .hero-sub {
-      color: var(--text-primary);
-      font-weight: 500;
-      text-shadow:
-        0 1px 2px rgba(0, 0, 0, 0.9),
-        0 2px 14px rgba(0, 0, 0, 0.7);
-    }
-
-    @media (max-width: 768px) {
-      .hero-content::before { inset: -3rem -3rem; }
-    }
-
-    .hero .btn-secondary {
-      background: rgba(20, 14, 8, 0.6);
-      color: var(--text-primary);
-      border-color: rgba(245, 216, 122, 0.32);
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
-    }
-
-    .hero .btn-secondary:hover {
-      background: rgba(30, 22, 12, 0.78);
-      border-color: var(--gold-dark);
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      .hero-photo,
-      .hero-glow,
-      .hero-dust span {
-        animation: none !important;
-      }
-      .hero-dust { display: none; }
-    }
-
-    .hero-carousel-line {
-      font-family: var(--font-display);
-      font-size: clamp(1.35rem, 3.2vw, 2rem);
-      font-weight: 700;
-      line-height: 1.35;
-      color: var(--text-primary);
-      max-width: 680px;
-      margin-bottom: 2rem;
-      text-shadow:
-        0 1px 2px rgba(0, 0, 0, 0.9),
-        0 2px 14px rgba(0, 0, 0, 0.7);
-    }
-
-    .hero-rotate-wrapper {
-      display: inline-block;
-      position: relative;
-      vertical-align: baseline;
-      text-align: center;
-    }
-
-    .hero-rotate-sizer {
-      display: inline-block;
-      visibility: hidden;
-      white-space: nowrap;
-      font-style: italic;
-    }
-
-    .hero-rotate {
-      position: absolute;
-      left: 50%;
-      top: 0;
-      transform: translateX(-50%);
-      white-space: nowrap;
-      color: var(--gold-bright);
-      font-style: italic;
-      transition: opacity 0.5s ease-in-out;
-    }
-
-    .pickaxe-icon {
-      display: inline-block;
-      background: currentColor;
-      -webkit-mask: url("assets/pickaxe.svg") no-repeat center / contain;
-      mask: url("assets/pickaxe.svg") no-repeat center / contain;
-      flex-shrink: 0;
-    }
-
-    h1 {
-      font-family: var(--font-display);
-      font-weight: 900;
-      font-size: clamp(3rem, 7vw, 5.25rem);
-      line-height: 1.05;
-      letter-spacing: -0.03em;
-      margin-bottom: 1.5rem;
-      max-width: 780px;
-    }
-
-    h1 .gold {
-      color: var(--gold-bright);
-      font-style: italic;
-    }
-
-    .hero-sub {
-      font-size: 1.15rem;
-      color: var(--text-muted);
-      max-width: 520px;
-      line-height: 1.7;
-      margin-bottom: 3rem;
-    }
-
-    .hero-actions {
-      display: flex;
-      gap: 1rem;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-
-    /* --- Buttons --- */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.6rem;
-      padding: 0.85rem 1.75rem;
-      border-radius: 8px;
-      font-size: 0.95rem;
-      font-weight: 600;
-      text-decoration: none;
-      transition: all 0.2s;
-      border: none;
-      cursor: pointer;
-    }
-
-    .btn-primary {
-      background: var(--gold-bright);
-      color: var(--surface-0);
-    }
-
-    .btn-primary:hover {
-      background: var(--gold-pale);
-      transform: translateY(-1px);
-      box-shadow: 0 8px 32px rgba(232, 185, 49, 0.25);
-    }
-
-    .btn-secondary {
-      background: var(--surface-2);
-      color: var(--text-primary);
-      border: 1px solid var(--border-strong);
-    }
-
-    .btn-secondary:hover {
-      background: var(--surface-3);
-      border-color: var(--gold-dark);
-      transform: translateY(-1px);
-    }
-
-    .btn svg {
-      width: 18px;
-      height: 18px;
-      flex-shrink: 0;
-    }
-
-    /* --- Section common --- */
-    section {
-      padding: 6rem 0;
-    }
-
-    .section-label {
-      font-family: var(--font-display);
-      font-style: italic;
-      font-size: 1.35rem;
-      font-weight: 700;
-      letter-spacing: -0.005em;
-      color: #f0824a;
-      margin-bottom: 1.5rem;
-      display: block;
-    }
-
-    h2 {
-      font-family: var(--font-display);
-      font-weight: 700;
-      font-size: clamp(2.4rem, 5.5vw, 4rem);
-      line-height: 1.02;
-      letter-spacing: -0.025em;
-      margin-bottom: 1.5rem;
-      max-width: 28ch;
-    }
-
-    h2 em {
-      color: var(--gold-bright);
-      font-style: italic;
-    }
-
-    .section-desc {
-      color: var(--text-muted);
-      font-size: 1.1rem;
-      max-width: 520px;
-      line-height: 1.7;
-      margin-bottom: 3rem;
-    }
-
-    @media (max-width: 768px) {
-      .section-desc { }
-    }
-
-    /* --- Problem section --- */
-    .problem-section {
-      text-align: center;
-      padding: 5rem 2rem 3rem;
-    }
-
-    .problem-section h2 {
-      margin-left: auto;
-      margin-right: auto;
-    }
-
-    .problem-section .problem-body {
-      color: var(--text-muted);
-      font-size: 1.15rem;
-      max-width: 540px;
-      margin: 0 auto;
-      line-height: 1.7;
-    }
-
-    .problem-resolve {
-      font-family: var(--font-display);
-      font-style: italic;
-      font-size: clamp(1.25rem, 2.8vw, 1.55rem);
-      color: var(--gold-bright);
-      margin-top: 1.5rem;
-    }
-
-    /* --- How it works --- */
-    .steps {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 2rem;
-    }
-
-    .step {
-      padding: 2rem;
-      border: 1px solid var(--border-subtle);
-      border-radius: 12px;
-      background: var(--surface-1);
-      transition: border-color 0.3s, transform 0.25s ease, box-shadow 0.25s ease;
-    }
-
-    .step:hover {
-      border-color: var(--teal);
-      transform: translateY(-3px) rotate(0.4deg);
-      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(62, 182, 212, 0.25);
-    }
-
-    .step-number {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 56px;
-      height: 56px;
-      border-radius: 50%;
-      background: radial-gradient(circle at 35% 28%, #ffe79b 0%, var(--gold-bright) 45%, var(--gold-dark) 100%);
-      color: #2a1f10;
-      font-family: var(--font-display);
-      font-weight: 900;
-      font-size: 1.35rem;
-      line-height: 1;
-      margin-bottom: 1.25rem;
-      border: 2px solid var(--gold-pale);
-      box-shadow:
-        0 5px 14px rgba(232, 185, 49, 0.32),
-        inset 0 -3px 5px rgba(80, 40, 10, 0.28),
-        inset 0 2px 4px rgba(255, 230, 160, 0.55);
-      transform: rotate(-5deg);
-      transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
-
-    .step:hover .step-number {
-      transform: rotate(2deg) scale(1.06);
-    }
-
-    .step h3 {
-      font-family: var(--font-display);
-      font-size: 1.2rem;
-      font-weight: 700;
-      margin-bottom: 0.75rem;
-      color: var(--text-primary);
-    }
-
-    .step p {
-      color: var(--text-muted);
-      font-size: 0.9rem;
-      line-height: 1.65;
-    }
-
-    /* --- Features / Coach cards --- */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 1.5rem;
-    }
-
-    .feature {
-      padding: 2rem;
-      border: 1px solid var(--border-subtle);
-      border-radius: 12px;
-      background: var(--surface-1);
-      transition: border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
-    }
-
-    .feature:hover {
-      border-color: var(--teal);
-      transform: translateY(-2px);
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.25);
-    }
-
-    .feature-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 50px;
-      height: 50px;
-      margin-bottom: 1.25rem;
-      border-radius: 50%;
-      background: radial-gradient(circle at 35% 28%, #ffe79b 0%, var(--gold-bright) 45%, var(--gold-dark) 100%);
-      color: #2a1f10;
-      border: 2px solid var(--gold-pale);
-      box-shadow:
-        0 4px 12px rgba(232, 185, 49, 0.3),
-        inset 0 -2px 4px rgba(80, 40, 10, 0.28),
-        inset 0 2px 4px rgba(255, 230, 160, 0.55);
-      transform: rotate(var(--tilt, -4deg));
-      transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
-
-    .feature-icon svg {
-      width: 24px;
-      height: 24px;
-      display: block;
-    }
-
-    .feature:hover .feature-icon {
-      transform: rotate(2deg) scale(1.06);
-    }
-
-    .feature h3 {
-      font-family: var(--font-display);
-      font-size: 1.1rem;
-      font-weight: 700;
-      margin-bottom: 0.5rem;
-    }
-
-    .feature p {
-      color: var(--text-muted);
-      font-size: 0.875rem;
-      line-height: 1.65;
-    }
-
-    /* --- Coaches band --- */
-    .coaches-band {
-      background: var(--surface-1);
-      border-top: 1px solid var(--border-subtle);
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .coaches-list {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-    }
-
-    .coach-item {
-      padding: 2rem;
-      border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .coach-item:nth-child(odd) {
-      border-right: 1px solid var(--border-subtle);
-    }
-
-    .coach-item:nth-last-child(-n+2) {
-      border-bottom: none;
-    }
-
-    .coach-item h3 {
-      font-family: var(--font-display);
-      font-size: 1.2rem;
-      font-weight: 700;
-      margin-bottom: 0.6rem;
-      color: var(--gold-bright);
-    }
-
-    .coach-item p {
-      color: var(--text-muted);
-      font-size: 0.9rem;
-      line-height: 1.65;
-    }
-
-    /* --- Quote carousel --- */
-    .callout {
-      text-align: center;
-      padding: 5rem 2rem;
-      position: relative;
-    }
-
-    .carousel {
-      position: relative;
-      max-width: 720px;
-      margin: 0 auto;
-      min-height: 360px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .carousel-slide {
-      position: absolute;
-      opacity: 0;
-      transform: translateY(8px);
-      transition: opacity 0.6s ease, transform 0.6s ease;
-      width: 100%;
-      padding-top: 3rem;
-    }
-
-    .carousel-slide.active {
-      opacity: 1;
-      transform: translateY(0);
-    }
-
-    .carousel-slide blockquote {
-      font-family: var(--font-display);
-      font-size: clamp(1.3rem, 2.8vw, 1.85rem);
-      font-style: italic;
-      font-weight: 400;
-      color: var(--text-primary);
-      line-height: 1.45;
-      margin-bottom: 1.5rem;
-      position: relative;
-    }
-
-    .carousel-slide blockquote::before {
-      content: '\201C';
-      position: absolute;
-      top: -4.5rem;
-      left: 50%;
-      transform: translateX(-50%);
-      font-family: var(--font-display);
-      font-style: italic;
-      font-size: 7rem;
-      color: var(--rust);
-      opacity: 0.55;
-      line-height: 1;
-      pointer-events: none;
-    }
-
-    .carousel-slide cite {
-      color: var(--text-faint);
-      font-size: 0.875rem;
-      font-style: normal;
-      font-family: var(--font-body);
-      display: block;
-    }
-
-    .carousel-slide cite strong {
-      color: var(--rust);
-      font-family: var(--font-display);
-      font-style: italic;
-      font-weight: 400;
-      font-size: 1.2rem;
-      display: block;
-      margin-bottom: 0.15rem;
-      letter-spacing: 0.01em;
-    }
-
-    .carousel-nav {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 1.5rem;
-      margin-top: 2rem;
-    }
-
-    .carousel-arrow {
-      background: none;
-      border: 1px solid var(--border-strong);
-      border-radius: 50%;
-      width: 40px;
-      height: 40px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      color: var(--text-muted);
-      transition: color 0.2s, border-color 0.2s, background 0.2s;
-      flex-shrink: 0;
-    }
-
-    .carousel-arrow:hover {
-      color: var(--gold-bright);
-      border-color: var(--gold-dark);
-      background: rgba(232, 185, 49, 0.06);
-    }
-
-    .carousel-arrow svg {
-      width: 16px;
-      height: 16px;
-    }
-
-    .carousel-dots {
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      gap: 0.5rem;
-    }
-
-    .carousel-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--text-faint);
-      opacity: 0.3;
-      border: none;
-      padding: 0;
-      cursor: pointer;
-      transition: opacity 0.3s, background 0.3s;
-    }
-
-    .carousel-dot.active {
-      opacity: 1;
-      background: var(--gold-mid);
-    }
-
-    .carousel-dot:hover {
-      opacity: 0.7;
-    }
-
-    /* --- Download section --- */
-    .download-section {
-      text-align: center;
-      padding: 6rem 0;
-    }
-
-    .download-card {
-      background: var(--surface-1);
-      border: 1px solid var(--border-subtle);
-      border-radius: 12px;
-      padding: 3rem 3.5rem;
-      text-align: center;
-      max-width: 640px;
-      margin: 0 auto;
-      transition: border-color 0.3s, transform 0.2s;
-    }
-
-    .download-card:hover {
-      border-color: var(--gold-dark);
-      transform: translateY(-3px);
-    }
-
-    .download-card h2 {
-      font-size: clamp(1.6rem, 3.5vw, 2.2rem);
-      margin-left: auto;
-      margin-right: auto;
-      margin-bottom: 1rem;
-    }
-
-    .download-card .download-desc {
-      color: var(--text-muted);
-      font-size: 0.95rem;
-      line-height: 1.7;
-      margin-bottom: 1.5rem;
-    }
-
-    .download-card .btn {
-      width: auto;
-      display: inline-flex;
-    }
-
-    /* --- Footer --- */
-    footer {
-      border-top: 1px solid var(--border-subtle);
-      padding: 4rem 2rem 2rem;
-      position: relative;
-    }
-
-    .footer-inner {
-      max-width: 1000px;
-      margin: 0 auto;
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 3rem 4rem;
-      align-items: start;
-    }
-
-    @media (max-width: 768px) {
-      .footer-inner { grid-template-columns: 1fr; gap: 2rem; }
-    }
-
-    .footer-brand {
-      font-family: var(--font-display);
-      font-weight: 900;
-      font-size: clamp(2.6rem, 6vw, 4.25rem);
-      line-height: 0.95;
-      letter-spacing: -0.035em;
-      color: var(--gold-bright);
-      margin-bottom: 0.65rem;
-    }
-
-    .footer-tagline {
-      color: var(--text-muted);
-      font-family: var(--font-display);
-      font-style: italic;
-      font-size: 1.05rem;
-      max-width: 340px;
-      line-height: 1.45;
-    }
-
-    .footer-contact {
-      text-align: right;
-    }
-
-    @media (max-width: 768px) {
-      .footer-contact { text-align: left; }
-    }
-
-    .footer-contact h4 {
-      font-family: var(--font-display);
-      font-style: italic;
-      font-size: 1.05rem;
-      font-weight: 700;
-      letter-spacing: 0;
-      color: var(--teal);
-      margin-bottom: 0.35rem;
-      text-transform: none;
-    }
-
-    .footer-contact a {
-      color: var(--gold-mid);
-      text-decoration: none;
-      font-size: 1rem;
-      font-weight: 500;
-      transition: color 0.2s;
-    }
-
-    .footer-contact a:hover {
-      color: var(--gold-bright);
-    }
-
-    .footer-bottom {
-      max-width: 960px;
-      margin: 2rem auto 0;
-      padding-top: 1.5rem;
-      border-top: 1px solid var(--border-subtle);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 1rem;
-    }
-
-    .footer-bottom p {
-      color: var(--text-faint);
-      font-size: 0.75rem;
-    }
-
-    .footer-bottom .footer-links {
-      display: flex;
-      gap: 1.5rem;
-      list-style: none;
-    }
-
-    .footer-bottom .footer-links a {
-      color: var(--text-faint);
-      text-decoration: none;
-      font-size: 0.75rem;
-      transition: color 0.2s;
-    }
-
-    .footer-bottom .footer-links a:hover { color: var(--gold-mid); }
-
-    /* --- Ornamental border --- */
-    .ornament {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 1rem;
-      padding: 1rem 0;
-      color: var(--gold-dark);
-      opacity: 0.4;
-    }
-
-    .ornament-line {
-      height: 1px;
-      width: 80px;
-      background: linear-gradient(90deg, transparent, var(--gold-dark), transparent);
-    }
-
-    /* --- Responsive --- */
-    @media (max-width: 768px) {
-      .steps { grid-template-columns: 1fr; }
-      .features-grid { grid-template-columns: 1fr; }
-      .coaches-list { grid-template-columns: 1fr; }
-      .coach-item { border-right: none !important; }
-      .coach-item:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-subtle); }
-      .coach-item:last-child { border-bottom: none; }
-      .nav-links { gap: 1rem; }
-      .hero { padding: 7rem 1.5rem 3rem; }
-      section { padding: 4rem 0; }
-      .carousel { min-height: 260px; }
-      .hero-fade-bottom { height: 18vh; }
-      .download-card { padding: 2rem 1.5rem; }
-    }
-
-    @media (max-width: 480px) {
-      nav { padding: 1rem; }
-      .nav-links .nav-link-text { display: none; }
-      .hero-actions { flex-direction: column; align-items: center; }
-      .btn { width: 100%; justify-content: center; }
-      .carousel { min-height: 320px; }
-    }
-
-    /* --- Fade-in animation --- */
-    .fade-in {
-      opacity: 0;
-      transform: translateY(20px);
-      transition: opacity 0.6s ease, transform 0.6s ease;
-    }
-
-    .fade-in.visible {
-      opacity: 1;
-      transform: translateY(0);
-    }
-
-    /* --- Request access modal --- */
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(6, 5, 3, 0.78);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      z-index: 1000;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 1.5rem;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.25s ease;
-    }
-
-    .modal-backdrop.open {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .modal {
-      background: var(--surface-1);
-      border: 1px solid var(--border-strong);
-      border-radius: 14px;
-      padding: 2.25rem 2rem 1.75rem;
-      width: 100%;
-      max-width: 460px;
-      max-height: calc(100vh - 3rem);
-      overflow-y: auto;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border-subtle);
-      transform: translateY(12px) scale(0.98);
-      transition: transform 0.25s ease;
-      position: relative;
-    }
-
-    .modal-backdrop.open .modal {
-      transform: translateY(0) scale(1);
-    }
-
-    .modal-close {
-      position: absolute;
-      top: 0.75rem;
-      right: 0.75rem;
-      background: none;
-      border: none;
-      color: var(--text-faint);
-      cursor: pointer;
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      transition: color 0.2s, background 0.2s;
-    }
-
-    .modal-close:hover {
-      color: var(--gold-bright);
-      background: rgba(232, 185, 49, 0.08);
-    }
-
-    .modal-close svg {
-      width: 16px;
-      height: 16px;
-    }
-
-    .modal-eyebrow {
-      font-family: var(--font-display);
-      font-size: 0.7rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.2em;
-      color: var(--gold-mid);
-      margin-bottom: 0.75rem;
-    }
-
-    .modal h3 {
-      font-family: var(--font-display);
-      font-weight: 700;
-      font-size: 1.55rem;
-      line-height: 1.2;
-      letter-spacing: -0.01em;
-      margin-bottom: 0.5rem;
-    }
-
-    .modal-sub {
-      color: var(--text-muted);
-      font-size: 0.875rem;
-      line-height: 1.6;
-      margin-bottom: 1.5rem;
-    }
-
-    .modal-form {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-    }
-
-    .field label {
-      display: block;
-      font-size: 0.75rem;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--text-muted);
-      margin-bottom: 0.4rem;
-    }
-
-    .field label .optional {
-      color: var(--text-faint);
-      font-weight: 500;
-      text-transform: none;
-      letter-spacing: normal;
-      margin-left: 0.4rem;
-    }
-
-    .field input,
-    .field textarea {
-      width: 100%;
-      background: var(--surface-0);
-      border: 1px solid var(--border-subtle);
-      border-radius: 8px;
-      padding: 0.7rem 0.85rem;
-      color: var(--text-primary);
-      font-family: var(--font-body);
-      font-size: 0.95rem;
-      line-height: 1.4;
-      transition: border-color 0.2s, background 0.2s;
-    }
-
-    .field input:focus,
-    .field textarea:focus {
-      outline: none;
-      border-color: var(--gold-mid);
-      background: var(--surface-2);
-    }
-
-    .field textarea {
-      resize: vertical;
-      min-height: 80px;
-      max-height: 220px;
-    }
-
-    .modal-actions {
-      display: flex;
-      gap: 0.75rem;
-      align-items: center;
-      justify-content: flex-end;
-      margin-top: 0.5rem;
-    }
-
-    .modal-actions .btn {
-      padding: 0.7rem 1.4rem;
-      font-size: 0.9rem;
-    }
-
-    .modal-status {
-      font-size: 0.85rem;
-      line-height: 1.5;
-      min-height: 1.2em;
-      margin-top: 0.25rem;
-    }
-
-    .modal-status.error { color: #ef9d6a; }
-    .modal-status.success { color: var(--gold-pale); }
-
-    .modal-success {
-      text-align: center;
-      padding: 1rem 0 0.25rem;
-    }
-
-    .modal-success .checkmark {
-      width: 56px;
-      height: 56px;
-      border-radius: 50%;
-      background: rgba(232, 185, 49, 0.12);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 auto 1rem;
-      color: var(--gold-bright);
-    }
-
-    .modal-success .checkmark svg {
-      width: 28px;
-      height: 28px;
-    }
-
-    .modal-success h3 {
-      margin-bottom: 0.5rem;
-    }
-
-    .modal-success p {
-      color: var(--text-muted);
-      font-size: 0.9rem;
-      line-height: 1.6;
-    }
+    body { font-family: var(--font-body); background: var(--bg); color: var(--body); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; line-height: 1.65; overflow-x: hidden; }
+
+    h1, h2, h3, .display { font-family: var(--font-display); font-optical-sizing: auto; color: var(--ink); letter-spacing: -0.02em; line-height: 1.05; }
+    a { color: inherit; }
+    ::selection { background: var(--accent-soft); }
+    em { font-style: italic; }
+
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 1.75rem; }
+
+    .eyebrow, .kicker { font-size: 0.78rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-press); }
+    .kicker { display: block; margin-bottom: 1rem; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 0.5rem; }
+    .eyebrow::before { content: ''; width: 14px; height: 14px; background: var(--accent); -webkit-mask: var(--nugget-mask) center / contain no-repeat; mask: var(--nugget-mask) center / contain no-repeat; }
+    :root { --nugget-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6.5 7.5C8 4.2 12.5 3 16 5c3.2 1.8 4.6 5.2 3.4 8.4-1.3 3.6-4.2 6.4-8 6.5-3.3.1-6-1.8-6.7-4.8-.6-2.6.2-5.2 1.8-7.6z'/%3E%3C/svg%3E"); }
+
+    /* Buttons */
+    .btn { display: inline-flex; align-items: center; gap: 0.55rem; padding: 0.85rem 1.5rem; border-radius: 999px; font-family: var(--font-body); font-size: 0.95rem; font-weight: 600; text-decoration: none; border: 1px solid transparent; cursor: pointer; transition: transform 0.16s ease, box-shadow 0.2s ease, background 0.2s ease, border-color 0.2s ease; white-space: nowrap; }
+    .btn-primary { background: var(--accent); color: var(--ink); box-shadow: var(--shadow-sm); }
+    .btn-primary:hover { background: var(--accent-press); transform: translateY(-2px); box-shadow: 0 10px 24px -8px rgba(214, 149, 28, 0.55); }
+    .btn-ghost { background: transparent; color: var(--ink); border-color: var(--line-strong); }
+    .btn-ghost:hover { background: #fff; border-color: var(--ink); transform: translateY(-2px); }
+    .btn svg { width: 17px; height: 17px; }
+
+    /* Nav */
+    nav { position: fixed; inset: 0 0 auto 0; z-index: 100; display: flex; align-items: center; justify-content: space-between; padding: 0.85rem 1.75rem; background: rgba(251, 247, 240, 0.82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid transparent; transition: border-color 0.3s, background 0.3s; }
+    nav.scrolled { border-bottom-color: var(--line); }
+    .brand { display: inline-flex; align-items: center; gap: 0.55rem; font-family: var(--font-display); font-weight: 600; font-size: 1.4rem; color: var(--ink); text-decoration: none; letter-spacing: -0.03em; }
+    .brand .mark { width: 24px; height: 24px; color: var(--accent); }
+    .nav-links { display: flex; align-items: center; gap: 1.75rem; list-style: none; }
+    .nav-links a { color: var(--body); text-decoration: none; font-size: 0.92rem; font-weight: 500; transition: color 0.2s; }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-links .btn { padding: 0.6rem 1.15rem; }
+
+    /* Hero */
+    .hero { position: relative; padding: 9rem 0 5rem; overflow: hidden; }
+    .hero-glow { position: absolute; z-index: 0; pointer-events: none; width: 720px; height: 720px; right: -10%; top: -12%; background: radial-gradient(circle, rgba(232, 168, 40, 0.22) 0%, rgba(232, 168, 40, 0.06) 45%, transparent 70%); filter: blur(8px); }
+    .hero-grid { position: relative; z-index: 1; display: grid; grid-template-columns: 1.02fr 1fr; gap: 3.5rem; align-items: center; }
+    .hero h1 { font-size: clamp(2.7rem, 5.6vw, 4.6rem); font-weight: 600; margin: 1.1rem 0 0; }
+    .hero h1 .ink-accent { color: var(--accent-press); font-style: italic; font-weight: 500; }
+    .hero-sub { font-size: 1.18rem; color: var(--body); max-width: 34rem; margin-top: 1.4rem; }
+    .hero-actions { display: flex; gap: 0.85rem; flex-wrap: wrap; margin-top: 2rem; }
+    .hero-trust { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin-top: 1.6rem; color: var(--muted); font-size: 0.85rem; }
+    .hero-trust .dot { width: 4px; height: 4px; border-radius: 50%; background: var(--muted); opacity: 0.6; }
+
+    /* framed screenshot */
+    .shot { position: relative; border-radius: 16px; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow-lg); overflow: hidden; }
+    .shot img { display: block; width: 100%; height: auto; }
+    .hero-shot { transform: rotate(-1.2deg); }
+
+    /* Sections */
+    section { padding: 5.5rem 0; }
+    .band { background: var(--bg-warm); }
+    h2 { font-size: clamp(2.1rem, 4.3vw, 3.3rem); font-weight: 500; }
+    h2 em, h3 em { font-style: italic; color: var(--accent-press); }
+    .lead { font-size: 1.12rem; color: var(--body); max-width: 42ch; margin-top: 1.1rem; }
+
+    /* Statement sections (Problem + Solution share this layout) */
+    .statement h2 { max-width: 20ch; }
+    .statement p { font-size: 1.15rem; max-width: 54ch; margin-top: 1.25rem; }
+    .statement .strong { color: var(--ink); font-weight: 500; }
+    .triad { margin-top: 1.4rem; max-width: 60ch; font-size: 1.18rem; color: var(--ink); }
+    .triad .n { display: inline-flex; align-items: baseline; }
+    .triad b { font-family: var(--font-display); color: var(--accent-press); font-weight: 600; font-size: 1.25em; margin-right: 0.15em; }
+
+    /* Pillars */
+    .pillar { display: grid; grid-template-columns: 1fr 1fr; gap: 3.5rem; align-items: center; }
+    .pillar + .pillar { margin-top: 5.5rem; }
+    .pillar.reverse .pillar-visual { order: -1; }
+    .pnum { font-family: var(--font-display); font-weight: 600; font-size: 3.2rem; line-height: 1; color: var(--accent); letter-spacing: -0.04em; display: block; margin-bottom: 0.5rem; }
+    .pillar .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal); margin-bottom: 0.6rem; }
+    .pillar h3 { font-size: clamp(1.7rem, 3.2vw, 2.4rem); font-weight: 500; }
+    .pillar p { margin-top: 1rem; font-size: 1.08rem; max-width: 40ch; }
+    .pillar p .strong { color: var(--ink); font-weight: 600; }
+
+    /* Deliverables list (pillar 3) */
+    .deliver { list-style: none; margin-top: 1.5rem; }
+    .deliver li { position: relative; padding: 0.9rem 0 0.9rem 2rem; border-top: 1px solid var(--line); font-size: 1.02rem; }
+    .deliver li:first-child { border-top: none; }
+    .deliver li::before { content: ''; position: absolute; left: 0; top: 1.2rem; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
+    .deliver b { color: var(--ink); font-weight: 600; }
+
+    /* Gallery (pillar 3 visual) */
+    .gallery-main { }
+    .gallery-cap { display: block; margin-top: 0.7rem; font-size: 0.82rem; color: var(--muted); }
+    .thumbs { display: flex; gap: 0.85rem; margin-top: 1rem; }
+    .thumb { flex: 1; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; cursor: pointer; box-shadow: var(--shadow-sm); transition: border-color 0.2s, transform 0.16s, box-shadow 0.2s; }
+    .thumb img { display: block; width: 100%; height: auto; }
+    .thumb:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+    .thumb.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+    /* Coaches */
+    .coaches-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-top: 2.5rem; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: #fff; }
+    .coach { padding: 1.75rem; border-bottom: 1px solid var(--line); }
+    .coach:nth-child(odd) { border-right: 1px solid var(--line); }
+    .coach:nth-last-child(-n+2) { border-bottom: none; }
+    .coach h3 { font-size: 1.3rem; font-weight: 600; color: var(--ink); }
+    .coach h3 .build { color: var(--accent-press); }
+    .coach p { font-size: 0.95rem; margin-top: 0.4rem; }
+    .coaches-note { margin-top: 1.5rem; font-size: 1rem; color: var(--body); }
+    .coaches-note b { color: var(--ink); font-weight: 600; }
+
+    /* Trust */
+    .trust-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-top: 3rem; }
+    .trust-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 2rem; box-shadow: var(--shadow-sm); }
+    .trust-card .ic { width: 40px; height: 40px; border-radius: 11px; background: var(--accent-soft); color: var(--accent-press); display: flex; align-items: center; justify-content: center; margin-bottom: 1rem; }
+    .trust-card .ic svg { width: 21px; height: 21px; }
+    .trust-card h3 { font-size: 1.3rem; font-weight: 600; }
+    .trust-card p { margin-top: 0.6rem; font-size: 0.98rem; }
+
+    /* Quotes */
+    .quotes h2 { max-width: 22ch; margin-bottom: 1rem; }
+    .carousel { position: relative; max-width: 760px; margin: 2rem 0 0; min-height: 170px; }
+    .slide { position: absolute; inset: 0; opacity: 0; transform: translateY(8px); transition: opacity 0.6s ease, transform 0.6s ease; }
+    .slide.active { opacity: 1; transform: none; position: relative; }
+    .slide blockquote { font-family: var(--font-display); font-weight: 400; font-style: italic; font-size: clamp(1.5rem, 3vw, 2.1rem); color: var(--ink); line-height: 1.35; }
+    .slide cite { display: block; margin-top: 1.1rem; font-style: normal; font-size: 0.9rem; color: var(--muted); }
+    .slide cite b { color: var(--accent-press); font-weight: 600; }
+    .dots { display: flex; gap: 0.5rem; margin-top: 2rem; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); border: none; padding: 0; cursor: pointer; transition: background 0.3s, transform 0.3s; }
+    .dot.active { background: var(--accent); transform: scale(1.25); }
+
+    /* Final CTA */
+    .cta { text-align: center; }
+    .cta-card { position: relative; overflow: hidden; background: var(--ink); color: #fff; border-radius: 24px; padding: 4rem 2rem; max-width: 780px; margin: 0 auto; }
+    .cta-card::before { content: ''; position: absolute; width: 460px; height: 460px; right: -12%; bottom: -55%; background: radial-gradient(circle, rgba(232,168,40,0.35), transparent 68%); pointer-events: none; }
+    .cta-card h2 { color: #fff; font-weight: 500; position: relative; }
+    .cta-card p { color: rgba(255,255,255,0.72); margin-top: 1rem; position: relative; }
+    .cta-card .btn { margin-top: 2rem; position: relative; }
+
+    /* Footer */
+    footer { border-top: 1px solid var(--line); padding: 3.5rem 0 2rem; }
+    .foot { display: grid; grid-template-columns: 1fr auto; gap: 2rem; align-items: start; }
+    .foot-brand { font-family: var(--font-display); font-weight: 600; font-size: 2.6rem; color: var(--ink); letter-spacing: -0.03em; }
+    .foot-tag { color: var(--body); max-width: 30ch; margin-top: 0.4rem; }
+    .foot-contact { text-align: right; }
+    .foot-contact .lbl { font-size: 0.75rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+    .foot-contact a { display: block; margin-top: 0.3rem; color: var(--accent-press); text-decoration: none; font-weight: 600; }
+    .foot-bottom { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+    .foot-bottom p { color: var(--muted); font-size: 0.8rem; }
+    .foot-links { display: flex; gap: 1.5rem; list-style: none; }
+    .foot-links a { color: var(--muted); text-decoration: none; font-size: 0.8rem; }
+    .foot-links a:hover { color: var(--ink); }
+
+    /* Reveal + focus */
+    .reveal { opacity: 0; transform: translateY(22px); transition: opacity 0.7s ease, transform 0.7s ease; }
+    .reveal.visible { opacity: 1; transform: none; }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-press); outline-offset: 2px; border-radius: 6px; }
+
+    /* Modal (light) */
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(27, 22, 15, 0.42); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 1.5rem; opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
+    .modal-backdrop.open { opacity: 1; pointer-events: auto; }
+    .modal { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 2.25rem 2rem 1.75rem; width: 100%; max-width: 460px; max-height: calc(100vh - 3rem); overflow-y: auto; box-shadow: var(--shadow-lg); transform: translateY(12px) scale(0.98); transition: transform 0.25s ease; position: relative; }
+    .modal-backdrop.open .modal { transform: none; }
+    .modal-close { position: absolute; top: 0.85rem; right: 0.85rem; background: none; border: none; color: var(--muted); cursor: pointer; width: 34px; height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center; transition: color 0.2s, background 0.2s; }
+    .modal-close:hover { color: var(--ink); background: var(--bg-warm); }
+    .modal-close svg { width: 17px; height: 17px; }
+    .modal-eyebrow { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.16em; color: var(--accent-press); margin-bottom: 0.6rem; }
+    .modal h3 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; line-height: 1.15; margin-bottom: 0.5rem; }
+    .modal-sub { color: var(--body); font-size: 0.95rem; line-height: 1.6; margin-bottom: 1.5rem; }
+    .modal-form { display: flex; flex-direction: column; gap: 1rem; }
+    .field label { display: block; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.4rem; }
+    .field input { width: 100%; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 10px; padding: 0.72rem 0.85rem; color: var(--ink); font-family: var(--font-body); font-size: 0.98rem; transition: border-color 0.2s, background 0.2s; }
+    .field input:focus { outline: none; border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
+    .modal-actions { display: flex; gap: 0.75rem; align-items: center; justify-content: flex-end; margin-top: 0.5rem; }
+    .modal-status { font-size: 0.86rem; line-height: 1.5; min-height: 1.2em; margin-top: 0.25rem; }
+    .modal-status.error { color: var(--clay); }
+    .modal-success { text-align: center; padding: 1rem 0 0.25rem; }
+    .modal-success .checkmark { width: 56px; height: 56px; border-radius: 50%; background: var(--accent-soft); display: flex; align-items: center; justify-content: center; margin: 0 auto 1rem; color: var(--accent-press); }
+    .modal-success .checkmark svg { width: 28px; height: 28px; }
+    .modal-success h3 { margin-bottom: 0.5rem; }
+    .modal-success p { color: var(--body); font-size: 0.92rem; line-height: 1.6; }
 
     [hidden] { display: none !important; }
 
-    @media (max-width: 480px) {
-      .modal { padding: 1.75rem 1.25rem 1.25rem; }
-      .modal-actions { flex-direction: column-reverse; align-items: stretch; }
-      .modal-actions .btn { width: 100%; justify-content: center; }
+    /* Responsive */
+    @media (max-width: 900px) {
+      .hero-grid, .pillar, .trust-grid { grid-template-columns: 1fr; gap: 2.5rem; }
+      .pillar.reverse .pillar-visual { order: 0; }
+      .foot { grid-template-columns: 1fr; }
+      .foot-contact { text-align: left; }
+      .hero-shot { transform: none; }
+    }
+    @media (max-width: 620px) {
+      nav { padding: 0.7rem 1rem; }
+      .nav-links { gap: 0.6rem; }
+      .nav-links .nav-txt { display: none; }
+      .nav-links .btn { padding: 0.5rem 0.85rem; font-size: 0.85rem; }
+      .brand { font-size: 1.2rem; }
+      .hero { padding-top: 7rem; }
+      .hero h1 { font-size: 2.45rem; }
+      .coaches-grid { grid-template-columns: 1fr; }
+      .coach:nth-child(odd) { border-right: none; }
+      .coach { border-bottom: 1px solid var(--line); }
+      .coach:last-child { border-bottom: none; }
+      .hero-actions .btn, .cta .btn { width: 100%; justify-content: center; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .reveal { transition: none !important; opacity: 1 !important; transform: none !important; }
     }
   </style>
 </head>
 <body>
 
   <!-- Nav -->
-  <nav>
-    <a href="#" class="nav-brand">nugget</a>
+  <nav id="nav">
+    <a href="#" class="brand">
+      <svg class="mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.5 7.5C8 4.2 12.5 3 16 5c3.2 1.8 4.6 5.2 3.4 8.4-1.3 3.6-4.2 6.4-8 6.5-3.3.1-6-1.8-6.7-4.8-.6-2.6.2-5.2 1.8-7.6z"/></svg>
+      nugget
+    </a>
     <ul class="nav-links">
-      <li><a href="#how-it-works" class="nav-link-text">How it works</a></li>
-      <li><a href="#coaches" class="nav-link-text">Coaches</a></li>
-      <li><a href="#features" class="nav-link-text">Features</a></li>
-      <li><a href="#download" class="nav-cta">Download</a></li>
+      <li><a href="#how" class="nav-txt">How it works</a></li>
+      <li><a href="#coaches" class="nav-txt">Coaches</a></li>
+      <li><button type="button" class="btn btn-primary" data-open-request-modal>Request beta access</button></li>
     </ul>
   </nav>
 
   <!-- Hero -->
-  <section class="hero">
-    <div class="hero-photo" aria-hidden="true"></div>
+  <header class="hero">
     <div class="hero-glow" aria-hidden="true"></div>
-    <div class="hero-dust" aria-hidden="true">
-      <span style="--x: 8%;  --dur: 22s; --delay: 0s;   --drift: 30px;"></span>
-      <span style="--x: 18%; --dur: 28s; --delay: 4s;   --drift: -20px;"></span>
-      <span style="--x: 32%; --dur: 24s; --delay: 9s;   --drift: 40px;"></span>
-      <span style="--x: 46%; --dur: 30s; --delay: 2s;   --drift: -30px;"></span>
-      <span style="--x: 58%; --dur: 26s; --delay: 14s;  --drift: 25px;"></span>
-      <span style="--x: 72%; --dur: 32s; --delay: 6s;   --drift: -35px;"></span>
-      <span style="--x: 86%; --dur: 23s; --delay: 11s;  --drift: 20px;"></span>
-      <span style="--x: 94%; --dur: 29s; --delay: 17s;  --drift: -25px;"></span>
-    </div>
-    <div class="hero-fade-bottom" aria-hidden="true"></div>
-
-    <div class="hero-content">
-      <h1>Strike <span class="gold">Gold</span> on Every Call</h1>
-      <p class="hero-carousel-line">You weren't trained for <span class="hero-rotate-wrapper"><span class="hero-rotate-sizer" aria-hidden="true">Candidate Interviews</span><span class="hero-rotate">Discovery Calls</span></span><br>Sound and perform like you've done this a hundred times.</p>
-      <p class="hero-sub">
-        Nugget is an expert AI coach for calls that matter. It sits in the background, provides live nudges, and grades your calls.
-      </p>
-      <div class="hero-actions">
-        <button type="button" class="btn btn-primary" data-open-request-modal>
-          Request beta access
-        </button>
-        <a href="#how-it-works" class="btn btn-secondary">See how it works &#8595;</a>
+    <div class="wrap hero-grid">
+      <div>
+        <span class="eyebrow">Built for founders</span>
+        <h1>The AI notetaker that actually makes you <span class="ink-accent">better on your calls</span>.</h1>
+        <p class="hero-sub">Fundraising, sales, discovery, hiring — you were never trained for the calls that decide your startup. Nugget lets you practice before, coaches you live, and grades you after.</p>
+        <div class="hero-actions">
+          <button type="button" class="btn btn-primary" data-open-request-modal>Request beta access</button>
+        </div>
+        <div class="hero-trust">
+          <span>Mac &amp; Windows</span><span class="dot"></span>
+          <span>Private beta</span><span class="dot"></span>
+          <span>No bot joins your call</span>
+        </div>
+      </div>
+      <div style="position: relative;">
+        <div class="shot hero-shot">
+          <img src="assets/screens/pill-confirm.png" width="706" height="457" alt="A Nugget live coaching nudge: 'Confirm next steps' — prompting the founder to put a specific date on the calendar before the call ends.">
+        </div>
       </div>
     </div>
-  </section>
+  </header>
 
   <!-- Problem -->
-  <div class="problem-section fade-in">
-    <h2>Nobody trained you for half your job.</h2>
-    <p class="problem-body">Customer interviews. Early sales calls. Pitching investors. These decide whether your company makes it, and you're learning them live, with no one in your corner.</p>
-    <p class="problem-resolve">With Nugget, you don't have to go it alone.</p>
-  </div>
+  <section class="statement band">
+    <div class="wrap reveal">
+      <span class="kicker">The founder problem</span>
+      <h2><em>Nobody trained you</em> for half your job.</h2>
+      <p>Customer discovery. Founder-led sales. The investor pitch. The make-or-break hire. These calls decide whether your company makes it — and you're often figuring them out as you go.</p>
+      <p class="strong">The AI notetakers everyone uses just transcribe and summarize after the fact. None of them help you actually do better <em>in</em> the call.</p>
+    </div>
+  </section>
 
-  <!-- How It Works -->
-  <section id="how-it-works">
-    <div class="container fade-in">
-      <h2>An expert in your corner, start to finish.</h2>
-      <p class="section-desc">
-        No meeting bots. Nugget rides along quietly and coaches you like someone who's run these calls a thousand times.
-      </p>
-      <div class="steps">
-        <div class="step">
-          <div class="step-number">I</div>
-          <h3>Prep your call</h3>
-          <p>Tell Nugget who you're talking to and what you want to learn. It builds the coaching context before you dial in.</p>
+  <!-- The Founder Solution -->
+  <section class="statement">
+    <div class="wrap reveal">
+      <span class="kicker">The founder solution</span>
+      <h2>Nugget is the AI notetaker that actually makes you <em>better on your calls</em>.</h2>
+      <p>We studied hundreds of real founder calls to learn exactly where they go sideways.</p>
+      <p class="triad">So Nugget does three things on every call that matters: <span class="n"><b>1</b></span> lets you <em>practice</em> before, <span class="n"><b>2</b></span> <em>coaches</em> you live, and <span class="n"><b>3</b></span> <em>grades</em> you after.</p>
+    </div>
+  </section>
+
+  <!-- Three pillars -->
+  <section id="how" class="band">
+    <div class="wrap">
+      <!-- 01 Practice -->
+      <div class="pillar reveal">
+        <div>
+          <span class="pnum">01</span>
+          <span class="tag">Practice mode</span>
+          <h3>Rehearse the call before it counts.</h3>
+          <p>Practice out loud against a lifelike AI persona that talks back with a real voice — a skeptical seed VC, a price-focused buyer, a guarded candidate. It pushes back, so the real call isn't your first rep.</p>
         </div>
-        <div class="step">
-          <div class="step-number">II</div>
-          <h3>Get coached live</h3>
-          <p>Nugget records both sides. No bot joins the meeting. A small pill floats beside your call and nudges you with guidance and warnings.</p>
+        <div class="pillar-visual">
+          <div class="shot"><img src="assets/screens/practice.png" width="1293" height="825" alt="Nugget Practice Mode: a spoken roleplay against a 'Guarded IT director' persona, with a live coaching nudge and a running transcript."></div>
         </div>
-        <div class="step">
-          <div class="step-number">III</div>
-          <h3>Drive results</h3>
-          <p>Hang up and Nugget grades the call, summarizes next steps, and drafts your follow-up email.</p>
+      </div>
+
+      <!-- 02 Live -->
+      <div class="pillar reverse reveal">
+        <div>
+          <span class="pnum">02</span>
+          <span class="tag">Live coaching</span>
+          <h3>A coach on your screen, live.</h3>
+          <p>On the real call, a small pill floats beside your meeting with specific, in-the-moment coaching tuned to the kind of call you're on. <span class="strong">No bot joins the call</span> — Nugget captures it locally as you go.</p>
+        </div>
+        <div class="pillar-visual">
+          <div class="shot"><img src="assets/screens/pill-talk.png" width="700" height="463" alt="A Nugget live coaching nudge: 'Let them talk' — reminding the founder to hand the floor back."></div>
+        </div>
+      </div>
+
+      <!-- 03 After every call -->
+      <div class="pillar reveal">
+        <div>
+          <span class="pnum">03</span>
+          <span class="tag">After every call</span>
+          <h3>Your call, written up — and worth reading.</h3>
+          <ul class="deliver">
+            <li><b>A clean transcript</b> of everything that was said.</li>
+            <li><b>A summary</b> with the takeaways and next steps.</li>
+            <li><b>A coaching report</b> — what you did well, what to fix, and what to ask next time.</li>
+            <li><b>Ask anything</b> about the call, live or weeks later.</li>
+          </ul>
+        </div>
+        <div class="pillar-visual">
+          <div class="shot gallery-main"><img id="gallery-img" src="assets/screens/report.png" width="831" height="879" alt="A Nugget coaching report: a Big Picture headline, then What You Did Well, What To Improve, and Ask Next Time — each grounded in quotes from the call."></div>
+          <span class="gallery-cap" id="gallery-cap">The coaching report — grounded in what you actually said.</span>
+          <div class="thumbs">
+            <button type="button" class="thumb active" data-full="assets/screens/report.png" data-cap="The coaching report — grounded in what you actually said." aria-label="Show coaching report"><img src="assets/screens/report.png" width="831" height="879" alt="Coaching report"></button>
+            <button type="button" class="thumb" data-full="assets/screens/summary.png" data-cap="The summary — takeaways and next steps." aria-label="Show summary"><img src="assets/screens/summary.png" width="831" height="639" alt="Call summary"></button>
+            <button type="button" class="thumb" data-full="assets/screens/followup.png" data-cap="A follow-up email, drafted from the call." aria-label="Show follow-up email"><img src="assets/screens/followup.png" width="814" height="736" alt="Follow-up email draft"></button>
+          </div>
         </div>
       </div>
     </div>
   </section>
-
-  <!-- Ornament -->
-  <div class="ornament">
-    <span class="ornament-line"></span>
-    <span>&#10041;</span>
-    <span class="ornament-line"></span>
-  </div>
 
   <!-- Coaches -->
-  <section id="coaches" class="coaches-band">
-    <div class="container fade-in">
-      <h2>A coach for every kind of call.</h2>
-      <p class="section-desc">
-        You're the researcher, the closer, the recruiter, and the fundraiser. Often all in the same day. You were trained for none of it. Nugget has an expert coach for each. Or build your own.
-      </p>
-      <div class="coaches-list">
-        <div class="coach-item">
-          <h3>Discovery</h3>
-          <p>Customer interviews. Pushes for past-tense specifics and flags the leading questions and compliments that fool you.</p>
+  <section id="coaches">
+    <div class="wrap reveal">
+      <span class="kicker">Coaches</span>
+      <h2>A coach for every call <em>that matters</em>.</h2>
+      <p class="lead">You're the researcher, the closer, the recruiter, and the fundraiser — often in the same day. Nugget has an expert for each.</p>
+      <div class="coaches-grid">
+        <div class="coach"><h3>Discovery</h3><p>Pushes for real, past-tense specifics and flags the leading questions and easy compliments that fool you.</p></div>
+        <div class="coach"><h3>Sales</h3><p>Keeps you from pitching too early and tracks what a real deal actually needs to move forward.</p></div>
+        <div class="coach"><h3>Fundraising</h3><p>Listens for a crisp narrative, real traction, and the hard questions investors are about to ask.</p></div>
+        <div class="coach"><h3><span class="build">Build your own</span></h3><p>Describe any call — partner calls, board updates, candidate interviews — and Nugget compiles a live coach and matching report for it.</p></div>
+      </div>
+      <p class="coaches-note"><b>Not sure which?</b> Nugget can auto-detect the call and fit the right coach for you.</p>
+    </div>
+  </section>
+
+  <!-- Why it's different -->
+  <section class="band">
+    <div class="wrap reveal">
+      <span class="kicker">Why it's different</span>
+      <h2>Most AI just agrees with you. <em>Nugget helps you get better.</em></h2>
+      <div class="trust-grid">
+        <div class="trust-card">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
+          <h3>Skeptical by design</h3>
+          <p>It's built to catch the polite "yes" and the vague answer — even when the call feels like it's going great — so you leave with the truth, not a warm feeling.</p>
         </div>
-        <div class="coach-item">
-          <h3>Sales</h3>
-          <p>First commercial calls. Keeps you from pitching too early and tracks what a real deal actually needs.</p>
-        </div>
-        <div class="coach-item">
-          <h3>Fundraising</h3>
-          <p>Investor pitches. Listens for a crisp narrative, real traction, and the questions investors will ask.</p>
-        </div>
-        <div class="coach-item">
-          <h3>Build your own</h3>
-          <p>Describe any call (partner calls, candidate interviews, board updates) and Nugget compiles a live coach and a matching report for it.</p>
+        <div class="trust-card">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+          <h3>Your calls stay yours</h3>
+          <p>Your session data is stored encrypted on your device, and the coaching stays off your screen-share. No bot ever joins the meeting.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Ornament -->
-  <div class="ornament">
-    <span class="ornament-line"></span>
-    <span>&#10041;</span>
-    <span class="ornament-line"></span>
-  </div>
-
-  <!-- Features -->
-  <section id="features">
-    <div class="container fade-in">
-      <h2>An expert for every call, so you don't have to be.</h2>
-      <div class="features-grid">
-        <div class="feature">
-          <div class="feature-icon" aria-hidden="true" style="--tilt: -5deg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"/>
-              <circle cx="12" cy="12" r="6"/>
-              <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>
-            </svg>
-          </div>
-          <h3>Coaching that's real with you.</h3>
-          <p>Most AI is a cheerleader. Nugget is built to be skeptical. It catches the fake "yes" even when the call feels like it's going great.</p>
+  <!-- Quotes -->
+  <section class="quotes">
+    <div class="wrap reveal">
+      <h2>Your startup depends on getting this right.</h2>
+      <div class="carousel" aria-live="polite">
+        <div class="slide active">
+          <blockquote>"Understand your users. That's the key."</blockquote>
+          <cite><b>Paul Graham</b>, Y Combinator</cite>
         </div>
-        <div class="feature">
-          <div class="feature-icon" aria-hidden="true" style="--tilt: 4deg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
-            </svg>
-          </div>
-          <h3>Ask anything, anytime.</h3>
-          <p>"What did they say their budget was?" Ask Nugget. It answers from the full transcript, live or weeks later.</p>
+        <div class="slide">
+          <blockquote>"The ability to learn faster from customers is the essential competitive advantage startups must possess."</blockquote>
+          <cite><b>Eric Ries</b>, The Lean Startup</cite>
         </div>
-        <div class="feature">
-          <div class="feature-icon" aria-hidden="true" style="--tilt: -3deg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
-              <polyline points="14 2 14 8 20 8"/>
-              <line x1="16" y1="13" x2="8" y2="13"/>
-              <line x1="16" y1="17" x2="8" y2="17"/>
-              <line x1="10" y1="9" x2="8" y2="9"/>
-            </svg>
-          </div>
-          <h3>A report after every call.</h3>
-          <p>A clear scorecard on how you did, with the exact follow-ups to ask next time. That's how you get better call over call.</p>
-        </div>
-        <div class="feature">
-          <div class="feature-icon" aria-hidden="true" style="--tilt: 5deg">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor" stroke="none"/>
-              <path d="M 8 11 V 7 a 4 4 0 0 1 8 0 V 11"/>
-            </svg>
-          </div>
-          <h3>On your device, not ours.</h3>
-          <p>Transcripts, nudges, and post-call audits are saved locally on your machine, not on our servers.</p>
+        <div class="slide">
+          <blockquote>"Talk to your users."</blockquote>
+          <cite><b>Sam Altman</b>, OpenAI</cite>
         </div>
       </div>
+      <div class="dots" role="tablist"></div>
     </div>
   </section>
 
-  <!-- Quote Carousel -->
-  <div class="callout fade-in">
-    <div class="ornament" style="margin-bottom: 2rem;">
-      <span class="ornament-line"></span>
-      <span>&#10041;</span>
-      <span class="ornament-line"></span>
-    </div>
-    <div class="carousel" aria-live="polite">
-      <div class="carousel-slide active">
-        <blockquote>"Understand your users. That's the key."</blockquote>
-        <cite><strong>Paul Graham</strong></cite>
-      </div>
-      <div class="carousel-slide">
-        <blockquote>"The ability to learn faster from customers is the essential competitive advantage that startups must possess."</blockquote>
-        <cite><strong>Eric Ries</strong>, <em>The Lean Startup</em></cite>
-      </div>
-      <div class="carousel-slide">
-        <blockquote>"Talk to your users."</blockquote>
-        <cite><strong>Sam Altman</strong></cite>
-      </div>
-    </div>
-    <div class="carousel-nav">
-      <button class="carousel-arrow" id="carousel-prev" aria-label="Previous quote">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-      </button>
-      <div class="carousel-dots" role="tablist"></div>
-      <button class="carousel-arrow" id="carousel-next" aria-label="Next quote">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
-      </button>
-    </div>
-  </div>
-
-  <!-- Download -->
-  <section id="download" class="download-section">
-    <div class="container fade-in">
-      <div class="download-card">
-        <h2>Sound like you've done this a hundred times.</h2>
-        <p class="download-desc">
-          Nugget is in private beta. Tell us who you are and what you're building, and we'll send an activation code, usually within a day. Available for macOS 13+ and Windows 10/11.
-        </p>
-        <button type="button" class="btn btn-primary" data-open-request-modal>
-          Request beta access
-        </button>
+  <!-- Final CTA -->
+  <section class="cta">
+    <div class="wrap reveal">
+      <div class="cta-card">
+        <h2>Walk in like you've done this a hundred times.</h2>
+        <p>Nugget is in private beta for Mac and Windows.</p>
+        <button type="button" class="btn btn-primary" data-open-request-modal>Request beta access</button>
       </div>
     </div>
   </section>
 
   <!-- Footer -->
   <footer>
-    <div class="footer-inner">
+    <div class="wrap foot">
       <div>
-        <p class="footer-brand">nugget</p>
-        <p class="footer-tagline">An expert coach for every call that matters.</p>
+        <div class="foot-brand">nugget</div>
+        <p class="foot-tag">The AI notetaker that makes you better on the calls that matter.</p>
       </div>
-      <div class="footer-contact">
-        <h4>Say howdy</h4>
+      <div class="foot-contact">
+        <span class="lbl">Say howdy</span>
         <a href="mailto:howdy@nugget.rocks">howdy@nugget.rocks</a>
       </div>
     </div>
-    <div class="footer-bottom">
+    <div class="wrap foot-bottom">
       <p>&copy; 2026 Nugget. All rights reserved.</p>
-      <div class="footer-links">
-        <a href="/privacy">Privacy</a>
-        <a href="/terms">Terms</a>
-      </div>
+      <ul class="foot-links">
+        <li><a href="/privacy">Privacy</a></li>
+        <li><a href="/terms">Terms</a></li>
+      </ul>
     </div>
   </footer>
 
@@ -1464,9 +461,7 @@
       <div data-modal-view="form">
         <p class="modal-eyebrow">Request access</p>
         <h3 id="request-modal-title">Request beta access</h3>
-        <p class="modal-sub">
-          Tell us who you are and what you're building, and we'll send you an activation code, usually within a day.
-        </p>
+        <p class="modal-sub">Tell us a little about yourself and we'll send you an activation code.</p>
         <form class="modal-form" id="request-form" novalidate>
           <div class="field">
             <label for="rf-email">Email</label>
@@ -1482,7 +477,7 @@
           </div>
           <p class="modal-status" id="rf-status" aria-live="polite"></p>
           <div class="modal-actions">
-            <button type="button" class="btn btn-secondary" data-close-request-modal>Cancel</button>
+            <button type="button" class="btn btn-ghost" data-close-request-modal>Cancel</button>
             <button type="submit" class="btn btn-primary" id="rf-submit">Send request</button>
           </div>
         </form>
@@ -1494,12 +489,9 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
           </div>
           <h3>Request received</h3>
-          <p>
-            Thanks! We'll be in touch soon with an activation code.
-            Check your inbox (and spam folder) over the next day or so.
-          </p>
+          <p>Thanks! We'll be in touch soon with an activation code. Check your inbox (and spam folder) over the next day or so.</p>
           <div class="modal-actions" style="justify-content: center; margin-top: 1.5rem;">
-            <button type="button" class="btn btn-secondary" data-close-request-modal>Close</button>
+            <button type="button" class="btn btn-ghost" data-close-request-modal>Close</button>
           </div>
         </div>
       </div>
@@ -1508,54 +500,53 @@
 
   <!-- Scripts -->
   <script>
-    // Scroll fade-in
+    // Nav shadow on scroll
+    (function () {
+      var nav = document.getElementById('nav');
+      var onScroll = function () { nav.classList.toggle('scrolled', window.scrollY > 8); };
+      onScroll();
+      window.addEventListener('scroll', onScroll, { passive: true });
+    })();
+
+    // Scroll reveal
     var observer = new IntersectionObserver(function (entries) {
       entries.forEach(function (entry) {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('visible');
-        }
+        if (entry.isIntersecting) { entry.target.classList.add('visible'); observer.unobserve(entry.target); }
       });
-    }, { threshold: 0.15 });
-    document.querySelectorAll('.fade-in').forEach(function (el) { observer.observe(el); });
+    }, { threshold: 0.12 });
+    document.querySelectorAll('.reveal').forEach(function (el) { observer.observe(el); });
 
-    // Hero word carousel
+    // After-every-call gallery: click a thumbnail to swap it into the large frame (no popup)
     (function () {
-      var el = document.querySelector('.hero-rotate');
-      if (!el) return;
-      var words = ['Discovery Calls', 'Sales Calls', 'Fundraising Pitches', 'Candidate Interviews', 'Board Meetings', 'Press Interviews'];
-      var idx = 0;
-
-      function rotateNext() {
-        el.style.opacity = '0';
-        setTimeout(function () {
-          idx = (idx + 1) % words.length;
-          el.textContent = words[idx];
-          el.style.opacity = '1';
-        }, 500);
-      }
-
-      setInterval(rotateNext, 2800);
+      var main = document.getElementById('gallery-img');
+      var cap = document.getElementById('gallery-cap');
+      if (!main) return;
+      document.querySelectorAll('.thumb').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var full = btn.getAttribute('data-full');
+          if (!full) return;
+          main.src = full;
+          cap.textContent = btn.getAttribute('data-cap') || '';
+          document.querySelectorAll('.thumb').forEach(function (t) { t.classList.remove('active'); });
+          btn.classList.add('active');
+        });
+      });
     })();
 
     // Quote carousel
     (function () {
-      var slides = document.querySelectorAll('.carousel-slide');
-      var dotsContainer = document.querySelector('.carousel-dots');
-      var current = 0;
-      var timer;
-
+      var slides = document.querySelectorAll('.slide');
+      var dotsContainer = document.querySelector('.dots');
+      if (!slides.length || !dotsContainer) return;
+      var current = 0, timer;
       slides.forEach(function (_, i) {
         var dot = document.createElement('button');
-        dot.className = 'carousel-dot' + (i === 0 ? ' active' : '');
+        dot.className = 'dot' + (i === 0 ? ' active' : '');
         dot.setAttribute('aria-label', 'Quote ' + (i + 1));
         dot.addEventListener('click', function () { goTo(i); });
         dotsContainer.appendChild(dot);
       });
-
-      var dots = document.querySelectorAll('.carousel-dot');
-      var prevBtn = document.getElementById('carousel-prev');
-      var nextBtn = document.getElementById('carousel-next');
-
+      var dots = dotsContainer.querySelectorAll('.dot');
       function goTo(index) {
         slides[current].classList.remove('active');
         dots[current].classList.remove('active');
@@ -1564,23 +555,8 @@
         dots[current].classList.add('active');
         resetTimer();
       }
-
-      function next() {
-        goTo((current + 1) % slides.length);
-      }
-
-      function prev() {
-        goTo((current - 1 + slides.length) % slides.length);
-      }
-
-      prevBtn.addEventListener('click', prev);
-      nextBtn.addEventListener('click', next);
-
-      function resetTimer() {
-        clearInterval(timer);
-        timer = setInterval(next, 5000);
-      }
-
+      function next() { goTo((current + 1) % slides.length); }
+      function resetTimer() { clearInterval(timer); timer = setInterval(next, 5000); }
       resetTimer();
     })();
 
@@ -1603,7 +579,6 @@
         resetForm();
         setTimeout(function () { document.getElementById('rf-email').focus(); }, 60);
       }
-
       function close() {
         backdrop.classList.remove('open');
         document.body.style.overflow = '';
@@ -1613,7 +588,6 @@
           if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
         }, 240);
       }
-
       function resetForm() {
         statusEl.textContent = '';
         statusEl.className = 'modal-status';
@@ -1622,30 +596,16 @@
         formView.hidden = false;
         successView.hidden = true;
       }
-
-      function showSuccess() {
-        formView.hidden = true;
-        successView.hidden = false;
-      }
+      function showSuccess() { formView.hidden = true; successView.hidden = false; }
 
       document.querySelectorAll('[data-open-request-modal]').forEach(function (btn) {
-        btn.addEventListener('click', function (e) {
-          e.preventDefault();
-          open(btn);
-        });
+        btn.addEventListener('click', function (e) { e.preventDefault(); open(btn); });
       });
-
       document.querySelectorAll('[data-close-request-modal]').forEach(function (btn) {
         btn.addEventListener('click', close);
       });
-
-      backdrop.addEventListener('click', function (e) {
-        if (e.target === backdrop) close();
-      });
-
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && !backdrop.hidden) close();
-      });
+      backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !backdrop.hidden) close(); });
 
       form.addEventListener('submit', async function (e) {
         e.preventDefault();
@@ -1681,12 +641,7 @@
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ email: email, name: name, heardFrom: heardFrom }),
           });
-
-          if (res.ok) {
-            showSuccess();
-            return;
-          }
-
+          if (res.ok) { showSuccess(); return; }
           if (res.status === 429) {
             statusEl.textContent = "You've sent a few requests already — give it an hour, or email howdy@nugget.rocks.";
           } else if (res.status === 400) {
