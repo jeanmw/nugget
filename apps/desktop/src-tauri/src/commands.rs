@@ -3849,7 +3849,7 @@ pub async fn request_onboarding_permissions(
     // delivery path (matches how meeting banners are sent); fall back to
     // the plugin when it's unavailable (dev / non-macOS).
     let title = "Nugget is ready";
-    let body = "Notifications enabled. You'll see meeting alerts and coach nudges here.";
+    let body = "Notifications enabled. You'll see meeting alerts and live nudges here.";
     if !crate::meeting_detector::deliver_app_notification(&app, title, body, "nugget.registration")
     {
         if let Err(e) = app.notification().builder().title(title).body(body).show() {

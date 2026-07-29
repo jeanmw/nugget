@@ -15,7 +15,6 @@ type Step =
   | "live"
   | "ask"
   | "coaches"
-  | "after"
   | "privacy"
   | "permissions"
   | "disclosure";
@@ -24,7 +23,6 @@ const STEPS: { id: Step; label: string }[] = [
   { id: "live", label: "How it works" },
   { id: "ask", label: "Ask" },
   { id: "coaches", label: "Coaches" },
-  { id: "after", label: "After the call" },
   { id: "privacy", label: "Privacy" },
   { id: "permissions", label: "Permissions" },
   { id: "disclosure", label: "Consent" },
@@ -40,6 +38,36 @@ const fadeSlideUp = {
   animate: { opacity: 1, y: 0 },
   transition: { duration: 0.45, ease: "easeOut" },
 };
+
+/** One panel in the "How it works" three-part overview: a numbered kicker,
+ *  a one-line description, and a screenshot. */
+function HowItWorksPanel({
+  n,
+  title,
+  blurb,
+  src,
+  alt,
+}: {
+  n: string;
+  title: string;
+  blurb: string;
+  src: string;
+  alt: string;
+}): JSX.Element {
+  return (
+    <motion.div {...fadeSlideUp}>
+      <div className="text-xs uppercase tracking-[0.16em] text-accent">
+        {n} · {title}
+      </div>
+      <p className="mt-1.5 text-sm leading-relaxed text-text-muted">{blurb}</p>
+      <img
+        src={src}
+        alt={alt}
+        className="mt-3 w-full rounded-lg border border-border-subtle"
+      />
+    </motion.div>
+  );
+}
 
 /** One row in the permissions checklist. */
 function PermissionRow({
@@ -190,17 +218,33 @@ export default function Onboarding(): JSX.Element {
         {step === "live" && (
           <Card className="p-8">
             <h2 className="font-serif text-3xl text-text-primary">
-              Nugget Coaches You Live — Listening In The Background And Giving
-              Nudges
+              Nugget makes you better on your calls by letting you practice
+              before, coaching you live, and grading you after.
             </h2>
 
-            <motion.div className="mt-6" {...fadeSlideUp}>
-              <img
-                src="/onboarding/overlay.png"
-                alt="Nugget overlay floating on top of a call, showing live coaching nudges"
-                className="w-full rounded-lg border border-border-subtle"
+            <div className="mt-8 space-y-8">
+              <HowItWorksPanel
+                n="1"
+                title="Practice mode"
+                blurb="Practice out loud against a lifelike AI persona that talks back with a real voice."
+                src="/onboarding/practice.png"
+                alt="Nugget Practice Mode: a spoken roleplay against an AI persona, with a live coaching nudge and a transcript."
               />
-            </motion.div>
+              <HowItWorksPanel
+                n="2"
+                title="Live coaching"
+                blurb="Specific, in-the-moment coaching tuned to the kind of call you're on."
+                src="/onboarding/pill-confirm.png"
+                alt="A Nugget live coaching nudge prompting the founder to confirm next steps before the call ends."
+              />
+              <HowItWorksPanel
+                n="3"
+                title="After the call"
+                blurb="A transcript, a summary, and a coaching report on how you did."
+                src="/onboarding/report.png"
+                alt="A Nugget coaching report with a big-picture headline, what you did well, what to improve, and what to ask next time."
+              />
+            </div>
 
             <div className="mt-8 flex gap-3">
               <Button onClick={() => setStep("ask")}>Continue</Button>
@@ -211,7 +255,8 @@ export default function Onboarding(): JSX.Element {
         {step === "ask" && (
           <Card className="p-8">
             <h2 className="font-serif text-3xl text-text-primary">
-              Ask Nugget Questions About The Conversation At Any Point
+              Ask Nugget questions about the conversation, live on the call or
+              after.
             </h2>
 
             <motion.div className="mt-6" {...fadeSlideUp}>
@@ -234,43 +279,20 @@ export default function Onboarding(): JSX.Element {
         {step === "coaches" && (
           <Card className="p-8">
             <h2 className="font-serif text-3xl text-text-primary">
-              A Coach For Every Kind Of Call — Use Our Pre-Built Coaches Or
-              Build Your Own
+              A coach for every kind of call — use our pre-built coaches, build
+              your own, or let Nugget auto-detect the right one.
             </h2>
 
             <motion.div className="mt-6" {...fadeSlideUp}>
               <img
-                src="/onboarding/coaches.png"
-                alt="Coach selector showing Discovery, Sales, and Fundraising modes plus Create new mode"
+                src="/onboarding/coach-selection.png"
+                alt="Nugget coach selector showing Discovery, Sales, and Fundraising coaches plus a build-your-own option"
                 className="w-full rounded-lg border border-border-subtle"
               />
             </motion.div>
 
             <div className="mt-8 flex gap-3">
               <Button variant="ghost" onClick={() => setStep("ask")}>
-                Back
-              </Button>
-              <Button onClick={() => setStep("after")}>Continue</Button>
-            </div>
-          </Card>
-        )}
-
-        {step === "after" && (
-          <Card className="p-8">
-            <h2 className="font-serif text-3xl text-text-primary">
-              Nugget Provides A Coaching Report After Every Call
-            </h2>
-
-            <motion.div className="mt-6" {...fadeSlideUp}>
-              <img
-                src="/onboarding/scorecard.png"
-                alt="Coaching report scorecard showing Specificity, Past Evidence, and Founder Talk metrics"
-                className="w-full rounded-lg border border-border-subtle"
-              />
-            </motion.div>
-
-            <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("coaches")}>
                 Back
               </Button>
               <Button onClick={() => setStep("privacy")}>Continue</Button>
@@ -294,7 +316,7 @@ export default function Onboarding(): JSX.Element {
                   On your device, not ours
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
-                  Transcripts, nudges, and post-call audits are saved locally
+                  Transcripts, nudges, and post-call reports are saved locally
                   on your device, not ours.
                 </p>
               </div>
@@ -317,7 +339,7 @@ export default function Onboarding(): JSX.Element {
                 <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
                   Nothing leaves your device unless you choose to share it. We
                   collect anonymous usage stats &mdash; never transcript,
-                  nudge, or audit content &mdash; and may create de-identified
+                  nudge, or report content &mdash; and may create de-identified
                   data from your usage to improve Nugget. You can opt out of
                   either.
                 </p>
@@ -330,7 +352,7 @@ export default function Onboarding(): JSX.Element {
             </p>
 
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("after")}>
+              <Button variant="ghost" onClick={() => setStep("coaches")}>
                 Back
               </Button>
               <Button onClick={() => setStep("permissions")}>Continue</Button>
@@ -354,7 +376,7 @@ export default function Onboarding(): JSX.Element {
               <PermissionRow
                 name="Microphone"
                 blurb="Captures your voice"
-                why="Captures your side of the call so the coach can hear your questions and the report can review how you asked them. Audio is transcribed live and isn't stored as audio by Nugget."
+                why="Captures your side of the call so practice mode and the coach can hear your questions and the report can review how you asked them. Audio is transcribed live and isn't stored as audio by Nugget."
                 status={permsStatus?.mic ?? null}
                 pending={permsRequesting}
               />
@@ -376,7 +398,7 @@ export default function Onboarding(): JSX.Element {
             </div>
 
             {permsError && (
-              <p className="mt-3 text-xs text-signal-error">
+              <p className="mt-3 text-xs text-signal-critical">
                 Couldn&rsquo;t trigger prompts: {permsError}. You can grant
                 later in System Settings.
               </p>
@@ -419,8 +441,8 @@ export default function Onboarding(): JSX.Element {
             </p>
             <blockquote className="mt-8 border-l-2 border-accent pl-5 font-serif text-xl leading-snug text-text-primary">
               &ldquo;Before we get started — I&rsquo;d like to record this
-              call so I can focus on the conversation instead of taking notes.
-              Are you okay with that?&rdquo;
+              call so I can focus on the conversation. Are you okay with
+              that?&rdquo;
             </blockquote>
             <p className="mt-6 text-sm leading-relaxed text-text-muted">
               If they agree, start the recording. If they say no, don&rsquo;t

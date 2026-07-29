@@ -38,8 +38,7 @@ export default function WelcomeGate({
           Strike gold in every conversation.
         </h1>
         <p className="mt-5 text-lg leading-relaxed text-text-muted">
-          An expert coach that joins you on any call that matters. Live nudges,
-          post-call reports, and next steps.
+          An AI notetaker that actually makes you better on your calls.
         </p>
         <div className="mt-12">
           <Button onClick={handleContinue}>Continue</Button>
