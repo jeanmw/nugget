@@ -63,7 +63,7 @@ function HowItWorksPanel({
       <img
         src={src}
         alt={alt}
-        className="mt-3 max-w-full rounded-md border border-border-subtle"
+        className="mt-3 block mx-auto max-w-full rounded-md border border-border-subtle"
       />
     </motion.div>
   );
