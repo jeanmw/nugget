@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "nugget"
-version = "0.2.0-beta.15"
+version = "0.2.0-beta.16"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3226,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "nugget-aec-spike"
-version = "0.2.0-beta.15"
+version = "0.2.0-beta.16"
 dependencies = [
  "anyhow",
  "clap",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "nugget-diar-spike"
-version = "0.2.0-beta.15"
+version = "0.2.0-beta.16"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3250,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "nugget-eval"
-version = "0.2.0-beta.15"
+version = "0.2.0-beta.16"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3269,7 +3269,7 @@ dependencies = [
 
 [[package]]
 name = "nugget-spike"
-version = "0.2.0-beta.15"
+version = "0.2.0-beta.16"
 dependencies = [
  "anyhow",
  "cpal",
