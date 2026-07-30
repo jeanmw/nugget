@@ -45,10 +45,14 @@ function HowItWorksPanel({
   n,
   title,
   blurb,
+  src,
+  alt,
 }: {
   n: string;
   title: string;
   blurb: string;
+  src: string;
+  alt: string;
 }): JSX.Element {
   return (
     <motion.div {...fadeSlideUp}>
@@ -56,6 +60,11 @@ function HowItWorksPanel({
         {n} · {title}
       </div>
       <p className="mt-1.5 text-sm leading-relaxed text-text-muted">{blurb}</p>
+      <img
+        src={src}
+        alt={alt}
+        className="mt-3 max-w-full rounded-md border border-border-subtle"
+      />
     </motion.div>
   );
 }
@@ -218,16 +227,22 @@ export default function Onboarding(): JSX.Element {
                 n="1"
                 title="Practice mode"
                 blurb="Practice out loud against a lifelike AI persona that talks back with a real voice."
+                src="/onboarding/practice-btn.png"
+                alt="The Practice button in Nugget"
               />
               <HowItWorksPanel
                 n="2"
                 title="Live coaching"
                 blurb="Specific, in-the-moment coaching tuned to the kind of call you're on."
+                src="/onboarding/start-session-btn.png"
+                alt="The Start session button in Nugget"
               />
               <HowItWorksPanel
                 n="3"
                 title="After the call"
                 blurb="A transcript, a summary, and a coaching report on how you did."
+                src="/onboarding/after-call.png"
+                alt="Nugget's post-call tabs — summary, coaching report, transcript, and follow-up email"
               />
             </div>
 
@@ -268,12 +283,27 @@ export default function Onboarding(): JSX.Element {
               your own, or let Nugget auto-detect the right one.
             </h2>
 
-            <motion.div className="mt-6" {...fadeSlideUp}>
-              <img
-                src="/onboarding/coach-selection.png"
-                alt="Nugget coach selector showing Discovery, Sales, and Fundraising coaches plus a build-your-own option"
-                className="w-full rounded-lg border border-border-subtle"
-              />
+            <motion.div className="mt-6 grid gap-6 sm:grid-cols-2" {...fadeSlideUp}>
+              <div>
+                <div className="text-xs uppercase tracking-[0.16em] text-accent">
+                  Select a coach
+                </div>
+                <img
+                  src="/onboarding/coach-selection.png"
+                  alt="Nugget coach selector — Discovery, Sales, Fundraising, auto-detect, and custom coaches"
+                  className="mt-3 w-full rounded-lg border border-border-subtle"
+                />
+              </div>
+              <div>
+                <div className="text-xs uppercase tracking-[0.16em] text-accent">
+                  Create custom coach
+                </div>
+                <img
+                  src="/onboarding/custom-modes.png"
+                  alt="Nugget custom-mode editor for building your own coach from a description"
+                  className="mt-3 w-full rounded-lg border border-border-subtle"
+                />
+              </div>
             </motion.div>
 
             <div className="mt-8 flex gap-3">
