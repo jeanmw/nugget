@@ -7,7 +7,7 @@
 //! never block user-facing flows or retry past one attempt.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -46,7 +46,11 @@ struct Envelope {
 
 pub struct TelemetryClient {
     sender: Option<Sender<Envelope>>,
-    install_id: String,
+    /// Mutable because activation replaces the install id mid-process:
+    /// the client is built in `setup()` from the settings UUID, but
+    /// `/v1/activate` mints a different id server-side. See
+    /// [`TelemetryClient::set_install_id`].
+    install_id: RwLock<String>,
     app_version: String,
     enabled: AtomicBool,
 }
@@ -132,7 +136,7 @@ impl TelemetryClient {
 
         Arc::new(Self {
             sender: Some(tx),
-            install_id,
+            install_id: RwLock::new(install_id),
             app_version,
             enabled: AtomicBool::new(enabled),
         })
@@ -141,7 +145,7 @@ impl TelemetryClient {
     fn stub(install_id: String, app_version: String, enabled: bool) -> Self {
         Self {
             sender: None,
-            install_id,
+            install_id: RwLock::new(install_id),
             app_version,
             enabled: AtomicBool::new(enabled),
         }
@@ -158,17 +162,20 @@ impl TelemetryClient {
         }
         let Some(tx) = &self.sender else { return };
 
-        let env = Envelope {
-            install_id: self.install_id.clone(),
+        if let Err(e) = tx.try_send(self.envelope(event)) {
+            // Channel full or closed — drop. We never block.
+            tracing::debug!("telemetry drop: {e}");
+        }
+    }
+
+    fn envelope(&self, event: Event) -> Envelope {
+        Envelope {
+            install_id: self.install_id(),
             app_version: self.app_version.clone(),
             os: os_tag(),
             os_version: None,
             client_ts: now_ms(),
             event,
-        };
-        if let Err(e) = tx.try_send(env) {
-            // Channel full or closed — drop. We never block.
-            tracing::debug!("telemetry drop: {e}");
         }
     }
 
@@ -176,8 +183,32 @@ impl TelemetryClient {
         self.enabled.store(b, Ordering::Relaxed);
     }
 
-    pub fn install_id(&self) -> &str {
-        &self.install_id
+    pub fn install_id(&self) -> String {
+        self.install_id
+            .read()
+            .map(|id| id.clone())
+            .unwrap_or_default()
+    }
+
+    /// Repoint subsequent events at `id`. Activation mints a fresh
+    /// install id server-side (`randomUUID()` in the backend's
+    /// activation service) partway through a process that already built
+    /// its telemetry client from the settings UUID. Without this, every
+    /// event until the *next* launch carries an id the backend has never
+    /// seen — and because Nugget is a long-lived tray app, that process
+    /// can outlive the tester's whole trial. The launch-time reconcile in
+    /// `lib.rs` handles subsequent launches; this handles the current one.
+    ///
+    /// Empty ids are ignored so a failed activation can't blank the id
+    /// and silently orphan the rest of the session.
+    pub fn set_install_id(&self, id: String) {
+        if id.is_empty() {
+            return;
+        }
+        match self.install_id.write() {
+            Ok(mut slot) => *slot = id,
+            Err(e) => tracing::warn!("telemetry: install_id lock poisoned ({e})"),
+        }
     }
 }
 
@@ -215,4 +246,34 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A fresh install emits under the settings UUID, then activation mints
+    // a different id server-side mid-process. Events after that point must
+    // carry the activation id, or the whole first session (onboarding,
+    // first call, first audit) lands under an id the backend never sees.
+    #[test]
+    fn envelope_follows_install_id_updated_after_construction() {
+        let client = TelemetryClient::new("pre-activation-id".to_string(), true);
+        assert_eq!(client.install_id(), "pre-activation-id");
+
+        client.set_install_id("activation-id".to_string());
+
+        assert_eq!(client.install_id(), "activation-id");
+        assert_eq!(
+            client.envelope(Event::MetricsOptOut {}).install_id,
+            "activation-id",
+        );
+    }
+
+    #[test]
+    fn set_install_id_ignores_empty() {
+        let client = TelemetryClient::new("real-id".to_string(), true);
+        client.set_install_id(String::new());
+        assert_eq!(client.install_id(), "real-id");
+    }
 }

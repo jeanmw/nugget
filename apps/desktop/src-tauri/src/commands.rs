@@ -3569,6 +3569,14 @@ pub async fn activate_with_code(
     settings.privacy.install_id = Some(install_id.clone());
     let _ = crate::store::settings::save(&data_dir, &settings);
 
+    // The telemetry client was built in setup() from the pre-activation
+    // settings UUID and holds it for the life of the process. Repoint it
+    // now, or this whole first session — onboarding, first call, first
+    // audit — reports under an id the backend has never seen.
+    if let Some(telemetry) = telemetry_client(&app) {
+        telemetry.set_install_id(install_id.clone());
+    }
+
     // Deepgram is backend-managed: the desktop mints a short-lived grant
     // token per session (see run_live_recording), so there's nothing to
     // pre-fetch or cache at activation.
