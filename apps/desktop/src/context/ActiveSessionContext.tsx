@@ -25,6 +25,10 @@ const ActiveSessionContext = createContext<ActiveSessionState | null>(null);
  *  `refresh()` directly after `startLiveSession` resolves (see Home.tsx). */
 const STOP_EVENTS = ["session:complete", "session:stream_lost"] as const;
 
+/** Backoff before re-attempting a failed `get_active_session`. Short enough
+ *  that a live call's bar reappears well within a stop-worthy window. */
+const REFRESH_RETRY_MS = 5_000;
+
 /** App-root source of truth for "is a call live right now," independent
  *  of the current route. Session start/stop don't reliably reach here via
  *  Tauri events, so callers that mutate session state (Home.tsx after
@@ -36,13 +40,30 @@ export function ActiveSessionProvider(props: {
 }): JSX.Element {
   const [active, setActive] = useState<ActiveSessionInfo | null>(null);
   const mountedRef = useRef(true);
+  const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
       const info = await getActiveSession();
-      if (mountedRef.current) setActive(info);
+      if (!mountedRef.current) return;
+      // A successful answer IS authoritative, including `null`.
+      setActive(info);
+      if (retryRef.current) {
+        clearTimeout(retryRef.current);
+        retryRef.current = null;
+      }
     } catch {
-      if (mountedRef.current) setActive(null);
+      // Deliberately do NOT clear: a failed lookup means "we don't know",
+      // never "no call is running". Clearing here removes the SessionBar —
+      // and with it the only way to stop a call that is still recording in
+      // Rust, which is the worst failure mode this app has. Keep the last
+      // known state and retry, because nothing else will: there is no
+      // polling and no "session started" event to recover from.
+      if (!mountedRef.current || retryRef.current) return;
+      retryRef.current = setTimeout(() => {
+        retryRef.current = null;
+        void refresh();
+      }, REFRESH_RETRY_MS);
     }
   }, []);
 
@@ -51,6 +72,7 @@ export function ActiveSessionProvider(props: {
     void refresh();
     return () => {
       mountedRef.current = false;
+      if (retryRef.current) clearTimeout(retryRef.current);
     };
   }, [refresh]);
 
