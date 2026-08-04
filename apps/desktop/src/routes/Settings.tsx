@@ -11,6 +11,16 @@ import { PermissionsSection } from "@/components/Permissions";
 import GoogleCalendarSection from "@/components/GoogleCalendarSection";
 import { getSettings, updateSettings, setLaunchAtLogin } from "@/lib/ipc";
 
+/** Ceiling for the founder-context blurb. Deliberately far below the
+ *  100,000 a custom-mode description gets: that one is a compile-time
+ *  input the backend distils into a rulebook, whereas this string is
+ *  injected verbatim into the live system prompt (`compose_system_prompt`)
+ *  for the coach, guidance, ask and audit surfaces. It prompt-caches
+ *  cleanly (session-stable), so the cost is bounded — the reason to keep
+ *  it tight is attention, not spend: a long brief competes with the
+ *  coaching rules in a base prompt that is only ~2-4K tokens. */
+const FOUNDER_CONTEXT_MAX = 4000;
+
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
@@ -547,7 +557,7 @@ export default function Settings(): JSX.Element {
             Interviewer context
           </h2>
           <p className="mt-1 text-xs text-text-faint">
-            A sentence or two about what you're working on — idea, audience,
+            A brief on what you're building — the idea, who it's for, and
             what you're currently trying to learn. Travels with every
             session. Helps the coach tailor its flags and suggested
             follow-ups to your domain instead of generic advice.
@@ -573,15 +583,16 @@ export default function Settings(): JSX.Element {
                 value={founderContext}
                 onChange={(e) => setFounderContext(e.target.value)}
                 placeholder="e.g. Prospecting AI tooling for sales teams"
-                rows={4}
-                maxLength={800}
+                rows={6}
+                maxLength={FOUNDER_CONTEXT_MAX}
                 className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
               />
               <p className="mt-1.5 text-[11px] text-text-faint">
-                Background about you and your domain expertise. Used to calibrate question depth and recognize jargon during live coaching. Not used in email drafts.
+                Your product, your users, your domain expertise, and what you're hoping to learn right now. The more concrete this is, the better the coach calibrates question depth and recognises your jargon during live coaching. Not used in email drafts.
               </p>
               <div className="mt-1 text-right text-[10px] text-text-faint">
-                {founderContext.length}/800
+                {founderContext.length.toLocaleString()}/
+                {FOUNDER_CONTEXT_MAX.toLocaleString()}
               </div>
             </div>
           </Card>
