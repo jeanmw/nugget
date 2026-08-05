@@ -5672,7 +5672,7 @@ async fn run_live_recording(
             ),
             MonoReason::SystemAudioFailed => (
                 "Recording your side only",
-                "System audio couldn't be captured, so the other person isn't being recorded. Stopping and starting the call again usually fixes it.",
+                "System audio couldn't be captured, so only your side is being recorded. Restarting the call may recover it \u{2014} if it keeps happening, quit and reopen Nugget.",
             ),
             // Inverse failure: we have them and not you. The copy above would
             // be exactly backwards here.

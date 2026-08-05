@@ -11,6 +11,7 @@ import {
   recordReportSurfaceOpened,
   startFileSession,
   stopFileSession,
+  startLiveSession,
   stopLiveSession,
   stopPracticeSession,
   switchSessionMode,
@@ -1353,6 +1354,44 @@ export default function LiveSession(): JSX.Element {
     [sessionId, isLive, isPractice, navigate, refreshActiveSession],
   );
 
+  /** Degraded-capture recovery: end this call and immediately start a fresh
+   *  one in the same mode, which respawns the ScreenCaptureKit helper. Offered
+   *  only for `system_audio_failed`, where no OS setting is the fix. The
+   *  already-recorded portion is kept — stop finalises it normally, so the
+   *  user loses nothing beyond the seconds spent restarting. */
+  const [restarting, setRestarting] = useState(false);
+  const handleRestartCall = useCallback(async (): Promise<void> => {
+    if (!sessionId || !isLive || restarting) return;
+    setRestarting(true);
+    clearInterval(timerRef.current);
+    try {
+      await stopLiveSession(sessionId, "user_stop");
+    } catch {
+      // Fall through — starting a fresh session is still the useful move.
+    }
+    try {
+      const sid = await startLiveSession({ mode: sessionMode });
+      void refreshActiveSession();
+      setDegradedReason(null);
+      setScreenRecMissing(false);
+      navigate(`/session/live?sid=${encodeURIComponent(sid)}`, { replace: true });
+    } catch (e) {
+      console.error("Failed to restart call:", e);
+      void closeCoachingOverlay();
+      void refreshActiveSession();
+      navigate(`/session/${sessionId}`);
+    } finally {
+      setRestarting(false);
+    }
+  }, [
+    sessionId,
+    isLive,
+    restarting,
+    sessionMode,
+    navigate,
+    refreshActiveSession,
+  ]);
+
   // Keep the latest handleStop reachable from the overlay listener below
   // without re-subscribing (which would re-open the overlay).
   const handleStopRef = useRef(handleStop);
@@ -1662,11 +1701,20 @@ export default function LiveSession(): JSX.Element {
               {degradedReason === "mic_failed"
                 ? "Your mic couldn't be captured, so only the other person is being recorded. Check your input device and Microphone permission."
                 : degradedReason === "system_audio_failed"
-                  ? "System audio couldn't be captured, so the other person isn't being recorded. Stopping and starting the call again usually fixes it."
+                  ? "System audio couldn't be captured, so only your side is being recorded. Restarting the call may recover it; if it keeps happening, quit and reopen Nugget."
                   : "macOS Screen Recording is off, so the other person isn't being captured. Enable Nugget under Screen Recording, then fully quit and relaunch."}
             </div>
             <div className="mt-2 flex items-center gap-3">
-              {degradedReason !== "system_audio_failed" && (
+              {degradedReason === "system_audio_failed" ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={restarting}
+                  onClick={() => void handleRestartCall()}
+                >
+                  {restarting ? "Restarting…" : "Restart call"}
+                </Button>
+              ) : (
                 <Button
                   size="sm"
                   variant="secondary"
