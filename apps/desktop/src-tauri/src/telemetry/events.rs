@@ -726,6 +726,38 @@ pub enum Event {
     PracticePersonaCompiled(PracticePersonaCompiledAttrs),
     /// A user-authored practice persona was persisted.
     PracticePersonaSaved {},
+    /// Pre-call notes were saved — against an upcoming calendar event or in
+    /// the start-a-session picker. Counts/bools only, never the note text.
+    PreCallNotesSaved(PreCallNotesSavedAttrs),
+    /// A session started with a "previous calls with this company" block in
+    /// its coach prompts. Carries only how many prior calls contributed.
+    CrossCallContextInjected {
+        prior_calls: u32,
+    },
+    /// The founder filled in (or skipped) the About-you onboarding step.
+    /// Length only — the profile text itself never leaves the device.
+    OnboardingFounderContextSaved {
+        chars: u32,
+    },
+}
+
+/// Where pre-call notes were entered.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreCallNotesSource {
+    /// The "Add notes" affordance on an upcoming calendar event.
+    Upcoming,
+    /// The start-a-session mode picker's context field.
+    StartFlow,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreCallNotesSavedAttrs {
+    pub source: PreCallNotesSource,
+    /// Length of the note text; `0` means the note was cleared.
+    pub chars: u32,
+    /// Whether a company key was attached (typed or calendar-derived).
+    pub has_company: bool,
 }
 
 #[cfg(test)]
@@ -748,6 +780,27 @@ mod tests {
 
         let v = json_of(&Event::PracticePersonaSaved {});
         assert_eq!(v["type"], "practice_persona_saved");
+    }
+
+    #[test]
+    fn precall_and_crosscall_events_serialise() {
+        let v = json_of(&Event::PreCallNotesSaved(PreCallNotesSavedAttrs {
+            source: PreCallNotesSource::Upcoming,
+            chars: 120,
+            has_company: true,
+        }));
+        assert_eq!(v["type"], "pre_call_notes_saved");
+        assert_eq!(v["attrs"]["source"], "upcoming");
+        assert_eq!(v["attrs"]["chars"], 120);
+        assert_eq!(v["attrs"]["has_company"], true);
+
+        let v = json_of(&Event::CrossCallContextInjected { prior_calls: 2 });
+        assert_eq!(v["type"], "cross_call_context_injected");
+        assert_eq!(v["attrs"]["prior_calls"], 2);
+
+        let v = json_of(&Event::OnboardingFounderContextSaved { chars: 300 });
+        assert_eq!(v["type"], "onboarding_founder_context_saved");
+        assert_eq!(v["attrs"]["chars"], 300);
     }
 
     #[test]

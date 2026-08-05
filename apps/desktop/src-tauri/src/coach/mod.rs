@@ -8,6 +8,7 @@ pub mod coach_loop;
 pub mod context;
 pub mod convert;
 pub mod counters;
+pub mod crosscall;
 pub mod custom_mode;
 pub mod gate;
 pub mod general;
@@ -135,20 +136,24 @@ pub trait ModelProvider: Send + Sync {
     ) -> Result<serde_json::Value>;
 }
 
-/// Compose a per-session system prompt. Appends optional `## Founder context`
-/// and `## Session context` blocks to the static base prompt.
+/// Compose a per-session system prompt. Appends optional `## Founder context`,
+/// `## Session context`, and `## Previous calls with this company` blocks to
+/// the static base prompt.
 ///
-/// Both blocks are session-stable (neither the founder profile nor the
-/// pre-call summary changes during a call), so the composed string caches
-/// cleanly across every tick via Anthropic's prompt-caching header.
+/// All three blocks are session-stable (the founder profile, the pre-call
+/// summary, and prior-call history don't change during a call), so the
+/// composed string caches cleanly across every tick via Anthropic's
+/// prompt-caching header.
 ///
-/// `live_context_summary` is the output of `coach::context::maybe_summarize_and_save`.
+/// `live_context_summary` is the output of `coach::context::maybe_summarize_and_save`;
+/// `cross_call_context` the output of `coach::crosscall::build_cross_call_context`.
 /// Pass `None` when the session has no context or when the user has disabled
 /// context injection in settings.
 pub fn compose_system_prompt(
     base: &str,
     founder_context: Option<&str>,
     live_context_summary: Option<&str>,
+    cross_call_context: Option<&str>,
 ) -> String {
     let mut prompt = base.to_string();
 
@@ -177,6 +182,19 @@ pub fn compose_system_prompt(
         prompt.push_str("- Treat the WATCH FOR items as high-priority patterns. When the prospect's words match or relate to a WATCH FOR item, surface a nudge that probes specifically into that area.\n");
         prompt.push_str("- Use PROSPECT and CALL CONTEXT to interpret ambiguous statements. A vague-sounding statement may be specific given what you already know about who they are.\n");
         prompt.push_str("- Do not summarize the context back to the founder. Do not mention that you have context. Just use it to make your nudges sharper.\n\n");
+        prompt.push_str(ctx);
+    }
+
+    let cross = cross_call_context
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    if let Some(ctx) = cross {
+        prompt.push_str("\n\n## Previous calls with this company\n");
+        prompt.push_str("The founder has already spoken with people at this company. Below are facts and commitments from those calls, most recent first. Use them to:\n\n");
+        prompt.push_str("- Notice when something said now CONTRADICTS what was learned before — that's a high-value moment to surface.\n");
+        prompt.push_str("- Recognize when the founder re-asks something already answered in a prior call; a nudge should point at the deeper follow-up instead.\n");
+        prompt.push_str("- Watch whether agreed next steps from the prior call come up; if the conversation is winding down and a prior commitment was never mentioned, that's worth a nudge.\n");
+        prompt.push_str("- Treat this as background from PAST calls — today's conversation is the source of truth for anything that has changed. Do not recite this history back or mention that you have it.\n\n");
         prompt.push_str(ctx);
     }
 

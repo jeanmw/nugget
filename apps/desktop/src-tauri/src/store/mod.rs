@@ -127,6 +127,13 @@ CREATE TABLE IF NOT EXISTS session_asks (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_session_asks_session ON session_asks(session_id);
+
+CREATE TABLE IF NOT EXISTS event_prep (
+    event_id TEXT PRIMARY KEY,
+    notes TEXT,
+    company_domain TEXT,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 fn default_mode() -> String {
@@ -397,6 +404,30 @@ pub struct PlannedSessionSummary {
     pub call_context: Option<String>,
 }
 
+/// Pre-call notes attached to an upcoming calendar event before any session
+/// row exists (calendar events themselves are ephemeral and never stored —
+/// this is the only durable thing keyed by an event id).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventPrepRow {
+    #[serde(rename = "eventId")]
+    pub event_id: String,
+    pub notes: Option<String>,
+    #[serde(rename = "companyDomain")]
+    pub company_domain: Option<String>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+/// One prior completed call matching a counterpart-company key, with the
+/// latest audit JSON (if any) so the caller can extract its callSummary.
+#[derive(Debug, Clone)]
+pub struct CompanyCallRow {
+    pub session_id: String,
+    pub title: String,
+    pub started_at: String,
+    pub audit_json: Option<String>,
+}
+
 /// Parse a stored audit JSON and compute the composite discovery score
 /// on a 0–100 scale. The formula is intentionally simple:
 ///
@@ -566,6 +597,12 @@ impl Store {
             "INTEGER NOT NULL DEFAULT 0",
         )?;
         add_column_if_missing(&conn, "sessions", "practice_json", "TEXT")?;
+        // Normalized counterpart-company key (usually an email domain, or a
+        // user-typed company string). Drives cross-call context: prior calls
+        // with the same key feed a "previous calls with this company" block
+        // into the live coach prompts. Nullable — sessions without a known
+        // counterpart never match anything.
+        add_column_if_missing(&conn, "sessions", "counterpart_domain", "TEXT")?;
         // Deterministic behavioral vector (practice::prosody), computed
         // at practice-session stop for BOTH A/B arms — the primary
         // outcome record.
@@ -1669,6 +1706,162 @@ impl Store {
         Ok(())
     }
 
+    /// Attach quick-start pre-call context to a just-created session row.
+    /// Kept separate from `create_session` so its many call sites stay
+    /// untouched; runs before `run_live_recording`'s summarization reads
+    /// the row, so the notes flow into the live context summary.
+    pub fn set_precall_context(
+        &self,
+        session_id: &str,
+        call_context: Option<&str>,
+        counterpart_domain: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE sessions SET
+                call_context = COALESCE(?2, call_context),
+                counterpart_domain = COALESCE(?3, counterpart_domain)
+             WHERE id = ?1",
+            rusqlite::params![session_id, call_context, counterpart_domain],
+        )?;
+        Ok(())
+    }
+
+    pub fn session_counterpart_domain(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let domain = conn
+            .query_row(
+                "SELECT counterpart_domain FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(domain.flatten())
+    }
+
+    /// Upsert pre-call notes for an upcoming calendar event. Both fields
+    /// empty deletes the row (the user cleared their notes). Every write
+    /// also prunes rows untouched for 30 days — event ids are single-use,
+    /// so stale rows only accumulate otherwise.
+    pub fn upsert_event_prep(
+        &self,
+        event_id: &str,
+        notes: Option<&str>,
+        company_domain: Option<&str>,
+        updated_at: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let notes = notes.map(str::trim).filter(|s| !s.is_empty());
+        let domain = company_domain.map(str::trim).filter(|s| !s.is_empty());
+        if notes.is_none() && domain.is_none() {
+            conn.execute(
+                "DELETE FROM event_prep WHERE event_id = ?1",
+                rusqlite::params![event_id],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO event_prep (event_id, notes, company_domain, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(event_id) DO UPDATE SET
+                    notes = excluded.notes,
+                    company_domain = excluded.company_domain,
+                    updated_at = excluded.updated_at",
+                rusqlite::params![event_id, notes, domain, updated_at],
+            )?;
+        }
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+        conn.execute(
+            "DELETE FROM event_prep WHERE updated_at < ?1",
+            rusqlite::params![cutoff],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_event_prep(&self, event_id: &str) -> Result<Option<EventPrepRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let row = conn
+            .query_row(
+                "SELECT event_id, notes, company_domain, updated_at
+                 FROM event_prep WHERE event_id = ?1",
+                rusqlite::params![event_id],
+                |row| {
+                    Ok(EventPrepRow {
+                        event_id: row.get(0)?,
+                        notes: row.get(1)?,
+                        company_domain: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn get_event_preps(&self, event_ids: &[String]) -> Result<Vec<EventPrepRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT event_id, notes, company_domain, updated_at
+             FROM event_prep WHERE event_id = ?1",
+        )?;
+        let mut out = Vec::new();
+        for id in event_ids {
+            let row = stmt
+                .query_row(rusqlite::params![id], |row| {
+                    Ok(EventPrepRow {
+                        event_id: row.get(0)?,
+                        notes: row.get(1)?,
+                        company_domain: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                })
+                .optional()?;
+            if let Some(r) = row {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Prior completed non-practice calls whose counterpart key matches,
+    /// most recent first, each carrying its latest audit JSON (if one was
+    /// generated). Feeds the cross-call context block and the upcoming-call
+    /// prep blurb.
+    pub fn recent_company_calls(
+        &self,
+        counterpart_domain: &str,
+        exclude_session_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CompanyCallRow>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.title, s.started_at,
+                    (SELECT a.audit_json FROM audits a
+                     WHERE a.session_id = s.id
+                     ORDER BY a.created_at DESC LIMIT 1)
+             FROM sessions s
+             WHERE s.counterpart_domain = ?1
+               AND s.status = 'complete'
+               AND s.is_practice = 0
+               AND (?2 IS NULL OR s.id != ?2)
+             ORDER BY s.started_at DESC
+             LIMIT ?3",
+        )?;
+        let rows: Vec<CompanyCallRow> = stmt
+            .query_map(
+                rusqlite::params![counterpart_domain, exclude_session_id, limit as i64],
+                |row| {
+                    Ok(CompanyCallRow {
+                        session_id: row.get(0)?,
+                        title: row.get(1)?,
+                        started_at: row.get(2)?,
+                        audit_json: row.get(3)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub fn save_email_draft(&self, session_id: &str, draft_json: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(
@@ -1737,6 +1930,75 @@ mod tests {
         let store = Store::new(PathBuf::from(":memory:")).expect("open in-memory store");
         store.init_schema().expect("init schema");
         store
+    }
+
+    #[test]
+    fn precall_context_and_company_history_roundtrip() {
+        let store = in_memory_store();
+
+        // Two prior completed calls with acme.com, one still recording, one
+        // practice — only the completed non-practice rows should match.
+        for (id, when) in [("old-1", "2026-07-01T00:00:00Z"), ("old-2", "2026-07-20T00:00:00Z")] {
+            store
+                .create_session(id, when, "Acme call", None, None, "discovery")
+                .expect("create");
+            store
+                .set_precall_context(id, Some("notes"), Some("acme.com"))
+                .expect("set ctx");
+            store
+                .finish_session(id, when, 60, "user_stop")
+                .expect("finish");
+        }
+        store
+            .insert_audit(
+                "old-2",
+                r#"{"callSummary":{"headline":"They churn on onboarding.","keyTakeaways":["Lost 3 in June"],"nextSteps":[]}}"#,
+            )
+            .expect("audit");
+        store
+            .create_session("live-now", "2026-08-05T00:00:00Z", "Acme again", None, None, "discovery")
+            .expect("create");
+        store
+            .set_precall_context("live-now", None, Some("acme.com"))
+            .expect("set ctx");
+
+        assert_eq!(
+            store.session_counterpart_domain("live-now").expect("get"),
+            Some("acme.com".to_string())
+        );
+        let rows = store
+            .recent_company_calls("acme.com", Some("live-now"), 3)
+            .expect("query");
+        assert_eq!(rows.len(), 2);
+        // Most recent first, carrying its audit JSON.
+        assert_eq!(rows[0].session_id, "old-2");
+        assert!(rows[0].audit_json.as_deref().unwrap().contains("churn"));
+        assert!(rows[1].audit_json.is_none());
+    }
+
+    #[test]
+    fn event_prep_upsert_get_and_clear() {
+        let store = in_memory_store();
+        let now = chrono::Utc::now().to_rfc3339();
+        store
+            .upsert_event_prep("ev-1", Some("ask about churn"), Some("acme.com"), &now)
+            .expect("upsert");
+        store
+            .upsert_event_prep("ev-1", Some("ask about churn AND pricing"), Some("acme.com"), &now)
+            .expect("update");
+
+        let rows = store
+            .get_event_preps(&["ev-1".to_string(), "ev-missing".to_string()])
+            .expect("get");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].notes.as_deref(), Some("ask about churn AND pricing"));
+        assert_eq!(rows[0].company_domain.as_deref(), Some("acme.com"));
+
+        // Clearing both fields deletes the row.
+        store
+            .upsert_event_prep("ev-1", Some("  "), None, &now)
+            .expect("clear");
+        assert!(store.get_event_prep("ev-1").expect("get").is_none());
     }
 
     #[test]

@@ -1,0 +1,323 @@
+//! Cross-call context: carry facts learned in prior calls with the same
+//! company into the next call's coach prompts.
+//!
+//! The company key is `sessions.counterpart_domain` — usually an email
+//! domain derived from calendar attendees (the founder's own domain and
+//! freemail providers are never used as a key), or whatever the user typed
+//! into the pre-call "Company" field, normalized. The carried content is
+//! each prior call's audit `callSummary` (facts about the counterpart —
+//! headline / key takeaways / next steps), which every audit shape emits
+//! under the same JSON key, so extraction is shape-agnostic.
+
+use serde::Serialize;
+
+use crate::store::CompanyCallRow;
+
+/// Domains that identify a mail provider, not a company. Deriving a company
+/// key from these would link unrelated people who happen to share a
+/// provider; manual entry covers counterparts on personal email.
+const FREEMAIL_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "yahoo.co.uk",
+    "outlook.com",
+    "hotmail.com",
+    "hotmail.co.uk",
+    "live.com",
+    "msn.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "pm.me",
+    "hey.com",
+    "fastmail.com",
+    "mail.com",
+    "gmx.com",
+    "gmx.net",
+    "zoho.com",
+    "yandex.com",
+    "yandex.ru",
+];
+
+/// How many prior calls feed the prompt block. More history means more
+/// cached-prefix tokens on every session; three recent calls carry the
+/// thread without bloating it.
+pub const MAX_PRIOR_CALLS: usize = 3;
+
+fn is_freemail(domain: &str) -> bool {
+    FREEMAIL_DOMAINS.contains(&domain)
+}
+
+/// Normalize a user-typed company field (or an email/URL pasted into it)
+/// into a stable match key. Accepts a bare domain, a URL, an email address,
+/// or a plain company name; everything lowercases and trims so "Acme " and
+/// "acme" collide the way users expect.
+pub fn normalize_company_key(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(at) = s.rfind('@') {
+        s = s[at + 1..].to_string();
+    }
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    if let Some(rest) = s.strip_prefix("www.") {
+        s = rest.to_string();
+    }
+    if let Some(slash) = s.find('/') {
+        s.truncate(slash);
+    }
+    let s = s.trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn email_domain(email: &str) -> Option<&str> {
+    let domain = email.trim().rsplit('@').next()?;
+    if domain.is_empty() || domain == email.trim() || !domain.contains('.') {
+        return None;
+    }
+    Some(domain)
+}
+
+/// Pick the counterpart's company domain from calendar attendee emails.
+/// Excludes the founder's own domain (from the connected Google account)
+/// and freemail providers; among the rest, the most frequent domain wins
+/// (first-seen breaks ties), since the counterpart side usually outnumbers
+/// any stray third party on the invite.
+pub fn derive_counterpart_domain(
+    attendee_emails: &[String],
+    self_email: Option<&str>,
+) -> Option<String> {
+    let self_domain = self_email
+        .and_then(email_domain)
+        .map(|d| d.to_lowercase());
+
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for email in attendee_emails {
+        let Some(domain) = email_domain(email) else {
+            continue;
+        };
+        let domain = domain.to_lowercase();
+        if Some(&domain) == self_domain.as_ref() || is_freemail(&domain) {
+            continue;
+        }
+        if domain.ends_with(".calendar.google.com") {
+            continue;
+        }
+        match counts.iter_mut().find(|(d, _)| *d == domain) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((domain, 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(d, _)| d)
+}
+
+/// The content-facts slice of a stored audit (`callSummary`), extracted
+/// shape-agnostically from the raw JSON. Serialized to the frontend for
+/// the upcoming-call prep blurb.
+#[derive(Debug, Clone, Serialize)]
+pub struct PriorCallSummary {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub title: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+    pub headline: Option<String>,
+    #[serde(rename = "keyTakeaways")]
+    pub key_takeaways: Vec<String>,
+    #[serde(rename = "nextSteps")]
+    pub next_steps: Vec<String>,
+}
+
+/// Extract the `callSummary` content block from any stored audit shape.
+/// Every audit variant (discovery/sales/fundraising/custom/flex) emits
+/// `callSummary: {headline, keyTakeaways, nextSteps}` under the same key;
+/// a missing or malformed block yields `None` fields rather than an error.
+pub fn extract_prior_call_summary(row: &CompanyCallRow) -> PriorCallSummary {
+    let mut out = PriorCallSummary {
+        session_id: row.session_id.clone(),
+        title: row.title.clone(),
+        started_at: row.started_at.clone(),
+        headline: None,
+        key_takeaways: Vec::new(),
+        next_steps: Vec::new(),
+    };
+    let Some(raw) = row.audit_json.as_deref() else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return out;
+    };
+    let Some(cs) = v.get("callSummary") else {
+        return out;
+    };
+    out.headline = cs
+        .get("headline")
+        .and_then(|h| h.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let str_items = |key: &str| -> Vec<String> {
+        cs.get(key)
+            .and_then(|k| k.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|i| i.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    out.key_takeaways = str_items("keyTakeaways");
+    out.next_steps = str_items("nextSteps");
+    out
+}
+
+/// Render prior-call summaries into the prompt block appended by
+/// `compose_system_prompt`. Returns `None` when no prior call carries any
+/// usable content (a session with no audit contributes nothing). The block
+/// is session-stable, so it rides the cached system prefix like the founder
+/// and session context blocks.
+pub fn build_cross_call_context(summaries: &[PriorCallSummary]) -> Option<String> {
+    let mut body = String::new();
+    for s in summaries.iter().take(MAX_PRIOR_CALLS) {
+        if s.headline.is_none() && s.key_takeaways.is_empty() && s.next_steps.is_empty() {
+            continue;
+        }
+        let date = s.started_at.split('T').next().unwrap_or(&s.started_at);
+        body.push_str(&format!("### {} — {}\n", date, s.title));
+        if let Some(h) = &s.headline {
+            body.push_str(h);
+            body.push('\n');
+        }
+        if !s.key_takeaways.is_empty() {
+            body.push_str("What was learned:\n");
+            for t in &s.key_takeaways {
+                body.push_str("- ");
+                body.push_str(t);
+                body.push('\n');
+            }
+        }
+        if !s.next_steps.is_empty() {
+            body.push_str("Agreed next steps at the time:\n");
+            for t in &s.next_steps {
+                body.push_str("- ");
+                body.push_str(t);
+                body.push('\n');
+            }
+        }
+        body.push('\n');
+    }
+    let body = body.trim_end();
+    if body.is_empty() {
+        None
+    } else {
+        Some(body.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(audit_json: Option<&str>) -> CompanyCallRow {
+        CompanyCallRow {
+            session_id: "s1".into(),
+            title: "Acme intro".into(),
+            started_at: "2026-08-01T15:00:00Z".into(),
+            audit_json: audit_json.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn normalize_handles_domains_urls_emails_and_names() {
+        assert_eq!(
+            normalize_company_key("  Acme.com "),
+            Some("acme.com".into())
+        );
+        assert_eq!(
+            normalize_company_key("https://www.Acme.com/about"),
+            Some("acme.com".into())
+        );
+        assert_eq!(
+            normalize_company_key("jane@acme.com"),
+            Some("acme.com".into())
+        );
+        assert_eq!(normalize_company_key("Acme Corp"), Some("acme corp".into()));
+        assert_eq!(normalize_company_key("   "), None);
+    }
+
+    #[test]
+    fn derive_excludes_self_and_freemail_and_picks_majority() {
+        let emails = vec![
+            "me@founder.co".to_string(),
+            "jane@acme.com".to_string(),
+            "bob@acme.com".to_string(),
+            "advisor@gmail.com".to_string(),
+            "vc@fund.vc".to_string(),
+        ];
+        assert_eq!(
+            derive_counterpart_domain(&emails, Some("me@founder.co")),
+            Some("acme.com".into())
+        );
+    }
+
+    #[test]
+    fn derive_returns_none_when_only_self_and_freemail() {
+        let emails = vec!["me@founder.co".to_string(), "them@gmail.com".to_string()];
+        assert_eq!(derive_counterpart_domain(&emails, Some("me@founder.co")), None);
+    }
+
+    #[test]
+    fn extract_reads_call_summary_from_any_shape() {
+        let raw = r#"{"callSummary":{"headline":"They churn on onboarding.","keyTakeaways":["Lost 3 customers in June"],"nextSteps":["Send pricing"]},"scorecard":{}}"#;
+        let s = extract_prior_call_summary(&row(Some(raw)));
+        assert_eq!(s.headline.as_deref(), Some("They churn on onboarding."));
+        assert_eq!(s.key_takeaways, vec!["Lost 3 customers in June"]);
+        assert_eq!(s.next_steps, vec!["Send pricing"]);
+    }
+
+    #[test]
+    fn extract_survives_missing_or_malformed_audits() {
+        assert!(extract_prior_call_summary(&row(None)).headline.is_none());
+        assert!(extract_prior_call_summary(&row(Some("not json")))
+            .headline
+            .is_none());
+        assert!(
+            extract_prior_call_summary(&row(Some(r#"{"headline":"x"}"#)))
+                .headline
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn build_skips_empty_summaries_and_formats_dates() {
+        let empty = extract_prior_call_summary(&row(None));
+        assert_eq!(build_cross_call_context(&[empty.clone()]), None);
+
+        let raw = r#"{"callSummary":{"headline":"H.","keyTakeaways":["T"],"nextSteps":[]}}"#;
+        let full = extract_prior_call_summary(&row(Some(raw)));
+        let block = build_cross_call_context(&[empty, full]).expect("block");
+        assert!(block.contains("### 2026-08-01 — Acme intro"));
+        assert!(block.contains("H."));
+        assert!(block.contains("- T"));
+        assert!(!block.contains("Agreed next steps"));
+    }
+}

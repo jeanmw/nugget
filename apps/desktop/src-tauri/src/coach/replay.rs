@@ -293,6 +293,7 @@ pub(crate) fn resolve_coach_system_prompt(
         &base,
         founder_context,
         None,
+        None,
     ))
 }
 

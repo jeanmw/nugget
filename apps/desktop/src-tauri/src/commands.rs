@@ -1428,6 +1428,9 @@ pub(crate) struct CoachLayerCtx {
     guidance_model: String,
     founder_context: Option<String>,
     context_for_prompts: Option<String>,
+    /// "Previous calls with this company" block — built once at session
+    /// start from prior audits matching the session's counterpart domain.
+    cross_call_context: Option<String>,
     buffer: Arc<Mutex<TranscriptBuffer>>,
     nudge_tx: tokio::sync::mpsc::UnboundedSender<NudgeMsg>,
     stats_tx: tokio::sync::mpsc::UnboundedSender<SpeakerStats>,
@@ -1574,12 +1577,14 @@ pub(crate) async fn spawn_coach_layer(
         &coach_base,
         ctx.founder_context.as_deref(),
         ctx.context_for_prompts.as_deref(),
+        ctx.cross_call_context.as_deref(),
     );
     let guidance_system_prompt = guidance_base.map(|base| {
         crate::coach::compose_system_prompt(
             &base,
             ctx.founder_context.as_deref(),
             ctx.context_for_prompts.as_deref(),
+            ctx.cross_call_context.as_deref(),
         )
     });
 
@@ -4087,6 +4092,7 @@ pub async fn start_file_session(
         guidance_model,
         founder_context,
         context_for_prompts: None,
+        cross_call_context: None,
         buffer: Arc::clone(&buffer),
         nudge_tx: nudge_tx.clone(),
         stats_tx: stats_tx.clone(),
@@ -4664,6 +4670,7 @@ pub async fn start_practice_session(
             guidance_model,
             founder_context,
             context_for_prompts: None,
+            cross_call_context: None,
             buffer: Arc::clone(&buffer),
             nudge_tx: nudge_tx.clone(),
             stats_tx: stats_tx.clone(),
@@ -5621,6 +5628,46 @@ async fn run_live_recording(
         None
     };
 
+    // Cross-call context: prior completed calls with the same counterpart
+    // company (matched on `sessions.counterpart_domain`) contribute their
+    // audit callSummary facts as a session-stable prompt block. Queried
+    // here — after the row exists, whatever start path created it — so
+    // fresh, planned, and resumed sessions all pick it up uniformly.
+    let cross_call_context: Option<String> = {
+        let db_for_cross = Arc::clone(&db);
+        let sid = session_id.clone();
+        tokio::task::spawn_blocking(move || -> Option<String> {
+            let domain = db_for_cross.session_counterpart_domain(&sid).ok()??;
+            let rows = db_for_cross
+                .recent_company_calls(
+                    &domain,
+                    Some(&sid),
+                    crate::coach::crosscall::MAX_PRIOR_CALLS,
+                )
+                .ok()?;
+            let summaries: Vec<_> = rows
+                .iter()
+                .map(crate::coach::crosscall::extract_prior_call_summary)
+                .collect();
+            crate::coach::crosscall::build_cross_call_context(&summaries)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    if let Some(block) = &cross_call_context {
+        tracing::info!(
+            session_id = %session_id,
+            block_chars = %block.len(),
+            "cross-call context: injecting prior-call history"
+        );
+        if let Some(t) = telemetry_client(app) {
+            t.emit(telemetry::Event::CrossCallContextInjected {
+                prior_calls: block.matches("### ").count() as u32,
+            });
+        }
+    }
+
     // Resolve the coach target up front so a missing custom mode fails the
     // command before any audio is captured. Prompt assembly and the
     // mode-determined task set live in `spawn_coach_layer` — the coach
@@ -5861,6 +5908,7 @@ async fn run_live_recording(
         guidance_model,
         founder_context,
         context_for_prompts: context_for_prompts.map(str::to_string),
+        cross_call_context,
         buffer: Arc::clone(&buffer),
         nudge_tx: nudge_tx.clone(),
         stats_tx: stats_tx.clone(),
@@ -6553,13 +6601,26 @@ async fn run_live_recording(
 /// meeting-detected toast passes one pre-composed with the meeting
 /// name + date), it's stored verbatim. When absent or empty, we fall
 /// back to the dated default ("Apr 20, 2026 · 2:32 PM").
+///
+/// Pre-call context: `call_context` is quick-start notes typed in the mode
+/// picker; `company_domain` is a user-typed company key; `attendee_emails`
+/// come from the upcoming-calls list (calendar-derived); `calendar_event_id`
+/// pulls any notes saved earlier against that event. Explicit args win over
+/// the saved event prep. All of it lands on the session row BEFORE
+/// `run_live_recording` reads it, so the notes feed the live context summary
+/// and the domain keys cross-call context.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn start_live_session(
     app: tauri::AppHandle,
     title: Option<String>,
     call_plan: Option<Vec<String>>,
     planned_duration_sec: Option<i64>,
     mode: Option<String>,
+    call_context: Option<String>,
+    company_domain: Option<String>,
+    attendee_emails: Option<Vec<String>>,
+    calendar_event_id: Option<String>,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now();
@@ -6597,6 +6658,60 @@ pub async fn start_live_session(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
+    // Attach pre-call context before recording starts. The founder's own
+    // domain (from the connected Google account) never becomes the key.
+    let notes_typed = call_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    {
+        let settings = load_settings_sync(&app);
+        let self_email = settings.integrations.google_calendar.google_email.clone();
+        let db_ref = Arc::clone(&db);
+        let sid = session_id.clone();
+        let notes_typed = notes_typed.clone();
+        let derived = attendee_emails.as_deref().and_then(|emails| {
+            crate::coach::crosscall::derive_counterpart_domain(emails, self_email.as_deref())
+        });
+        let manual = company_domain
+            .as_deref()
+            .and_then(crate::coach::crosscall::normalize_company_key);
+        let _ = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let prep = calendar_event_id
+                .as_deref()
+                .and_then(|eid| db_ref.get_event_prep(eid).ok().flatten());
+            let notes = notes_typed.or_else(|| prep.as_ref().and_then(|p| p.notes.clone()));
+            let domain = manual
+                .or_else(|| {
+                    prep.as_ref()
+                        .and_then(|p| p.company_domain.as_deref())
+                        .and_then(crate::coach::crosscall::normalize_company_key)
+                })
+                .or(derived);
+            if notes.is_some() || domain.is_some() {
+                db_ref.set_precall_context(&sid, notes.as_deref(), domain.as_deref())?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| tracing::warn!(session_id = %session_id, "pre-call context attach failed: {e}"));
+    }
+    if let Some(notes) = &notes_typed {
+        if let Some(t) = telemetry_client(&app) {
+            t.emit(telemetry::Event::PreCallNotesSaved(
+                tel::PreCallNotesSavedAttrs {
+                    source: tel::PreCallNotesSource::StartFlow,
+                    chars: notes.chars().count() as u32,
+                    has_company: company_domain
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()),
+                },
+            ));
+        }
+    }
+
     run_live_recording(
         &app,
         session_id.clone(),
@@ -6608,6 +6723,131 @@ pub async fn start_live_session(
     )
     .await?;
     Ok(session_id)
+}
+
+/// Save (or clear) pre-call notes against an upcoming calendar event.
+/// Calendar events are ephemeral, so this is the one durable artifact keyed
+/// by an event id; `start_live_session` picks it up via `calendar_event_id`.
+#[tauri::command]
+pub async fn save_event_prep(
+    app: tauri::AppHandle,
+    event_id: String,
+    notes: Option<String>,
+    company_domain: Option<String>,
+) -> Result<(), String> {
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let normalized = company_domain
+        .as_deref()
+        .and_then(crate::coach::crosscall::normalize_company_key);
+    let chars = notes
+        .as_deref()
+        .map(|n| n.trim().chars().count())
+        .unwrap_or(0) as u32;
+    let has_company = normalized.is_some();
+    let now = chrono::Utc::now().to_rfc3339();
+    tokio::task::spawn_blocking(move || {
+        db_ref.upsert_event_prep(&event_id, notes.as_deref(), normalized.as_deref(), &now)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PreCallNotesSaved(
+            tel::PreCallNotesSavedAttrs {
+                source: tel::PreCallNotesSource::Upcoming,
+                chars,
+                has_company,
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// Fetch saved pre-call notes for a batch of upcoming event ids (the
+/// Upcoming list passes everything it renders; misses are simply absent).
+#[tauri::command]
+pub async fn get_event_preps(
+    app: tauri::AppHandle,
+    event_ids: Vec<String>,
+) -> Result<Vec<crate::store::EventPrepRow>, String> {
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    tokio::task::spawn_blocking(move || db_ref.get_event_preps(&event_ids))
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))
+}
+
+/// Company call history for the pre-call prep surfaces. Resolves the company
+/// key from an explicit value or calendar attendee emails (the founder's own
+/// domain and freemail providers never match), then returns prior completed
+/// calls with their audit callSummary facts, most recent first.
+#[derive(serde::Serialize)]
+pub struct CompanyCallHistory {
+    /// The resolved match key, so the UI can prefill/display it.
+    pub domain: Option<String>,
+    pub calls: Vec<crate::coach::crosscall::PriorCallSummary>,
+}
+
+#[tauri::command]
+pub async fn get_company_call_history(
+    app: tauri::AppHandle,
+    company_domain: Option<String>,
+    attendee_emails: Option<Vec<String>>,
+) -> Result<CompanyCallHistory, String> {
+    let settings = load_settings_sync(&app);
+    let self_email = settings.integrations.google_calendar.google_email.clone();
+    let domain = company_domain
+        .as_deref()
+        .and_then(crate::coach::crosscall::normalize_company_key)
+        .or_else(|| {
+            attendee_emails.as_deref().and_then(|emails| {
+                crate::coach::crosscall::derive_counterpart_domain(emails, self_email.as_deref())
+            })
+        });
+    let Some(domain) = domain else {
+        return Ok(CompanyCallHistory {
+            domain: None,
+            calls: Vec::new(),
+        });
+    };
+    let db = app.state::<Arc<Store>>();
+    let db_ref = Arc::clone(&db);
+    let domain_for_db = domain.clone();
+    let calls = tokio::task::spawn_blocking(move || {
+        db_ref
+            .recent_company_calls(
+                &domain_for_db,
+                None,
+                crate::coach::crosscall::MAX_PRIOR_CALLS,
+            )
+            .map(|rows| {
+                rows.iter()
+                    .map(crate::coach::crosscall::extract_prior_call_summary)
+                    .collect::<Vec<_>>()
+            })
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| format!("db error: {e}"))?;
+    Ok(CompanyCallHistory {
+        domain: Some(domain),
+        calls,
+    })
+}
+
+/// The About-you onboarding step finished. Length-only telemetry — the
+/// profile text itself is written via `update_settings` and stays local.
+#[tauri::command]
+pub async fn record_onboarding_founder_context(
+    app: tauri::AppHandle,
+    chars: u32,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::OnboardingFounderContextSaved { chars });
+    }
+    Ok(())
 }
 
 /// Fire a native OS notification for a coach nudge when

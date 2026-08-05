@@ -382,6 +382,31 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({}),
   }),
   baseEvent.extend({
+    // Pre-call notes saved against an upcoming calendar event or in the
+    // start-a-session picker. Counts/bools only — never the note text.
+    type: z.literal('pre_call_notes_saved'),
+    attrs: z.object({
+      source: z.enum(['upcoming', 'start_flow']),
+      chars: z.number().int().nonnegative().max(1_000_000),
+      has_company: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    // A session started with prior-call history for the same company in
+    // its coach prompts. Count only.
+    type: z.literal('cross_call_context_injected'),
+    attrs: z.object({
+      prior_calls: z.number().int().nonnegative().max(1_000),
+    }),
+  }),
+  baseEvent.extend({
+    // The About-you onboarding step was completed. chars: 0 = skipped.
+    type: z.literal('onboarding_founder_context_saved'),
+    attrs: z.object({
+      chars: z.number().int().nonnegative().max(1_000_000),
+    }),
+  }),
+  baseEvent.extend({
     type: z.literal('session_resumed'),
     // source: resumed from the post-call report screen vs orphan recovery
     // at launch. elapsed_since_end_sec/prior_duration_sec/carried_utterances
