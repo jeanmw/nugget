@@ -514,7 +514,11 @@ Improvements based on a test fundraising call:
 ## Known gaps
 
 - Cloud sync / multi-device — backend scaffolded but deferred
-- Cross-call learning — synthesizing insights across calls
+- Cross-call learning — shipped for same-company calls (2026-08-05):
+  prior audits' callSummary facts, keyed by `sessions.counterpart_domain`
+  (calendar-derived or typed), feed a "Previous calls with this company"
+  block in the live coach prompts (`coach/crosscall.rs`). Broader
+  cross-company synthesis still open
 - Calendar integration — Phase 5 (OAuth verification slog)
 - In-place auto-update — shipped (beta.47): background download + restart-to-apply via tauri-plugin-updater, browser-redirect kept as fallback
 - `coach::ask` is still mode-agnostic (hardcodes "discovery-call
