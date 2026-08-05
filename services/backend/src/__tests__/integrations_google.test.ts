@@ -153,6 +153,11 @@ describe('google_oauth helpers', () => {
         start: { dateTime: iso(now + 120_000) },
         end: { dateTime: iso(now + 1_800_000) },
         hangoutLink: 'https://meet.google.com/abc',
+        attendees: [
+          { self: true, email: 'me@founder.co', responseStatus: 'accepted' },
+          { email: 'Jane@Acme.com', responseStatus: 'accepted' },
+          { resource: true, email: 'room-4@resource.calendar.google.com' },
+        ],
       },
       { id: 'allday', summary: 'Holiday', start: { date: '2026-07-03' }, end: { date: '2026-07-04' } },
       {
@@ -178,6 +183,8 @@ describe('google_oauth helpers', () => {
     expect(events.map((e) => e.id)).toEqual(['ok']);
     expect(events[0]?.join_url).toBe('https://meet.google.com/abc');
     expect(events[0]?.title).toBe('Real call');
+    // Self and room/resource entries are excluded; emails normalize to lowercase.
+    expect(events[0]?.attendee_emails).toEqual(['jane@acme.com']);
   });
 });
 

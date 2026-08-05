@@ -787,6 +787,11 @@ pub struct CalendarEvent {
     pub end_ts: i64,
     #[serde(default)]
     pub join_url: Option<String>,
+    /// Human attendee emails (self + room resources already excluded
+    /// backend-side). Ephemeral like the rest of the event — used to derive
+    /// the counterpart's company domain for cross-call context.
+    #[serde(default)]
+    pub attendee_emails: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

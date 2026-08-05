@@ -40,6 +40,10 @@ export interface CalendarEvent {
   start_ts: number; // epoch ms
   end_ts: number; // epoch ms
   join_url: string | null;
+  /** Human attendee emails (self and room/resource entries excluded). Proxied
+   *  through like the rest of the event — never stored server-side. The
+   *  desktop uses these to key cross-call context by counterpart domain. */
+  attendee_emails: string[];
 }
 
 // ── Signed `state` (CSRF binding to install_id, no server-side table) ──
@@ -219,7 +223,12 @@ interface GoogleApiEvent {
   end?: { dateTime?: string; date?: string };
   hangoutLink?: string;
   conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
-  attendees?: Array<{ self?: boolean; responseStatus?: string }>;
+  attendees?: Array<{
+    self?: boolean;
+    responseStatus?: string;
+    email?: string;
+    resource?: boolean;
+  }>;
 }
 
 function extractJoinUrl(ev: GoogleApiEvent): string | null {
@@ -268,12 +277,17 @@ export async function fetchUpcomingEvents(
     const start_ts = Date.parse(startDt);
     if (Number.isNaN(start_ts)) continue;
     const end_ts = endDt ? Date.parse(endDt) : start_ts;
+    const attendee_emails = (ev.attendees ?? [])
+      .filter((a) => !a.self && !a.resource && typeof a.email === 'string' && a.email.includes('@'))
+      .map((a) => (a.email as string).trim().toLowerCase())
+      .slice(0, 25);
     out.push({
       id: ev.id,
       title: ev.summary?.trim() || 'Untitled event',
       start_ts,
       end_ts: Number.isNaN(end_ts) ? start_ts : end_ts,
       join_url: extractJoinUrl(ev),
+      attendee_emails,
     });
   }
   return out;
