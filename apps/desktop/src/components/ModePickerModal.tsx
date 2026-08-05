@@ -11,13 +11,24 @@ import {
   sessionModeEquals,
 } from "@/lib/types";
 
+/** Optional pre-call context typed straight into the picker. `notes` feeds
+ *  the live context summary; `company` keys cross-call context. */
+export interface PreCallContextValue {
+  notes: string;
+  company: string;
+}
+
 interface ModePickerModalProps {
   open: boolean;
-  onSelect: (mode: SessionMode) => void;
+  onSelect: (mode: SessionMode, context?: PreCallContextValue) => void;
   onCancel: () => void;
   currentMode?: SessionMode | null;
   meetingTitle?: string | null;
   starting?: boolean;
+  /** Prefill for the collapsed context section (e.g. notes saved against an
+   *  upcoming event). Non-empty prefill auto-expands the section. */
+  initialNotes?: string | null;
+  initialCompany?: string | null;
 }
 
 interface ModeOption {
@@ -94,9 +105,14 @@ export default function ModePickerModal({
   currentMode,
   meetingTitle,
   starting,
+  initialNotes,
+  initialCompany,
 }: ModePickerModalProps): JSX.Element | null {
   const navigate = useNavigate();
   const [customModes, setCustomModes] = useState<CustomMode[]>([]);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [notes, setNotes] = useState("");
+  const [company, setCompany] = useState("");
   const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Refresh custom modes whenever the picker opens. Phase 0 has no
@@ -108,6 +124,22 @@ export default function ModePickerModal({
       .then(setCustomModes)
       .catch(() => setCustomModes([]));
   }, [open]);
+
+  // Re-seed the context fields each open: saved event-prep notes prefill and
+  // auto-expand so the founder can tweak them right before the call.
+  useEffect(() => {
+    if (!open) return;
+    const n = initialNotes ?? "";
+    const c = initialCompany ?? "";
+    setNotes(n);
+    setCompany(c);
+    setContextOpen(Boolean(n.trim() || c.trim()));
+  }, [open, initialNotes, initialCompany]);
+
+  function contextValue(): PreCallContextValue | undefined {
+    if (!notes.trim() && !company.trim()) return undefined;
+    return { notes, company };
+  }
 
   const allOptions: ModeOption[] = [
     ...BUILTIN_OPTIONS,
@@ -204,7 +236,7 @@ export default function ModePickerModal({
                       role="option"
                       aria-selected={isCurrent}
                       disabled={opt.disabled || starting}
-                      onClick={() => onSelect(opt.mode)}
+                      onClick={() => onSelect(opt.mode, contextValue())}
                       onKeyDown={(e) => handleKeyDown(e, idx)}
                       style={inlineBorder}
                       className={`flex w-full items-center gap-3 rounded-lg border border-l-2 px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
@@ -237,6 +269,43 @@ export default function ModePickerModal({
                   <span aria-hidden="true">+</span>
                   <span>Create new mode</span>
                 </button>
+              </div>
+
+              {/* Pre-call context: collapsed by default; whatever's here when
+                  a mode is picked rides along into the session. */}
+              <div className="mt-3 border-t border-border-subtle pt-3">
+                {contextOpen ? (
+                  <div className="flex flex-col gap-2">
+                    <label className="text-[11px] uppercase tracking-wider text-text-faint">
+                      Context for the coach
+                    </label>
+                    <textarea
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      rows={3}
+                      maxLength={4000}
+                      placeholder="Who you're talking to, what you want to learn, anything the coach should watch for…"
+                      className="w-full resize-none rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={company}
+                      onChange={(e) => setCompany(e.target.value)}
+                      maxLength={200}
+                      placeholder="Their company (e.g. acme.com) — links past calls with them"
+                      className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setContextOpen(true)}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary"
+                  >
+                    <span aria-hidden="true">✎</span>
+                    <span>Add context for this call</span>
+                  </button>
+                )}
               </div>
             </div>
           </motion.div>

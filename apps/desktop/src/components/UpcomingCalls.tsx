@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-shell";
 import Button from "@/components/Button";
@@ -6,8 +6,13 @@ import Card from "@/components/Card";
 import ModePickerModal from "@/components/ModePickerModal";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 import {
+  getCompanyCallHistory,
+  getEventPreps,
   recordUpcomingCallStarted,
+  saveEventPrep,
   startLiveSession,
+  type CompanyCallHistory,
+  type EventPrep,
   type UpcomingEvent,
 } from "@/lib/ipc";
 import type { SessionMode } from "@/lib/types";
@@ -79,6 +84,12 @@ export function UpcomingCallsList({
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState<UpcomingEvent | null>(null);
   const [starting, setStarting] = useState(false);
+  const [preps, setPreps] = useState<Record<string, EventPrep>>({});
+  const [editing, setEditing] = useState<UpcomingEvent | null>(null);
+  const [draftNotes, setDraftNotes] = useState("");
+  const [draftCompany, setDraftCompany] = useState("");
+  const [savingPrep, setSavingPrep] = useState(false);
+  const [history, setHistory] = useState<CompanyCallHistory | null>(null);
 
   const limit = variant === "preview" ? PREVIEW : expanded ? events.length : INITIAL;
   const shown = events.slice(0, limit);
@@ -92,12 +103,87 @@ export function UpcomingCallsList({
     else groups.push({ day, items: [ev] });
   }
 
-  async function handlePick(mode: SessionMode): Promise<void> {
+  // Saved notes for the visible events. Events are ephemeral; the prep rows
+  // are the only durable thing keyed by event id. Keyed by the joined ids so
+  // a poll that returns the same events doesn't refetch.
+  const eventIdsKey = events.map((e) => e.id).join(",");
+  useEffect(() => {
+    if (!eventIdsKey) return;
+    getEventPreps(eventIdsKey.split(","))
+      .then((rows) => {
+        const map: Record<string, EventPrep> = {};
+        for (const r of rows) map[r.eventId] = r;
+        setPreps(map);
+      })
+      .catch(() => {});
+  }, [eventIdsKey]);
+
+  function openEditor(ev: UpcomingEvent): void {
+    const prep = preps[ev.id];
+    setEditing(ev);
+    setDraftNotes(prep?.notes ?? "");
+    setDraftCompany(prep?.companyDomain ?? "");
+    setHistory(null);
+    // Prior calls with this company — from the saved key if there is one,
+    // else derived from the invite's attendee emails.
+    getCompanyCallHistory({
+      companyDomain: prep?.companyDomain ?? undefined,
+      attendeeEmails: ev.attendee_emails,
+    })
+      .then((h) => {
+        setHistory(h);
+        // Show the derived key so the founder can see (and correct) the match.
+        if (h.domain && !(prep?.companyDomain ?? "").trim()) setDraftCompany(h.domain);
+      })
+      .catch(() => {});
+  }
+
+  async function handleSavePrep(): Promise<void> {
+    if (!editing || savingPrep) return;
+    setSavingPrep(true);
+    try {
+      await saveEventPrep(editing.id, draftNotes, draftCompany);
+      const cleared = !draftNotes.trim() && !draftCompany.trim();
+      setPreps((prev) => {
+        const next = { ...prev };
+        if (cleared) {
+          delete next[editing.id];
+        } else {
+          next[editing.id] = {
+            eventId: editing.id,
+            notes: draftNotes.trim() || null,
+            companyDomain: draftCompany.trim() || null,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return next;
+      });
+      setEditing(null);
+    } catch (e) {
+      console.error("Failed to save event prep:", e);
+    } finally {
+      setSavingPrep(false);
+    }
+  }
+
+  async function handlePick(
+    mode: SessionMode,
+    context?: { notes: string; company: string },
+  ): Promise<void> {
     if (!pending || starting) return;
     setStarting(true);
     try {
       void recordUpcomingCallStarted();
-      const sid = await startLiveSession({ title: composeTitle(pending.title), mode });
+      const sid = await startLiveSession({
+        title: composeTitle(pending.title),
+        mode,
+        // Picker fields win; the Rust side falls back to the saved prep
+        // (via calendarEventId) when they're empty.
+        callContext: context?.notes,
+        companyDomain: context?.company,
+        attendeeEmails: pending.attendee_emails,
+        calendarEventId: pending.id,
+      });
       void refreshActiveSession();
       setPending(null);
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
@@ -121,19 +207,91 @@ export function UpcomingCallsList({
               {g.day}
             </div>
             {g.items.map((ev) => (
-              <div key={ev.id} className="flex items-center gap-3 px-4 py-3">
-                <div className="w-16 shrink-0 text-xs text-text-faint">
-                  {fmtTime(ev.start_ts)}
-                </div>
-                <div className="flex-1 truncate text-sm text-text-primary">{ev.title}</div>
-                {ev.join_url && (
-                  <Button size="sm" variant="ghost" onClick={() => join(ev)}>
-                    Join
+              <div key={ev.id}>
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <div className="w-16 shrink-0 text-xs text-text-faint">
+                    {fmtTime(ev.start_ts)}
+                  </div>
+                  <div className="flex-1 truncate text-sm text-text-primary">{ev.title}</div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      editing?.id === ev.id ? setEditing(null) : openEditor(ev)
+                    }
+                  >
+                    {preps[ev.id] ? "Notes ·" : "Notes"}
                   </Button>
+                  {ev.join_url && (
+                    <Button size="sm" variant="ghost" onClick={() => join(ev)}>
+                      Join
+                    </Button>
+                  )}
+                  <Button size="sm" variant="primary" onClick={() => setPending(ev)}>
+                    Start now
+                  </Button>
+                </div>
+                {editing?.id === ev.id && (
+                  <div className="border-t border-border-subtle/60 bg-surface-1/30 px-4 py-3">
+                    <div className="flex flex-col gap-2">
+                      <textarea
+                        value={draftNotes}
+                        onChange={(e) => setDraftNotes(e.target.value)}
+                        rows={3}
+                        maxLength={4000}
+                        autoFocus
+                        placeholder="Notes for this call — who you're meeting, what you want to learn, what the coach should watch for…"
+                        className="w-full resize-none rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={draftCompany}
+                        onChange={(e) => setDraftCompany(e.target.value)}
+                        maxLength={200}
+                        placeholder="Their company (e.g. acme.com) — links past calls with them"
+                        className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                      />
+                      {history && history.calls.length > 0 && (
+                        <div className="rounded-lg border border-border-subtle/60 bg-surface-0/60 px-3 py-2">
+                          <div className="text-[11px] uppercase tracking-wider text-text-faint">
+                            Previously with {history.domain}
+                          </div>
+                          {history.calls.map((c) => (
+                            <div key={c.sessionId} className="mt-1.5">
+                              <div className="text-[11px] text-text-muted">
+                                {c.startedAt.split("T")[0]} · {c.title}
+                              </div>
+                              {c.headline && (
+                                <div className="text-xs text-text-primary">{c.headline}</div>
+                              )}
+                              {c.nextSteps.length > 0 && (
+                                <div className="text-[11px] text-text-muted">
+                                  Agreed: {c.nextSteps.join(" · ")}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          <div className="mt-1.5 text-[10px] text-text-faint">
+                            The live coach carries this history into the call automatically.
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-end gap-2">
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={savingPrep}
+                          onClick={() => void handleSavePrep()}
+                        >
+                          {savingPrep ? "Saving…" : "Save notes"}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
                 )}
-                <Button size="sm" variant="primary" onClick={() => setPending(ev)}>
-                  Start now
-                </Button>
               </div>
             ))}
           </Fragment>
@@ -161,10 +319,12 @@ export function UpcomingCallsList({
 
       <ModePickerModal
         open={pending !== null}
-        onSelect={(mode) => void handlePick(mode)}
+        onSelect={(mode, context) => void handlePick(mode, context)}
         onCancel={() => setPending(null)}
         meetingTitle={pending?.title}
         starting={starting}
+        initialNotes={pending ? preps[pending.id]?.notes : null}
+        initialCompany={pending ? preps[pending.id]?.companyDomain : null}
       />
     </>
   );

@@ -314,6 +314,10 @@ export interface UpcomingEvent {
   /** Epoch ms. */
   end_ts: number;
   join_url: string | null;
+  /** Human attendee emails (self + room resources excluded backend-side).
+   *  Ephemeral like the event itself; used to derive the counterpart's
+   *  company domain for cross-call context. */
+  attendee_emails?: string[];
 }
 
 export interface UpcomingEventsResult {
@@ -335,6 +339,72 @@ export async function getUpcomingCalendarEvents(
 /// Best-effort telemetry: the user hit "Start now" on an upcoming event.
 export async function recordUpcomingCallStarted(): Promise<void> {
   await invoke("record_upcoming_call_started");
+}
+
+/** Pre-call notes saved against an upcoming calendar event (the event itself
+ *  is ephemeral; this is the one durable thing keyed by its id). */
+export interface EventPrep {
+  eventId: string;
+  notes: string | null;
+  companyDomain: string | null;
+  updatedAt: string;
+}
+
+/// Save (or clear — empty notes + company deletes) pre-call notes for an
+/// upcoming calendar event. Picked up automatically when the session starts
+/// with that event's `calendarEventId`.
+export async function saveEventPrep(
+  eventId: string,
+  notes: string,
+  companyDomain: string,
+): Promise<void> {
+  await invoke("save_event_prep", {
+    eventId,
+    notes: notes.trim() || null,
+    companyDomain: companyDomain.trim() || null,
+  });
+}
+
+/// Fetch saved prep for a batch of event ids; events without notes are
+/// simply absent from the result.
+export async function getEventPreps(eventIds: string[]): Promise<EventPrep[]> {
+  return invoke<EventPrep[]>("get_event_preps", { eventIds });
+}
+
+/** The content-facts slice (audit callSummary) of one prior call with the
+ *  same company — what was learned, not how the founder performed. */
+export interface PriorCallSummary {
+  sessionId: string;
+  title: string;
+  startedAt: string;
+  headline: string | null;
+  keyTakeaways: string[];
+  nextSteps: string[];
+}
+
+export interface CompanyCallHistory {
+  /** The resolved company key (typed value normalized, or derived from
+   *  attendee emails excluding your own + freemail domains). */
+  domain: string | null;
+  calls: PriorCallSummary[];
+}
+
+/// Look up prior completed calls with the same company, for the pre-call
+/// prep blurb. Pass whichever identity is at hand; the backend resolves it.
+export async function getCompanyCallHistory(args: {
+  companyDomain?: string;
+  attendeeEmails?: string[];
+}): Promise<CompanyCallHistory> {
+  return invoke<CompanyCallHistory>("get_company_call_history", {
+    companyDomain: args.companyDomain ?? null,
+    attendeeEmails: args.attendeeEmails ?? null,
+  });
+}
+
+/// Best-effort telemetry: the About-you onboarding step finished (length
+/// only — the profile text is written via updateSettings and stays local).
+export async function recordOnboardingFounderContext(chars: number): Promise<void> {
+  await invoke("record_onboarding_founder_context", { chars });
 }
 
 /// Record that the user finished onboarding (fires an anonymous
@@ -406,6 +476,17 @@ export interface StartLiveSessionOptions {
   callPlan?: string[];
   plannedDurationSec?: number;
   mode?: SessionMode;
+  /** Quick-start pre-call notes; feeds the live context summary the coach
+   *  prompts carry. Overrides any notes saved against `calendarEventId`. */
+  callContext?: string;
+  /** User-typed company key for cross-call context (domain, URL, email, or
+   *  plain name — normalized backend-side). */
+  companyDomain?: string;
+  /** Attendee emails from the upcoming event, for calendar-derived company
+   *  matching (your own domain and freemail providers never match). */
+  attendeeEmails?: string[];
+  /** Upcoming event id — pulls any notes saved earlier via saveEventPrep. */
+  calendarEventId?: string;
 }
 
 export async function startLiveSession(
@@ -416,6 +497,10 @@ export async function startLiveSession(
     callPlan: options.callPlan ?? null,
     plannedDurationSec: options.plannedDurationSec ?? null,
     mode: options.mode ? sessionModeToWire(options.mode) : null,
+    callContext: options.callContext?.trim() || null,
+    companyDomain: options.companyDomain?.trim() || null,
+    attendeeEmails: options.attendeeEmails ?? null,
+    calendarEventId: options.calendarEventId ?? null,
   });
 }
 

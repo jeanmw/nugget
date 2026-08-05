@@ -70,13 +70,20 @@ export default function CalendarReminderToast(): JSX.Element {
     };
   }, []);
 
-  async function handlePickerSelect(mode: SessionMode): Promise<void> {
+  async function handlePickerSelect(
+    mode: SessionMode,
+    context?: { notes: string; company: string },
+  ): Promise<void> {
     if (!visible || starting) return;
     setStarting(true);
     try {
       const sid = await startLiveSession({
         title: composeTitle(visible.title),
         mode,
+        callContext: context?.notes,
+        companyDomain: context?.company,
+        // Pulls any notes saved against this event in the Upcoming list.
+        calendarEventId: visible.event_id,
       });
       void refreshActiveSession();
       setPickerOpen(false);
@@ -138,7 +145,7 @@ export default function CalendarReminderToast(): JSX.Element {
 
       <ModePickerModal
         open={pickerOpen}
-        onSelect={(mode) => void handlePickerSelect(mode)}
+        onSelect={(mode, context) => void handlePickerSelect(mode, context)}
         onCancel={() => setPickerOpen(false)}
         meetingTitle={visible?.title}
         starting={starting}

@@ -88,13 +88,18 @@ export default function MeetingDetectedToast(): JSX.Element {
     };
   }, []);
 
-  async function handlePickerSelect(mode: SessionMode): Promise<void> {
+  async function handlePickerSelect(
+    mode: SessionMode,
+    context?: { notes: string; company: string },
+  ): Promise<void> {
     if (!visible || starting) return;
     setStarting(true);
     try {
       const sid = await startLiveSession({
         title: composeTitle(visible.meeting_title),
         mode,
+        callContext: context?.notes,
+        companyDomain: context?.company,
       });
       void refreshActiveSession();
       // Don't re-prompt for this call once we're recording it.
@@ -164,7 +169,7 @@ export default function MeetingDetectedToast(): JSX.Element {
 
       <ModePickerModal
         open={pickerOpen}
-        onSelect={(mode) => void handlePickerSelect(mode)}
+        onSelect={(mode, context) => void handlePickerSelect(mode, context)}
         onCancel={() => setPickerOpen(false)}
         meetingTitle={visible?.meeting_title}
         starting={starting}

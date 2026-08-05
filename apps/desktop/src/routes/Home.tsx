@@ -92,12 +92,19 @@ export default function Home(): JSX.Element {
     return () => window.removeEventListener("focus", onFocus);
   }, [loadSessions]);
 
-  async function handleStartSession(mode: SessionMode): Promise<void> {
+  async function handleStartSession(
+    mode: SessionMode,
+    context?: { notes: string; company: string },
+  ): Promise<void> {
     if (starting) return;
     setStarting(true);
     setPickerOpen(false);
     try {
-      const sid = await startLiveSession({ mode });
+      const sid = await startLiveSession({
+        mode,
+        callContext: context?.notes,
+        companyDomain: context?.company,
+      });
       void refreshActiveSession();
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
@@ -381,7 +388,7 @@ export default function Home(): JSX.Element {
 
       <ModePickerModal
         open={pickerOpen}
-        onSelect={(mode) => void handleStartSession(mode)}
+        onSelect={(mode, context) => void handleStartSession(mode, context)}
         onCancel={() => setPickerOpen(false)}
         starting={starting}
       />

@@ -1,12 +1,15 @@
 import { motion } from "framer-motion";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import InfoTooltip from "@/components/InfoTooltip";
 import {
+  getSettings,
   markOnboardingComplete,
+  recordOnboardingFounderContext,
   requestOnboardingPermissions,
+  updateSettings,
   type OnboardingPermissionStatus,
   type PermissionResult,
 } from "@/lib/ipc";
@@ -15,6 +18,7 @@ type Step =
   | "live"
   | "ask"
   | "coaches"
+  | "founder"
   | "privacy"
   | "permissions"
   | "disclosure";
@@ -23,10 +27,15 @@ const STEPS: { id: Step; label: string }[] = [
   { id: "live", label: "How it works" },
   { id: "ask", label: "Ask" },
   { id: "coaches", label: "Coaches" },
+  { id: "founder", label: "About you" },
   { id: "privacy", label: "Privacy" },
   { id: "permissions", label: "Permissions" },
   { id: "disclosure", label: "Consent" },
 ];
+
+/** Mirrors FOUNDER_CONTEXT_MAX in Settings.tsx — the same field, two entry
+ *  points. */
+const FOUNDER_CONTEXT_MAX = 4000;
 
 /** localStorage flag — presence (any value) means the user has finished
  *  onboarding at least once and shouldn't be auto-routed back to it on
@@ -165,6 +174,38 @@ export default function Onboarding(): JSX.Element {
   const [permsStatus, setPermsStatus] =
     useState<OnboardingPermissionStatus | null>(null);
   const [permsError, setPermsError] = useState<string | null>(null);
+
+  // About-you step. Same settings field the Settings page edits — anyone who
+  // already filled it in (or re-runs onboarding) sees their text prefilled.
+  const [founderContext, setFounderContext] = useState("");
+  const [founderSaving, setFounderSaving] = useState(false);
+  useEffect(() => {
+    getSettings()
+      .then((raw) => {
+        const s = raw as { founder?: { what_youre_working_on?: string | null } };
+        if (s.founder?.what_youre_working_on) {
+          setFounderContext(s.founder.what_youre_working_on);
+        }
+      })
+      .catch(() => {});
+  }, []);
+  async function handleFounderContinue(): Promise<void> {
+    if (founderSaving) return;
+    setFounderSaving(true);
+    const trimmed = founderContext.trim();
+    try {
+      await updateSettings({
+        founder: { what_youre_working_on: trimmed || null },
+      });
+    } catch (e) {
+      console.error("Failed to save founder context:", e);
+    } finally {
+      setFounderSaving(false);
+    }
+    // Length-only telemetry; never block the stepper on it.
+    void recordOnboardingFounderContext(trimmed.length).catch(() => {});
+    setStep("privacy");
+  }
   async function handleGrantPermissions(): Promise<void> {
     setPermsRequesting(true);
     setPermsError(null);
@@ -310,7 +351,45 @@ export default function Onboarding(): JSX.Element {
               <Button variant="ghost" onClick={() => setStep("ask")}>
                 Back
               </Button>
-              <Button onClick={() => setStep("privacy")}>Continue</Button>
+              <Button onClick={() => setStep("founder")}>Continue</Button>
+            </div>
+          </Card>
+        )}
+
+        {step === "founder" && (
+          <Card className="p-8">
+            <h2 className="font-serif text-3xl text-text-primary">
+              Tell your coach what you&rsquo;re working on.
+            </h2>
+            <p className="mt-4 text-sm leading-relaxed text-text-muted">
+              A few sentences about what you&rsquo;re building and who
+              it&rsquo;s for. The coach uses this to recognize your jargon and
+              calibrate its nudges — it stays on your device, and you can edit
+              it anytime in Settings.
+            </p>
+
+            <motion.div {...fadeSlideUp}>
+              <textarea
+                value={founderContext}
+                onChange={(e) => setFounderContext(e.target.value)}
+                rows={5}
+                maxLength={FOUNDER_CONTEXT_MAX}
+                placeholder="e.g. We're building an AI note-taker for veterinary clinics. Talking mostly to practice owners and office managers. Right now I'm trying to find out whether missed follow-ups actually cost them money…"
+                className="mt-6 w-full resize-none rounded-lg border border-border-subtle bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+              />
+            </motion.div>
+
+            <div className="mt-8 flex items-center gap-3">
+              <Button variant="ghost" onClick={() => setStep("coaches")}>
+                Back
+              </Button>
+              <Button disabled={founderSaving} onClick={() => void handleFounderContinue()}>
+                {founderSaving
+                  ? "Saving…"
+                  : founderContext.trim()
+                    ? "Save and continue"
+                    : "Skip for now"}
+              </Button>
             </div>
           </Card>
         )}
@@ -367,7 +446,7 @@ export default function Onboarding(): JSX.Element {
             </p>
 
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("coaches")}>
+              <Button variant="ghost" onClick={() => setStep("founder")}>
                 Back
               </Button>
               <Button onClick={() => setStep("permissions")}>Continue</Button>
