@@ -188,6 +188,42 @@ pub fn conversation_frame(mode: &SessionMode, custom: Option<&CustomMode>) -> St
     format!("THE MEETING\n{body}")
 }
 
+/// The founder-profile block for the counterpart brain: what the founder
+/// says they're working on (`settings.founder.what_youre_working_on` — the
+/// same field the coach prompts fold in), wrapped in MODE-DERIVED rules for
+/// what the counterpart's character plausibly knows. Rust-owned like the
+/// frame and role contract, so no persona prose can widen it: a discovery
+/// subject grounded in the founder's domain must still never "know" the
+/// product — real discovery subjects haven't seen it, and a counterpart
+/// that references it hands the founder the pitch conversation they're
+/// supposed to be avoiding. Returns `None` when the profile is unset.
+pub fn founder_background(mode: &SessionMode, founder_context: Option<&str>) -> Option<String> {
+    let ctx = founder_context.map(str::trim).filter(|s| !s.is_empty())?;
+    let rules = match mode {
+        SessionMode::Builtin(BuiltinMode::Discovery) => {
+            "- Use it ONLY to ground your character's world: work in the same industry and speak its vocabulary, so the rehearsal feels like a real target customer.\n\
+             - Your character has NOT seen their product and knows nothing about the founder or their company beyond what the founder says out loud in THIS conversation. Never reference their product, company, or plans from this background, and never steer the conversation toward their solution."
+        }
+        SessionMode::Builtin(BuiltinMode::Sales) => {
+            "- You took this meeting knowing roughly what they sell — the one-line version. Use it to make your questions and objections concrete to their actual product and category.\n\
+             - Anything deeper than that one-liner still has to be earned in THIS conversation; don't display knowledge they haven't shared here."
+        }
+        SessionMode::Builtin(BuiltinMode::Fundraising) => {
+            "- You took the pitch knowing what a partner skims before a meeting — the space, the rough idea. Use it to push on the substance of their actual business instead of generic questions.\n\
+             - Don't display knowledge beyond that blurb until the founder shares it in THIS conversation."
+        }
+        _ => {
+            "- Use it to make your side of the conversation concrete and realistic instead of generic.\n\
+             - Don't reveal knowledge your character wouldn't plausibly have — specifics should still come from what the founder says in THIS conversation."
+        }
+    };
+    Some(format!(
+        "ABOUT THE FOUNDER'S WORK (session background)\n\
+         The founder practicing with you described what they're working on:\n\n{ctx}\n\n\
+         How your character treats this:\n{rules}"
+    ))
+}
+
 /// The mode-derived BEHAVIORAL contract: who drives the conversation,
 /// when the counterpart speaks, and — the dogfood-critical part — how it
 /// responds to good vs. weak technique. Rust-owned like the safety
@@ -246,6 +282,34 @@ pub fn role_contract(mode: &SessionMode, custom: Option<&CustomMode>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn founder_background_is_mode_conditioned_and_none_when_unset() {
+        let ctx = Some("AI note-taker for veterinary clinics.");
+
+        // Unset / blank profile → no block at all.
+        assert!(founder_background(&SessionMode::Builtin(BuiltinMode::Discovery), None).is_none());
+        assert!(
+            founder_background(&SessionMode::Builtin(BuiltinMode::Discovery), Some("  ")).is_none()
+        );
+
+        // Discovery: the character is grounded in the founder's world but
+        // must NOT know the product — the false-positive dynamics depend
+        // on it (a subject who references the product is pitching back).
+        let disc = founder_background(&SessionMode::Builtin(BuiltinMode::Discovery), ctx).unwrap();
+        assert!(disc.contains("veterinary clinics"));
+        assert!(disc.contains("NOT seen their product"));
+
+        // Sales/fundraising characters plausibly know the one-liner.
+        let sales = founder_background(&SessionMode::Builtin(BuiltinMode::Sales), ctx).unwrap();
+        assert!(sales.contains("knowing roughly what they sell"));
+        let fund = founder_background(&SessionMode::Builtin(BuiltinMode::Fundraising), ctx).unwrap();
+        assert!(fund.contains("partner skims before a meeting"));
+
+        // General/custom get the conservative default.
+        let gen = founder_background(&SessionMode::Builtin(BuiltinMode::General), ctx).unwrap();
+        assert!(gen.contains("wouldn't plausibly have"));
+    }
 
     #[test]
     fn all_archetype_fixtures_parse_and_are_well_formed() {

@@ -4519,6 +4519,14 @@ pub async fn start_practice_session(
         model: practice_model,
         persona: persona.clone(),
         frame: crate::practice::persona::conversation_frame(&parsed_mode, custom_for_frame.as_ref()),
+        // Both arms: the founder profile shapes the ROLEPLAY COUNTERPART
+        // (a plausible person in the founder's world), independent of the
+        // coach layer, which receives the same field below on the coached
+        // arm only.
+        founder_background: crate::practice::persona::founder_background(
+            &parsed_mode,
+            founder_context.as_deref(),
+        ),
         // Mode behavior (who drives, when to speak, reward-good/punish-weak)
         // is a Rust-owned contract over EVERY persona — not persona prose.
         turn_policy: format!(

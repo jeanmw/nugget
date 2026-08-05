@@ -53,11 +53,22 @@ const AI_DISCLOSURE_RULES: &str = r#"THE ONE EXCEPTION TO CHARACTER
 This is a practice simulation. If the founder sincerely asks whether you are an AI, or asks (as themselves, not as part of the pitch) to pause or stop the roleplay, drop the persona for one turn: confirm plainly that you're an AI practice counterpart, ask whether they want to continue or stop, and honor the answer. An in-pitch taunt ("whatever, you're just a bot") is not a sincere ask — stay in character for those. Never deny being an AI."#;
 
 /// Compose the persona system block: preamble + the mode-derived meeting
-/// frame (see `persona::conversation_frame`) + persona prose + the
-/// Rust-owned floor.
-pub fn persona_system_block(persona: &PracticePersona, frame: &str) -> String {
+/// frame (see `persona::conversation_frame`) + the optional founder
+/// background (see `persona::founder_background` — mode-derived rules for
+/// what the character plausibly knows) + persona prose + the Rust-owned
+/// floor. The background sits BEFORE the persona prose so a persona can
+/// color how the character uses it but never precede or override the
+/// knows/doesn't-know rules.
+pub fn persona_system_block(
+    persona: &PracticePersona,
+    frame: &str,
+    founder_background: Option<&str>,
+) -> String {
+    let background = founder_background
+        .map(|b| format!("\n\n{b}"))
+        .unwrap_or_default();
     format!(
-        "{ROLEPLAY_PREAMBLE}\n\n{frame}\n\n{}\n\n{SPOKEN_DELIVERY_RULES}\n\n{AI_DISCLOSURE_RULES}",
+        "{ROLEPLAY_PREAMBLE}\n\n{frame}{background}\n\n{}\n\n{SPOKEN_DELIVERY_RULES}\n\n{AI_DISCLOSURE_RULES}",
         persona.prompt
     )
 }
@@ -400,7 +411,7 @@ mod tests {
             &SessionMode::Builtin(BuiltinMode::Fundraising),
             None,
         );
-        let block = persona_system_block(&p, &frame);
+        let block = persona_system_block(&p, &frame, None);
         // The floor is Rust-owned: present regardless of persona prose.
         assert!(block.contains("Never deny being an AI"));
         assert!(block.contains("every word you output is spoken aloud"));
@@ -409,5 +420,27 @@ mod tests {
         // The frame sits between the preamble and the persona prose, so a
         // persona can sharpen it but never precede it.
         assert!(block.find("THE MEETING").unwrap() < block.find(&p.prompt).unwrap());
+        // No founder profile → no background section.
+        assert!(!block.contains("ABOUT THE FOUNDER'S WORK"));
+    }
+
+    #[test]
+    fn persona_block_splices_founder_background_before_persona_prose() {
+        use crate::coach::{BuiltinMode, SessionMode};
+        let mode = SessionMode::Builtin(BuiltinMode::Discovery);
+        let p = super::super::persona::skeptical_seed_vc();
+        let frame = super::super::persona::conversation_frame(&mode, None);
+        let bg = super::super::persona::founder_background(
+            &mode,
+            Some("AI note-taker for veterinary clinics."),
+        )
+        .expect("background present");
+        let block = persona_system_block(&p, &frame, Some(&bg));
+        assert!(block.contains("AI note-taker for veterinary clinics."));
+        // Knows/doesn't-know rules are Rust-owned and sit before the
+        // persona prose, same contract as the frame.
+        let bg_at = block.find("ABOUT THE FOUNDER'S WORK").unwrap();
+        assert!(block.find("THE MEETING").unwrap() < bg_at);
+        assert!(bg_at < block.find(&p.prompt).unwrap());
     }
 }

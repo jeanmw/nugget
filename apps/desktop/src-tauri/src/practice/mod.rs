@@ -133,6 +133,11 @@ pub struct StartArgs {
     /// `persona::role_contract`. Mode behavior lives here, not in the
     /// persona, so it holds over every persona.
     pub turn_policy: String,
+    /// Optional founder-profile block (`persona::founder_background`) —
+    /// the settings founder context wrapped in mode-derived
+    /// what-your-character-knows rules. Both arms get it: it shapes the
+    /// counterpart, not the coach.
+    pub founder_background: Option<String>,
     pub telemetry: Option<Arc<TelemetryClient>>,
     /// The mic-only source (already started) + its chunk stream.
     pub source: PlatformAudioSource,
@@ -214,6 +219,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
         persona: args.persona,
         frame: args.frame,
         turn_policy: args.turn_policy,
+        founder_background: args.founder_background,
         telemetry: args.telemetry,
         dg_events: args.dg.event_rx,
         segment_rx,
@@ -294,6 +300,7 @@ struct EngineCtx {
     persona: PracticePersona,
     frame: String,
     turn_policy: String,
+    founder_background: Option<String>,
     telemetry: Option<Arc<TelemetryClient>>,
     dg_events: mpsc::UnboundedReceiver<DgTurnEvent>,
     segment_rx: mpsc::UnboundedReceiver<SegmentStarted>,
@@ -316,7 +323,11 @@ async fn recv_counterpart(p: &mut Option<Pipeline>) -> Option<CounterpartEvent> 
 }
 
 async fn run_engine(mut ctx: EngineCtx) {
-    let persona_block = Arc::new(counterpart::persona_system_block(&ctx.persona, &ctx.frame));
+    let persona_block = Arc::new(counterpart::persona_system_block(
+        &ctx.persona,
+        &ctx.frame,
+        ctx.founder_background.as_deref(),
+    ));
     let turn_policy = Arc::new(ctx.turn_policy.clone());
     let client = reqwest::Client::new();
     let sentence_ids = Arc::new(AtomicU64::new(1));
