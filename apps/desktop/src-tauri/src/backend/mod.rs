@@ -504,38 +504,81 @@ async fn fetch_min_version() -> Result<String> {
     Ok(body.min)
 }
 
-/// Lexicographic-numeric semver compare matching the backend's
-/// compareSemver in min_version.service.ts. Returns true iff `a < b`.
+/// Semver precedence compare (semver.org §10-11) matching the backend's
+/// `compareSemver` in min_version.service.ts. Returns true iff `a < b`.
+///
+/// The two implementations MUST stay in lockstep — the desktop decides
+/// whether to show the update prompt, and the backend logs the same
+/// comparison. Both previously compared the whole pre-release string
+/// lexically, which ranked "beta.9" above "beta.20" ('9' > '2') and so
+/// silently exempted single-digit betas from a two-digit floor.
 fn semver_less(a: &str, b: &str) -> bool {
-    fn parse(s: &str) -> (Vec<u32>, Option<String>) {
+    semver_cmp(a, b) == std::cmp::Ordering::Less
+}
+
+fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    fn parse(s: &str) -> (Vec<u64>, Option<String>) {
+        // §10: build metadata is ignored for precedence, and it is stripped
+        // FIRST because it may itself contain '-' ("1.0.0+build-5").
+        let s = s.split_once('+').map(|(h, _)| h).unwrap_or(s);
         let (head, pre) = match s.split_once('-') {
             Some((h, p)) => (h, Some(p.to_string())),
             None => (s, None),
         };
-        let mut nums: Vec<u32> = head
+        let mut nums: Vec<u64> = head
             .split('.')
-            .map(|p| p.parse::<u32>().unwrap_or(0))
+            .map(|p| p.parse::<u64>().unwrap_or(0))
             .collect();
         while nums.len() < 3 {
             nums.push(0);
         }
         (nums, pre)
     }
+
     let (an, ap) = parse(a);
     let (bn, bp) = parse(b);
     for i in 0..3 {
-        let av = *an.get(i).unwrap_or(&0);
-        let bv = *bn.get(i).unwrap_or(&0);
-        if av != bv {
-            return av < bv;
+        let ord = an.get(i).unwrap_or(&0).cmp(bn.get(i).unwrap_or(&0));
+        if ord != Ordering::Equal {
+            return ord;
         }
     }
-    // Pre-release < release (semver §11): "1.2.3-x" < "1.2.3"
+    // §11.3: a release outranks any pre-release of the same core version.
     match (ap, bp) {
-        (None, None) => false,
-        (None, Some(_)) => false,
-        (Some(_), None) => true,
-        (Some(ap), Some(bp)) => ap < bp,
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(ap), Some(bp)) => compare_prerelease(&ap, &bp),
+    }
+}
+
+/// §11.4: compare dot-separated pre-release identifiers pairwise — numeric
+/// ones numerically, alphanumeric ones by ASCII, numeric ranking below
+/// alphanumeric; if all shared identifiers tie, the longer set wins.
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut ai = a.split('.');
+    let mut bi = b.split('.');
+    loop {
+        return match (ai.next(), bi.next()) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                continue;
+            }
+        };
     }
 }
 
@@ -658,6 +701,54 @@ mod tests {
         assert!(semver_less("1.0.0-rc.1", "1.0.0"));
         assert!(!semver_less("1.0.0", "1.0.0-rc.1"));
         assert!(semver_less("1.0.0-alpha", "1.0.0-beta"));
+    }
+
+    // Numeric pre-release identifiers compare NUMERICALLY (semver §11.4.1),
+    // not as strings. A plain string compare put "beta.9" above "beta.20"
+    // (because '9' > '2'), so a min_version floor of beta.20 silently failed
+    // to gate every single-digit beta from 3 up.
+    #[test]
+    fn semver_less_compares_numeric_prerelease_identifiers_numerically() {
+        assert!(semver_less("0.2.0-beta.9", "0.2.0-beta.20"));
+        assert!(!semver_less("0.2.0-beta.20", "0.2.0-beta.9"));
+        assert!(semver_less("0.2.0-beta.2", "0.2.0-beta.10"));
+        assert!(semver_less("0.2.0-beta.3", "0.2.0-beta.20"));
+        // The release-candidate sequence this will meet after beta.
+        assert!(semver_less("1.0.0-rc.2", "1.0.0-rc.10"));
+        assert!(!semver_less("1.0.0-rc.10", "1.0.0-rc.2"));
+    }
+
+    // Post-beta ordering: the 1.0.0 line must sort above every 0.x build,
+    // and a stable release above its own release candidates.
+    #[test]
+    fn semver_less_handles_post_beta_releases() {
+        assert!(semver_less("0.2.0-beta.20", "1.0.0"));
+        assert!(semver_less("0.2.0-beta.20", "1.0.0-rc.1"));
+        assert!(semver_less("1.0.0-rc.10", "1.0.0"));
+        assert!(semver_less("1.0.0", "1.0.1"));
+        assert!(semver_less("1.0.0", "1.1.0"));
+        assert!(!semver_less("1.0.0", "0.9.9"));
+    }
+
+    // §11.4.2-4: numeric identifiers rank below alphanumeric ones, and a
+    // longer identifier set outranks the prefix it extends.
+    #[test]
+    fn semver_less_handles_mixed_identifier_kinds() {
+        assert!(semver_less("1.0.0-1", "1.0.0-alpha"));
+        assert!(!semver_less("1.0.0-alpha", "1.0.0-1"));
+        assert!(semver_less("1.0.0-alpha", "1.0.0-alpha.1"));
+        assert!(!semver_less("1.0.0-alpha.1", "1.0.0-alpha"));
+        assert!(semver_less("1.0.0-alpha.beta", "1.0.0-beta"));
+    }
+
+    // §10: build metadata is ignored for precedence. Without stripping it,
+    // the numeric parse of "0+build" fell back to 0 and mis-ordered.
+    #[test]
+    fn semver_less_ignores_build_metadata() {
+        assert!(!semver_less("1.0.0+build.1", "1.0.0+build.2"));
+        assert!(!semver_less("1.0.0+build.2", "1.0.0+build.1"));
+        assert!(semver_less("1.0.0+build.9", "1.0.1"));
+        assert!(semver_less("1.0.0-rc.1+build.5", "1.0.0"));
     }
 }
 
