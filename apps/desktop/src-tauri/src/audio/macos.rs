@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc::{self, Sender};
 
-use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, StartedAudio};
+use super::{AudioChannel, AudioChunk, AudioLayout, AudioSource, MonoReason, StartedAudio};
 
 pub struct MacOSAudioSource {
     child: Option<Child>,
@@ -483,6 +483,7 @@ impl MacOSAudioSource {
         Ok(StartedAudio {
             rx: chunk_rx,
             layout: AudioLayout::Mono,
+            mono_reason: None,
             input_device_name: None,
             output_device_name: None,
             capture_path: None,
@@ -1127,6 +1128,7 @@ impl AudioSource for MacOSAudioSource {
                         layout: AudioLayout::StereoMicSystem,
                         input_device_name,
                         output_device_name,
+                        mono_reason: None,
                         capture_path: Some(if bypass {
                             crate::telemetry::events::CapturePath::SyncedAec3HeadphoneBypass
                         } else {
@@ -1165,18 +1167,30 @@ impl AudioSource for MacOSAudioSource {
         // Drop our extra sender clone so the receiver closes when both tasks exit.
         drop(chunk_tx);
 
-        let layout = match (system_ok, mic_ok) {
+        let (layout, mono_reason) = match (system_ok, mic_ok) {
             (true, true) => {
                 tracing::info!("audio layout: stereo (mic + system)");
-                AudioLayout::StereoMicSystem
+                (AudioLayout::StereoMicSystem, None)
             }
             (true, false) => {
                 tracing::info!("audio layout: mono (system audio only)");
-                AudioLayout::Mono
+                (AudioLayout::Mono, Some(MonoReason::MicFailed))
             }
             (false, true) => {
-                tracing::info!("audio layout: mono (mic only)");
-                AudioLayout::Mono
+                // Distinguish "user hasn't granted Screen Recording" (actionable,
+                // and the only cause with a fix the user can apply) from a helper
+                // spawn failure or a tap that never delivered frames. Both arrive
+                // here as `system_ok == false`, and until now both were reported
+                // as the permission case.
+                let denied = !crate::meeting_detector::window_scan_macos::
+                    screen_recording_permission_granted();
+                let reason = if denied {
+                    MonoReason::ScreenRecordingDenied
+                } else {
+                    MonoReason::SystemAudioFailed
+                };
+                tracing::warn!(?reason, "audio layout: mono (mic only)");
+                (AudioLayout::Mono, Some(reason))
             }
             (false, false) => {
                 anyhow::bail!("both system audio and microphone capture failed");
@@ -1193,6 +1207,7 @@ impl AudioSource for MacOSAudioSource {
         Ok(StartedAudio {
             rx: chunk_rx,
             layout,
+            mono_reason,
             input_device_name,
             output_device_name,
             capture_path: Some(crate::telemetry::events::CapturePath::Legacy),

@@ -3936,6 +3936,7 @@ pub async fn start_file_session(
             source: tel::SessionSource::File,
             audio_layout: tel::AudioLayout::Mono,
             platform_audio_fallback: false,
+            mono_reason: None,
             mode_kind,
             custom_mode_id,
             is_practice: false,
@@ -4541,6 +4542,7 @@ pub async fn start_practice_session(
             source: tel::SessionSource::Live,
             audio_layout: tel::AudioLayout::Mono,
             platform_audio_fallback: false,
+            mono_reason: None,
             mode_kind,
             custom_mode_id,
             is_practice: true,
@@ -5654,22 +5656,48 @@ async fn run_live_recording(
     let mut input_device_name = started.input_device_name.clone();
     let mut output_device_name = started.output_device_name.clone();
 
-    // macOS: if Screen Recording is off, system audio (the other person)
-    // isn't captured and we're silently recording mic-only. Warn the user
-    // immediately — a native notification reaches them even in compact mode
-    // where the main window (and its in-app banner) is minimized.
-    #[cfg(target_os = "macos")]
-    if !crate::meeting_detector::window_scan_macos::screen_recording_permission_granted() {
-        tracing::warn!(
-            "screen recording not granted — recording mic-only (other side not captured)"
-        );
+    // Capture degraded to one channel — warn on the ACTUAL condition, not on
+    // a proxy for one of its causes. This used to fire only when Screen
+    // Recording was denied, so a helper that failed to spawn or a tap that
+    // delivered no frames produced a silent half-recorded call: permission was
+    // granted, so no banner and no notification ever appeared. The native
+    // notification matters because compact mode tucks the main window (and its
+    // banner) away, which is exactly when this goes unnoticed.
+    if let Some(reason) = started.mono_reason {
+        use crate::audio::MonoReason;
+        let (title, body) = match reason {
+            MonoReason::ScreenRecordingDenied => (
+                "Recording your side only",
+                "Screen Recording is off, so the other person isn't being captured. Enable Nugget in System Settings → Privacy & Security → Screen Recording, then fully quit and relaunch.",
+            ),
+            MonoReason::SystemAudioFailed => (
+                "Recording your side only",
+                "System audio couldn't be captured, so the other person isn't being recorded. Stopping and starting the call again usually fixes it.",
+            ),
+            // Inverse failure: we have them and not you. The copy above would
+            // be exactly backwards here.
+            MonoReason::MicFailed => (
+                "Not recording your microphone",
+                "Your mic couldn't be captured, so only the other person is being recorded. Check your input device and Microphone permission.",
+            ),
+        };
+        tracing::warn!(?reason, "audio capture degraded to mono");
         let _ = app
             .notification()
             .builder()
-            .title("Recording your side only")
-            .body("Screen Recording is off, so the other person isn't being captured. Enable Nugget in System Settings → Privacy & Security → Screen Recording, then fully quit and relaunch.")
+            .title(title)
+            .body(body)
             .show();
-        let _ = app.emit("audio:system_audio_unavailable", ());
+        let _ = app.emit(
+            "audio:capture_degraded",
+            serde_json::json!({
+                "reason": match reason {
+                    MonoReason::ScreenRecordingDenied => "screen_recording_denied",
+                    MonoReason::SystemAudioFailed => "system_audio_failed",
+                    MonoReason::MicFailed => "mic_failed",
+                },
+            }),
+        );
     }
 
     let dg_layout = match audio_layout {
@@ -5690,6 +5718,7 @@ async fn run_live_recording(
             source: tel::SessionSource::Live,
             audio_layout: tel_layout,
             platform_audio_fallback: fallback,
+            mono_reason: started.mono_reason.map(Into::into),
             mode_kind,
             custom_mode_id,
             is_practice: false,

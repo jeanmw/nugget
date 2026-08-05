@@ -73,6 +73,7 @@ impl WindowsAudioSource {
         drop(chunk_tx);
         tracing::info!("audio layout: mono (mic only — practice)");
         Ok(StartedAudio {
+            mono_reason: None,
             rx: chunk_rx,
             layout: AudioLayout::Mono,
             input_device_name: None,
@@ -817,6 +818,7 @@ impl AudioSource for WindowsAudioSource {
         };
 
         Ok(StartedAudio {
+            mono_reason: None,
             rx: chunk_rx,
             layout,
             input_device_name: None,

@@ -36,6 +36,13 @@ const eventSchema = z.discriminatedUnion('type', [
       source: z.enum(['live', 'file']),
       audio_layout: z.enum(['stereo_mic_system', 'mono']),
       platform_audio_fallback: z.boolean(),
+      // Added later — optional so clients predating it still validate. Why
+      // capture degraded to one channel: platform_audio_fallback says THAT
+      // it did but never why, which is the difference between a user-fixable
+      // permission problem and our own helper failing.
+      mono_reason: z
+        .enum(['screen_recording_denied', 'system_audio_failed', 'mic_failed'])
+        .optional(),
       // Added later — optional so clients predating mode tagging still
       // validate. mode_kind buckets the session by coaching mode;
       // custom_mode_id is the opaque per-install/shared mode identifier

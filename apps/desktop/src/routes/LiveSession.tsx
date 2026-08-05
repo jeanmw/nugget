@@ -49,6 +49,7 @@ import {
   getSettings,
   openCoachingOverlay,
   openScreenRecordingSettings,
+  openMicrophoneSettings,
   screenRecordingPermitted,
   setCoachingOverlayVisible,
   setSessionPaused,
@@ -506,6 +507,9 @@ export default function LiveSession(): JSX.Element {
   // Shown when macOS Screen Recording is off — system audio (the other
   // person) isn't captured, so the call records mic-only.
   const [screenRecMissing, setScreenRecMissing] = useState(false);
+  const [degradedReason, setDegradedReason] = useState<
+    "screen_recording_denied" | "system_audio_failed" | "mic_failed" | null
+  >(null);
 
   const [title, setTitle] = useState<string>(DEFAULT_SESSION_TITLE);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -991,8 +995,17 @@ export default function LiveSession(): JSX.Element {
         if (!cancelled && !ok) setScreenRecMissing(true);
       })
       .catch(() => {});
-    const un = listen("audio:system_audio_unavailable", () => {
-      setScreenRecMissing(true);
+    const un = listen<{ reason?: string }>("audio:capture_degraded", (e) => {
+      const reason = e.payload?.reason;
+      if (
+        reason === "screen_recording_denied" ||
+        reason === "system_audio_failed" ||
+        reason === "mic_failed"
+      ) {
+        setDegradedReason(reason);
+      }
+      // Only the permission case has a System Settings fix to offer.
+      if (reason !== "mic_failed") setScreenRecMissing(true);
     });
     return () => {
       cancelled = true;
@@ -1641,21 +1654,31 @@ export default function LiveSession(): JSX.Element {
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-signal-warn" />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-text-primary">
-              Recording your side only
+              {degradedReason === "mic_failed"
+                ? "Not recording your microphone"
+                : "Recording your side only"}
             </div>
             <div className="mt-0.5 text-xs leading-relaxed text-text-muted">
-              macOS Screen Recording is off, so the other person isn&rsquo;t
-              being captured. Enable Nugget under Screen Recording, then fully
-              quit and relaunch.
+              {degradedReason === "mic_failed"
+                ? "Your mic couldn't be captured, so only the other person is being recorded. Check your input device and Microphone permission."
+                : degradedReason === "system_audio_failed"
+                  ? "System audio couldn't be captured, so the other person isn't being recorded. Stopping and starting the call again usually fixes it."
+                  : "macOS Screen Recording is off, so the other person isn't being captured. Enable Nugget under Screen Recording, then fully quit and relaunch."}
             </div>
             <div className="mt-2 flex items-center gap-3">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void openScreenRecordingSettings()}
-              >
-                Open System Settings
-              </Button>
+              {degradedReason !== "system_audio_failed" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    void (degradedReason === "mic_failed"
+                      ? openMicrophoneSettings()
+                      : openScreenRecordingSettings())
+                  }
+                >
+                  Open System Settings
+                </Button>
+              )}
               <button
                 type="button"
                 onClick={() => setScreenRecMissing(false)}

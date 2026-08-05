@@ -19,6 +19,27 @@ pub enum AudioLayout {
     Mono,
 }
 
+/// Why a live session captured only one channel. `audio_layout` alone says
+/// capture degraded but never why, which is the difference between "the user
+/// can fix this in System Settings" and "our helper failed".
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonoReason {
+    ScreenRecordingDenied,
+    SystemAudioFailed,
+    MicFailed,
+}
+
+impl From<crate::audio::MonoReason> for MonoReason {
+    fn from(r: crate::audio::MonoReason) -> Self {
+        match r {
+            crate::audio::MonoReason::ScreenRecordingDenied => Self::ScreenRecordingDenied,
+            crate::audio::MonoReason::SystemAudioFailed => Self::SystemAudioFailed,
+            crate::audio::MonoReason::MicFailed => Self::MicFailed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionModeKind {
@@ -127,6 +148,10 @@ pub struct SessionStartedAttrs {
     pub source: SessionSource,
     pub audio_layout: AudioLayout,
     pub platform_audio_fallback: bool,
+    /// Why capture degraded, when it did. `None` on stereo sessions and on
+    /// sessions that are mono by construction (practice, file replay).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mono_reason: Option<MonoReason>,
     /// Which coaching mode the session ran in. Lets every downstream
     /// metric be segmented by mode.
     pub mode_kind: SessionModeKind,
@@ -794,6 +819,7 @@ mod tests {
             source: SessionSource::Live,
             audio_layout: AudioLayout::StereoMicSystem,
             platform_audio_fallback: false,
+            mono_reason: None,
             mode_kind: SessionModeKind::Discovery,
             custom_mode_id: None,
             is_practice: false,
@@ -815,6 +841,7 @@ mod tests {
             source: SessionSource::Live,
             audio_layout: AudioLayout::Mono,
             platform_audio_fallback: true,
+            mono_reason: Some(MonoReason::ScreenRecordingDenied),
             mode_kind: SessionModeKind::Custom,
             custom_mode_id: Some("cm_abc123".into()),
             is_practice: false,
