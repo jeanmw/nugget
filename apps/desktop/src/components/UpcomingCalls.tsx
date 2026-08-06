@@ -248,7 +248,7 @@ export function UpcomingCallsList({
                         value={draftCompany}
                         onChange={(e) => setDraftCompany(e.target.value)}
                         maxLength={200}
-                        placeholder="Their company (e.g. acme.com) — links past calls with them"
+                        placeholder="Their company or email (acme.com, jane@gmail.com) — links past calls"
                         className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                       />
                       {history && history.calls.length > 0 && (

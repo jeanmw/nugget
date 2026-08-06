@@ -56,13 +56,25 @@ fn is_freemail(domain: &str) -> bool {
 /// into a stable match key. Accepts a bare domain, a URL, an email address,
 /// or a plain company name; everything lowercases and trims so "Acme " and
 /// "acme" collide the way users expect.
+///
+/// One deliberate exception: a pasted email on a FREEMAIL provider keeps
+/// the full address as the key. "jane@acme.com" → "acme.com" (the company
+/// is the identity), but "jane@gmail.com" must never collapse to
+/// "gmail.com" — the person is the identity there, and the derived-from-
+/// calendar path produces the same full-address key for freemail
+/// counterparts, so repeat calls with the same person still link.
 pub fn normalize_company_key(raw: &str) -> Option<String> {
     let mut s = raw.trim().to_lowercase();
     if s.is_empty() {
         return None;
     }
     if let Some(at) = s.rfind('@') {
-        s = s[at + 1..].to_string();
+        let domain = s[at + 1..].trim().to_string();
+        if is_freemail(&domain) {
+            let full: String = s.split_whitespace().collect();
+            return Some(full);
+        }
+        s = domain;
     }
     for prefix in ["https://", "http://"] {
         if let Some(rest) = s.strip_prefix(prefix) {
@@ -91,40 +103,65 @@ fn email_domain(email: &str) -> Option<&str> {
     Some(domain)
 }
 
-/// Pick the counterpart's company domain from calendar attendee emails.
-/// Excludes the founder's own domain (from the connected Google account)
-/// and freemail providers; among the rest, the most frequent domain wins
-/// (first-seen breaks ties), since the counterpart side usually outnumbers
-/// any stray third party on the invite.
+/// Pick the counterpart's match key from calendar attendee emails.
+///
+/// Two tiers. First choice is a COMPANY domain: exclude the founder's own
+/// domain (from the connected Google account — an all-internal meeting
+/// derives nothing, and teammates on an external call's invite never
+/// become the key), freemail providers, and room resources; among the
+/// rest the most frequent domain wins (first-seen breaks ties), since the
+/// counterpart side usually outnumbers any stray third party.
+///
+/// When no company domain remains — the counterpart is on gmail/outlook/
+/// etc. — fall back to the full freemail ADDRESS as a person-level key
+/// (excluding the founder's own address). "gmail.com" would link
+/// strangers, but "jane@gmail.com" is one person, so repeat calls with
+/// the same freemail counterpart still thread together.
 pub fn derive_counterpart_domain(
     attendee_emails: &[String],
     self_email: Option<&str>,
 ) -> Option<String> {
+    let self_email_norm = self_email.map(|e| e.trim().to_lowercase());
     let self_domain = self_email
         .and_then(email_domain)
         .map(|d| d.to_lowercase());
 
-    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut company_counts: Vec<(String, usize)> = Vec::new();
+    let mut freemail_counts: Vec<(String, usize)> = Vec::new();
+    let mut bump = |counts: &mut Vec<(String, usize)>, key: String| {
+        match counts.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((key, 1)),
+        }
+    };
     for email in attendee_emails {
         let Some(domain) = email_domain(email) else {
             continue;
         };
         let domain = domain.to_lowercase();
-        if Some(&domain) == self_domain.as_ref() || is_freemail(&domain) {
+        let address = email.trim().to_lowercase();
+        if Some(&address) == self_email_norm.as_ref() {
             continue;
         }
         if domain.ends_with(".calendar.google.com") {
             continue;
         }
-        match counts.iter_mut().find(|(d, _)| *d == domain) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((domain, 1)),
+        if is_freemail(&domain) {
+            // A freemail founder shares a "domain" with every other
+            // freemail user — only the exact self address (above) is
+            // theirs, so other gmail/outlook attendees still count.
+            bump(&mut freemail_counts, address);
+            continue;
         }
+        if Some(&domain) == self_domain.as_ref() {
+            continue;
+        }
+        bump(&mut company_counts, domain);
     }
-    counts
-        .into_iter()
-        .max_by_key(|(_, n)| *n)
-        .map(|(d, _)| d)
+    let pick = |counts: Vec<(String, usize)>| {
+        counts.into_iter().max_by_key(|(_, n)| *n).map(|(k, _)| k)
+    };
+    pick(company_counts).or_else(|| pick(freemail_counts))
 }
 
 /// The content-facts slice of a stored audit (`callSummary`), extracted
@@ -265,6 +302,20 @@ mod tests {
     }
 
     #[test]
+    fn normalize_keeps_full_address_for_freemail() {
+        // "gmail.com" as a key would link strangers; the person IS the key.
+        assert_eq!(
+            normalize_company_key(" Jane.Doe@Gmail.com "),
+            Some("jane.doe@gmail.com".into())
+        );
+        // Company email still collapses to the company.
+        assert_eq!(
+            normalize_company_key("jane@acme.com"),
+            Some("acme.com".into())
+        );
+    }
+
+    #[test]
     fn derive_excludes_self_and_freemail_and_picks_majority() {
         let emails = vec![
             "me@founder.co".to_string(),
@@ -273,6 +324,7 @@ mod tests {
             "advisor@gmail.com".to_string(),
             "vc@fund.vc".to_string(),
         ];
+        // A company domain always beats the freemail person-key fallback.
         assert_eq!(
             derive_counterpart_domain(&emails, Some("me@founder.co")),
             Some("acme.com".into())
@@ -280,9 +332,48 @@ mod tests {
     }
 
     #[test]
-    fn derive_returns_none_when_only_self_and_freemail() {
-        let emails = vec!["me@founder.co".to_string(), "them@gmail.com".to_string()];
+    fn derive_returns_none_for_internal_only_calls() {
+        let emails = vec![
+            "me@founder.co".to_string(),
+            "teammate@founder.co".to_string(),
+            "boss@founder.co".to_string(),
+        ];
         assert_eq!(derive_counterpart_domain(&emails, Some("me@founder.co")), None);
+    }
+
+    #[test]
+    fn derive_falls_back_to_freemail_address_as_person_key() {
+        // Counterpart on gmail: the full address keys the thread, so
+        // repeat calls with the same person link across sessions.
+        let emails = vec!["me@founder.co".to_string(), "Them@Gmail.com".to_string()];
+        assert_eq!(
+            derive_counterpart_domain(&emails, Some("me@founder.co")),
+            Some("them@gmail.com".into())
+        );
+    }
+
+    #[test]
+    fn derive_handles_a_freemail_founder() {
+        // Founder's own account is gmail too: only their exact address is
+        // excluded, not every gmail attendee.
+        let emails = vec![
+            "me.founder@gmail.com".to_string(),
+            "them@gmail.com".to_string(),
+        ];
+        assert_eq!(
+            derive_counterpart_domain(&emails, Some("Me.Founder@gmail.com")),
+            Some("them@gmail.com".into())
+        );
+        // And a real company domain on the invite still wins.
+        let emails = vec![
+            "me.founder@gmail.com".to_string(),
+            "jane@acme.com".to_string(),
+            "them@gmail.com".to_string(),
+        ];
+        assert_eq!(
+            derive_counterpart_domain(&emails, Some("me.founder@gmail.com")),
+            Some("acme.com".into())
+        );
     }
 
     #[test]
