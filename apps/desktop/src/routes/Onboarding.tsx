@@ -16,26 +16,29 @@ import {
 
 type Step =
   | "live"
+  | "founder"
   | "ask"
   | "coaches"
-  | "founder"
   | "privacy"
   | "permissions"
   | "disclosure";
 
+// "About you" sits second on purpose: it's the only step that asks for input,
+// so it lands before click-through fatigue — but after "How it works", or
+// "tell your coach about yourself" has no motivation yet.
 const STEPS: { id: Step; label: string }[] = [
   { id: "live", label: "How it works" },
+  { id: "founder", label: "About you" },
   { id: "ask", label: "Ask" },
   { id: "coaches", label: "Coaches" },
-  { id: "founder", label: "About you" },
   { id: "privacy", label: "Privacy" },
   { id: "permissions", label: "Permissions" },
   { id: "disclosure", label: "Consent" },
 ];
 
-/** Mirrors FOUNDER_CONTEXT_MAX in Settings.tsx — the same field, two entry
- *  points. */
+/** Mirror the caps Settings.tsx uses — the same fields, two entry points. */
 const FOUNDER_CONTEXT_MAX = 4000;
+const FOUNDER_NAME_MAX = 60;
 
 /** localStorage flag — presence (any value) means the user has finished
  *  onboarding at least once and shouldn't be auto-routed back to it on
@@ -175,17 +178,24 @@ export default function Onboarding(): JSX.Element {
     useState<OnboardingPermissionStatus | null>(null);
   const [permsError, setPermsError] = useState<string | null>(null);
 
-  // About-you step. Same settings field the Settings page edits — anyone who
-  // already filled it in (or re-runs onboarding) sees their text prefilled.
+  // About-you step. Same settings fields the Settings page edits — anyone who
+  // already filled them in (or re-runs onboarding) sees their text prefilled.
   const [founderContext, setFounderContext] = useState("");
+  const [founderName, setFounderName] = useState("");
   const [founderSaving, setFounderSaving] = useState(false);
   useEffect(() => {
     getSettings()
       .then((raw) => {
-        const s = raw as { founder?: { what_youre_working_on?: string | null } };
+        const s = raw as {
+          founder?: {
+            what_youre_working_on?: string | null;
+            founder_name?: string | null;
+          };
+        };
         if (s.founder?.what_youre_working_on) {
           setFounderContext(s.founder.what_youre_working_on);
         }
+        if (s.founder?.founder_name) setFounderName(s.founder.founder_name);
       })
       .catch(() => {});
   }, []);
@@ -193,9 +203,15 @@ export default function Onboarding(): JSX.Element {
     if (founderSaving) return;
     setFounderSaving(true);
     const trimmed = founderContext.trim();
+    const name = founderName.trim();
     try {
+      // Settings merges patches deep, so sending both keys can't clobber
+      // whichever one the user left alone.
       await updateSettings({
-        founder: { what_youre_working_on: trimmed || null },
+        founder: {
+          what_youre_working_on: trimmed || null,
+          founder_name: name || null,
+        },
       });
     } catch (e) {
       console.error("Failed to save founder context:", e);
@@ -203,8 +219,10 @@ export default function Onboarding(): JSX.Element {
       setFounderSaving(false);
     }
     // Length-only telemetry; never block the stepper on it.
-    void recordOnboardingFounderContext(trimmed.length).catch(() => {});
-    setStep("privacy");
+    void recordOnboardingFounderContext(trimmed.length, Boolean(name)).catch(
+      () => {},
+    );
+    setStep("ask");
   }
   async function handleGrantPermissions(): Promise<void> {
     setPermsRequesting(true);
@@ -288,7 +306,7 @@ export default function Onboarding(): JSX.Element {
             </div>
 
             <div className="mt-8 flex gap-3">
-              <Button onClick={() => setStep("ask")}>Continue</Button>
+              <Button onClick={() => setStep("founder")}>Continue</Button>
             </div>
           </Card>
         )}
@@ -309,7 +327,7 @@ export default function Onboarding(): JSX.Element {
             </motion.div>
 
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("live")}>
+              <Button variant="ghost" onClick={() => setStep("founder")}>
                 Back
               </Button>
               <Button onClick={() => setStep("coaches")}>Continue</Button>
@@ -351,7 +369,7 @@ export default function Onboarding(): JSX.Element {
               <Button variant="ghost" onClick={() => setStep("ask")}>
                 Back
               </Button>
-              <Button onClick={() => setStep("founder")}>Continue</Button>
+              <Button onClick={() => setStep("privacy")}>Continue</Button>
             </div>
           </Card>
         )}
@@ -363,30 +381,55 @@ export default function Onboarding(): JSX.Element {
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-text-muted">
               A few sentences about what you&rsquo;re building and who
-              it&rsquo;s for. The coach uses this to recognize your jargon and
-              calibrate its nudges — it stays on your device, and you can edit
+              it&rsquo;s for. Nugget adds this to the coach on every call, so it
+              recognizes your jargon instead of nudging you to explain it. It
+              lives in your local settings and rides along with the coaching
+              prompts during a call, the same as your transcript — edit or clear
               it anytime in Settings.
             </p>
 
             <motion.div {...fadeSlideUp}>
+              <label
+                htmlFor="founder-name"
+                className="mt-6 block text-[11px] uppercase tracking-wider text-text-faint"
+              >
+                Your name
+              </label>
+              <input
+                id="founder-name"
+                type="text"
+                value={founderName}
+                onChange={(e) => setFounderName(e.target.value)}
+                maxLength={FOUNDER_NAME_MAX}
+                placeholder="First name is fine"
+                className="mt-2 w-full rounded-lg border border-border-subtle bg-surface-1 px-4 py-2.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+              />
+              <p className="mt-2 text-xs text-text-faint">
+                Used to sign off the follow-up emails Nugget drafts for you.
+              </p>
+
               <textarea
                 value={founderContext}
                 onChange={(e) => setFounderContext(e.target.value)}
                 rows={5}
                 maxLength={FOUNDER_CONTEXT_MAX}
-                placeholder="e.g. We're building an AI note-taker for veterinary clinics. Talking mostly to practice owners and office managers. Right now I'm trying to find out whether missed follow-ups actually cost them money…"
-                className="mt-6 w-full resize-none rounded-lg border border-border-subtle bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                placeholder="e.g. Nugget — a desktop app that coaches founders live during customer interviews. Talking to seed-stage founders who run a few discovery calls a week. Trying to learn whether the live nudges actually change how a call goes, or whether the post-call report is the real value…"
+                className="mt-5 w-full resize-none rounded-lg border border-border-subtle bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
               />
+              <p className="mt-2 text-xs text-text-faint">
+                what you&rsquo;re building · who you talk to · what you&rsquo;re
+                trying to learn
+              </p>
             </motion.div>
 
             <div className="mt-8 flex items-center gap-3">
-              <Button variant="ghost" onClick={() => setStep("coaches")}>
+              <Button variant="ghost" onClick={() => setStep("live")}>
                 Back
               </Button>
               <Button disabled={founderSaving} onClick={() => void handleFounderContinue()}>
                 {founderSaving
                   ? "Saving…"
-                  : founderContext.trim()
+                  : founderContext.trim() || founderName.trim()
                     ? "Save and continue"
                     : "Skip for now"}
               </Button>
@@ -446,7 +489,7 @@ export default function Onboarding(): JSX.Element {
             </p>
 
             <div className="mt-8 flex gap-3">
-              <Button variant="ghost" onClick={() => setStep("founder")}>
+              <Button variant="ghost" onClick={() => setStep("coaches")}>
                 Back
               </Button>
               <Button onClick={() => setStep("permissions")}>Continue</Button>

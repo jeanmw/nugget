@@ -404,6 +404,7 @@ const eventSchema = z.discriminatedUnion('type', [
     type: z.literal('onboarding_founder_context_saved'),
     attrs: z.object({
       chars: z.number().int().nonnegative().max(1_000_000),
+      has_name: z.boolean().optional(),
     }),
   }),
   baseEvent.extend({

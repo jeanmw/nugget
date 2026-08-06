@@ -403,8 +403,11 @@ export async function getCompanyCallHistory(args: {
 
 /// Best-effort telemetry: the About-you onboarding step finished (length
 /// only — the profile text is written via updateSettings and stays local).
-export async function recordOnboardingFounderContext(chars: number): Promise<void> {
-  await invoke("record_onboarding_founder_context", { chars });
+export async function recordOnboardingFounderContext(
+  chars: number,
+  hasName: boolean,
+): Promise<void> {
+  await invoke("record_onboarding_founder_context", { chars, hasName });
 }
 
 /// Record that the user finished onboarding (fires an anonymous

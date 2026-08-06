@@ -738,6 +738,7 @@ pub enum Event {
     /// Length only — the profile text itself never leaves the device.
     OnboardingFounderContextSaved {
         chars: u32,
+        has_name: bool,
     },
 }
 
@@ -798,9 +799,13 @@ mod tests {
         assert_eq!(v["type"], "cross_call_context_injected");
         assert_eq!(v["attrs"]["prior_calls"], 2);
 
-        let v = json_of(&Event::OnboardingFounderContextSaved { chars: 300 });
+        let v = json_of(&Event::OnboardingFounderContextSaved {
+            chars: 300,
+            has_name: true,
+        });
         assert_eq!(v["type"], "onboarding_founder_context_saved");
         assert_eq!(v["attrs"]["chars"], 300);
+        assert_eq!(v["attrs"]["has_name"], true);
     }
 
     #[test]

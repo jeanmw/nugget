@@ -6851,9 +6851,10 @@ pub async fn get_company_call_history(
 pub async fn record_onboarding_founder_context(
     app: tauri::AppHandle,
     chars: u32,
+    has_name: bool,
 ) -> Result<(), String> {
     if let Some(t) = telemetry_client(&app) {
-        t.emit(telemetry::Event::OnboardingFounderContextSaved { chars });
+        t.emit(telemetry::Event::OnboardingFounderContextSaved { chars, has_name });
     }
     Ok(())
 }
