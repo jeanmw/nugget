@@ -106,3 +106,33 @@ Planned GitHub Actions workflow (see [`DISTRIBUTION.md`](DISTRIBUTION.md) for th
 4. **Pre-release sanity check:** Level 3 (live smoke test) on both macOS and Windows.
 
 If you find yourself reaching for Level 4 during normal dev work, you're moving too slow — figure out what Level 2 isn't covering and build it.
+
+---
+
+## Testing pre-call / cross-call context (2026-08)
+
+The context features (pre-call notes, event prep, cross-call company memory, founder context in practice) span backend → Rust → UI. Unit coverage lives in `coach/crosscall.rs`, `store/mod.rs`, `practice/persona.rs`, `practice/counterpart.rs`, and the backend's `integrations_google.test.ts`. Manual checks, cheapest first:
+
+**Seed cross-call history without real calls.** The DB is plaintext SQLite, so fake a prior company call directly:
+
+```sql
+INSERT INTO sessions (id, title, started_at, status, mode, counterpart_domain, is_practice, duration_sec)
+VALUES ('fake-1', 'Acme intro', '2026-07-20T15:00:00Z', 'complete', 'discovery', 'acme.com', 0, 1800);
+INSERT INTO audits (id, session_id, created_at, audit_json)
+VALUES ('aud-1', 'fake-1', '2026-07-20T16:00:00Z',
+'{"callSummary":{"headline":"They lose ~3 customers a month to onboarding drop-off.","keyTakeaways":["Duct-taping Zapier + spreadsheets"],"nextSteps":["Send pricing by Friday"]}}');
+```
+
+Start a session with company `acme.com` in the picker's context field. Expect the `cross-call context: injecting prior-call history` log line; mid-call, contradict a seeded fact and see whether a nudge bites. Also seed a practice row / a `status='recording'` row with the same domain and confirm they're excluded.
+
+**Pre-call notes → nudges.** Start with notes containing a distinctive fake term; confirm `live context summarization: succeeded` in logs and `sessions.call_context` + `live_context_summary` in the DB; mention the term mid-call — the coach should treat it as a known entity, not vague.
+
+**Company-key derivation (needs Mode B — the attendee-email change is in the Hono backend).** Create test calendar events and check the prefilled company field in the Upcoming notes editor: colleague-on-your-domain + gmail + two `acme.com` addresses → `acme.com`; internal-only invite → nothing; gmail-only counterpart → their full address (person-level key). Matching-rule reference: `coach/crosscall.rs` (`derive_counterpart_domain`, `normalize_company_key`) and `docs/DECISIONS.md` 2026-08-05/06.
+
+**Event prep persistence.** Save notes on an upcoming event → relaunch → still there, prefills the picker on Start now. Start via the reminder toast WITHOUT touching the picker fields → `call_context` still lands on the row (the `calendar_event_id` fallback). Clear both fields → row deleted.
+
+**Onboarding.** `localStorage.removeItem("nugget.onboardingSeen")` + reload. Check prefill from existing settings, "Skip for now" vs "Save and continue" labels, and that the saved text shows in Settings afterward.
+
+**Practice counterpart grounding.** Set founder context ("AI note-taker for veterinary clinics"). Discovery practice: the persona should live in that world (vocabulary, workflows) but be UNAWARE of your product — probe with "have you heard of my product?"; it must not discuss your solution. Fundraising: the investor opens like someone who skimmed the blurb. Clear founder context → persona reverts to generic. Both A/B arms carry the background (it's engine-side, not coach-side).
+
+**Telemetry caveat:** debug builds stub telemetry entirely, so `pre_call_notes_saved` / `cross_call_context_injected` / `onboarding_founder_context_saved` won't flow locally — the Rust round-trip tests + backend Zod schema are the verification.

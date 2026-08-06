@@ -14,33 +14,85 @@ use serde::Serialize;
 use crate::store::CompanyCallRow;
 
 /// Domains that identify a mail provider, not a company. Deriving a company
-/// key from these would link unrelated people who happen to share a
-/// provider; manual entry covers counterparts on personal email.
+/// key from one of these would link unrelated people who happen to share a
+/// provider, so they take the person-level (full address) key path instead.
+///
+/// Two-part check: this exact list (single-domain providers + major ISP
+/// mailboxes), plus `FREEMAIL_BRANDS`, which matches the leading label so
+/// the big providers' country domains (outlook.de, hotmail.fr, yahoo.co.jp,
+/// live.co.uk…) are covered without enumerating every TLD.
 const FREEMAIL_DOMAINS: &[&str] = &[
-    "gmail.com",
-    "googlemail.com",
-    "yahoo.com",
-    "yahoo.co.uk",
-    "outlook.com",
-    "hotmail.com",
-    "hotmail.co.uk",
-    "live.com",
     "msn.com",
-    "icloud.com",
     "me.com",
     "mac.com",
-    "aol.com",
-    "proton.me",
-    "protonmail.com",
     "pm.me",
     "hey.com",
     "fastmail.com",
+    "fastmail.fm",
     "mail.com",
-    "gmx.com",
-    "gmx.net",
+    "mail.ru",
+    "email.com",
     "zoho.com",
-    "yandex.com",
-    "yandex.ru",
+    "tutanota.com",
+    "tuta.io",
+    "hushmail.com",
+    "qq.com",
+    "163.com",
+    "126.com",
+    "naver.com",
+    "daum.net",
+    "rediffmail.com",
+    "web.de",
+    "t-online.de",
+    "freenet.de",
+    "orange.fr",
+    "wanadoo.fr",
+    "free.fr",
+    "sfr.fr",
+    "laposte.net",
+    "libero.it",
+    "seznam.cz",
+    "wp.pl",
+    "comcast.net",
+    "verizon.net",
+    "att.net",
+    "sbcglobal.net",
+    "cox.net",
+    "charter.net",
+    "earthlink.net",
+    "btinternet.com",
+    "sky.com",
+    "talktalk.net",
+    "virginmedia.com",
+    "shaw.ca",
+    "rogers.com",
+    "sympatico.ca",
+    "bigpond.com",
+    "optusnet.com.au",
+    "xtra.co.nz",
+];
+
+/// Mail-provider brands matched on a domain's LEADING label, so every
+/// country/TLD variant of the majors is caught (gmail.com, outlook.fr,
+/// hotmail.co.uk, yahoo.co.jp, live.de, yandex.ru…). These are famous
+/// mail brands — a real company whose own email domain leads with one of
+/// these labels effectively doesn't exist, and the failure mode is mild
+/// anyway (person-level keys still thread repeat calls correctly).
+const FREEMAIL_BRANDS: &[&str] = &[
+    "gmail",
+    "googlemail",
+    "outlook",
+    "hotmail",
+    "live",
+    "yahoo",
+    "ymail",
+    "rocketmail",
+    "icloud",
+    "aol",
+    "proton",
+    "protonmail",
+    "gmx",
+    "yandex",
 ];
 
 /// How many prior calls feed the prompt block. More history means more
@@ -49,7 +101,12 @@ const FREEMAIL_DOMAINS: &[&str] = &[
 pub const MAX_PRIOR_CALLS: usize = 3;
 
 fn is_freemail(domain: &str) -> bool {
-    FREEMAIL_DOMAINS.contains(&domain)
+    if FREEMAIL_DOMAINS.contains(&domain) {
+        return true;
+    }
+    domain
+        .split_once('.')
+        .is_some_and(|(brand, _)| FREEMAIL_BRANDS.contains(&brand))
 }
 
 /// Normalize a user-typed company field (or an email/URL pasted into it)
@@ -349,6 +406,39 @@ mod tests {
         assert_eq!(
             derive_counterpart_domain(&emails, Some("me@founder.co")),
             Some("them@gmail.com".into())
+        );
+    }
+
+    #[test]
+    fn freemail_covers_country_variants_and_isp_mailboxes() {
+        // Brand-label matching: the majors' country domains are freemail
+        // without enumerating every TLD.
+        for d in [
+            "outlook.de",
+            "hotmail.fr",
+            "hotmail.co.uk",
+            "yahoo.co.jp",
+            "live.co.uk",
+            "yandex.ru",
+            "gmx.at",
+            "proton.me",
+        ] {
+            assert!(is_freemail(d), "{d} should be freemail");
+        }
+        // ISP mailboxes from the exact list.
+        for d in ["comcast.net", "t-online.de", "orange.fr", "btinternet.com"] {
+            assert!(is_freemail(d), "{d} should be freemail");
+        }
+        // Real company domains stay company domains.
+        for d in ["acme.com", "founder.co", "liverpool.ac.uk", "gmailish.com"] {
+            assert!(!is_freemail(d), "{d} should NOT be freemail");
+        }
+
+        // End to end: an outlook.fr counterpart keys by person.
+        let emails = vec!["me@founder.co".to_string(), "Marc@Outlook.fr".to_string()];
+        assert_eq!(
+            derive_counterpart_domain(&emails, Some("me@founder.co")),
+            Some("marc@outlook.fr".into())
         );
     }
 
