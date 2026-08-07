@@ -1744,6 +1744,39 @@ impl Store {
         Ok(())
     }
 
+    /// The founder's agenda and its per-item covered flags. Narrow read for
+    /// the Ask surface, which needs the plan without paying for the whole
+    /// `get_session_with_data` load (it fetches utterances separately).
+    /// Covered flags may be shorter than the plan on legacy rows — callers
+    /// zip defensively.
+    pub fn get_call_plan(&self, session_id: &str) -> Result<(Vec<String>, Vec<bool>)> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let row = conn
+            .query_row(
+                "SELECT call_plan_json, call_plan_covered_json FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((plan_json, covered_json)) = row else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let plan = plan_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+            .unwrap_or_default();
+        let covered = covered_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Vec<bool>>(s).ok())
+            .unwrap_or_default();
+        Ok((plan, covered))
+    }
+
     /// The pre-call context summary generated at session start. Read back by
     /// the Ask surface so a question gets the same standing context the live
     /// coach had — the summary is already persisted, so this costs one row

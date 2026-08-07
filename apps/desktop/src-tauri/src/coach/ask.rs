@@ -35,7 +35,7 @@ fn system_prompt(user_label: &str, counterpart_label: &str) -> String {
 - If the transcript doesn't answer it, say so in one bullet. Never speculate, and never lecture on methodology.
 
 ## Grounding
-- Answer ONLY from the transcript, and answer the specific question asked — nothing more.
+- Answer from the transcript, and answer the specific question asked — nothing more. Any context sections that follow (the founder's background, pre-call context, prior calls, the agenda) are BACKGROUND: use them to interpret what was said and to answer coverage questions like "what haven't I asked yet", but never report background as though it was said on this call.
 - You have the FULL call. If the answer is something said early on, use it — don't default to the recent exchange just because it's fresh.
 - Write to the person you're advising as "you"; refer to the other party as "they" (or by name/role only when the transcript makes it clear). Do not infer or assume anyone's gender — use they/them for any person whose gender is not explicit in the transcript, including people referred to by name. Never write the raw labels {user_label} or {counterpart_label}.
 - Ground any suggested next question or recommendation in something the other party actually said."#
@@ -49,11 +49,23 @@ fn system_prompt(user_label: &str, counterpart_label: &str) -> String {
 /// running it. Without these, Ask treated every named product as unfamiliar
 /// and had no idea what was said in prior calls with the same company —
 /// which reads as amnesia to a founder who watched the coach use it live.
+#[derive(Debug, Clone)]
+pub struct AgendaItem {
+    pub text: String,
+    pub covered: bool,
+}
+
 #[derive(Default)]
 pub struct AskContext {
     pub founder: Option<String>,
     pub session: Option<String>,
     pub cross_call: Option<String>,
+    /// The founder's question plan and its live coverage flags. Rides the
+    /// USER prompt rather than the cached system prefix because coverage
+    /// changes during the call as items are ticked off — unlike the three
+    /// session-stable blocks above. It is what makes "what haven't I
+    /// covered?" answerable at all.
+    pub agenda: Vec<AgendaItem>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,7 +94,8 @@ pub async fn answer_question(
         // ("push me when I ramble") has nothing to act on here.
         false,
     );
-    let user_prompt = build_user_prompt(utterances, question, user_label, counterpart_label);
+    let user_prompt =
+        build_user_prompt(utterances, question, user_label, counterpart_label, &context.agenda);
 
     match provider {
         "anthropic" => {
@@ -102,8 +115,21 @@ fn build_user_prompt(
     question: &str,
     user_label: &str,
     counterpart_label: &str,
+    agenda: &[AgendaItem],
 ) -> String {
     let mut s = String::new();
+    if !agenda.is_empty() {
+        s.push_str("## The founder's agenda for this call\n");
+        s.push_str("Marks are the founder's own, and may lag what the transcript shows — trust the transcript when they disagree.\n");
+        for item in agenda {
+            s.push_str(&format!(
+                "- [{}] {}\n",
+                if item.covered { "covered" } else { "not yet" },
+                item.text
+            ));
+        }
+        s.push('\n');
+    }
     s.push_str("## Full transcript\n\n");
 
     let multi_remote =
@@ -163,7 +189,7 @@ mod tests {
             row("founder", "we 3x'd revenue", 5.0),
             row("prospect", "the market is $40B", 12.0),
         ];
-        let p = build_user_prompt(&us, "what did they claim?", "YOU", "FOUNDER");
+        let p = build_user_prompt(&us, "what did they claim?", "YOU", "FOUNDER", &[]);
         assert!(p.contains("YOU: we 3x'd revenue"));
         assert!(p.contains("FOUNDER: the market is $40B"));
         // The user's own line must not get the counterpart token.
@@ -171,9 +197,35 @@ mod tests {
     }
 
     #[test]
+    fn agenda_rides_the_prompt_with_its_coverage_state() {
+        // "What haven't I covered?" is unanswerable without this, and the
+        // coverage marks are what make it answerable rather than a guess.
+        let us = vec![row("founder", "hi", 0.0)];
+        let agenda = vec![
+            AgendaItem { text: "Ask about their current vendor".into(), covered: true },
+            AgendaItem { text: "Get a pricing range".into(), covered: false },
+        ];
+        let p = build_user_prompt(&us, "what's left?", "FOUNDER", "PROSPECT", &agenda);
+        assert!(p.contains("[covered] Ask about their current vendor"), "{p}");
+        assert!(p.contains("[not yet] Get a pricing range"), "{p}");
+        // The transcript outranks the founder's own ticks.
+        assert!(p.contains("trust the transcript when they disagree"), "{p}");
+        // Agenda leads so it frames the transcript that follows.
+        assert!(p.find("agenda").unwrap() < p.find("## Full transcript").unwrap(), "{p}");
+    }
+
+    #[test]
+    fn no_agenda_means_no_agenda_section() {
+        let us = vec![row("founder", "hi", 0.0)];
+        let p = build_user_prompt(&us, "q", "FOUNDER", "PROSPECT", &[]);
+        assert!(!p.contains("agenda"), "{p}");
+        assert!(p.starts_with("## Full transcript"), "{p}");
+    }
+
+    #[test]
     fn build_user_prompt_defaults_match_discovery() {
         let us = vec![row("founder", "hi", 0.0), row("prospect", "hey", 3.0)];
-        let p = build_user_prompt(&us, "q", "FOUNDER", "PROSPECT");
+        let p = build_user_prompt(&us, "q", "FOUNDER", "PROSPECT", &[]);
         assert!(p.contains("FOUNDER: hi"));
         assert!(p.contains("PROSPECT: hey"));
     }

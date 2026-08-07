@@ -8235,10 +8235,26 @@ pub async fn ask_session(
                         .collect();
                     crate::coach::crosscall::build_cross_call_context(&summaries)
                 });
+            // Agenda + coverage: what makes "what haven't I covered yet?"
+            // answerable. Zipped defensively — a legacy row can carry a
+            // plan with no covered flags.
+            let agenda = db_ctx
+                .get_call_plan(&sid)
+                .map(|(plan, covered)| {
+                    plan.into_iter()
+                        .enumerate()
+                        .map(|(i, text)| crate::coach::ask::AgendaItem {
+                            text,
+                            covered: covered.get(i).copied().unwrap_or(false),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             crate::coach::ask::AskContext {
                 founder,
                 session,
                 cross_call,
+                agenda,
             }
         })
         .await
