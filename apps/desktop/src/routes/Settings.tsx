@@ -683,9 +683,11 @@ export default function Settings(): JSX.Element {
               />
               <p className="mt-1.5 text-[11px] text-text-faint">
                 Identifies your own domain, so calls with your teammates are
-                never mistaken for calls with a customer. Nugget does not read
-                the site &mdash; describe what you're building in the box above,
-                in your own words.
+                never mistaken for calls with a customer. Only the domain is
+                used &mdash; this page is never fetched, so describe what
+                you&rsquo;re building in the box above, in your own words.
+                (Links you attach to an individual call <em>are</em> fetched,
+                and what&rsquo;s on them reaches the coach.)
               </p>
             </div>
             <div className="px-6 py-4">
