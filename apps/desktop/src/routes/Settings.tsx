@@ -25,6 +25,17 @@ const FOUNDER_CONTEXT_MAX = 4000;
  *  reaches a prompt, it just resolves to the founder's own domain. */
 const FOUNDER_WEBSITE_MAX = 200;
 
+/** Split the newline/comma-separated textarea into the string[] the Rust
+ *  settings expect. Lowercased because counterpart matching is
+ *  case-insensitive and a stored mixed-case alias would silently miss. */
+function parseEmailList(raw: string): string[] {
+  return raw
+    .split(/[\n,]/)
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e.length > 0)
+    .slice(0, 20);
+}
+
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
   const [theme, setThemeState] = useState<"dark" | "light">(() => {
@@ -55,6 +66,8 @@ export default function Settings(): JSX.Element {
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [founderWebsite, setFounderWebsite] = useState<string>("");
+  // Newline-separated in the textarea, string[] on the wire.
+  const [founderOtherEmails, setFounderOtherEmails] = useState<string>("");
   const [founderSaveState, setFounderSaveState] =
     useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [installId, setInstallId] = useState<string | null>(null);
@@ -142,6 +155,7 @@ export default function Settings(): JSX.Element {
             what_youre_working_on?: string | null;
             founder_name?: string | null;
             website?: string | null;
+            other_emails?: string[] | null;
           };
         }).founder;
         if (founder && typeof founder.what_youre_working_on === "string") {
@@ -152,6 +166,9 @@ export default function Settings(): JSX.Element {
         }
         if (founder && typeof founder.website === "string") {
           setFounderWebsite(founder.website);
+        }
+        if (founder && Array.isArray(founder.other_emails)) {
+          setFounderOtherEmails(founder.other_emails.join("\n"));
         }
         // install_id lives under settings.privacy; surface it here so
         // beta testers (and admins onboarding them) can copy it without
@@ -230,6 +247,16 @@ export default function Settings(): JSX.Element {
     return () => window.clearTimeout(h);
   }, [settingsLoaded, founderWebsite]);
 
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const h = window.setTimeout(() => {
+      updateSettings({ founder: { other_emails: parseEmailList(founderOtherEmails) } }).catch(
+        (e) => console.error("failed to save founder other emails", e),
+      );
+    }, 400);
+    return () => window.clearTimeout(h);
+  }, [settingsLoaded, founderOtherEmails]);
+
   // Explicit save: writes all three fields at once, so it lands even if the
   // user hits it inside the debounce window. Deliberately not gated on a
   // dirty check — pressing Save on unchanged fields should still confirm.
@@ -241,6 +268,7 @@ export default function Settings(): JSX.Element {
           what_youre_working_on: founderContext.trim() || null,
           founder_name: founderName.trim() || null,
           website: founderWebsite.trim() || null,
+          other_emails: parseEmailList(founderOtherEmails),
         },
       });
       setFounderSaveState("saved");
@@ -250,7 +278,7 @@ export default function Settings(): JSX.Element {
       setFounderSaveState("failed");
       window.setTimeout(() => setFounderSaveState("idle"), 2600);
     }
-  }, [founderContext, founderName, founderWebsite]);
+  }, [founderContext, founderName, founderWebsite, founderOtherEmails]);
 
   return (
     <>
@@ -658,6 +686,25 @@ export default function Settings(): JSX.Element {
                 never mistaken for calls with a customer. Nugget does not read
                 the site &mdash; describe what you're building in the box above,
                 in your own words.
+              </p>
+            </div>
+            <div className="px-6 py-4">
+              <label className="text-xs text-text-faint">
+                Your other email addresses
+              </label>
+              <textarea
+                value={founderOtherEmails}
+                onChange={(e) => setFounderOtherEmails(e.target.value)}
+                placeholder={"jean.personal@gmail.com\nj.doe@oldcompany.com"}
+                rows={2}
+                className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              />
+              <p className="mt-1.5 text-[11px] text-text-faint">
+                One per line. Any address that lands on your invites but is
+                still <em>you</em> &mdash; a personal account, an old work
+                address. Without these, an invite that carries your second
+                address can have that address picked as the person you're
+                meeting, quietly linking your own calls to each other.
               </p>
             </div>
             {/* Everything on this page autosaves. The button exists because a

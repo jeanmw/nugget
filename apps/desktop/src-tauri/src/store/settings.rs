@@ -222,6 +222,13 @@ pub struct FounderConfig {
     /// `coach::crosscall::derive_counterpart_domain`).
     #[serde(default)]
     pub website: Option<String>,
+    /// Other addresses that are also the founder — a personal account that
+    /// lands on invites, a second work address. Excluded from counterpart
+    /// derivation exactly like the connected Google account. Without this,
+    /// a founder whose calendar is connected as one identity and who is
+    /// invited as another has their OWN address chosen as the counterpart.
+    #[serde(default)]
+    pub other_emails: Vec<String>,
 }
 
 impl Default for MeetingDetectionConfig {

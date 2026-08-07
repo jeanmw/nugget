@@ -387,6 +387,11 @@ export interface CompanyCallHistory {
    *  attendee emails excluding your own + freemail domains). */
   domain: string | null;
   calls: PriorCallSummary[];
+  /** True when `domain` came from a WEAK derivation — a lone freemail
+   *  address with no company domain among the attendees. Present it as a
+   *  question, never as a saved fact: this is the case that can pick the
+   *  founder's own personal address. */
+  needsConfirmation: boolean;
 }
 
 /// Look up prior completed calls with the same company, for the pre-call
