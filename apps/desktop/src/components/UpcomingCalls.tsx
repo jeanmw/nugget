@@ -89,6 +89,7 @@ export function UpcomingCallsList({
   const [draftNotes, setDraftNotes] = useState("");
   const [draftCompany, setDraftCompany] = useState("");
   const [savingPrep, setSavingPrep] = useState(false);
+  const [editingKey, setEditingKey] = useState(false);
   const [history, setHistory] = useState<CompanyCallHistory | null>(null);
 
   const limit = variant === "preview" ? PREVIEW : expanded ? events.length : INITIAL;
@@ -121,6 +122,7 @@ export function UpcomingCallsList({
   function openEditor(ev: UpcomingEvent): void {
     const prep = preps[ev.id];
     setEditing(ev);
+    setEditingKey(false);
     setDraftNotes(prep?.notes ?? "");
     setDraftCompany(prep?.companyDomain ?? "");
     setHistory(null);
@@ -136,6 +138,14 @@ export function UpcomingCallsList({
         if (h.domain && !(prep?.companyDomain ?? "").trim()) setDraftCompany(h.domain);
       })
       .catch(() => {});
+  }
+
+  /// Whether the founder has written context for this event. Deliberately
+  /// keyed on notes only: `companyDomain` is usually auto-derived from the
+  /// invite, so counting it would mark almost every call "done" and the cue
+  /// would never appear on the calls that actually need it.
+  function hasContext(eventId: string): boolean {
+    return Boolean(preps[eventId]?.notes?.trim());
   }
 
   async function handleSavePrep(): Promise<void> {
@@ -208,11 +218,37 @@ export function UpcomingCallsList({
                   <Button
                     size="sm"
                     variant="ghost"
+                    title={
+                      hasContext(ev.id)
+                        ? "Edit the context the coach will use on this call"
+                        : "Add call context — what the coach should know before this call"
+                    }
                     onClick={() =>
                       editing?.id === ev.id ? setEditing(null) : openEditor(ev)
                     }
                   >
-                    {preps[ev.id] ? "Notes ·" : "Notes"}
+                    {hasContext(ev.id) ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span aria-hidden="true" className="text-signal-ok">
+                          &#x2713;
+                        </span>
+                        Call context
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5">
+                        {/* Amber, not red: missing context is an opportunity,
+                            not an error. A red badge on every un-prepped call
+                            trains people to ignore the colour that should mean
+                            something is broken. */}
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-signal-warn/20 text-[10px] font-bold text-signal-warn"
+                        >
+                          !
+                        </span>
+                        Add call context
+                      </span>
+                    )}
                   </Button>
                   {ev.join_url && (
                     <Button size="sm" variant="ghost" onClick={() => join(ev)}>
@@ -232,17 +268,39 @@ export function UpcomingCallsList({
                         rows={3}
                         maxLength={4000}
                         autoFocus
-                        placeholder="Notes for this call — who you're meeting, what you want to learn, what the coach should watch for…"
+                        placeholder="What should the coach know before this call? Who you're meeting, what you want to learn, what to watch for…"
                         className="w-full resize-none rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                       />
-                      <input
-                        type="text"
-                        value={draftCompany}
-                        onChange={(e) => setDraftCompany(e.target.value)}
-                        maxLength={200}
-                        placeholder="Their company or email (acme.com, jane@gmail.com) — links past calls"
-                        className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
-                      />
+                      {/* Not a recipient field. This is the key that links
+                          this call to past calls with the same counterpart —
+                          usually derived from the invite. Rendered as a
+                          read-only chip because a bare text input prefilled
+                          with an email address reads as "To:", which is
+                          exactly how it was being misread. */}
+                      {editingKey ? (
+                        <input
+                          type="text"
+                          value={draftCompany}
+                          onChange={(e) => setDraftCompany(e.target.value)}
+                          maxLength={200}
+                          autoFocus
+                          onBlur={() => setEditingKey(false)}
+                          placeholder="acme.com"
+                          className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingKey(true)}
+                          className="flex w-full items-center gap-2 rounded-lg px-1 py-1 text-left text-[11px] text-text-faint transition-colors hover:text-text-muted"
+                        >
+                          <span>Links past calls with</span>
+                          <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+                            {draftCompany.trim() || "not set"}
+                          </span>
+                          <span className="text-accent">change</span>
+                        </button>
+                      )}
                       {history && history.calls.length > 0 && (
                         <div className="rounded-lg border border-border-subtle/60 bg-surface-0/60 px-3 py-2">
                           <div className="text-[11px] uppercase tracking-wider text-text-faint">
@@ -278,7 +336,7 @@ export function UpcomingCallsList({
                           disabled={savingPrep}
                           onClick={() => void handleSavePrep()}
                         >
-                          {savingPrep ? "Saving…" : "Save notes"}
+                          {savingPrep ? "Saving…" : "Save call context"}
                         </Button>
                       </div>
                     </div>

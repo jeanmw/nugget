@@ -44,6 +44,19 @@ fn system_prompt(user_label: &str, counterpart_label: &str) -> String {
 
 /// Map of user-facing provider names to the actual dispatch. All
 /// upstream calls go through the backend proxy, keyed by `install_id`.
+/// The same three standing-context blocks the live coach carries, so a
+/// question about a call is answered with the knowledge the coach had while
+/// running it. Without these, Ask treated every named product as unfamiliar
+/// and had no idea what was said in prior calls with the same company —
+/// which reads as amnesia to a founder who watched the coach use it live.
+#[derive(Default)]
+pub struct AskContext {
+    pub founder: Option<String>,
+    pub session: Option<String>,
+    pub cross_call: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn answer_question(
     provider: &str,
     model: &str,
@@ -52,12 +65,20 @@ pub async fn answer_question(
     question: &str,
     user_label: &str,
     counterpart_label: &str,
+    context: &AskContext,
 ) -> Result<(String, crate::telemetry::events::ModelUsage)> {
     if question.trim().is_empty() {
         return Err(anyhow!("question is empty"));
     }
 
-    let system_prompt = system_prompt(user_label, counterpart_label);
+    // Same composer the coach and guidance prompts use, so the block wording
+    // and ordering can't drift between what the coach knew and what Ask knows.
+    let system_prompt = crate::coach::compose_system_prompt(
+        &system_prompt(user_label, counterpart_label),
+        context.founder.as_deref(),
+        context.session.as_deref(),
+        context.cross_call.as_deref(),
+    );
     let user_prompt = build_user_prompt(utterances, question, user_label, counterpart_label);
 
     match provider {
@@ -152,6 +173,35 @@ mod tests {
         let p = build_user_prompt(&us, "q", "FOUNDER", "PROSPECT");
         assert!(p.contains("FOUNDER: hi"));
         assert!(p.contains("PROSPECT: hey"));
+    }
+
+    // Ask must carry the SAME standing context the live coach did. Composing
+    // through `compose_system_prompt` is what guarantees the block wording
+    // matches, so this pins the composition rather than the strings.
+    #[test]
+    fn ask_carries_the_coach_standing_context_blocks() {
+        let composed = crate::coach::compose_system_prompt(
+            &system_prompt("FOUNDER", "PROSPECT"),
+            Some("Building an AI notetaker for founders"),
+            Some("PROSPECT: VP Ops at Acme. KEY TERMS: Atlas RF Studio"),
+            Some("### Acme intro\nThey lose 3 customers a month"),
+        );
+        assert!(composed.contains("## Founder context"), "{composed}");
+        assert!(composed.contains("## Session context"), "{composed}");
+        assert!(composed.contains("## Previous calls with this company"), "{composed}");
+        // The base analyst prompt survives underneath the appended blocks.
+        assert!(composed.contains("PROSPECT"), "{composed}");
+        // Terms the coach knew are now available to Ask.
+        assert!(composed.contains("Atlas RF Studio"), "{composed}");
+    }
+
+    #[test]
+    fn ask_with_no_context_is_unchanged_from_before() {
+        // A session with no notes, no company key, and an empty founder
+        // profile must produce exactly the old prompt — no stray headers.
+        let base = system_prompt("FOUNDER", "PROSPECT");
+        let composed = crate::coach::compose_system_prompt(&base, None, None, None);
+        assert_eq!(composed, base);
     }
 
     #[test]

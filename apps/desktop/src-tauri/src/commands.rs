@@ -8163,6 +8163,51 @@ pub async fn ask_session(
     let parsed_mode = crate::coach::SessionMode::from_wire(&mode);
     let (user_label, counterpart_label) = resolve_seat_labels(&app, &parsed_mode);
 
+    // Rebuild the standing context the live coach carried. All three are
+    // already persisted, so this is row reads — no second summarization
+    // pass, and it works retroactively on sessions recorded before Ask had
+    // context at all. Settings honours the same use_call_context toggle the
+    // coach does, so turning context off turns it off everywhere.
+    let ask_context = {
+        let settings = load_settings_sync(&app);
+        let founder = settings.founder.what_youre_working_on.clone();
+        let use_call_context = settings.coach.use_call_context_for_coaching;
+        let db_ctx = Arc::clone(&db);
+        let sid = session_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let session = if use_call_context {
+                db_ctx.get_live_context_summary(&sid).ok().flatten()
+            } else {
+                None
+            };
+            let cross_call = db_ctx
+                .session_counterpart_domain(&sid)
+                .ok()
+                .flatten()
+                .and_then(|domain| {
+                    let rows = db_ctx
+                        .recent_company_calls(
+                            &domain,
+                            Some(&sid),
+                            crate::coach::crosscall::MAX_PRIOR_CALLS,
+                        )
+                        .ok()?;
+                    let summaries: Vec<_> = rows
+                        .iter()
+                        .map(crate::coach::crosscall::extract_prior_call_summary)
+                        .collect();
+                    crate::coach::crosscall::build_cross_call_context(&summaries)
+                });
+            crate::coach::ask::AskContext {
+                founder,
+                session,
+                cross_call,
+            }
+        })
+        .await
+        .unwrap_or_default()
+    };
+
     let origin_enum = parse_ask_origin(&origin);
     let call_started = std::time::Instant::now();
     let result = crate::coach::ask::answer_question(
@@ -8173,6 +8218,7 @@ pub async fn ask_session(
         &trimmed_q,
         &user_label,
         &counterpart_label,
+        &ask_context,
     )
     .await;
     let latency_ms = call_started.elapsed().as_millis().min(u32::MAX as u128) as u32;

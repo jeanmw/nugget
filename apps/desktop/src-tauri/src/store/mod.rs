@@ -1744,6 +1744,23 @@ impl Store {
         Ok(())
     }
 
+    /// The pre-call context summary generated at session start. Read back by
+    /// the Ask surface so a question gets the same standing context the live
+    /// coach had — the summary is already persisted, so this costs one row
+    /// read rather than a second summarization pass.
+    pub fn get_live_context_summary(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let v = conn
+            .query_row(
+                "SELECT live_context_summary FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    }
+
     pub fn set_live_context_summary(&self, session_id: &str, summary: &str) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.execute(

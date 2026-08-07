@@ -366,7 +366,7 @@ export default function ModePickerModal({
                 {contextOpen ? (
                   <div className="flex flex-col gap-2">
                     <label className="text-[11px] uppercase tracking-wider text-text-faint">
-                      Context for the coach
+                      Call context
                     </label>
                     <textarea
                       value={notes}
@@ -381,7 +381,7 @@ export default function ModePickerModal({
                       value={company}
                       onChange={(e) => setCompany(e.target.value)}
                       maxLength={200}
-                      placeholder="Their company or email (acme.com, jane@gmail.com) — links past calls"
+                      placeholder="Links past calls with — e.g. acme.com"
                       className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                     />
                   </div>
