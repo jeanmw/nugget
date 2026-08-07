@@ -882,8 +882,28 @@ export async function listPlannedSessions(): Promise<PlannedSessionSummary[]> {
   return invoke<PlannedSessionSummary[]>("list_planned_sessions");
 }
 
-export async function startRecordingFromPlan(sessionId: string): Promise<string> {
-  return invoke<string>("start_recording_from_plan", { sessionId });
+/** Context a start surface contributes on top of what the plan already
+ *  holds. Notes are APPENDED to the plan's own (backend-side); the company
+ *  key fills only if the plan has none. Same field meanings as
+ *  `StartLiveSessionOptions`. */
+export interface StartFromPlanOptions {
+  callContext?: string;
+  companyDomain?: string;
+  attendeeEmails?: string[];
+  calendarEventId?: string;
+}
+
+export async function startRecordingFromPlan(
+  sessionId: string,
+  options: StartFromPlanOptions = {},
+): Promise<string> {
+  return invoke<string>("start_recording_from_plan", {
+    sessionId,
+    callContext: options.callContext?.trim() || null,
+    companyDomain: options.companyDomain?.trim() || null,
+    attendeeEmails: options.attendeeEmails ?? null,
+    calendarEventId: options.calendarEventId ?? null,
+  });
 }
 
 export async function updateSessionAgenda(

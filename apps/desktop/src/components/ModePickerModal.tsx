@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { listCustomModes } from "@/lib/ipc";
-import type { CustomMode, SessionMode } from "@/lib/types";
+import { listCustomModes, listPlannedSessions } from "@/lib/ipc";
+import type { CustomMode, PlannedSessionSummary, SessionMode } from "@/lib/types";
 import {
   DISCOVERY_MODE,
   FUNDRAISING_MODE,
   GENERAL_MODE,
   SALES_MODE,
   sessionModeEquals,
+  sessionModeFromWire,
 } from "@/lib/types";
 
 /** Optional pre-call context typed straight into the picker. `notes` feeds
@@ -18,9 +19,19 @@ export interface PreCallContextValue {
   company: string;
 }
 
+/** What the founder chose. `planId` set means they picked a saved plan
+ *  rather than a bare mode — the plan carries its own mode, so `mode` is
+ *  the plan's and callers should not treat it as an independent choice.
+ *  Feed this to `startCallFromPicker` rather than branching at each site. */
+export interface PickerSelection {
+  mode: SessionMode;
+  context?: PreCallContextValue;
+  planId?: string;
+}
+
 interface ModePickerModalProps {
   open: boolean;
-  onSelect: (mode: SessionMode, context?: PreCallContextValue) => void;
+  onSelect: (selection: PickerSelection) => void;
   onCancel: () => void;
   currentMode?: SessionMode | null;
   meetingTitle?: string | null;
@@ -29,6 +40,11 @@ interface ModePickerModalProps {
    *  upcoming event). Non-empty prefill auto-expands the section. */
   initialNotes?: string | null;
   initialCompany?: string | null;
+  /** Whether picking will START a call. False when the picker is only
+   *  swapping the coach on an already-running session (LiveSession's mode
+   *  banner) — a plan can't be adopted mid-call, since its context and
+   *  agenda belong to a session row that isn't the one recording. */
+  offerSavedPlans?: boolean;
 }
 
 interface ModeOption {
@@ -107,9 +123,11 @@ export default function ModePickerModal({
   starting,
   initialNotes,
   initialCompany,
+  offerSavedPlans = true,
 }: ModePickerModalProps): JSX.Element | null {
   const navigate = useNavigate();
   const [customModes, setCustomModes] = useState<CustomMode[]>([]);
+  const [plans, setPlans] = useState<PlannedSessionSummary[]>([]);
   const [contextOpen, setContextOpen] = useState(false);
   const [notes, setNotes] = useState("");
   const [company, setCompany] = useState("");
@@ -125,6 +143,17 @@ export default function ModePickerModal({
       .catch(() => setCustomModes([]));
   }, [open]);
 
+  // Saved plans, same just-in-time fetch. Listing them here is what makes a
+  // plan reachable from the meeting toast, the calendar toast, and Home —
+  // before this, a plan's context only reached the coach if you started it
+  // from its own card, and the call you actually recorded got none of it.
+  useEffect(() => {
+    if (!open || !offerSavedPlans) return;
+    listPlannedSessions()
+      .then(setPlans)
+      .catch(() => setPlans([]));
+  }, [open, offerSavedPlans]);
+
   // Re-seed the context fields each open: saved event-prep notes prefill and
   // auto-expand so the founder can tweak them right before the call.
   useEffect(() => {
@@ -139,6 +168,22 @@ export default function ModePickerModal({
   function contextValue(): PreCallContextValue | undefined {
     if (!notes.trim() && !company.trim()) return undefined;
     return { notes, company };
+  }
+
+  /** What a plan brings to the coach, as a one-line summary. Only counts
+   *  what actually reaches a prompt: agenda questions, context notes, and
+   *  attachments (attachment count isn't in the summary row, so notes cover
+   *  the "there's prep here" signal). */
+  function planSummary(p: PlannedSessionSummary): string {
+    const parts: string[] = [];
+    if (p.callPlan.length > 0) {
+      parts.push(`${p.callPlan.length} question${p.callPlan.length === 1 ? "" : "s"}`);
+    }
+    if (p.prospectContext?.trim() || p.callContext?.trim()) parts.push("notes");
+    if (p.plannedDurationSec && p.plannedDurationSec > 0) {
+      parts.push(`${Math.round(p.plannedDurationSec / 60)} min`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : "No prep yet";
   }
 
   const allOptions: ModeOption[] = [
@@ -218,6 +263,50 @@ export default function ModePickerModal({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pb-5">
+              {/* Saved plans first: picking one reuses that planned session,
+                  so its agenda + notes + attachments are what the coach runs
+                  against. Its own mode comes with it — that's why these sit
+                  above the mode cards rather than beside them. */}
+              {plans.length > 0 && (
+                <div className="mb-4">
+                  <div className="mb-2 text-[11px] uppercase tracking-wider text-text-faint">
+                    Start from a saved plan
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {plans.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={starting}
+                        onClick={() =>
+                          onSelect({
+                            mode: sessionModeFromWire(p.mode),
+                            context: contextValue(),
+                            planId: p.id,
+                          })
+                        }
+                        className="flex w-full items-center gap-3 rounded-lg border border-accent/30 bg-accent/5 px-4 py-2.5 text-left transition-colors hover:bg-accent/10 focus:outline-none focus:ring-2 focus:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <span className="text-base" aria-hidden="true">
+                          📋
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium text-text-primary">
+                            {p.title}
+                          </div>
+                          <div className="truncate text-[11px] text-text-faint">
+                            {planSummary(p)}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-3 text-[11px] uppercase tracking-wider text-text-faint">
+                    Or pick a mode
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-col gap-2" role="listbox">
                 {allOptions.map((opt, idx) => {
                   const isCurrent = currentMode
@@ -236,7 +325,7 @@ export default function ModePickerModal({
                       role="option"
                       aria-selected={isCurrent}
                       disabled={opt.disabled || starting}
-                      onClick={() => onSelect(opt.mode, contextValue())}
+                      onClick={() => onSelect({ mode: opt.mode, context: contextValue() })}
                       onKeyDown={(e) => handleKeyDown(e, idx)}
                       style={inlineBorder}
                       className={`flex w-full items-center gap-3 rounded-lg border border-l-2 px-4 py-3 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${

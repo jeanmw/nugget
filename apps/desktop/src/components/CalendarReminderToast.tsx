@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { startLiveSession } from "@/lib/ipc";
-import type { SessionMode } from "@/lib/types";
+import { startCallFromPicker } from "@/lib/startSession";
 import ModePickerModal from "@/components/ModePickerModal";
+import type { PickerSelection } from "@/components/ModePickerModal";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 
 /** Payload of the Rust calendar poller's `calendar:meeting_soon` event. */
@@ -70,18 +70,12 @@ export default function CalendarReminderToast(): JSX.Element {
     };
   }, []);
 
-  async function handlePickerSelect(
-    mode: SessionMode,
-    context?: { notes: string; company: string },
-  ): Promise<void> {
+  async function handlePickerSelect(selection: PickerSelection): Promise<void> {
     if (!visible || starting) return;
     setStarting(true);
     try {
-      const sid = await startLiveSession({
+      const sid = await startCallFromPicker(selection, {
         title: composeTitle(visible.title),
-        mode,
-        callContext: context?.notes,
-        companyDomain: context?.company,
         // Pulls any notes saved against this event in the Upcoming list.
         calendarEventId: visible.event_id,
       });
@@ -145,7 +139,7 @@ export default function CalendarReminderToast(): JSX.Element {
 
       <ModePickerModal
         open={pickerOpen}
-        onSelect={(mode, context) => void handlePickerSelect(mode, context)}
+        onSelect={(selection) => void handlePickerSelect(selection)}
         onCancel={() => setPickerOpen(false)}
         meetingTitle={visible?.title}
         starting={starting}

@@ -468,6 +468,30 @@ fn add_column_if_missing(
     Ok(())
 }
 
+/// Label separating notes added at start time from whatever the founder
+/// already wrote on the Plan page. The summarizer reads the merged field as
+/// prose, so the marker exists to keep the two authoring moments legible to
+/// it (and to anyone reading the row back), not as a parseable delimiter.
+const LATE_NOTES_LABEL: &str = "Added just before the call:";
+
+/// Combine an existing `call_context` with notes arriving from a later start
+/// path. Returns `None` when there is nothing new to write, which lets the
+/// caller's `COALESCE` leave the column untouched.
+///
+/// Containment is checked before appending because the upcoming-call picker
+/// PREFILLS its notes field from the same event prep the Rust side would
+/// fall back to — without this, starting a plan from an untouched picker
+/// would write the same paragraph twice.
+fn merge_call_context(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
+    let incoming = incoming.map(str::trim).filter(|s| !s.is_empty())?;
+    let existing = existing.map(str::trim).filter(|s| !s.is_empty());
+    match existing {
+        None => Some(incoming.to_string()),
+        Some(prior) if prior.contains(incoming) => None,
+        Some(prior) => Some(format!("{prior}\n\n{LATE_NOTES_LABEL}\n{incoming}")),
+    }
+}
+
 fn composite_from_audit_json(raw: &str) -> Option<f64> {
     let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     let sc = v.get("scorecard")?;
@@ -1710,19 +1734,39 @@ impl Store {
     /// Kept separate from `create_session` so its many call sites stay
     /// untouched; runs before `run_live_recording`'s summarization reads
     /// the row, so the notes flow into the live context summary.
-    pub fn set_precall_context(
+    /// Merge pre-call context onto a session row without discarding what is
+    /// already there. A planned session arrives carrying the `call_context`
+    /// typed on the Plan page; notes that show up later (from an upcoming
+    /// event's saved prep, or the mode picker's field) are APPENDED under
+    /// their own label rather than replacing it. `coach::context` feeds the
+    /// summarizer labelled sections, so both halves land in the one
+    /// `## Session context` block the coach prompts carry — there is no
+    /// winner to pick. `counterpart_domain` fills only when empty, so a key
+    /// already on the row outranks a calendar-derived guess.
+    ///
+    /// On a fresh session (both columns NULL) this is a plain set.
+    pub fn merge_precall_context(
         &self,
         session_id: &str,
         call_context: Option<&str>,
         counterpart_domain: Option<&str>,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT call_context FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let merged = merge_call_context(existing.as_deref(), call_context);
         conn.execute(
             "UPDATE sessions SET
                 call_context = COALESCE(?2, call_context),
-                counterpart_domain = COALESCE(?3, counterpart_domain)
+                counterpart_domain = COALESCE(counterpart_domain, ?3)
              WHERE id = ?1",
-            rusqlite::params![session_id, call_context, counterpart_domain],
+            rusqlite::params![session_id, merged, counterpart_domain],
         )?;
         Ok(())
     }
@@ -1943,7 +1987,7 @@ mod tests {
                 .create_session(id, when, "Acme call", None, None, "discovery")
                 .expect("create");
             store
-                .set_precall_context(id, Some("notes"), Some("acme.com"))
+                .merge_precall_context(id, Some("notes"), Some("acme.com"))
                 .expect("set ctx");
             store
                 .finish_session(id, when, 60, "user_stop")
@@ -1959,7 +2003,7 @@ mod tests {
             .create_session("live-now", "2026-08-05T00:00:00Z", "Acme again", None, None, "discovery")
             .expect("create");
         store
-            .set_precall_context("live-now", None, Some("acme.com"))
+            .merge_precall_context("live-now", None, Some("acme.com"))
             .expect("set ctx");
 
         assert_eq!(
@@ -1974,6 +2018,52 @@ mod tests {
         assert_eq!(rows[0].session_id, "old-2");
         assert!(rows[0].audit_json.as_deref().unwrap().contains("churn"));
         assert!(rows[1].audit_json.is_none());
+    }
+
+    #[test]
+    fn merge_call_context_appends_without_losing_either_half() {
+        // Fresh row: a plain set.
+        assert_eq!(
+            merge_call_context(None, Some("ask about churn")),
+            Some("ask about churn".to_string())
+        );
+        // Nothing incoming: caller's COALESCE leaves the column alone.
+        assert_eq!(merge_call_context(Some("plan notes"), None), None);
+        assert_eq!(merge_call_context(Some("plan notes"), Some("   ")), None);
+        // The case this exists for: a plan's own notes plus notes typed
+        // against the meeting. Both survive, labelled.
+        let merged = merge_call_context(Some("plan notes"), Some("they just raised"))
+            .expect("merged");
+        assert!(merged.contains("plan notes"));
+        assert!(merged.contains("they just raised"));
+        assert!(merged.contains(LATE_NOTES_LABEL));
+        // Picker prefill round-trip — the same text must not double up.
+        assert_eq!(merge_call_context(Some("plan notes"), Some("plan notes")), None);
+    }
+
+    #[test]
+    fn merge_precall_context_keeps_the_rows_existing_company_key() {
+        let store = in_memory_store();
+        store
+            .create_session("s1", "2026-08-07T00:00:00Z", "Acme", None, None, "discovery")
+            .expect("create");
+        store
+            .merge_precall_context("s1", Some("from the plan"), Some("acme.com"))
+            .expect("first");
+        // A calendar-derived guess arriving later must not overwrite the key
+        // already on the row, but its notes still get appended.
+        store
+            .merge_precall_context("s1", Some("from the event"), Some("other.com"))
+            .expect("second");
+
+        assert_eq!(
+            store.session_counterpart_domain("s1").expect("get"),
+            Some("acme.com".to_string())
+        );
+        let detail = store.get_session_with_data("s1").expect("detail");
+        let ctx = detail.call_context.expect("call context");
+        assert!(ctx.contains("from the plan"));
+        assert!(ctx.contains("from the event"));
     }
 
     #[test]

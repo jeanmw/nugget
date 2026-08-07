@@ -1848,7 +1848,8 @@ export default function LiveSession(): JSX.Element {
       <ModePickerModal
         open={bannerPickerOpen}
         currentMode={sessionMode}
-        onSelect={(mode) => {
+        offerSavedPlans={false}
+        onSelect={({ mode }) => {
           if (!sessionId) return;
           setBannerPickerOpen(false);
           if (!sessionModeEquals(mode, sessionMode)) {

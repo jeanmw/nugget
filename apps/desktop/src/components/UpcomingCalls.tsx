@@ -4,18 +4,18 @@ import { open } from "@tauri-apps/plugin-shell";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import ModePickerModal from "@/components/ModePickerModal";
+import type { PickerSelection } from "@/components/ModePickerModal";
+import { startCallFromPicker } from "@/lib/startSession";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 import {
   getCompanyCallHistory,
   getEventPreps,
   recordUpcomingCallStarted,
   saveEventPrep,
-  startLiveSession,
   type CompanyCallHistory,
   type EventPrep,
   type UpcomingEvent,
 } from "@/lib/ipc";
-import type { SessionMode } from "@/lib/types";
 import { useUpcomingEvents } from "@/lib/useUpcomingEvents";
 
 const PREVIEW = 3; // Home
@@ -166,21 +166,13 @@ export function UpcomingCallsList({
     }
   }
 
-  async function handlePick(
-    mode: SessionMode,
-    context?: { notes: string; company: string },
-  ): Promise<void> {
+  async function handlePick(selection: PickerSelection): Promise<void> {
     if (!pending || starting) return;
     setStarting(true);
     try {
       void recordUpcomingCallStarted();
-      const sid = await startLiveSession({
+      const sid = await startCallFromPicker(selection, {
         title: composeTitle(pending.title),
-        mode,
-        // Picker fields win; the Rust side falls back to the saved prep
-        // (via calendarEventId) when they're empty.
-        callContext: context?.notes,
-        companyDomain: context?.company,
         attendeeEmails: pending.attendee_emails,
         calendarEventId: pending.id,
       });
@@ -319,7 +311,7 @@ export function UpcomingCallsList({
 
       <ModePickerModal
         open={pending !== null}
-        onSelect={(mode, context) => void handlePick(mode, context)}
+        onSelect={(selection) => void handlePick(selection)}
         onCancel={() => setPending(null)}
         meetingTitle={pending?.title}
         starting={starting}

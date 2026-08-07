@@ -6605,6 +6605,89 @@ async fn run_live_recording(
     Ok(())
 }
 
+/// What a start path contributes to the session's pre-call context, before
+/// any of it is resolved against saved event prep.
+struct PrecallInputs {
+    call_context: Option<String>,
+    company_domain: Option<String>,
+    attendee_emails: Option<Vec<String>>,
+    calendar_event_id: Option<String>,
+}
+
+/// Resolve and merge the notes + company key a start path carries onto an
+/// existing session row. Shared by `start_live_session` (fresh row) and
+/// `start_recording_from_plan` (planned row that already holds Plan-page
+/// context), so a call started from a calendar event picks up that event's
+/// saved prep either way.
+///
+/// Precedence for the company key is explicit-typed → saved prep →
+/// calendar-derived, and it only lands when the row has none. Notes don't
+/// have a precedence at all: `merge_precall_context` APPENDS them to
+/// whatever the row already carries, because the founder writing prep on the
+/// Plan page and writing notes against the meeting are two additions to one
+/// context bag, not two candidates for one slot.
+async fn attach_precall_context(
+    app: &tauri::AppHandle,
+    db: &Arc<Store>,
+    session_id: &str,
+    inputs: PrecallInputs,
+) -> Result<(), String> {
+    let settings = load_settings_sync(app);
+    let self_email = settings.integrations.google_calendar.google_email.clone();
+    let db_ref = Arc::clone(db);
+    let sid = session_id.to_string();
+    let PrecallInputs {
+        call_context,
+        company_domain,
+        attendee_emails,
+        calendar_event_id,
+    } = inputs;
+    let notes_typed = call_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let derived = attendee_emails.as_deref().and_then(|emails| {
+        crate::coach::crosscall::derive_counterpart_domain(emails, self_email.as_deref())
+    });
+    let manual = company_domain
+        .as_deref()
+        .and_then(crate::coach::crosscall::normalize_company_key);
+    let sid_for_log = session_id.to_string();
+    let _ = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let prep = calendar_event_id
+            .as_deref()
+            .and_then(|eid| db_ref.get_event_prep(eid).ok().flatten());
+        // Both the typed field AND the saved prep contribute: the picker
+        // prefills from prep, so they're usually the same text (deduped in
+        // `merge_call_context`), but a founder who typed something fresh
+        // over a prefill shouldn't lose either half.
+        let prep_notes = prep.as_ref().and_then(|p| p.notes.clone());
+        let notes = match (notes_typed, prep_notes) {
+            (Some(typed), Some(saved)) if !typed.contains(saved.trim()) => {
+                Some(format!("{saved}\n\n{typed}"))
+            }
+            (Some(typed), _) => Some(typed),
+            (None, saved) => saved,
+        };
+        let domain = manual
+            .or_else(|| {
+                prep.as_ref()
+                    .and_then(|p| p.company_domain.as_deref())
+                    .and_then(crate::coach::crosscall::normalize_company_key)
+            })
+            .or(derived);
+        if notes.is_some() || domain.is_some() {
+            db_ref.merge_precall_context(&sid, notes.as_deref(), domain.as_deref())?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+    .map_err(|e| tracing::warn!(session_id = %sid_for_log, "pre-call context attach failed: {e}"));
+    Ok(())
+}
+
 /// Start a live session. `title` is optional: when present (e.g. the
 /// meeting-detected toast passes one pre-composed with the meeting
 /// name + date), it's stored verbatim. When absent or empty, we fall
@@ -6673,39 +6756,18 @@ pub async fn start_live_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    {
-        let settings = load_settings_sync(&app);
-        let self_email = settings.integrations.google_calendar.google_email.clone();
-        let db_ref = Arc::clone(&db);
-        let sid = session_id.clone();
-        let notes_typed = notes_typed.clone();
-        let derived = attendee_emails.as_deref().and_then(|emails| {
-            crate::coach::crosscall::derive_counterpart_domain(emails, self_email.as_deref())
-        });
-        let manual = company_domain
-            .as_deref()
-            .and_then(crate::coach::crosscall::normalize_company_key);
-        let _ = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let prep = calendar_event_id
-                .as_deref()
-                .and_then(|eid| db_ref.get_event_prep(eid).ok().flatten());
-            let notes = notes_typed.or_else(|| prep.as_ref().and_then(|p| p.notes.clone()));
-            let domain = manual
-                .or_else(|| {
-                    prep.as_ref()
-                        .and_then(|p| p.company_domain.as_deref())
-                        .and_then(crate::coach::crosscall::normalize_company_key)
-                })
-                .or(derived);
-            if notes.is_some() || domain.is_some() {
-                db_ref.set_precall_context(&sid, notes.as_deref(), domain.as_deref())?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
-        .map_err(|e| tracing::warn!(session_id = %session_id, "pre-call context attach failed: {e}"));
-    }
+    attach_precall_context(
+        &app,
+        &db,
+        &session_id,
+        PrecallInputs {
+            call_context: notes_typed.clone(),
+            company_domain: company_domain.clone(),
+            attendee_emails: attendee_emails.clone(),
+            calendar_event_id,
+        },
+    )
+    .await?;
     if let Some(notes) = &notes_typed {
         if let Some(t) = telemetry_client(&app) {
             t.emit(telemetry::Event::PreCallNotesSaved(
@@ -7624,10 +7686,23 @@ pub async fn close_orphan_session(app: tauri::AppHandle, session_id: String) -> 
 /// Transition a planned session to active recording. Updates the session's
 /// status and started_at in the DB, then spins up the same audio + coaching
 /// pipeline as start_live_session using the existing session ID.
+///
+/// The optional context args mirror `start_live_session`'s. They exist
+/// because a plan can now be started from the mode picker on any surface —
+/// a calendar event, the meeting-detected toast, Home — and whatever that
+/// surface knows (the event's saved notes, its attendees, a typed company)
+/// should join the Plan page's own context rather than be dropped. They're
+/// also the only way a plan-started call gets a `counterpart_domain`, since
+/// the Plan page has no company field: without one, cross-call memory never
+/// keys and prior calls with the same company go unseen.
 #[tauri::command]
 pub async fn start_recording_from_plan(
     app: tauri::AppHandle,
     session_id: String,
+    call_context: Option<String>,
+    company_domain: Option<String>,
+    attendee_emails: Option<Vec<String>>,
+    calendar_event_id: Option<String>,
 ) -> Result<String, String> {
     let now = chrono::Utc::now();
     let started_str = now.to_rfc3339();
@@ -7641,6 +7716,21 @@ pub async fn start_recording_from_plan(
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
+
+    // Merged onto the row BEFORE `run_live_recording` reads it, so the
+    // summarizer sees the plan's notes and these together in one pass.
+    attach_precall_context(
+        &app,
+        &db,
+        &session_id,
+        PrecallInputs {
+            call_context,
+            company_domain,
+            attendee_emails,
+            calendar_event_id,
+        },
+    )
+    .await?;
 
     let db_mode = Arc::clone(&db);
     let sid_mode = session_id.clone();

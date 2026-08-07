@@ -9,13 +9,14 @@ import {
   getSettings,
   listPlannedSessions,
   listSessions,
-  startLiveSession,
   startRecordingFromPlan,
 } from "@/lib/ipc";
-import type { PlannedSessionSummary, SessionMode, SessionSummary } from "@/lib/types";
+import { startCallFromPicker } from "@/lib/startSession";
+import type { PlannedSessionSummary, SessionSummary } from "@/lib/types";
 import Button from "@/components/Button";
 import ModeBadge from "@/components/ModeBadge";
 import ModePickerModal from "@/components/ModePickerModal";
+import type { PickerSelection } from "@/components/ModePickerModal";
 import UpcomingSessionCard from "@/components/UpcomingSessionCard";
 import { UpcomingCallsList } from "@/components/UpcomingCalls";
 import { PermissionBanner } from "@/components/Permissions";
@@ -92,19 +93,12 @@ export default function Home(): JSX.Element {
     return () => window.removeEventListener("focus", onFocus);
   }, [loadSessions]);
 
-  async function handleStartSession(
-    mode: SessionMode,
-    context?: { notes: string; company: string },
-  ): Promise<void> {
+  async function handleStartSession(selection: PickerSelection): Promise<void> {
     if (starting) return;
     setStarting(true);
     setPickerOpen(false);
     try {
-      const sid = await startLiveSession({
-        mode,
-        callContext: context?.notes,
-        companyDomain: context?.company,
-      });
+      const sid = await startCallFromPicker(selection);
       void refreshActiveSession();
       navigate(`/session/live?sid=${encodeURIComponent(sid)}`);
     } catch (e) {
@@ -388,7 +382,7 @@ export default function Home(): JSX.Element {
 
       <ModePickerModal
         open={pickerOpen}
-        onSelect={(mode, context) => void handleStartSession(mode, context)}
+        onSelect={(selection) => void handleStartSession(selection)}
         onCancel={() => setPickerOpen(false)}
         starting={starting}
       />

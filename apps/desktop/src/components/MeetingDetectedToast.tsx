@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { startLiveSession, acknowledgeMeeting } from "@/lib/ipc";
-import type { SessionMode } from "@/lib/types";
+import { acknowledgeMeeting } from "@/lib/ipc";
+import { startCallFromPicker } from "@/lib/startSession";
 import ModePickerModal from "@/components/ModePickerModal";
+import type { PickerSelection } from "@/components/ModePickerModal";
 import { useActiveSession } from "@/context/ActiveSessionContext";
 
 type MeetingApp = "zoom" | "teams" | "meet";
@@ -88,18 +89,12 @@ export default function MeetingDetectedToast(): JSX.Element {
     };
   }, []);
 
-  async function handlePickerSelect(
-    mode: SessionMode,
-    context?: { notes: string; company: string },
-  ): Promise<void> {
+  async function handlePickerSelect(selection: PickerSelection): Promise<void> {
     if (!visible || starting) return;
     setStarting(true);
     try {
-      const sid = await startLiveSession({
+      const sid = await startCallFromPicker(selection, {
         title: composeTitle(visible.meeting_title),
-        mode,
-        callContext: context?.notes,
-        companyDomain: context?.company,
       });
       void refreshActiveSession();
       // Don't re-prompt for this call once we're recording it.
@@ -169,7 +164,7 @@ export default function MeetingDetectedToast(): JSX.Element {
 
       <ModePickerModal
         open={pickerOpen}
-        onSelect={(mode, context) => void handlePickerSelect(mode, context)}
+        onSelect={(selection) => void handlePickerSelect(selection)}
         onCancel={() => setPickerOpen(false)}
         meetingTitle={visible?.meeting_title}
         starting={starting}
