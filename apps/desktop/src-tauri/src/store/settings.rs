@@ -213,6 +213,15 @@ pub struct FounderConfig {
     /// with no name — the model must not invent one.
     #[serde(default)]
     pub founder_name: Option<String>,
+    /// The founder's own company/product site, as typed (URL or bare domain;
+    /// normalized at use). Deliberately NOT fed to the coach as prose — a
+    /// marketing site is positioning copy, which is exactly the register the
+    /// Mom Test coach exists to flag. Its job is to identify the founder's
+    /// OWN domain so cross-call keying can exclude it, which previously
+    /// depended on a connected Google Calendar account (see
+    /// `coach::crosscall::derive_counterpart_domain`).
+    #[serde(default)]
+    pub website: Option<String>,
 }
 
 impl Default for MeetingDetectionConfig {

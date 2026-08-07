@@ -39,6 +39,7 @@ const STEPS: { id: Step; label: string }[] = [
 /** Mirror the caps Settings.tsx uses — the same fields, two entry points. */
 const FOUNDER_CONTEXT_MAX = 4000;
 const FOUNDER_NAME_MAX = 60;
+const FOUNDER_WEBSITE_MAX = 200;
 
 /** localStorage flag — presence (any value) means the user has finished
  *  onboarding at least once and shouldn't be auto-routed back to it on
@@ -182,6 +183,7 @@ export default function Onboarding(): JSX.Element {
   // already filled them in (or re-runs onboarding) sees their text prefilled.
   const [founderContext, setFounderContext] = useState("");
   const [founderName, setFounderName] = useState("");
+  const [founderWebsite, setFounderWebsite] = useState("");
   const [founderSaving, setFounderSaving] = useState(false);
   useEffect(() => {
     getSettings()
@@ -190,12 +192,14 @@ export default function Onboarding(): JSX.Element {
           founder?: {
             what_youre_working_on?: string | null;
             founder_name?: string | null;
+            website?: string | null;
           };
         };
         if (s.founder?.what_youre_working_on) {
           setFounderContext(s.founder.what_youre_working_on);
         }
         if (s.founder?.founder_name) setFounderName(s.founder.founder_name);
+        if (s.founder?.website) setFounderWebsite(s.founder.website);
       })
       .catch(() => {});
   }, []);
@@ -204,6 +208,7 @@ export default function Onboarding(): JSX.Element {
     setFounderSaving(true);
     const trimmed = founderContext.trim();
     const name = founderName.trim();
+    const website = founderWebsite.trim();
     try {
       // Settings merges patches deep, so sending both keys can't clobber
       // whichever one the user left alone.
@@ -211,6 +216,7 @@ export default function Onboarding(): JSX.Element {
         founder: {
           what_youre_working_on: trimmed || null,
           founder_name: name || null,
+          website: website || null,
         },
       });
     } catch (e) {
@@ -408,17 +414,46 @@ export default function Onboarding(): JSX.Element {
                 Used to sign off the follow-up emails Nugget drafts for you.
               </p>
 
+              <label
+                htmlFor="founder-context"
+                className="mt-6 block text-[11px] uppercase tracking-wider text-text-faint"
+              >
+                What you&rsquo;re working on
+              </label>
               <textarea
+                id="founder-context"
                 value={founderContext}
                 onChange={(e) => setFounderContext(e.target.value)}
                 rows={5}
                 maxLength={FOUNDER_CONTEXT_MAX}
                 placeholder="e.g. Nugget — a desktop app that coaches founders live during customer interviews. Talking to seed-stage founders who run a few discovery calls a week. Trying to learn whether the live nudges actually change how a call goes, or whether the post-call report is the real value…"
-                className="mt-5 w-full resize-none rounded-lg border border-border-subtle bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+                className="mt-2 w-full resize-none rounded-lg border border-border-subtle bg-surface-1 px-4 py-3 text-sm leading-relaxed text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
               />
               <p className="mt-2 text-xs text-text-faint">
                 what you&rsquo;re building · who you talk to · what you&rsquo;re
                 trying to learn
+              </p>
+
+              <label
+                htmlFor="founder-website"
+                className="mt-6 block text-[11px] uppercase tracking-wider text-text-faint"
+              >
+                Your company or product website
+              </label>
+              <input
+                id="founder-website"
+                type="text"
+                value={founderWebsite}
+                onChange={(e) => setFounderWebsite(e.target.value)}
+                maxLength={FOUNDER_WEBSITE_MAX}
+                placeholder="nugget.rocks"
+                className="mt-2 w-full rounded-lg border border-border-subtle bg-surface-1 px-4 py-2.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+              />
+              <p className="mt-2 text-xs text-text-faint">
+                Lets Nugget recognise your own domain, so calls with teammates
+                aren&rsquo;t filed as calls with a customer. The site
+                isn&rsquo;t read &mdash; the box above is what reaches the
+                coach.
               </p>
             </motion.div>
 
@@ -429,7 +464,7 @@ export default function Onboarding(): JSX.Element {
               <Button disabled={founderSaving} onClick={() => void handleFounderContinue()}>
                 {founderSaving
                   ? "Saving…"
-                  : founderContext.trim() || founderName.trim()
+                  : founderContext.trim() || founderName.trim() || founderWebsite.trim()
                     ? "Save and continue"
                     : "Skip for now"}
               </Button>

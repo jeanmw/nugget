@@ -174,14 +174,25 @@ fn email_domain(email: &str) -> Option<&str> {
 /// (excluding the founder's own address). "gmail.com" would link
 /// strangers, but "jane@gmail.com" is one person, so repeat calls with
 /// the same freemail counterpart still thread together.
+///
+/// `self_site` is the founder's own site from settings, normalized to a
+/// domain. It exists because `self_email` comes from the CONNECTED Google
+/// account — a founder who never linked Calendar had no self-domain at all,
+/// so an internal meeting keyed cross-call memory to their own company.
+/// Either source excludes; a freemail site entry is ignored (it would
+/// exclude every freemail counterpart, not just the founder).
 pub fn derive_counterpart_domain(
     attendee_emails: &[String],
     self_email: Option<&str>,
+    self_site: Option<&str>,
 ) -> Option<String> {
     let self_email_norm = self_email.map(|e| e.trim().to_lowercase());
     let self_domain = self_email
         .and_then(email_domain)
         .map(|d| d.to_lowercase());
+    let self_site_domain = self_site
+        .and_then(normalize_company_key)
+        .filter(|d| !is_freemail(d));
 
     let mut company_counts: Vec<(String, usize)> = Vec::new();
     let mut freemail_counts: Vec<(String, usize)> = Vec::new();
@@ -210,7 +221,7 @@ pub fn derive_counterpart_domain(
             bump(&mut freemail_counts, address);
             continue;
         }
-        if Some(&domain) == self_domain.as_ref() {
+        if Some(&domain) == self_domain.as_ref() || Some(&domain) == self_site_domain.as_ref() {
             continue;
         }
         bump(&mut company_counts, domain);
@@ -383,7 +394,7 @@ mod tests {
         ];
         // A company domain always beats the freemail person-key fallback.
         assert_eq!(
-            derive_counterpart_domain(&emails, Some("me@founder.co")),
+            derive_counterpart_domain(&emails, Some("me@founder.co"), None),
             Some("acme.com".into())
         );
     }
@@ -395,7 +406,36 @@ mod tests {
             "teammate@founder.co".to_string(),
             "boss@founder.co".to_string(),
         ];
-        assert_eq!(derive_counterpart_domain(&emails, Some("me@founder.co")), None);
+        assert_eq!(derive_counterpart_domain(&emails, Some("me@founder.co"), None), None);
+    }
+
+    // The settings website field exists for this: without a connected Google
+    // account there is no self_email, so before it, an internal-only meeting
+    // keyed cross-call memory to the founder's OWN company.
+    #[test]
+    fn derive_excludes_the_founders_own_site_without_a_connected_account() {
+        let emails = vec![
+            "me@founder.co".to_string(),
+            "teammate@founder.co".to_string(),
+        ];
+        assert_eq!(derive_counterpart_domain(&emails, None, None), Some("founder.co".into()));
+        // URL form, trailing path and www all normalize to the bare domain.
+        assert_eq!(
+            derive_counterpart_domain(&emails, None, Some("https://www.founder.co/about")),
+            None
+        );
+        // A real counterpart still keys through the founder's own site.
+        let mixed = vec!["me@founder.co".to_string(), "buyer@acme.com".to_string()];
+        assert_eq!(
+            derive_counterpart_domain(&mixed, None, Some("founder.co")),
+            Some("acme.com".into())
+        );
+        // A freemail site entry must NOT exclude freemail counterparts.
+        let freemail = vec!["them@gmail.com".to_string()];
+        assert_eq!(
+            derive_counterpart_domain(&freemail, None, Some("gmail.com")),
+            Some("them@gmail.com".into())
+        );
     }
 
     #[test]
@@ -404,7 +444,7 @@ mod tests {
         // repeat calls with the same person link across sessions.
         let emails = vec!["me@founder.co".to_string(), "Them@Gmail.com".to_string()];
         assert_eq!(
-            derive_counterpart_domain(&emails, Some("me@founder.co")),
+            derive_counterpart_domain(&emails, Some("me@founder.co"), None),
             Some("them@gmail.com".into())
         );
     }
@@ -437,7 +477,7 @@ mod tests {
         // End to end: an outlook.fr counterpart keys by person.
         let emails = vec!["me@founder.co".to_string(), "Marc@Outlook.fr".to_string()];
         assert_eq!(
-            derive_counterpart_domain(&emails, Some("me@founder.co")),
+            derive_counterpart_domain(&emails, Some("me@founder.co"), None),
             Some("marc@outlook.fr".into())
         );
     }
@@ -451,7 +491,7 @@ mod tests {
             "them@gmail.com".to_string(),
         ];
         assert_eq!(
-            derive_counterpart_domain(&emails, Some("Me.Founder@gmail.com")),
+            derive_counterpart_domain(&emails, Some("Me.Founder@gmail.com"), None),
             Some("them@gmail.com".into())
         );
         // And a real company domain on the invite still wins.
@@ -461,7 +501,7 @@ mod tests {
             "them@gmail.com".to_string(),
         ];
         assert_eq!(
-            derive_counterpart_domain(&emails, Some("me.founder@gmail.com")),
+            derive_counterpart_domain(&emails, Some("me.founder@gmail.com"), None),
             Some("acme.com".into())
         );
     }

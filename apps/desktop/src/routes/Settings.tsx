@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getVersion } from "@tauri-apps/api/app";
@@ -20,6 +20,10 @@ import { getSettings, updateSettings, setLaunchAtLogin } from "@/lib/ipc";
  *  it tight is attention, not spend: a long brief competes with the
  *  coaching rules in a base prompt that is only ~2-4K tokens. */
 const FOUNDER_CONTEXT_MAX = 4000;
+
+/** Domain-length ceiling. This is an identifier, not prose — it never
+ *  reaches a prompt, it just resolves to the founder's own domain. */
+const FOUNDER_WEBSITE_MAX = 200;
 
 export default function Settings(): JSX.Element {
   const navigate = useNavigate();
@@ -50,6 +54,9 @@ export default function Settings(): JSX.Element {
   >("compact");
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
+  const [founderWebsite, setFounderWebsite] = useState<string>("");
+  const [founderSaveState, setFounderSaveState] =
+    useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [installId, setInstallId] = useState<string | null>(null);
   const [installIdCopied, setInstallIdCopied] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -131,13 +138,20 @@ export default function Settings(): JSX.Element {
           setStartAtLogin(ui.start_at_login);
         }
         const founder = (raw as {
-          founder?: { what_youre_working_on?: string | null; founder_name?: string | null };
+          founder?: {
+            what_youre_working_on?: string | null;
+            founder_name?: string | null;
+            website?: string | null;
+          };
         }).founder;
         if (founder && typeof founder.what_youre_working_on === "string") {
           setFounderContext(founder.what_youre_working_on);
         }
         if (founder && typeof founder.founder_name === "string") {
           setFounderName(founder.founder_name);
+        }
+        if (founder && typeof founder.website === "string") {
+          setFounderWebsite(founder.website);
         }
         // install_id lives under settings.privacy; surface it here so
         // beta testers (and admins onboarding them) can copy it without
@@ -205,6 +219,38 @@ export default function Settings(): JSX.Element {
     }, 400);
     return () => window.clearTimeout(h);
   }, [settingsLoaded, founderName]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    const h = window.setTimeout(() => {
+      updateSettings({
+        founder: { website: founderWebsite.trim() || null },
+      }).catch((e) => console.error("failed to save founder website", e));
+    }, 400);
+    return () => window.clearTimeout(h);
+  }, [settingsLoaded, founderWebsite]);
+
+  // Explicit save: writes all three fields at once, so it lands even if the
+  // user hits it inside the debounce window. Deliberately not gated on a
+  // dirty check — pressing Save on unchanged fields should still confirm.
+  const handleSaveFounder = useCallback(async (): Promise<void> => {
+    setFounderSaveState("saving");
+    try {
+      await updateSettings({
+        founder: {
+          what_youre_working_on: founderContext.trim() || null,
+          founder_name: founderName.trim() || null,
+          website: founderWebsite.trim() || null,
+        },
+      });
+      setFounderSaveState("saved");
+      window.setTimeout(() => setFounderSaveState("idle"), 1800);
+    } catch (e) {
+      console.error("failed to save founder settings", e);
+      setFounderSaveState("failed");
+      window.setTimeout(() => setFounderSaveState("idle"), 2600);
+    }
+  }, [founderContext, founderName, founderWebsite]);
 
   return (
     <>
@@ -594,6 +640,54 @@ export default function Settings(): JSX.Element {
                 {founderContext.length.toLocaleString()}/
                 {FOUNDER_CONTEXT_MAX.toLocaleString()}
               </div>
+            </div>
+            <div className="px-6 py-4">
+              <label className="text-xs text-text-faint">
+                Your company or product website
+              </label>
+              <input
+                type="text"
+                value={founderWebsite}
+                onChange={(e) => setFounderWebsite(e.target.value)}
+                placeholder="e.g. nugget.rocks"
+                maxLength={FOUNDER_WEBSITE_MAX}
+                className="mt-2 w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              />
+              <p className="mt-1.5 text-[11px] text-text-faint">
+                Identifies your own domain, so calls with your teammates are
+                never mistaken for calls with a customer. Nugget does not read
+                the site &mdash; describe what you're building in the box above,
+                in your own words.
+              </p>
+            </div>
+            {/* Everything on this page autosaves. The button exists because a
+                settings form without one reads as unsaved work no matter what
+                the fields do — it flushes the pending debounce and, more to
+                the point, confirms. */}
+            <div className="flex items-center gap-3 px-6 py-4">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={founderSaveState === "saving"}
+                onClick={() => void handleSaveFounder()}
+              >
+                {founderSaveState === "saving" ? "Saving…" : "Save"}
+              </Button>
+              <span
+                aria-live="polite"
+                className={`text-[11px] transition-opacity duration-200 ${
+                  founderSaveState === "saved"
+                    ? "text-signal-ok opacity-100"
+                    : founderSaveState === "failed"
+                      ? "text-signal-critical opacity-100"
+                      : "opacity-0"
+                }`}
+              >
+                {founderSaveState === "failed" ? "Couldn't save" : "Saved"}
+              </span>
+              <span className="ml-auto text-[11px] text-text-faint">
+                Changes save automatically
+              </span>
             </div>
           </Card>
         </section>

@@ -6634,6 +6634,7 @@ async fn attach_precall_context(
 ) -> Result<(), String> {
     let settings = load_settings_sync(app);
     let self_email = settings.integrations.google_calendar.google_email.clone();
+    let self_site = settings.founder.website.clone();
     let db_ref = Arc::clone(db);
     let sid = session_id.to_string();
     let PrecallInputs {
@@ -6648,7 +6649,11 @@ async fn attach_precall_context(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let derived = attendee_emails.as_deref().and_then(|emails| {
-        crate::coach::crosscall::derive_counterpart_domain(emails, self_email.as_deref())
+        crate::coach::crosscall::derive_counterpart_domain(
+            emails,
+            self_email.as_deref(),
+            self_site.as_deref(),
+        )
     });
     let manual = company_domain
         .as_deref()
@@ -6868,12 +6873,17 @@ pub async fn get_company_call_history(
 ) -> Result<CompanyCallHistory, String> {
     let settings = load_settings_sync(&app);
     let self_email = settings.integrations.google_calendar.google_email.clone();
+    let self_site = settings.founder.website.clone();
     let domain = company_domain
         .as_deref()
         .and_then(crate::coach::crosscall::normalize_company_key)
         .or_else(|| {
             attendee_emails.as_deref().and_then(|emails| {
-                crate::coach::crosscall::derive_counterpart_domain(emails, self_email.as_deref())
+                crate::coach::crosscall::derive_counterpart_domain(
+                    emails,
+                    self_email.as_deref(),
+                    self_site.as_deref(),
+                )
             })
         });
     let Some(domain) = domain else {
@@ -8846,9 +8856,9 @@ fn render_transcript_md(
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", session.session.title));
     out.push_str(&format!(
-        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n\n",
-        session.session.started_at,
-        session.session.duration_sec,
+        "- Started: {}\n- Length: {}\n- Utterances: {}\n\n",
+        format_started_at(&session.session.started_at),
+        format_call_length(session.session.duration_sec),
         session.utterances.len()
     ));
     out.push_str("## Transcript\n\n");
@@ -8909,9 +8919,9 @@ fn render_transcript_coaching_md(
     let fired_cards = session.guidance.iter().filter(|g| g.suppressed.is_none()).count();
     let advice = (session.nudges.len() - fired_nudges) + (session.guidance.len() - fired_cards);
     out.push_str(&format!(
-        "- Started: {}\n- Duration: {}s\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}{}\n\n",
-        session.session.started_at,
-        session.session.duration_sec,
+        "- Started: {}\n- Length: {}\n- Utterances: {}\n- Coaching: {} nudge{}, {} guidance card{}{}\n\n",
+        format_started_at(&session.session.started_at),
+        format_call_length(session.session.duration_sec),
         session.utterances.len(),
         fired_nudges,
         if fired_nudges == 1 { "" } else { "s" },
@@ -9343,9 +9353,9 @@ fn render_transcript_txt(
     let mut out = String::new();
     out.push_str(&format!("{}\n", session.session.title));
     out.push_str(&format!(
-        "Started {} · {}s · {} utterances\n\n",
-        session.session.started_at,
-        session.session.duration_sec,
+        "Started {} · {} · {} utterances\n\n",
+        format_started_at(&session.session.started_at),
+        format_call_length(session.session.duration_sec),
         session.utterances.len()
     ));
     let multi_remote =
@@ -9852,6 +9862,34 @@ fn custom_pdf_blocks(audit: &audit::custom::CustomAudit) -> Vec<PdfBlock> {
 fn format_mmss(t_seconds: f64) -> String {
     let total = t_seconds.max(0.0) as u64;
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// A call's length for the header of an exported/copied transcript. The raw
+/// `397s` this replaced is fine in a log line and unreadable in a document
+/// someone pastes into a doc or an email.
+fn format_call_length(duration_sec: i64) -> String {
+    let total = duration_sec.max(0) as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    match (h, m) {
+        (0, 0) => format!("{s}s"),
+        (0, _) => format!("{m}m {s}s"),
+        _ => format!("{h}h {m}m {s}s"),
+    }
+}
+
+/// The call's start for the same headers. `started_at` is stored RFC3339
+/// with sub-second precision, which reads as machine output in a document;
+/// render it in the reader's LOCAL time, since that's the wall clock they
+/// remember the call happening on. Falls back to the raw string if it
+/// somehow doesn't parse — a header is never worth failing an export over.
+fn format_started_at(started_at: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(started_at) {
+        Ok(dt) => dt
+            .with_timezone(&chrono::Local)
+            .format("%b %-d, %Y at %-I:%M %p")
+            .to_string(),
+        Err(_) => started_at.to_string(),
+    }
 }
 
 /// TODO: implement cloud sharing once services/backend has a stable
@@ -12586,6 +12624,28 @@ mod export_tests {
         format: &str,
     ) -> Result<Vec<u8>, ExportError> {
         super::render_export_content(session, audit_json, format, "FOUNDER", "PROSPECT")
+    }
+
+    #[test]
+    fn call_length_reads_as_a_length_not_a_seconds_count() {
+        assert_eq!(format_call_length(397), "6m 37s");
+        assert_eq!(format_call_length(45), "45s");
+        assert_eq!(format_call_length(3600), "1h 0m 0s");
+        assert_eq!(format_call_length(4935), "1h 22m 15s");
+        // Never renders a negative or a bare number for a zero-length row.
+        assert_eq!(format_call_length(0), "0s");
+        assert_eq!(format_call_length(-5), "0s");
+    }
+
+    #[test]
+    fn started_at_renders_readably_and_never_fails_an_export() {
+        // Local-time rendering makes an exact string assertion machine-
+        // dependent, so assert the shape: no ISO 'T' separator, no offset.
+        let out = format_started_at("2026-06-01T10:00:00Z");
+        assert!(!out.contains('T'), "{out}");
+        assert!(out.contains("2026"), "{out}");
+        // Unparseable input passes through rather than losing the header.
+        assert_eq!(format_started_at("not a date"), "not a date");
     }
 
     fn session_detail() -> store::SessionDetail {
