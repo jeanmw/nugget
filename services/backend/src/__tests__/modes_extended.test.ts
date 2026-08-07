@@ -416,6 +416,101 @@ describe('/v1/modes/ingest-url', () => {
     expect(body.error).toBe('disallowed_content_type');
   });
 
+  // purpose: 'call_context' is the extraction a live coach consumes. The
+  // assertions that matter are the ones protecting the methodology: claims
+  // stay labelled as claims, and a content-free page reports itself rather
+  // than returning a summary inferred from the domain.
+  it('call_context: quarantines claims and surfaces named entities', async () => {
+    const html =
+      '<html><head><title>Acme</title></head><body><p>Acme Flow saves teams 10 hours a week.</p></body></html>';
+    const extraction = {
+      title: 'Acme — Ops automation',
+      insufficient_content: false,
+      who_they_are: 'Acme sells ops automation to mid-market logistics teams.',
+      named_entities: ['Acme Flow', 'Riley Chen (VP Ops)'],
+      their_vocabulary: ['lane'],
+      stated_claims: ['Teams save 10 hours a week'],
+      not_stated: ['pricing'],
+    };
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [
+        () =>
+          new Response(html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        () => anthropicJson({ content: [{ text: JSON.stringify(extraction) }] }),
+      ],
+    };
+    const { db, app } = makeApp({ dnsLookup: publicIpv4, fetchImpl: makeFetchImpl(plan) });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://acme.com', purpose: 'call_context' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ingested: { summary: string; key_concepts: string[]; insufficient_content?: boolean };
+    };
+    // The claim must never read as established fact.
+    expect(body.ingested.summary).toContain('THEY CLAIM');
+    expect(body.ingested.summary).toContain('10 hours a week');
+    expect(body.ingested.summary).toContain('NOT STATED');
+    // Entities are what let the coach avoid flagging real names as vague.
+    expect(body.ingested.key_concepts).toContain('Acme Flow');
+    expect(body.ingested.key_concepts).toContain('lane');
+    expect(body.ingested.insufficient_content).toBe(false);
+  });
+
+  it('call_context: a content-free page reports itself instead of guessing', async () => {
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [
+        () =>
+          new Response('<html><body><nav>Home</nav></body></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        () =>
+          anthropicJson({
+            content: [
+              {
+                text: JSON.stringify({
+                  title: 'Acme',
+                  insufficient_content: true,
+                  who_they_are: '',
+                  named_entities: [],
+                  their_vocabulary: [],
+                  stated_claims: [],
+                  not_stated: [],
+                }),
+              },
+            ],
+          }),
+      ],
+    };
+    const { db, app } = makeApp({ dnsLookup: publicIpv4, fetchImpl: makeFetchImpl(plan) });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://acme.com', purpose: 'call_context' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ingested: { summary: string; key_concepts: string[]; insufficient_content?: boolean };
+    };
+    expect(body.ingested.insufficient_content).toBe(true);
+    expect(body.ingested.summary).toBe('');
+    expect(body.ingested.key_concepts).toEqual([]);
+  });
+
   it('happy path: HTML page summarised via haiku', async () => {
     const html =
       '<html><head><title>Pitch Tips</title></head><body><script>x</script><p>Pitch crisply, avoid hype, anchor to past outcomes.</p></body></html>';

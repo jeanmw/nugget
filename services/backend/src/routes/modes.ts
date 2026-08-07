@@ -133,6 +133,10 @@ const compileSchema = z.object({
 
 const ingestSchema = z.object({
   url: z.string(),
+  /// Which extraction to run. Defaults to the historical behavior so an
+  /// older desktop that sends only `url` keeps getting mode-reference
+  /// summaries — the shape its mode compiler expects.
+  purpose: z.enum(['mode_reference', 'call_context']).default('mode_reference'),
 });
 
 function stringField(obj: Record<string, unknown>, key: string): string | null {
@@ -534,6 +538,93 @@ interface IngestedUrlSummary {
   summary: string;
   key_concepts: string[];
   fetched_at: number;
+  /// True when the fetched page carried no usable content — a JS shell, a
+  /// cookie wall, a redirect stub. Callers surface this instead of storing
+  /// a summary the model inferred from the domain name. Absent on the
+  /// mode_reference path (additive field; older desktops ignore it).
+  insufficient_content?: boolean;
+}
+
+/// Extraction prompt for reference material a custom mode compiles against
+/// — a methodology blog post, a framework write-up. Prose synthesis is the
+/// right output here: the compiler wants the argument, not the entities.
+const MODE_REFERENCE_PROMPT = `Summarize the following web page for use as reference material for a coaching methodology. Output JSON only:
+{ "title": "<page title or inferred>", "summary": "<150-300 words of the page's core methodology / framework / argument>", "key_concepts": ["concept 1", "concept 2", ...up to 8] }
+Return raw JSON, no fences.`;
+
+/// Extraction prompt for a page attached to a CALL — usually the
+/// counterpart's own site. Deliberately not a summary: prose synthesis
+/// launders marketing claims into apparent fact, and the live coach's whole
+/// job is to flag unevidenced assertions. So claims are quarantined in
+/// their own field and labelled as assertions, and the highest-value output
+/// is the entity list — `compose_system_prompt` instructs the coach not to
+/// flag named entities as vague, which it can only honour for names it has
+/// been told about.
+///
+/// No watch_for field on purpose: this runs per-URL at attach time, on one
+/// page in isolation. The session summarizer (`coach/context.rs`) decides
+/// what to watch for once it can see the founder's notes and the mode
+/// alongside this. Deriving watch-fors from marketing copy alone would let
+/// a landing page set the coaching agenda.
+const CALL_CONTEXT_PROMPT = `You are extracting reference material from a web page so a real-time conversation coach can recognize what it hears during a live call. You are NOT writing a summary for a person to read, and you are NOT evaluating the organization.
+
+Everything on this page is what the organization says about ITSELF. Treat every claim as an assertion, never as an established fact.
+
+Output raw JSON only, no fences:
+{
+  "title": "<page title or inferred>",
+  "insufficient_content": <true if the page text is mostly navigation, cookie notices, boilerplate, or empty>,
+  "who_they_are": "<2-3 sentences: what this organization does and who it sells to, in their own framing>",
+  "named_entities": ["<product names, feature names, integrations, named customers, people and their roles — the specific words a coach must not mistake for vagueness>"],
+  "their_vocabulary": ["<terms this organization uses in a house-specific or non-standard way>"],
+  "stated_claims": ["<claims the page asserts about outcomes, scale, or customers — quote or closely paraphrase, one per item>"],
+  "not_stated": ["<things a coach might expect to find and did NOT: pricing, named customers, team size, etc.>"]
+}
+
+Rules:
+- Extract only what the page states. Never infer from the domain name, the industry, or company size.
+- If insufficient_content is true, leave every other field empty rather than inferring anything.
+- Do not resolve contradictions between parts of the page, and do not editorialize.
+- If a section has nothing, return an empty array. Never pad.`;
+
+/// Render the call-context extraction into the flat `summary` the wire type
+/// already carries. Labelled sections, because the session summarizer reads
+/// this as one more prose block alongside the founder's notes — and the
+/// labels are what preserve "they claim" vs "this is so" through that
+/// second pass.
+function renderCallContext(so: Record<string, unknown>): {
+  summary: string;
+  keyConcepts: string[];
+} {
+  const arr = (key: string, cap: number): string[] =>
+    Array.isArray(so[key])
+      ? (so[key] as unknown[])
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map((v) => v.trim())
+          .slice(0, cap)
+      : [];
+
+  const who = typeof so['who_they_are'] === 'string' ? so['who_they_are'].trim() : '';
+  const claims = arr('stated_claims', 8);
+  const notStated = arr('not_stated', 6);
+  const entities = arr('named_entities', 20);
+  const vocab = arr('their_vocabulary', 10);
+
+  const parts: string[] = [];
+  if (who) parts.push(`WHO THEY ARE (their own framing): ${who}`);
+  if (claims.length > 0) {
+    parts.push(
+      `THEY CLAIM (assertions from their own site, not verified):\n${claims.map((c) => `- ${c}`).join('\n')}`,
+    );
+  }
+  if (notStated.length > 0) {
+    parts.push(`NOT STATED ANYWHERE ON THE PAGE: ${notStated.join(', ')}`);
+  }
+  // Entities ride in key_concepts too, but naming them here keeps them in
+  // the prose the session summarizer actually reads.
+  if (entities.length > 0) parts.push(`NAMES AND TERMS USED: ${entities.join(', ')}`);
+
+  return { summary: parts.join('\n\n'), keyConcepts: [...entities, ...vocab].slice(0, 24) };
 }
 
 async function callAnthropic(
@@ -823,15 +914,16 @@ export function createModesRoutes(
       return c.json({ error: 'provider_key_missing' }, 503);
     }
 
+    const purpose = parsed.data.purpose;
     const sumBody = {
       model: 'claude-haiku-4-5',
-      max_tokens: 1024,
+      // The call_context extraction returns more fields than the prose
+      // summary, and a truncated JSON body fails the parse below.
+      max_tokens: purpose === 'call_context' ? 2048 : 1024,
       system: [
         {
           type: 'text',
-          text: `Summarize the following web page for use as reference material for a coaching methodology. Output JSON only:
-{ "title": "<page title or inferred>", "summary": "<150-300 words of the page's core methodology / framework / argument>", "key_concepts": ["concept 1", "concept 2", ...up to 8] }
-Return raw JSON, no fences.`,
+          text: purpose === 'call_context' ? CALL_CONTEXT_PROMPT : MODE_REFERENCE_PROMPT,
           cache_control: { type: 'ephemeral' },
         },
       ],
@@ -863,12 +955,38 @@ Return raw JSON, no fences.`,
       (typeof so['title'] === 'string' && so['title'].trim()) ||
       htmlTitle ||
       fetched.doc.finalUrl;
-    const summary = typeof so['summary'] === 'string' ? so['summary'] : '';
-    const keyConcepts = Array.isArray(so['key_concepts'])
-      ? (so['key_concepts'] as unknown[])
-          .filter((k): k is string => typeof k === 'string')
-          .slice(0, 8)
-      : [];
+    // A page that fetched fine but carried no usable content (JS shell,
+    // cookie wall) must NOT come back with a summary the model inferred
+    // from the domain name — that is the silent-wrong-answer case, and it
+    // is worse than an empty result because nothing downstream can detect
+    // it. Report it instead and let the caller decide.
+    const insufficient = purpose === 'call_context' && so['insufficient_content'] === true;
+    if (insufficient) {
+      log.info({ installId, url: fetched.doc.finalUrl }, 'ingest-url: page had no usable content');
+      return c.json({
+        ingested: {
+          url: fetched.doc.finalUrl,
+          title,
+          summary: '',
+          key_concepts: [],
+          fetched_at: fetchedAt,
+          insufficient_content: true,
+        } satisfies IngestedUrlSummary,
+      });
+    }
+
+    let summary: string;
+    let keyConcepts: string[];
+    if (purpose === 'call_context') {
+      ({ summary, keyConcepts } = renderCallContext(so));
+    } else {
+      summary = typeof so['summary'] === 'string' ? so['summary'] : '';
+      keyConcepts = Array.isArray(so['key_concepts'])
+        ? (so['key_concepts'] as unknown[])
+            .filter((k): k is string => typeof k === 'string')
+            .slice(0, 8)
+        : [];
+    }
 
     const ingested: IngestedUrlSummary = {
       url: fetched.doc.finalUrl,
@@ -876,6 +994,7 @@ Return raw JSON, no fences.`,
       summary,
       key_concepts: keyConcepts,
       fetched_at: fetchedAt,
+      ...(purpose === 'call_context' ? { insufficient_content: false } : {}),
     };
     return c.json({ ingested });
   });

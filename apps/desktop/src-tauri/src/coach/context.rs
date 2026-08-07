@@ -73,11 +73,20 @@ pub struct AttachedDocument {
     pub data: Vec<u8>,
 }
 
+/// An attached link. `extract` is the backend's `call_context` extraction of
+/// the page (entities, their own claims labelled as claims, what the page
+/// does NOT say) when ingestion succeeded; `None` when it failed, hasn't
+/// landed yet, or the page carried nothing usable.
+pub struct AttachedUrl {
+    pub url: String,
+    pub extract: Option<String>,
+}
+
 pub struct SessionContextBundle {
     pub prospect_notes: String,
     pub call_notes: String,
     pub files: Vec<AttachedDocument>,
-    pub urls: Vec<String>,
+    pub urls: Vec<AttachedUrl>,
 }
 
 impl SessionContextBundle {
@@ -115,7 +124,15 @@ pub fn load_session_context(
     for att in &session_detail.attachments {
         if att.kind == "url" {
             if let Some(url) = &att.url {
-                urls.push(url.clone());
+                urls.push(AttachedUrl {
+                    url: url.clone(),
+                    extract: att
+                        .summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                });
             }
         } else if att.kind == "file" {
             if let Some(rel) = &att.data_path {
@@ -142,16 +159,10 @@ pub fn load_session_context(
     }
 }
 
-/// Call Haiku once with the full SessionContextBundle and return the
-/// structured summary string. The caller is responsible for persisting it.
-pub async fn generate_live_context_summary(
-    bundle: &SessionContextBundle,
-    install_id: &str,
-    mode: &str,
-) -> Result<String> {
-    let mut content_blocks: Vec<serde_json::Value> = Vec::new();
-
-    // Build the text block: notes + URLs
+/// Assemble the notes + links half of the summarizer's user prompt. Pure and
+/// separate from the network call so the URL-block rules below stay testable
+/// — they are the part that carries the methodology through the second pass.
+fn build_text_input(bundle: &SessionContextBundle) -> String {
     let mut text_parts = String::new();
 
     if !bundle.prospect_notes.is_empty() {
@@ -164,11 +175,40 @@ pub async fn generate_live_context_summary(
         text_parts.push_str(&bundle.call_notes);
         text_parts.push_str("\n\n");
     }
-    for url in &bundle.urls {
-        text_parts.push_str("## Attached URL\n");
-        text_parts.push_str(url);
-        text_parts.push_str("\n\n");
+    for link in &bundle.urls {
+        match &link.extract {
+            // The extraction already labels its own sections (WHO THEY ARE
+            // / THEY CLAIM / NOT STATED). Those labels are load-bearing
+            // through this second pass — they're what stops a marketing
+            // claim arriving at the coach as established fact.
+            Some(extract) => {
+                text_parts.push_str(&format!("## Attached page: {}\n", link.url));
+                text_parts.push_str(extract);
+                text_parts.push_str("\n\n");
+            }
+            // Nothing was extracted. Send the bare URL as before, but say
+            // so — otherwise the summarizer treats a URL it cannot open as
+            // material it should reason from, and invents the company.
+            None => {
+                text_parts.push_str(&format!(
+                    "## Attached URL (page content unavailable — do not infer anything about it)\n{}\n\n",
+                    link.url
+                ));
+            }
+        }
     }
+    text_parts
+}
+
+/// Call Haiku once with the full SessionContextBundle and return the
+/// structured summary string. The caller is responsible for persisting it.
+pub async fn generate_live_context_summary(
+    bundle: &SessionContextBundle,
+    install_id: &str,
+    mode: &str,
+) -> Result<String> {
+    let mut content_blocks: Vec<serde_json::Value> = Vec::new();
+    let text_parts = build_text_input(bundle);
 
     if !text_parts.is_empty() {
         content_blocks.push(serde_json::json!({
@@ -413,4 +453,58 @@ pub async fn maybe_summarize_and_save(
 
     tracing::info!(session_id = %session_id, "live context summarization: persisted to DB");
     Some(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(urls: Vec<AttachedUrl>) -> SessionContextBundle {
+        SessionContextBundle {
+            prospect_notes: String::new(),
+            call_notes: String::new(),
+            files: vec![],
+            urls,
+        }
+    }
+
+    #[test]
+    fn an_extracted_page_reaches_the_summarizer_verbatim() {
+        // The extraction's own labels must survive into the prompt — they
+        // are what keep "they claim X" from becoming "X" after this pass.
+        let extract = "WHO THEY ARE (their own framing): Acme sells ops automation.\n\nTHEY CLAIM (assertions from their own site, not verified):\n- Teams save 10 hours a week";
+        let out = build_text_input(&bundle(vec![AttachedUrl {
+            url: "https://acme.com".into(),
+            extract: Some(extract.into()),
+        }]));
+        assert!(out.contains("## Attached page: https://acme.com"), "{out}");
+        assert!(out.contains("THEY CLAIM"), "{out}");
+        assert!(out.contains("10 hours a week"), "{out}");
+    }
+
+    #[test]
+    fn an_unfetched_link_tells_the_summarizer_not_to_infer() {
+        // Ingestion may not have landed (or may have failed). A bare URL with
+        // no caveat invites the summarizer to invent the company from the
+        // domain name, which then reaches the coach as fact.
+        let out = build_text_input(&bundle(vec![AttachedUrl {
+            url: "https://acme.com".into(),
+            extract: None,
+        }]));
+        assert!(out.contains("https://acme.com"), "{out}");
+        assert!(out.contains("do not infer"), "{out}");
+        assert!(!out.contains("## Attached page:"), "{out}");
+    }
+
+    #[test]
+    fn notes_still_lead_and_empty_input_stays_empty() {
+        let mut b = bundle(vec![]);
+        b.prospect_notes = "VP Ops at Acme".into();
+        b.call_notes = "second call".into();
+        let out = build_text_input(&b);
+        assert!(out.starts_with("## About the prospect"), "{out}");
+        assert!(out.contains("## Context for this call"), "{out}");
+
+        assert_eq!(build_text_input(&bundle(vec![])), "");
+    }
 }

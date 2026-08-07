@@ -7886,6 +7886,7 @@ pub async fn attach_file_to_session(
     })?;
 
     Ok(store::AttachmentRow {
+        summary: None,
         id: row_id,
         session_id,
         bucket: String::new(),
@@ -7934,6 +7935,44 @@ pub async fn attach_url_to_session(
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
     .map_err(|e| format!("db error: {e}"))?;
 
+    // Fetch + extract in the background. Deliberately detached rather than
+    // awaited: attaching a URL happens on "Save & start recording", and a
+    // 10-20s fetch there would sit between the founder clicking start and
+    // the call recording. If it hasn't landed by the time the session
+    // starts, `load_session_context` falls back to sending the bare URL —
+    // exactly what every attachment did before this existed.
+    {
+        let app = app.clone();
+        let db_ingest = Arc::clone(&db);
+        let url_for_ingest = trimmed.clone();
+        tokio::spawn(async move {
+            match ingest_url_with_purpose(&app, &url_for_ingest, "call_context").await {
+                Ok(ingested) if ingested.insufficient_content => {
+                    tracing::info!(
+                        url = %url_for_ingest,
+                        "attachment ingest: page carried no usable content, leaving summary unset"
+                    );
+                }
+                Ok(ingested) if ingested.summary.trim().is_empty() => {
+                    tracing::info!(url = %url_for_ingest, "attachment ingest: empty summary, leaving unset");
+                }
+                Ok(ingested) => {
+                    let summary = ingested.summary;
+                    if let Err(e) = tokio::task::spawn_blocking(move || {
+                        db_ingest.set_attachment_summary(row_id, &summary)
+                    })
+                    .await
+                    {
+                        tracing::warn!(row_id, "attachment ingest: persist failed: {e:?}");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(url = %url_for_ingest, "attachment ingest failed: {e}");
+                }
+            }
+        });
+    }
+
     Ok(store::AttachmentRow {
         id: row_id,
         session_id,
@@ -7945,6 +7984,9 @@ pub async fn attach_url_to_session(
         data_path: None,
         url: Some(trimmed),
         created_at: now,
+        // Ingestion is still in flight; the row is re-read from the DB
+        // wherever the summary actually matters.
+        summary: None,
     })
 }
 
@@ -11657,12 +11699,17 @@ pub async fn delete_custom_mode(app: tauri::AppHandle, id: String) -> Result<(),
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ingest_url(
-    app: tauri::AppHandle,
-    url: String,
+/// Fetch + extract a URL on the backend. `purpose` selects the extraction:
+/// `mode_reference` gives the prose summary a custom mode compiles against;
+/// `call_context` gives the entity/claim extraction a live coach consumes
+/// (see `CALL_CONTEXT_PROMPT` in the backend's modes route for why those
+/// are different jobs).
+async fn ingest_url_with_purpose(
+    app: &tauri::AppHandle,
+    url: &str,
+    purpose: &str,
 ) -> Result<crate::coach::custom_mode::IngestedUrl, String> {
-    let install_id_str = install_id(&app);
+    let install_id_str = install_id(app);
     // Matches backend's 8s per-fetch timeout, plus a bit for the
     // summariser call on the same request.
     let client = reqwest::Client::builder()
@@ -11670,7 +11717,7 @@ pub async fn ingest_url(
         .build()
         .map_err(|e| format!("build http client: {e}"))?;
 
-    let body = serde_json::json!({ "url": url });
+    let body = serde_json::json!({ "url": url, "purpose": purpose });
 
     let resp = backend::authed_request(
         &client,
@@ -11690,6 +11737,14 @@ pub async fn ingest_url(
     }
     let parsed: R = backend_json(resp, "ingest url").await?;
     Ok(parsed.ingested)
+}
+
+#[tauri::command]
+pub async fn ingest_url(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<crate::coach::custom_mode::IngestedUrl, String> {
+    ingest_url_with_purpose(&app, &url, "mode_reference").await
 }
 
 #[tauri::command]

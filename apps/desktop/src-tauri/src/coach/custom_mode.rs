@@ -328,6 +328,12 @@ pub struct IngestedUrl {
     #[serde(default)]
     pub key_concepts: Vec<String>,
     pub fetched_at: i64,
+    /// Backend reported the page carried nothing usable (JS shell, cookie
+    /// wall). `summary` is empty in that case and must not be stored — a
+    /// blank block is better than one the model inferred from the domain.
+    /// Absent on the mode_reference path, hence the default.
+    #[serde(default)]
+    pub insufficient_content: bool,
 }
 
 #[cfg(test)]

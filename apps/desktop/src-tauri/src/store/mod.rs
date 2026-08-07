@@ -159,6 +159,13 @@ pub struct AttachmentRow {
     pub url: Option<String>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    /// Extracted page content for a `url` attachment, written by the
+    /// background ingestion in `attach_url_to_session`. `None` means not
+    /// fetched yet, or the page carried nothing usable — either way the
+    /// session summarizer falls back to sending the bare URL, which is
+    /// what it did for every attachment before ingestion existed.
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -534,6 +541,7 @@ impl Store {
         // Generated once at session start from prospect/call attachments;
         // injected into the live coach and guidance prompts each tick.
         add_column_if_missing(&conn, "sessions", "live_context_summary", "TEXT")?;
+        add_column_if_missing(&conn, "session_attachments", "summary", "TEXT")?;
         // Most-recent email draft per session: JSON blob {kind, subject, body, generated_at}.
         // Nullable; sessions without a draft show empty state.
         add_column_if_missing(&conn, "sessions", "last_email_draft", "TEXT")?;
@@ -1237,7 +1245,7 @@ impl Store {
             .unwrap_or_default();
 
         let mut att_stmt = conn.prepare(
-            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
+            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at, summary
              FROM session_attachments WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let all_attachments: Vec<AttachmentRow> = att_stmt
@@ -1253,6 +1261,7 @@ impl Store {
                     data_path: row.get(7)?,
                     url: row.get(8)?,
                     created_at: row.get(9)?,
+                    summary: row.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1644,7 +1653,7 @@ impl Store {
     pub fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
+            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at, summary
              FROM session_attachments WHERE session_id = ?1 ORDER BY id ASC",
         )?;
         let rows: Vec<AttachmentRow> = stmt
@@ -1660,6 +1669,7 @@ impl Store {
                     data_path: row.get(7)?,
                     url: row.get(8)?,
                     created_at: row.get(9)?,
+                    summary: row.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1669,7 +1679,7 @@ impl Store {
     pub fn get_attachment(&self, id: i64) -> Result<AttachmentRow> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at
+            "SELECT id, session_id, bucket, kind, name, mime_type, size_bytes, data_path, url, created_at, summary
              FROM session_attachments WHERE id = ?1",
             rusqlite::params![id],
             |row| {
@@ -1684,10 +1694,23 @@ impl Store {
                     data_path: row.get(7)?,
                     url: row.get(8)?,
                     created_at: row.get(9)?,
+                    summary: row.get(10)?,
                 })
             },
         )
         .map_err(|e| anyhow::anyhow!("attachment {id} not found: {e}"))
+    }
+
+    /// Store the extracted page content for a `url` attachment. Called from
+    /// the detached ingestion task, so the row may have been deleted by the
+    /// time it lands — a zero-row update is expected, not an error.
+    pub fn set_attachment_summary(&self, id: i64, summary: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "UPDATE session_attachments SET summary = ?2 WHERE id = ?1",
+            rusqlite::params![id, summary],
+        )?;
+        Ok(())
     }
 
     pub fn delete_attachment(&self, id: i64) -> Result<()> {

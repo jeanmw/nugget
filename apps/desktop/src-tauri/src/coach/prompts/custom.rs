@@ -316,6 +316,7 @@ mod tests {
                     summary: "...".into(),
                     key_concepts: vec![],
                     fetched_at: 1_700_000_000_000,
+                    insufficient_content: false,
                 }],
                 compiled_at: 1_700_000_000_000,
                 compiler_model: "claude-sonnet-4-6".into(),

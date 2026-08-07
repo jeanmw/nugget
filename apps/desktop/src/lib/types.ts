@@ -12,6 +12,11 @@ export interface AttachmentRow {
   dataPath: string | null;
   url: string | null;
   createdAt: string;
+  /** Extracted page content for a `url` attachment. Written by a background
+   *  ingestion after the row is created, so it is null on the row returned
+   *  from `attachUrlToSession` and populated on a later read. Null also
+   *  means the fetch failed or the page carried nothing usable. */
+  summary?: string | null;
 }
 export type UtteranceId = string;
 export type NudgeId = string;
