@@ -1573,11 +1573,20 @@ pub(crate) async fn spawn_coach_layer(
             Some(crate::coach::prompts::custom::guidance_system_prompt(cm)),
         ),
     };
+    // General is observation-only by construction: it reports facts about the
+    // shape of a conversation and never advises on content. A founder
+    // directive ("push me when I ramble") is content advice, so it must not
+    // reach this coach — the silence is structural, not a preference.
+    let allow_founder_directives = !matches!(
+        target,
+        CoachTarget::Builtin(crate::coach::BuiltinMode::General)
+    );
     let coach_system_prompt = crate::coach::compose_system_prompt(
         &coach_base,
         ctx.founder_context.as_deref(),
         ctx.context_for_prompts.as_deref(),
         ctx.cross_call_context.as_deref(),
+        allow_founder_directives,
     );
     let guidance_system_prompt = guidance_base.map(|base| {
         crate::coach::compose_system_prompt(
@@ -1585,6 +1594,7 @@ pub(crate) async fn spawn_coach_layer(
             ctx.founder_context.as_deref(),
             ctx.context_for_prompts.as_deref(),
             ctx.cross_call_context.as_deref(),
+            allow_founder_directives,
         )
     });
 

@@ -78,6 +78,9 @@ pub async fn answer_question(
         context.founder.as_deref(),
         context.session.as_deref(),
         context.cross_call.as_deref(),
+        // Ask answers questions about a transcript; a live-coaching directive
+        // ("push me when I ramble") has nothing to act on here.
+        false,
     );
     let user_prompt = build_user_prompt(utterances, question, user_label, counterpart_label);
 
@@ -185,6 +188,7 @@ mod tests {
             Some("Building an AI notetaker for founders"),
             Some("PROSPECT: VP Ops at Acme. KEY TERMS: Atlas RF Studio"),
             Some("### Acme intro\nThey lose 3 customers a month"),
+            false,
         );
         assert!(composed.contains("## Founder context"), "{composed}");
         assert!(composed.contains("## Session context"), "{composed}");
@@ -200,7 +204,7 @@ mod tests {
         // A session with no notes, no company key, and an empty founder
         // profile must produce exactly the old prompt — no stray headers.
         let base = system_prompt("FOUNDER", "PROSPECT");
-        let composed = crate::coach::compose_system_prompt(&base, None, None, None);
+        let composed = crate::coach::compose_system_prompt(&base, None, None, None, false);
         assert_eq!(composed, base);
     }
 

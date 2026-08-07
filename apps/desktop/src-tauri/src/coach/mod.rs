@@ -145,6 +145,14 @@ pub trait ModelProvider: Send + Sync {
 /// composed string caches cleanly across every tick via Anthropic's
 /// prompt-caching header.
 ///
+/// `allow_founder_directives` opens the founder block's DIRECTIVE clause —
+/// "push me when I ramble" is the user configuring their coach, not a fact
+/// about them, so it legitimately generates nudges. It is FALSE for General
+/// (observation-only by construction — a directive would turn it into an
+/// advice-giver, and that silence is structural, not a setting) and for the
+/// Ask surface (answers questions about a transcript; live-coaching
+/// instructions don't apply). Descriptions never generate in any mode.
+///
 /// `live_context_summary` is the output of `coach::context::maybe_summarize_and_save`;
 /// `cross_call_context` the output of `coach::crosscall::build_cross_call_context`.
 /// Pass `None` when the session has no context or when the user has disabled
@@ -154,21 +162,29 @@ pub fn compose_system_prompt(
     founder_context: Option<&str>,
     live_context_summary: Option<&str>,
     cross_call_context: Option<&str>,
+    allow_founder_directives: bool,
 ) -> String {
     let mut prompt = base.to_string();
 
     let founder = founder_context.map(|s| s.trim()).filter(|s| !s.is_empty());
     if let Some(ctx) = founder {
         prompt.push_str("\n\n## Founder context\n");
-        prompt.push_str(
-            "The following is background about the founder running this call. Use it ONLY to:\n",
-        );
+        if allow_founder_directives {
+            prompt.push_str("Background about the founder running this call. Two kinds of statement can appear here and they carry DIFFERENT permissions — read for which kind you're looking at before acting.\n\n");
+        } else {
+            prompt.push_str("Background about the founder running this call.\n\n");
+        }
+        prompt.push_str("DESCRIPTIONS — what they're building, who it's for, their background and expertise. Use these ONLY to:\n");
         prompt.push_str(
             "- Recognize when the founder is speaking from domain expertise vs. pitching\n",
         );
         prompt.push_str("- Interpret jargon the founder uses naturally\n");
         prompt.push_str("- Calibrate which nudges to fire (a founder who's a domain expert needs different nudges than a novice in the same domain)\n");
-        prompt.push_str("Do NOT use this to fill gaps in what's known about the prospect. Do NOT generate nudges based on the founder's identity. The call is about THE PROSPECT, not the founder.\n\n");
+        prompt.push_str("NEVER generate a nudge FROM a description, and never use one to fill gaps in what's known about the other party. A description is the founder's own unverified account of their own work — a coach that reasons from it loses the ability to notice them over-claiming, which is the failure every call type here cares about. The call is about THE OTHER PARTY, not the founder.\n");
+        if allow_founder_directives {
+            prompt.push_str("\nDIRECTIVES — statements about how they want to be coached (\"I talk too much, push me on it\", \"flag it when I pitch too early\", \"I go easy on pricing\"). These are the founder configuring you, not facts to coach from, so they DO carry nudge authority: when the behavior a directive names actually occurs in the transcript, surface it. Two limits — fire on observed behavior only, never pre-emptively, and never comment on the founder's identity or character.\n");
+        }
+        prompt.push_str("\n");
         prompt.push_str(ctx);
     }
 
@@ -204,6 +220,45 @@ pub fn compose_system_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptions_never_generate_in_any_mode() {
+        // The permission that must hold everywhere: the founder's account of
+        // their own work is unverified self-assertion, and a coach reasoning
+        // from it loses the ability to notice them over-claiming.
+        for allow in [true, false] {
+            let p = compose_system_prompt("BASE", Some("Building an AI notetaker"), None, None, allow);
+            assert!(p.contains("DESCRIPTIONS"), "{p}");
+            assert!(p.contains("NEVER generate a nudge FROM a description"), "{p}");
+        }
+    }
+
+    #[test]
+    fn directives_carry_nudge_authority_only_when_allowed() {
+        let ctx = Some("I talk too much. Push me when I ramble.");
+        let allowed = compose_system_prompt("BASE", ctx, None, None, true);
+        assert!(allowed.contains("DIRECTIVES"), "{allowed}");
+        assert!(allowed.contains("DO carry nudge authority"), "{allowed}");
+        // Fires on observed behavior, never pre-emptively — the guard that
+        // stops it becoming commentary on the founder.
+        assert!(allowed.contains("never pre-emptively"), "{allowed}");
+
+        // General is observation-only by construction; a directive would turn
+        // it into an advice-giver.
+        let denied = compose_system_prompt("BASE", ctx, None, None, false);
+        assert!(!denied.contains("DIRECTIVES"), "{denied}");
+        assert!(denied.contains("DESCRIPTIONS"), "{denied}");
+        // The founder's text still rides along for jargon/calibration.
+        assert!(denied.contains("Push me when I ramble"), "{denied}");
+    }
+
+    #[test]
+    fn an_empty_founder_profile_adds_no_block_either_way() {
+        for allow in [true, false] {
+            assert_eq!(compose_system_prompt("BASE", None, None, None, allow), "BASE");
+            assert_eq!(compose_system_prompt("BASE", Some("   "), None, None, allow), "BASE");
+        }
+    }
 
     #[test]
     fn builtin_seat_labels_match_historical_tokens() {

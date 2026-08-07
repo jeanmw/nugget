@@ -294,6 +294,9 @@ pub(crate) fn resolve_coach_system_prompt(
         founder_context,
         None,
         None,
+        // Replay re-runs a coach over a stored transcript; it mirrors the
+        // live coach, and General is never replayed through this path.
+        true,
     ))
 }
 
