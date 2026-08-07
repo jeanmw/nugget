@@ -131,6 +131,12 @@ const compileSchema = z.object({
   persona: z.string().nullish(),
 });
 
+/// Below this much recovered text, a page is treated as fragmentary
+/// regardless of the model's own coverage call. Calibrated against real
+/// sites: a static marketing page yields ~4K chars and a client-rendered
+/// one yields ~500, nearly all navigation.
+const THIN_PAGE_CHARS = 1500;
+
 const ingestSchema = z.object({
   url: z.string(),
   /// Which extraction to run. Defaults to the historical behavior so an
@@ -573,7 +579,8 @@ Everything on this page is what the organization says about ITSELF. Treat every 
 Output raw JSON only, no fences:
 {
   "title": "<page title or inferred>",
-  "insufficient_content": <true if the page text is mostly navigation, cookie notices, boilerplate, or empty>,
+  "insufficient_content": <true ONLY if there is literally nothing to extract — no organization name, no tagline, no product name, nothing but navigation and legal boilerplate>,
+  "content_coverage": "<'full' when the page describes what they do; 'partial' when you could only recover fragments such as a tagline, a product name, or a sector>",
   "who_they_are": "<2-3 sentences: what this organization does and who it sells to, in their own framing>",
   "named_entities": ["<product names, feature names, integrations, named customers, people and their roles — the specific words a coach must not mistake for vagueness>"],
   "their_vocabulary": ["<terms this organization uses in a house-specific or non-standard way>"],
@@ -583,7 +590,8 @@ Output raw JSON only, no fences:
 
 Rules:
 - Extract only what the page states. Never infer from the domain name, the industry, or company size.
-- If insufficient_content is true, leave every other field empty rather than inferring anything.
+- A thin page is still worth extracting. If all you can recover is a company name, a tagline, a product name, or a sector, return those and set content_coverage to "partial" — a coach that knows one product name will stop mistaking it for vagueness. Do NOT pad the gap with plausible detail, and do NOT withhold the fragments you do have.
+- Reserve insufficient_content for pages with genuinely nothing: navigation, cookie banners, and legal links only.
 - Do not resolve contradictions between parts of the page, and do not editorialize.
 - If a section has nothing, return an empty array. Never pad.`;
 
@@ -592,7 +600,10 @@ Rules:
 /// this as one more prose block alongside the founder's notes — and the
 /// labels are what preserve "they claim" vs "this is so" through that
 /// second pass.
-function renderCallContext(so: Record<string, unknown>): {
+function renderCallContext(
+  so: Record<string, unknown>,
+  partial: boolean,
+): {
   summary: string;
   keyConcepts: string[];
 } {
@@ -611,6 +622,14 @@ function renderCallContext(so: Record<string, unknown>): {
   const vocab = arr('their_vocabulary', 10);
 
   const parts: string[] = [];
+  // Leads the block so the caveat survives the session summarizer's second
+  // pass. Without it a two-line extraction reads as a complete picture, and
+  // the coach calibrates as though it knows the company.
+  if (partial) {
+    parts.push(
+      'COVERAGE: PARTIAL — most of this page could not be read. Everything below is fragmentary; treat the absence of a detail as unknown, not as a fact about them.',
+    );
+  }
   if (who) parts.push(`WHO THEY ARE (their own framing): ${who}`);
   if (claims.length > 0) {
     parts.push(
@@ -978,7 +997,15 @@ export function createModesRoutes(
     let summary: string;
     let keyConcepts: string[];
     if (purpose === 'call_context') {
-      ({ summary, keyConcepts } = renderCallContext(so));
+      // Coverage is model-assessed, with a deterministic floor: below this
+      // much recovered text the page is fragmentary whatever the model
+      // says, and the caveat costs nothing when it's wrong. This LABELS the
+      // extraction — it never suppresses it. A page that yields only a
+      // product name is still worth having; the coach that knows one real
+      // name stops flagging it as vague.
+      const partial =
+        so['content_coverage'] === 'partial' || cleanText.length < THIN_PAGE_CHARS;
+      ({ summary, keyConcepts } = renderCallContext(so, partial));
     } else {
       summary = typeof so['summary'] === 'string' ? so['summary'] : '';
       keyConcepts = Array.isArray(so['key_concepts'])

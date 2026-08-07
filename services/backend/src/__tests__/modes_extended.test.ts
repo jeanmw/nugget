@@ -466,6 +466,93 @@ describe('/v1/modes/ingest-url', () => {
     expect(body.ingested.insufficient_content).toBe(false);
   });
 
+  // Modelled on a real client-rendered site: 72KB of HTML reduced to ~500
+  // chars, nearly all navigation, with one tagline and one product name
+  // surviving. Those fragments are exactly what stops the coach flagging a
+  // real product name as vague, so they must be kept — labelled, not dropped.
+  it('call_context: a thin page keeps its fragments and is marked partial', async () => {
+    const html =
+      '<html><head><title>Home | Arena Physica</title></head><body><nav>Thesis Product Services</nav>' +
+      '<p>Atlas RF Studio is now in Beta! Advance humanity&rsquo;s rate of hardware innovation</p></body></html>';
+    const extraction = {
+      title: 'Arena Physica',
+      insufficient_content: false,
+      content_coverage: 'partial',
+      who_they_are: 'Hardware innovation. Their tagline is "advance humanity\'s rate of hardware innovation".',
+      named_entities: ['Arena Physica', 'Atlas RF Studio'],
+      their_vocabulary: [],
+      stated_claims: ['Atlas RF Studio is in beta'],
+      not_stated: ['what the product does', 'pricing', 'customers'],
+    };
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [
+        () =>
+          new Response(html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        () => anthropicJson({ content: [{ text: JSON.stringify(extraction) }] }),
+      ],
+    };
+    const { db, app } = makeApp({ dnsLookup: publicIpv4, fetchImpl: makeFetchImpl(plan) });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://arenaphysica.com', purpose: 'call_context' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ingested: { summary: string; key_concepts: string[]; insufficient_content?: boolean };
+    };
+    // The fragments survive — this is the whole point.
+    expect(body.ingested.insufficient_content).toBe(false);
+    expect(body.ingested.key_concepts).toContain('Atlas RF Studio');
+    expect(body.ingested.summary).toContain('hardware innovation');
+    // ...but they arrive labelled, so a two-line extract can't read as a
+    // complete picture of the company.
+    expect(body.ingested.summary).toContain('COVERAGE: PARTIAL');
+  });
+
+  it('call_context: short pages are marked partial even if the model says otherwise', async () => {
+    const extraction = {
+      title: 'Acme',
+      insufficient_content: false,
+      content_coverage: 'full', // model overconfident; the length floor wins
+      who_they_are: 'Acme does things.',
+      named_entities: ['Acme'],
+      their_vocabulary: [],
+      stated_claims: [],
+      not_stated: [],
+    };
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [
+        () =>
+          new Response('<html><body><p>Acme does things.</p></body></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        () => anthropicJson({ content: [{ text: JSON.stringify(extraction) }] }),
+      ],
+    };
+    const { db, app } = makeApp({ dnsLookup: publicIpv4, fetchImpl: makeFetchImpl(plan) });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://acme.com', purpose: 'call_context' }),
+    });
+    const body = (await res.json()) as { ingested: { summary: string } };
+    expect(body.ingested.summary).toContain('COVERAGE: PARTIAL');
+    expect(body.ingested.summary).toContain('Acme does things');
+  });
+
   it('call_context: a content-free page reports itself instead of guessing', async () => {
     const plan: FetchPlan = {
       calls: [],
