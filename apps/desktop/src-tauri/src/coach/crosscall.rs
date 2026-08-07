@@ -251,7 +251,7 @@ pub fn derive_counterpart_domain(
 
     let mut company_counts: Vec<(String, usize)> = Vec::new();
     let mut freemail_counts: Vec<(String, usize)> = Vec::new();
-    let mut bump = |counts: &mut Vec<(String, usize)>, key: String| {
+    let bump = |counts: &mut Vec<(String, usize)>, key: String| {
         match counts.iter_mut().find(|(k, _)| *k == key) {
             Some((_, n)) => *n += 1,
             None => counts.push((key, 1)),
