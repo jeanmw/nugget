@@ -97,6 +97,7 @@ export default function Practice(): JSX.Element {
     "builtin:skeptical-seed-vc",
   );
   const [coached, setCoached] = useState<boolean>(true);
+  const [scenario, setScenario] = useState<string>("");
 
   // Persona editor (create / edit / fork). Closed when null.
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -343,7 +344,7 @@ export default function Practice(): JSX.Element {
     setStarting(true);
     setError(null);
     try {
-      const sid = await startPracticeSession({ mode, personaId, coached });
+      const sid = await startPracticeSession({ mode, personaId, coached, scenario });
       navigate(
         `/session/live?sid=${encodeURIComponent(sid)}&practice=1${coached ? "" : "&coached=0"}`,
       );
@@ -751,6 +752,39 @@ export default function Practice(): JSX.Element {
               still get the full report afterward.
             </p>
           </button>
+        </div>
+
+        {/* The specific call being rehearsed. Feeds the counterpart (which
+            situation it plays) and, on the coached arm, the coach. */}
+        <div className="mt-6 w-full text-left">
+          <label
+            htmlFor="practice-scenario"
+            className="text-[11px] uppercase tracking-wider text-text-faint"
+          >
+            What are you rehearsing for? (optional)
+          </label>
+          <textarea
+            id="practice-scenario"
+            value={scenario}
+            onChange={(e) => setScenario(e.target.value)}
+            rows={3}
+            maxLength={2000}
+            placeholder="Third call with a mid-market logistics buyer. They went quiet after I sent pricing. I want to get to a pilot decision."
+            className="mt-2 w-full resize-none rounded-lg border border-border-subtle bg-surface-1 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
+          />
+          <p className="mt-1.5 text-[11px] leading-relaxed text-text-faint">
+            Sets the situation your counterpart is in, and what your coach
+            watches for.{" "}
+            {mode.kind === "builtin" && mode.id === "discovery" ? (
+              <>
+                On a discovery call they still won&rsquo;t know your product,
+                whatever the scenario says &mdash; a subject who&rsquo;s seen it
+                stops behaving like one.
+              </>
+            ) : (
+              <>Prior contact you describe here is treated as having happened.</>
+            )}
+          </p>
         </div>
 
         {/* Headphones strongly recommended: on speakers the counterpart's

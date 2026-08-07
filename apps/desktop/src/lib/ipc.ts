@@ -528,6 +528,11 @@ export interface StartPracticeSessionOptions {
   mode?: SessionMode;
   personaId?: string;
   coached?: boolean;
+  /** The specific call being rehearsed. Shapes BOTH the counterpart (which
+   *  situation it plays) and, on the coached arm, the coach (so nudges are
+   *  about this call, not a generic one). Discovery deliberately ignores any
+   *  product knowledge it implies — see `persona::scenario_background`. */
+  scenario?: string;
 }
 
 /** Start a practice (spoken AI roleplay) session against any builtin or
@@ -542,6 +547,7 @@ export async function startPracticeSession(
     mode: options.mode ? sessionModeToWire(options.mode) : null,
     personaId: options.personaId ?? null,
     coached: options.coached ?? null,
+    scenario: options.scenario?.trim() || null,
   });
 }
 

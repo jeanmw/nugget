@@ -224,6 +224,47 @@ pub fn founder_background(mode: &SessionMode, founder_context: Option<&str>) -> 
     ))
 }
 
+/// What the founder is rehearsing FOR — the specific situation they typed on
+/// the practice setup screen ("call three with a logistics buyer who's gone
+/// quiet on pricing"). Rust-owned and mode-derived like `founder_background`
+/// and `role_contract`, so no authored persona can widen it.
+///
+/// The load-bearing rule is the discovery carve-out. A scenario naturally
+/// describes prior contact — a demo that happened, an earlier call — and for
+/// Sales and Fundraising that history is legitimate: those role contracts
+/// already assume the counterpart took the meeting knowing roughly what's
+/// being sold. For Discovery it is not. A subject who has seen the product
+/// stops hoarding specifics and starts evaluating a solution, which collapses
+/// the exact dynamic the mode exists to rehearse (dogfood 2026-07-14). So the
+/// scenario sets the character's world and circumstances in every mode, and
+/// in Discovery the product-blindness rule still wins over anything the
+/// scenario says about the founder's solution.
+pub fn scenario_background(mode: &SessionMode, scenario: Option<&str>) -> Option<String> {
+    let ctx = scenario.map(str::trim).filter(|s| !s.is_empty())?;
+    let rules = match mode {
+        SessionMode::Builtin(BuiltinMode::Discovery) => {
+            "- Use it to set WHO YOU ARE and what your world looks like — your role, your pressures, the shape of your day. Be that specific person rather than a generic one.\n\
+             - It does NOT change what you know about the founder's product. Even if the scenario mentions a demo, a previous call, or their solution, your character has still never seen it and must not reference it. That boundary is what makes this rehearsal worth doing.\n\
+             - Never recite the scenario back or acknowledge it exists. You are living it, not reading it."
+        }
+        SessionMode::Builtin(BuiltinMode::Sales) | SessionMode::Builtin(BuiltinMode::Fundraising) => {
+            "- Use it to set who you are and the state of play: prior contact described here DID happen, so pick up from there rather than starting cold.\n\
+             - Anything the scenario doesn't establish still has to be earned in THIS conversation.\n\
+             - Never recite the scenario back or acknowledge it exists. You are living it, not reading it."
+        }
+        _ => {
+            "- Use it to set who you are and the state of play, so your side of the conversation is this specific situation rather than a generic one.\n\
+             - Anything the scenario doesn't establish still has to be earned in THIS conversation.\n\
+             - Never recite the scenario back or acknowledge it exists. You are living it, not reading it."
+        }
+    };
+    Some(format!(
+        "THE SITUATION YOU ARE IN (scenario the founder set up)\n\
+         The founder practicing with you described the call they're rehearsing:\n\n{ctx}\n\n\
+         How your character treats this:\n{rules}"
+    ))
+}
+
 /// The mode-derived BEHAVIORAL contract: who drives the conversation,
 /// when the counterpart speaks, and — the dogfood-critical part — how it
 /// responds to good vs. weak technique. Rust-owned like the safety
@@ -282,6 +323,49 @@ pub fn role_contract(mode: &SessionMode, custom: Option<&CustomMode>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_discovery_scenario_never_grants_product_knowledge() {
+        // The carve-out that matters. A founder rehearsing "call three, they
+        // already saw the demo" would otherwise hand a discovery subject
+        // knowledge of the product — and a subject who has seen the product
+        // stops hoarding specifics and starts evaluating a solution, which
+        // is the exact dynamic the mode exists to rehearse.
+        let b = scenario_background(
+            &SessionMode::Builtin(BuiltinMode::Discovery),
+            Some("Call three with a logistics buyer. They saw the demo last week."),
+        )
+        .expect("block");
+        assert!(b.contains("has still never seen it"), "{b}");
+        assert!(b.contains("must not reference it"), "{b}");
+
+        // Sales and fundraising DO carry prior contact forward — their role
+        // contracts already assume the counterpart took the meeting knowing
+        // roughly what's sold.
+        for mode in [BuiltinMode::Sales, BuiltinMode::Fundraising] {
+            let b = scenario_background(
+                &SessionMode::Builtin(mode),
+                Some("Second call. They saw the demo."),
+            )
+            .expect("block");
+            assert!(b.contains("prior contact described here DID happen"), "{b}");
+            assert!(!b.contains("has still never seen it"), "{b}");
+        }
+    }
+
+    #[test]
+    fn no_scenario_means_no_block_and_it_is_never_recited() {
+        assert!(scenario_background(&SessionMode::Builtin(BuiltinMode::Discovery), None).is_none());
+        assert!(
+            scenario_background(&SessionMode::Builtin(BuiltinMode::Discovery), Some("   ")).is_none()
+        );
+        // Every mode forbids reading the scenario aloud — it's a situation to
+        // inhabit, not a script to acknowledge.
+        for mode in [BuiltinMode::Discovery, BuiltinMode::Sales, BuiltinMode::General] {
+            let b = scenario_background(&SessionMode::Builtin(mode), Some("x")).expect("block");
+            assert!(b.contains("Never recite the scenario back"), "{b}");
+        }
+    }
 
     #[test]
     fn founder_background_is_mode_conditioned_and_none_when_unset() {

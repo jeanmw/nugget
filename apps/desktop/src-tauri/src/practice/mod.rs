@@ -138,6 +138,14 @@ pub struct StartArgs {
     /// what-your-character-knows rules. Both arms get it: it shapes the
     /// counterpart, not the coach.
     pub founder_background: Option<String>,
+    /// Optional scenario block (`persona::scenario_background`) — the
+    /// situation the founder typed on the practice setup screen, wrapped in
+    /// mode-derived rules. Kept separate from `founder_background` because
+    /// the two carry DIFFERENT knowledge boundaries: the founder profile
+    /// says what the character may know about the founder's work, the
+    /// scenario says what situation the character is in. Discovery lets the
+    /// scenario set the world but never lets it grant product knowledge.
+    pub scenario_background: Option<String>,
     pub telemetry: Option<Arc<TelemetryClient>>,
     /// The mic-only source (already started) + its chunk stream.
     pub source: PlatformAudioSource,
@@ -220,6 +228,7 @@ pub async fn start(args: StartArgs) -> Result<()> {
         frame: args.frame,
         turn_policy: args.turn_policy,
         founder_background: args.founder_background,
+        scenario_background: args.scenario_background,
         telemetry: args.telemetry,
         dg_events: args.dg.event_rx,
         segment_rx,
@@ -301,6 +310,7 @@ struct EngineCtx {
     frame: String,
     turn_policy: String,
     founder_background: Option<String>,
+    scenario_background: Option<String>,
     telemetry: Option<Arc<TelemetryClient>>,
     dg_events: mpsc::UnboundedReceiver<DgTurnEvent>,
     segment_rx: mpsc::UnboundedReceiver<SegmentStarted>,
@@ -327,6 +337,7 @@ async fn run_engine(mut ctx: EngineCtx) {
         &ctx.persona,
         &ctx.frame,
         ctx.founder_background.as_deref(),
+        ctx.scenario_background.as_deref(),
     ));
     let turn_policy = Arc::new(ctx.turn_policy.clone());
     let client = reqwest::Client::new();

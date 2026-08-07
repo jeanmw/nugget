@@ -63,10 +63,17 @@ pub fn persona_system_block(
     persona: &PracticePersona,
     frame: &str,
     founder_background: Option<&str>,
+    scenario_background: Option<&str>,
 ) -> String {
-    let background = founder_background
+    // Scenario after founder background: the founder's work is the world,
+    // the scenario is the specific situation inside it. Both precede the
+    // persona prose so an authored persona can colour them but not contradict
+    // the Rust-owned rules they carry.
+    let background = [founder_background, scenario_background]
+        .into_iter()
+        .flatten()
         .map(|b| format!("\n\n{b}"))
-        .unwrap_or_default();
+        .collect::<String>();
     format!(
         "{ROLEPLAY_PREAMBLE}\n\n{frame}{background}\n\n{}\n\n{SPOKEN_DELIVERY_RULES}\n\n{AI_DISCLOSURE_RULES}",
         persona.prompt
@@ -411,7 +418,7 @@ mod tests {
             &SessionMode::Builtin(BuiltinMode::Fundraising),
             None,
         );
-        let block = persona_system_block(&p, &frame, None);
+        let block = persona_system_block(&p, &frame, None, None);
         // The floor is Rust-owned: present regardless of persona prose.
         assert!(block.contains("Never deny being an AI"));
         assert!(block.contains("every word you output is spoken aloud"));
@@ -435,7 +442,7 @@ mod tests {
             Some("AI note-taker for veterinary clinics."),
         )
         .expect("background present");
-        let block = persona_system_block(&p, &frame, Some(&bg));
+        let block = persona_system_block(&p, &frame, Some(&bg), None);
         assert!(block.contains("AI note-taker for veterinary clinics."));
         // Knows/doesn't-know rules are Rust-owned and sit before the
         // persona prose, same contract as the frame.

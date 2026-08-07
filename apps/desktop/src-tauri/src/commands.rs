@@ -4409,6 +4409,7 @@ pub async fn start_practice_session(
     mode: Option<String>,
     persona_id: Option<String>,
     coached: Option<bool>,
+    scenario: Option<String>,
 ) -> Result<String, String> {
     let settings = load_settings_sync(&app);
     if !settings.practice.enabled {
@@ -4420,6 +4421,11 @@ pub async fn start_practice_session(
     // Defaults preserve the Pass-1 call shape (no args → seed VC pitch
     // practice, coached).
     let coached = coached.unwrap_or(true);
+    let scenario_trimmed = scenario
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let persona = match &persona_id {
         Some(id) => load_practice_persona_sync(&app, id)
             .ok_or_else(|| format!("practice persona '{id}' not found"))?,
@@ -4537,6 +4543,14 @@ pub async fn start_practice_session(
             &parsed_mode,
             founder_context.as_deref(),
         ),
+        // The specific call being rehearsed. Separate block from the founder
+        // profile because it answers a different question — that one says
+        // what the character may know about the founder's work, this one
+        // says what situation the character is in.
+        scenario_background: crate::practice::persona::scenario_background(
+            &parsed_mode,
+            scenario_trimmed.as_deref(),
+        ),
         // Mode behavior (who drives, when to speak, reward-good/punish-weak)
         // is a Rust-owned contract over EVERY persona — not persona prose.
         turn_policy: format!(
@@ -4607,8 +4621,15 @@ pub async fn start_practice_session(
         let title = format!("Practice: {}", persona.label);
         let json = practice_json.clone();
         let mode_for_row = wire_mode.clone();
+        let scenario_for_row = scenario_trimmed.clone();
         let row = tokio::task::spawn_blocking(move || {
-            db.create_practice_session(&sid, &started, &title, &mode_for_row, &json)
+            db.create_practice_session(&sid, &started, &title, &mode_for_row, &json)?;
+            // Persisted so the post-call report and Ask can see what was
+            // being rehearsed, same slot a real call's notes use.
+            if let Some(sc) = scenario_for_row.as_deref() {
+                db.merge_precall_context(&sid, Some(sc), None)?;
+            }
+            Ok::<_, anyhow::Error>(())
         })
         .await
         .map_err(|e| format!("spawn_blocking panicked: {e}"))
@@ -4687,7 +4708,13 @@ pub async fn start_practice_session(
             coach_model,
             guidance_model,
             founder_context,
-            context_for_prompts: None,
+            // The coached arm's coach sees the same scenario the
+            // counterpart is playing, so its nudges are about the call
+            // being rehearsed rather than a generic one. Raw, not
+            // Haiku-summarised: setup-box text is already short, and a
+            // summarization pass would add latency to practice start for
+            // no gain.
+            context_for_prompts: scenario_trimmed.clone(),
             cross_call_context: None,
             buffer: Arc::clone(&buffer),
             nudge_tx: nudge_tx.clone(),
