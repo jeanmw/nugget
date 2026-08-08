@@ -2811,6 +2811,29 @@ async fn generate_audit_routed(
     let audit_provider = audit_assignment.provider;
     let audit_model = audit_assignment.model;
 
+    // Same query `run_live_recording` uses, so the report can't know less
+    // about prior calls than the coach that produced it did. Excludes this
+    // session, and practice sessions never key a counterpart so this is
+    // None for them by construction.
+    let cross_call = {
+        let db_x = Arc::clone(db);
+        let sid = session_id.to_string();
+        tokio::task::spawn_blocking(move || -> Option<String> {
+            let domain = db_x.session_counterpart_domain(&sid).ok()??;
+            let rows = db_x
+                .recent_company_calls(&domain, Some(&sid), crate::coach::crosscall::MAX_PRIOR_CALLS)
+                .ok()?;
+            let summaries: Vec<_> = rows
+                .iter()
+                .map(crate::coach::crosscall::extract_prior_call_summary)
+                .collect();
+            crate::coach::crosscall::build_cross_call_context(&summaries)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+
     let mut ctx = audit::AuditContext {
         prospect_context: session_data.prospect_context.clone(),
         call_context: session_data.call_context.clone(),
@@ -2818,6 +2841,7 @@ async fn generate_audit_routed(
         planned_duration_sec: session_data.planned_duration_sec,
         actual_duration_sec: Some(session_data.session.duration_sec),
         participants: None,
+        cross_call,
     };
     let wire_mode = session_data.session.mode.as_str();
 
@@ -4379,22 +4403,15 @@ pub(crate) struct PracticeSessionMeta {
     pub default_arm: String,
 }
 
-/// Counterbalanced default arm: a stable per-install coin flip (FNV-1a
-/// over the install id, low bit). Half the installs see "coached"
-/// pre-selected, half "uncoached"; the user freely overrides, and
-/// telemetry records both the default and the choice so self-selection
-/// stays measurable (the quasi-randomization from the Pass-2 plan).
-pub(crate) fn practice_default_arm(install_id: &str) -> &'static str {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in install_id.as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    if h & 1 == 0 {
-        "coached"
-    } else {
-        "uncoached"
-    }
+/// Which arm the setup screen pre-selects. Was a counterbalanced per-install
+/// hash for the Pass-2 A/B (half coached, half uncoached, so self-selection
+/// stayed measurable). Coaching is the product, so an install landing on
+/// "uncoached" by coin flip showed half of new users the stripped-down
+/// version first. Now always coached; the user still freely overrides and
+/// telemetry still records default-vs-choice, so the uncoached arm stays
+/// reachable and measurable for anyone who wants the unaided rep.
+pub(crate) fn practice_default_arm(_install_id: &str) -> &'static str {
+    "coached"
 }
 
 /// The setup screen reads this to pre-select the coached/uncoached card.
@@ -12424,20 +12441,14 @@ mod practice_session_tests {
     /// The counterbalanced default arm is a pure function of install id:
     /// stable across calls, and both arms actually occur.
     #[test]
-    fn default_arm_is_stable_and_counterbalanced() {
-        let ids: Vec<String> = (0..64).map(|i| format!("install-{i}")).collect();
-        let mut coached = 0;
-        let mut uncoached = 0;
-        for id in &ids {
-            let arm = practice_default_arm(id);
-            assert_eq!(arm, practice_default_arm(id), "must be deterministic");
-            match arm {
-                "coached" => coached += 1,
-                "uncoached" => uncoached += 1,
-                other => panic!("unexpected arm {other}"),
-            }
+    fn default_arm_is_coached_for_every_install() {
+        // Was a 50/50 per-install hash for the Pass-2 A/B. Coaching is the
+        // product, so a coin flip that showed half of new users the
+        // stripped-down version first was the wrong default. The uncoached
+        // arm stays reachable — the setup screen still offers both cards.
+        for i in 0..64 {
+            assert_eq!(practice_default_arm(&format!("install-{i}")), "coached");
         }
-        assert!(coached > 0 && uncoached > 0, "both arms must occur (got {coached}/{uncoached})");
     }
 
     /// Report participants must resolve from BOTH practice_json shapes:

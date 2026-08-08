@@ -451,7 +451,8 @@ export async function regenerateAudit(
  * transcript and return the nudges it would have fired live. Makes N
  * sequential LLM calls (one per coach tick), so it can take 10–60s. The
  * returned rows are transient (id 0) and are not persisted. Used by the
- * review page's ReplayPanel to validate a custom mode against a past call.
+ * `nugget-eval` harness. The review-page panel that used to call this was
+ * removed (dead UI); the command stays because the offline harness needs it.
  */
 export async function replaySessionNudges(
   sessionId: string,

@@ -238,6 +238,17 @@ pub fn build_flex_user_prompt(
         ));
     }
 
+    if let Some(cross) = ctx
+        .cross_call
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(format!(
+            "## Previous calls with this company\nFacts and commitments from earlier calls with the same counterpart, most recent first. Flag anything said today that contradicts them, and note any agreed next step that never came up. Today's call is the source of truth for whatever changed; don't recount this history back.\n{cross}"
+        ));
+    }
+
     sections.push(format!(
         "## Full transcript\n{}",
         render_transcript_neutral(utterances)
@@ -472,6 +483,7 @@ mod tests {
             planned_duration_sec: None,
             actual_duration_sec: None,
             participants: None,
+            cross_call: None,
         };
         let mut state = GeneralCallState::default();
         state.merge(&GeneralCallStatePatch {

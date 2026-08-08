@@ -296,6 +296,12 @@ pub struct AuditContext {
     /// per-mode guardrails (fundraising single-INVESTOR-voice, custom
     /// seat-aware rules) depend on their stability.
     pub participants: Option<Participants>,
+    /// Facts and commitments from prior calls with the same counterpart —
+    /// the same `coach::crosscall` block the live coach carries. The live
+    /// coach could catch "that contradicts what they told you in March" and
+    /// the report could not, which read as the report knowing less than the
+    /// coach that produced it.
+    pub cross_call: Option<String>,
 }
 
 /// Names/roles the transcript evidences, extracted by the classify pass.
@@ -544,6 +550,22 @@ pub fn build_user_prompt_with_labels(
             planned as f64 / 60.0,
             actual as f64 / 60.0,
         ));
+        lines.push(String::new());
+    }
+
+    if let Some(cross) = ctx
+        .cross_call
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push("## Previous calls with this company".to_string());
+        lines.push(
+            "Facts and commitments from earlier calls with the same counterpart, most recent first. Use them to judge TODAY's call:\n             - Flag anything said today that CONTRADICTS what was learned before, naming both versions.\n             - Check whether next steps agreed in a prior call came up today; one that never did is a miss worth naming.\n             - Don't propose as a next step something already agreed earlier — say it's still outstanding instead.\n             Today's conversation is the source of truth for anything that changed. Do not recount this history back; use it to judge what happened."
+                .to_string(),
+        );
+        lines.push(String::new());
+        lines.push(cross.to_string());
         lines.push(String::new());
     }
 
