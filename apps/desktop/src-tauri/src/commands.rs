@@ -6687,11 +6687,12 @@ async fn attach_precall_context(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let derived = attendee_emails.as_deref().and_then(|emails| {
-        // Abstain-biased: a weak (single-freemail-address) derivation is a
-        // SUGGESTION for the founder to confirm in the UI, never something
-        // we write to the session. A wrong key threads unrelated calls
-        // together and feeds the coach facts about the wrong people, with
-        // nothing on screen to say so.
+        // Both tiers key. A lone freemail address on an invite is usually
+        // the person you're meeting — declining to use it would defeat
+        // person-level threading for the rare case of a founder invited
+        // under a second identity, which `other_emails` already covers.
+        // The tier is logged so a mis-key stays diagnosable, and the
+        // upcoming-call history panel is where a wrong one gets corrected.
         crate::coach::crosscall::derive_counterpart_domain(
             emails,
             &crate::coach::crosscall::SelfIdentity {
@@ -6700,8 +6701,10 @@ async fn attach_precall_context(
                 other_emails: &self_others,
             },
         )
-        .filter(|d| d.auto_persistable())
-        .map(|d| d.key)
+        .map(|d| {
+            tracing::info!(key = %d.key, confidence = ?d.confidence, "counterpart key derived");
+            d.key
+        })
     });
     let manual = company_domain
         .as_deref()
@@ -6911,13 +6914,6 @@ pub struct CompanyCallHistory {
     /// The resolved match key, so the UI can prefill/display it.
     pub domain: Option<String>,
     pub calls: Vec<crate::coach::crosscall::PriorCallSummary>,
-    /// True when `domain` came from a WEAK derivation (a lone freemail
-    /// address with no company domain among the attendees). The UI must
-    /// present it as a question rather than a saved fact — this is the
-    /// case that picked the founder's own personal address and threaded
-    /// their calls to each other.
-    #[serde(rename = "needsConfirmation")]
-    pub needs_confirmation: bool,
 }
 
 #[tauri::command]
@@ -6930,9 +6926,6 @@ pub async fn get_company_call_history(
     let self_email = settings.integrations.google_calendar.google_email.clone();
     let self_site = settings.founder.website.clone();
     let self_others = settings.founder.other_emails.clone();
-    // Unlike the write path above, a weak derivation IS used here — this
-    // route only reads history and hands the key back for the founder to
-    // confirm or correct, so suggesting is the whole point.
     let derived = attendee_emails.as_deref().and_then(|emails| {
         crate::coach::crosscall::derive_counterpart_domain(
             emails,
@@ -6943,7 +6936,6 @@ pub async fn get_company_call_history(
             },
         )
     });
-    let derived_needs_confirmation = derived.as_ref().is_some_and(|d| !d.auto_persistable());
     let domain = company_domain
         .as_deref()
         .and_then(crate::coach::crosscall::normalize_company_key)
@@ -6952,7 +6944,6 @@ pub async fn get_company_call_history(
         return Ok(CompanyCallHistory {
             domain: None,
             calls: Vec::new(),
-            needs_confirmation: false,
         });
     };
     let db = app.state::<Arc<Store>>();
@@ -6977,7 +6968,6 @@ pub async fn get_company_call_history(
     Ok(CompanyCallHistory {
         domain: Some(domain),
         calls,
-        needs_confirmation: derived_needs_confirmation,
     })
 }
 

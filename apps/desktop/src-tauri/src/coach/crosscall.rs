@@ -177,11 +177,12 @@ pub struct SelfIdentity<'a> {
     pub other_emails: &'a [String],
 }
 
-/// How much the derivation trusts its own answer. This exists because a
-/// WRONG key is worse than NO key: it silently threads unrelated calls
-/// together and feeds the coach facts about the wrong people, with nothing
-/// on screen to say so. Same abstain-bias as the live selector's custom-mode
-/// matcher.
+/// How much the derivation trusts its own answer. Both tiers key — a lone
+/// freemail address on an invite is usually the person you're meeting, and
+/// refusing it would defeat person-level threading for the rare case of a
+/// founder invited under a second identity (which `SelfIdentity.other_emails`
+/// covers directly). The tier is carried so a mis-key is diagnosable in the
+/// logs, not to gate persistence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyConfidence {
     /// An external company domain among the attendees. Strong: a domain that
@@ -198,14 +199,6 @@ pub enum KeyConfidence {
 pub struct DerivedCounterpart {
     pub key: String,
     pub confidence: KeyConfidence,
-}
-
-impl DerivedCounterpart {
-    /// Whether this may be written to `sessions.counterpart_domain` without
-    /// the founder confirming it.
-    pub fn auto_persistable(&self) -> bool {
-        self.confidence == KeyConfidence::Company
-    }
 }
 
 /// Pick the counterpart's match key from calendar attendee emails.
@@ -536,10 +529,12 @@ mod tests {
             site: None,
             other_emails: &[],
         };
-        // Before: their own gmail is picked, and it is only WEAK evidence.
+        // Undeclared, their own gmail is picked — and it keys, because a
+        // lone freemail address is usually the counterpart. The tier records
+        // that it was the weaker signal.
         let leaked = derive_counterpart_domain(&emails, &work_only).expect("derives");
         assert_eq!(leaked.key, "founder.personal@gmail.com");
-        assert!(!leaked.auto_persistable(), "a lone freemail address must not auto-key");
+        assert_eq!(leaked.confidence, KeyConfidence::Person);
 
         // After: declared as also-them, nothing is derived at all.
         let others = vec!["founder.personal@gmail.com".to_string()];
@@ -569,7 +564,6 @@ mod tests {
         let d = derive_counterpart_domain(&emails, &ident(Some("me@founder.co"))).expect("derives");
         assert_eq!(d.key, "acme.com");
         assert_eq!(d.confidence, KeyConfidence::Company);
-        assert!(d.auto_persistable());
     }
 
     #[test]

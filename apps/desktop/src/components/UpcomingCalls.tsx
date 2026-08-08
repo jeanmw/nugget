@@ -135,13 +135,12 @@ export function UpcomingCallsList({
     })
       .then((h) => {
         setHistory(h);
-        // Fill only when the invite answers it confidently — an external
-        // company domain among the attendees. A weak derivation (a lone
-        // freemail address, which could be the counterpart, a colleague, or
-        // the founder's own second address) is left blank rather than
-        // prefilled: it isn't persisted server-side either, and prefilling a
-        // guess is what put the founder's own email in this field.
-        if (h.domain && !h.needsConfirmation && !(prep?.companyDomain ?? "").trim()) {
+        // Fill whatever the invite gave us. A lone personal address is
+        // usually the person you're meeting; the founder-invited-under-a-
+        // second-identity case is rare and covered by Settings →
+        // "Your other email addresses". A wrong key surfaces in the history
+        // panel below, which is where it gets corrected.
+        if (h.domain && !(prep?.companyDomain ?? "").trim()) {
           setDraftCompany(h.domain);
         }
       })
