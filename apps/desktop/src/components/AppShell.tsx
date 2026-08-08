@@ -1,13 +1,24 @@
+import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useShortcut } from "@/lib/useShortcut";
+import { listSessions } from "@/lib/ipc";
 import Button from "@/components/Button";
 import UpdateBanner from "@/components/UpdateBanner";
 import GoogleCalendarConnectBanner from "@/components/GoogleCalendarConnectBanner";
 import SessionBar from "@/components/SessionBar";
 
-const NAV_ITEMS: { to: string; label: string }[] = [
+/** Completed calls before Patterns is worth offering. Matches the floor the
+ *  page itself uses to decide a habit is real: below it, every block is
+ *  empty, so the tab would advertise a destination that says "not yet" —
+ *  which for most people is their whole first fortnight, not an edge case.
+ *  Deliberately counts calls across all modes rather than within one: a tab
+ *  appearing slightly early is a much smaller failure than one that seems
+ *  never to arrive. */
+const TRENDS_MIN_CALLS = 3;
+
+const NAV_ITEMS: { to: string; label: string; minCalls?: number }[] = [
   { to: "/sessions", label: "Calls" },
-  { to: "/trends", label: "Patterns" },
+  { to: "/trends", label: "Patterns", minCalls: TRENDS_MIN_CALLS },
   { to: "/modes", label: "Modes" },
   { to: "/settings", label: "Settings" },
   { to: "/legal", label: "Help" },
@@ -22,6 +33,16 @@ const NAV_ITEMS: { to: string; label: string }[] = [
 export default function AppShell(): JSX.Element {
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
+
+  // Recounted on navigation rather than only at mount, so the tab appears
+  // as soon as a call that crosses the threshold finishes — the user lands
+  // back on the review route, which is a location change.
+  const [completedCalls, setCompletedCalls] = useState<number | null>(null);
+  useEffect(() => {
+    listSessions()
+      .then((all) => setCompletedCalls(all.filter((s) => s.status === "complete").length))
+      .catch(() => setCompletedCalls(null));
+  }, [pathname]);
 
   useShortcut("cmd+,", () => navigate("/settings"));
   useShortcut("cmd+/", () => navigate("/legal"));
@@ -66,7 +87,14 @@ export default function AppShell(): JSX.Element {
               nugget
             </Link>
             <ul className="flex flex-1 items-center gap-1">
-              {NAV_ITEMS.map((item) => (
+              {NAV_ITEMS.filter(
+                // Unknown count (the lookup failed) shows the item: a
+                // transient DB error shouldn't hide navigation.
+                (item) =>
+                  item.minCalls === undefined ||
+                  completedCalls === null ||
+                  completedCalls >= item.minCalls,
+              ).map((item) => (
                 <li key={item.to}>
                   <NavLink
                     to={item.to}
