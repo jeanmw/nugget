@@ -6868,6 +6868,61 @@ pub async fn start_live_session(
     Ok(session_id)
 }
 
+/// Human names for a mode's rule ids, so the trends receipts read as
+/// behaviours rather than codes ("vc-06" → "Pitching over listening").
+///
+/// Custom modes carry the name on each compiled rule. Builtins keep theirs in
+/// the prompt's own `### F-01 — Buried answer (…)` headings, which is parsed
+/// rather than mirrored into a lookup table: a second copy would drift from
+/// the prompt the moment someone renames a rule, and the prompt is the thing
+/// that actually defines them.
+fn rule_names_for_mode(
+    app: &tauri::AppHandle,
+    mode: &str,
+) -> std::collections::HashMap<String, String> {
+    use std::collections::HashMap;
+    if let Some(id) = mode.strip_prefix("custom:") {
+        return match load_custom_mode_sync(app, id) {
+            Some(cm) => cm
+                .coach_rules
+                .iter()
+                .map(|r| (r.id.trim().to_lowercase(), r.name.clone()))
+                .collect(),
+            None => HashMap::new(),
+        };
+    }
+    let prompt = match mode {
+        "discovery" => coach_loop::SYSTEM_PROMPT.to_string(),
+        "sales" => crate::coach::prompts::sales::coach_system_prompt(),
+        "fundraising" => crate::coach::prompts::fundraising::coach_system_prompt(),
+        _ => return HashMap::new(),
+    };
+    parse_rule_headings(&prompt)
+}
+
+/// Pull `### <id> — <name> (...)` headings out of a coach prompt.
+fn parse_rule_headings(prompt: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for line in prompt.lines() {
+        let Some(rest) = line.trim().strip_prefix("### ") else {
+            continue;
+        };
+        for sep in [" — ", " – ", " - "] {
+            let Some((id, name)) = rest.split_once(sep) else {
+                continue;
+            };
+            // Drop the trailing "(🛑, cooldown: 90s)" annotation.
+            let name = name.split('(').next().unwrap_or(name).trim();
+            let id = id.trim().to_lowercase();
+            if !id.is_empty() && !name.is_empty() {
+                out.insert(id, name.to_string());
+            }
+            break;
+        }
+    }
+    out
+}
+
 /// The cross-call trends page. Generated on view and cached against a
 /// fingerprint of the stored audits, so it refreshes the first time it's
 /// opened after a call finishes and costs nothing on repeat opens — the same
@@ -6905,9 +6960,47 @@ pub async fn get_trends_report(
     let model = backend::assignment_for(&snapshot, "audit").model;
 
     let gen_db = Arc::clone(&db);
-    let report = audit::trends::generate(&gen_db, &install_id_str, &model)
+    let mut report = audit::trends::generate(&gen_db, &install_id_str, &model)
         .await
         .map_err(|e| format!("trends generation failed: {e}"))?;
+
+    // `audit::trends` has no access to the custom-mode store, so it labels a
+    // custom mode with its raw wire string. Resolve those to the name the
+    // founder gave the mode — "custom:cm_1b10fea8172e49..." is not a call type
+    // anyone recognises on their own trends page.
+    {
+        let resolve = |mode: &str| -> Option<String> {
+            let id = mode.strip_prefix("custom:")?;
+            match load_custom_mode_sync(&app, id) {
+                Some(cm) => Some(format!("{} {}", cm.emoji, cm.label).trim().to_string()),
+                // Deleted since the calls were recorded. A short id fragment
+                // keeps two deleted modes from collapsing into one row.
+                None => Some(format!("Deleted mode ({})", &id[id.len().saturating_sub(4)..])),
+            }
+        };
+        for v in &mut report.volumes {
+            if let Some(l) = resolve(&v.mode) {
+                v.label = l;
+            }
+        }
+        for r in &mut report.receipts {
+            if let Some(l) = resolve(&r.mode) {
+                r.label = l;
+            }
+            // "vc-06" tells the reader nothing; the rule's own name does.
+            let names = rule_names_for_mode(&app, &r.mode);
+            for row in &mut r.rules {
+                if let Some(name) = names.get(&row.rule) {
+                    row.rule = name.clone();
+                }
+            }
+        }
+        for m in &mut report.modes {
+            if let Some(l) = resolve(&m.mode) {
+                m.label = l;
+            }
+        }
+    }
 
     let json = serde_json::to_string(&report).map_err(|e| format!("serialize: {e}"))?;
     let save_db = Arc::clone(&db);
@@ -12490,6 +12583,28 @@ mod practice_session_tests {
 
     /// The counterbalanced default arm is a pure function of install id:
     /// stable across calls, and both arms actually occur.
+    #[test]
+    fn rule_headings_parse_out_of_the_real_prompts() {
+        // The trends receipts show rule ids; without names they read as
+        // "vc-06 · 5 calls", which tells the founder nothing. Parsing the
+        // prompt keeps one source of truth — a mirrored table would drift the
+        // first time a rule gets renamed.
+        let f = parse_rule_headings(&crate::coach::prompts::fundraising::coach_system_prompt());
+        assert!(!f.is_empty(), "fundraising prompt should expose rule headings");
+        assert_eq!(f.get("f-01").map(String::as_str), Some("Buried answer"));
+        // The trailing "(🛑, cooldown: 90s)" annotation must not leak in.
+        assert!(f.values().all(|v| !v.contains('(')), "{f:?}");
+    }
+
+    #[test]
+    fn heading_parser_ignores_prose_and_malformed_lines() {
+        let m = parse_rule_headings(
+            "### F-01 — Buried answer (🛑, cooldown: 90s)\n### NoSeparatorHere\nnot a heading\n### X-9 — Named",
+        );
+        assert_eq!(m.len(), 2);
+        assert_eq!(m.get("x-9").map(String::as_str), Some("Named"));
+    }
+
     #[test]
     fn default_arm_is_coached_for_every_install() {
         // Was a 50/50 per-install hash for the Pass-2 A/B. Coaching is the

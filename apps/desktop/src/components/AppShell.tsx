@@ -7,7 +7,7 @@ import SessionBar from "@/components/SessionBar";
 
 const NAV_ITEMS: { to: string; label: string }[] = [
   { to: "/sessions", label: "Calls" },
-  { to: "/trends", label: "Trends" },
+  { to: "/trends", label: "Patterns" },
   { to: "/modes", label: "Modes" },
   { to: "/settings", label: "Settings" },
   { to: "/legal", label: "Help" },
