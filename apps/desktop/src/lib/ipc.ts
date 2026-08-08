@@ -454,6 +454,49 @@ export async function regenerateAudit(
  * `nugget-eval` harness. The review-page panel that used to call this was
  * removed (dead UI); the command stays because the offline harness needs it.
  */
+export interface TrendFinding {
+  headline: string;
+  callCount: number;
+  rules: string[];
+  examples: string[];
+  drill: string;
+}
+
+export interface BestMoment {
+  callTitle: string;
+  headline: string;
+  quote: string;
+}
+
+export interface TrendModeBlock {
+  mode: string;
+  label: string;
+  calls: number;
+  findings: TrendFinding[];
+  moments: BestMoment[];
+}
+
+export interface TrendsReport {
+  generatedAt: string;
+  totalCalls: number;
+  modes: TrendModeBlock[];
+  volumes: { mode: string; label: string; calls: number }[];
+  receipts: {
+    mode: string;
+    label: string;
+    calls: number;
+    rules: { rule: string; fires: number; calls: number }[];
+  }[];
+  volumeOnlyModes: string[];
+}
+
+/// Cross-call trends. Generated on view and cached against the stored audits,
+/// so the first open after a call regenerates and repeat opens are free.
+/// `refresh` forces a rebuild.
+export async function getTrendsReport(refresh = false): Promise<TrendsReport> {
+  return invoke<TrendsReport>("get_trends_report", { refresh });
+}
+
 export async function replaySessionNudges(
   sessionId: string,
   mode: SessionMode,

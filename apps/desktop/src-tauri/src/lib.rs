@@ -404,6 +404,7 @@ pub fn run() {
             commands::get_audit,
             commands::regenerate_audit,
             commands::replay_session_nudges,
+            commands::get_trends_report,
             commands::get_update_status,
             commands::get_settings,
             commands::update_settings,

@@ -6868,6 +6868,56 @@ pub async fn start_live_session(
     Ok(session_id)
 }
 
+/// The cross-call trends page. Generated on view and cached against a
+/// fingerprint of the stored audits, so it refreshes the first time it's
+/// opened after a call finishes and costs nothing on repeat opens — the same
+/// generate-on-view trade practice reports make.
+#[tauri::command]
+pub async fn get_trends_report(
+    app: tauri::AppHandle,
+    refresh: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let db = app.state::<Arc<Store>>();
+    let db = Arc::clone(&db);
+
+    let fp_db = Arc::clone(&db);
+    let fingerprint = tokio::task::spawn_blocking(move || fp_db.trends_fingerprint())
+        .await
+        .map_err(|e| format!("spawn_blocking panicked: {e}"))?
+        .map_err(|e| format!("db error: {e}"))?;
+
+    if !refresh.unwrap_or(false) {
+        let hit_db = Arc::clone(&db);
+        let fp = fingerprint.clone();
+        if let Ok(Ok(Some(json))) =
+            tokio::task::spawn_blocking(move || hit_db.cached_trends(&fp)).await
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                return Ok(v);
+            }
+        }
+    }
+
+    let install_id_str = install_id(&app);
+    let snapshot = surface_models(&app).await;
+    // Rides the audit surface: same cadence, same cost profile, and the admin
+    // can retarget it without a desktop release.
+    let model = backend::assignment_for(&snapshot, "audit").model;
+
+    let gen_db = Arc::clone(&db);
+    let report = audit::trends::generate(&gen_db, &install_id_str, &model)
+        .await
+        .map_err(|e| format!("trends generation failed: {e}"))?;
+
+    let json = serde_json::to_string(&report).map_err(|e| format!("serialize: {e}"))?;
+    let save_db = Arc::clone(&db);
+    let fp = fingerprint.clone();
+    let json_for_db = json.clone();
+    let _ = tokio::task::spawn_blocking(move || save_db.put_cached_trends(&fp, &json_for_db)).await;
+
+    serde_json::from_str(&json).map_err(|e| format!("deserialize: {e}"))
+}
+
 /// Save (or clear) pre-call notes against an upcoming calendar event.
 /// Calendar events are ephemeral, so this is the one durable artifact keyed
 /// by an event id; `start_live_session` picks it up via `calendar_event_id`.

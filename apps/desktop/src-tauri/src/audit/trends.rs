@@ -76,6 +76,9 @@ pub struct ModeFinding {
     pub label: String,
     pub calls: i64,
     pub findings: Vec<Finding>,
+    /// Wins pulled from this mode's stored reports — the counterweight to a
+    /// page that would otherwise only say what you're doing wrong.
+    pub moments: Vec<BestMoment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -376,6 +379,71 @@ pub async fn phrase_findings(
         })
         .take(3)
         .collect())
+}
+
+/// Build the whole page. One model call per mode that has enough material;
+/// a quiet install makes none. Caller caches the result.
+pub async fn generate(db: &Store, install_id: &str, model: &str) -> Result<TrendsReport> {
+    let (evidence, volumes) = collect_evidence(db)?;
+    let total_calls = volumes.iter().map(|v| v.calls).sum();
+    let volume_only_modes = volumes
+        .iter()
+        .filter(|v| is_volume_only(&v.mode) && v.calls > 0)
+        .map(|v| v.label.clone())
+        .collect();
+
+    let receipts = evidence
+        .iter()
+        .map(|e| ModeEvidenceWire {
+            mode: e.mode.clone(),
+            label: e.label.clone(),
+            calls: e.calls,
+            rules: e
+                .rules
+                .iter()
+                .map(|r| ReceiptRow {
+                    rule: r.rule.clone(),
+                    fires: r.fires,
+                    calls: r.calls,
+                })
+                .collect(),
+        })
+        .collect();
+
+    // Top three modes only: past that the page is a scroll, and the tail is
+    // one-off modes the founder tried once.
+    let mut modes = Vec::new();
+    for e in evidence.iter().take(3) {
+        let findings = match phrase_findings(install_id, model, e).await {
+            Ok(f) => f,
+            Err(err) => {
+                // One mode failing must not lose the whole page — the rest of
+                // it is deterministic and still true.
+                tracing::warn!(mode = %e.mode, "trends: phrasing failed: {err}");
+                Vec::new()
+            }
+        };
+        let moments = best_moments(db, &e.mode, 3).unwrap_or_default();
+        if findings.is_empty() && moments.is_empty() {
+            continue;
+        }
+        modes.push(ModeFinding {
+            mode: e.mode.clone(),
+            label: e.label.clone(),
+            calls: e.calls,
+            findings,
+            moments,
+        });
+    }
+
+    Ok(TrendsReport {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        total_calls,
+        modes,
+        volumes,
+        receipts,
+        volume_only_modes,
+    })
 }
 
 #[cfg(test)]

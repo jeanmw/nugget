@@ -267,6 +267,17 @@ export default function Home(): JSX.Element {
               <h2 className="text-xs uppercase tracking-[0.12em] text-text-faint">
                 Recent sessions
               </h2>
+              <div className="flex items-center gap-3">
+                {/* Only worth offering once there's something to see across —
+                    a trends page on two calls is an empty room. */}
+                {sessions.length >= 3 && (
+                  <Link
+                    to="/trends"
+                    className="text-xs text-accent transition-opacity hover:opacity-80"
+                  >
+                    Across your calls →
+                  </Link>
+                )}
               <Link
                 to="/sessions"
                 className="text-xs text-text-faint transition-colors hover:text-text-muted"
@@ -275,6 +286,7 @@ export default function Home(): JSX.Element {
                   ? `See all ${sessions.length} →`
                   : "Search + sort →"}
               </Link>
+              </div>
             </div>
             <div className="space-y-1">
               <AnimatePresence>

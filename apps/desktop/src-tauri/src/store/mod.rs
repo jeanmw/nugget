@@ -557,6 +557,15 @@ impl Store {
         // injected into the live coach and guidance prompts each tick.
         add_column_if_missing(&conn, "sessions", "live_context_summary", "TEXT")?;
         add_column_if_missing(&conn, "session_attachments", "summary", "TEXT")?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS trends_cache (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                fingerprint TEXT NOT NULL,
+                report_json TEXT NOT NULL,
+                generated_at TEXT NOT NULL
+            )",
+            [],
+        )?;
         // Most-recent email draft per session: JSON blob {kind, subject, body, generated_at}.
         // Nullable; sessions without a draft show empty state.
         add_column_if_missing(&conn, "sessions", "last_email_draft", "TEXT")?;
@@ -1978,6 +1987,46 @@ impl Store {
     /// first — see `audit::trends::normalise_rule`. Suppressed nudges count:
     /// suppression governs whether it was shown live, not whether the
     /// behaviour happened, and the behaviour is the fact.
+    /// Changes whenever a new report lands. Cheap stand-in for "is the
+    /// trends page stale": the page is derived entirely from stored audits,
+    /// so audit count plus the newest timestamp captures every input.
+    pub fn trends_fingerprint(&self) -> Result<String> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let (n, latest): (i64, Option<String>) = conn.query_row(
+            "SELECT COUNT(*), MAX(created_at) FROM audits",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(format!("{n}:{}", latest.unwrap_or_default()))
+    }
+
+    /// The cached page, if it was built from the current inputs.
+    pub fn cached_trends(&self, fingerprint: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let v = conn
+            .query_row(
+                "SELECT report_json FROM trends_cache WHERE id = 1 AND fingerprint = ?1",
+                rusqlite::params![fingerprint],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(v)
+    }
+
+    pub fn put_cached_trends(&self, fingerprint: &str, report_json: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        conn.execute(
+            "INSERT INTO trends_cache (id, fingerprint, report_json, generated_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                fingerprint = excluded.fingerprint,
+                report_json = excluded.report_json,
+                generated_at = excluded.generated_at",
+            rusqlite::params![fingerprint, report_json, chrono::Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
     pub fn rule_hits_for_mode(&self, mode: &str) -> Result<Vec<(String, String, String)>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
