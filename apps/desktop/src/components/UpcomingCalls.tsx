@@ -91,10 +91,6 @@ export function UpcomingCallsList({
   const [draftCompany, setDraftCompany] = useState("");
   const [savingPrep, setSavingPrep] = useState(false);
   const [editingKey, setEditingKey] = useState(false);
-  // A weak derivation (lone freemail address) shown for confirmation. Never
-  // saved unless the founder accepts it — this is the case that picked the
-  // founder's own personal address and threaded their calls to each other.
-  const [keyUnconfirmed, setKeyUnconfirmed] = useState(false);
   const [history, setHistory] = useState<CompanyCallHistory | null>(null);
 
   const limit = variant === "preview" ? PREVIEW : expanded ? events.length : INITIAL;
@@ -128,7 +124,6 @@ export function UpcomingCallsList({
     const prep = preps[ev.id];
     setEditing(ev);
     setEditingKey(false);
-    setKeyUnconfirmed(false);
     setDraftNotes(prep?.notes ?? "");
     setDraftCompany(prep?.companyDomain ?? "");
     setHistory(null);
@@ -140,11 +135,14 @@ export function UpcomingCallsList({
     })
       .then((h) => {
         setHistory(h);
-        // Show the derived key so the founder can see (and correct) the
-        // match — but a weak one stays a question until they accept it.
-        if (h.domain && !(prep?.companyDomain ?? "").trim()) {
+        // Fill only when the invite answers it confidently — an external
+        // company domain among the attendees. A weak derivation (a lone
+        // freemail address, which could be the counterpart, a colleague, or
+        // the founder's own second address) is left blank rather than
+        // prefilled: it isn't persisted server-side either, and prefilling a
+        // guess is what put the founder's own email in this field.
+        if (h.domain && !h.needsConfirmation && !(prep?.companyDomain ?? "").trim()) {
           setDraftCompany(h.domain);
-          setKeyUnconfirmed(h.needsConfirmation);
         }
       })
       .catch(() => {});
@@ -162,10 +160,10 @@ export function UpcomingCallsList({
     if (!editing || savingPrep) return;
     setSavingPrep(true);
     try {
-      // An unconfirmed guess is dropped rather than written: no key at
-      // all is strictly better than the wrong one, which silently threads
-      // unrelated calls and feeds the coach facts about the wrong people.
-      await saveEventPrep(editing.id, draftNotes, keyUnconfirmed ? "" : draftCompany);
+      // Only a confident derivation or something the founder typed reaches
+      // this point — weak guesses are never prefilled — so the draft is safe
+      // to save as-is.
+      await saveEventPrep(editing.id, draftNotes, draftCompany);
       const cleared = !draftNotes.trim() && !draftCompany.trim();
       setPreps((prev) => {
         const next = { ...prev };
@@ -283,13 +281,14 @@ export function UpcomingCallsList({
                         placeholder="What should the coach know before this call? Who you're meeting, what you want to learn, what to watch for…"
                         className="w-full resize-none rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                       />
-                      {/* Not a recipient field. This is the key that links
-                          this call to past calls with the same counterpart —
-                          usually derived from the invite. Rendered as a
-                          read-only chip because a bare text input prefilled
-                          with an email address reads as "To:", which is
-                          exactly how it was being misread. */}
-                      {editingKey ? (
+                      {/* No key selector here by design. The key is derived
+                          from the invite and only becomes meaningful once it
+                          pulls in real calls — asking about it beforehand is
+                          configuring a mechanism with no visible effect, which
+                          is exactly how it read. The history panel below IS the
+                          control: it appears only when there is something to
+                          judge, and that's where correcting it belongs. */}
+                      {editingKey && (
                         <input
                           type="text"
                           value={draftCompany}
@@ -300,73 +299,20 @@ export function UpcomingCallsList({
                           placeholder="acme.com"
                           className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                         />
-                      ) : draftCompany.trim() ? (
-                        // We have a key. Say what it DOES for the user, not
-                        // what it links — "Links past calls with X" described
-                        // the mechanism and left people unsure what to do.
-                        <div className="flex flex-wrap items-center gap-2 px-1 py-1 text-[11px] text-text-faint">
-                          {keyUnconfirmed ? (
-                            <>
-                              <span>Is this who you&rsquo;re meeting?</span>
-                              <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                                {draftCompany.trim()}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setKeyUnconfirmed(false)}
-                                className="text-accent hover:opacity-80"
-                              >
-                                yes
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setDraftCompany("");
-                                  setKeyUnconfirmed(false);
-                                }}
-                                className="text-text-muted hover:text-text-primary"
-                              >
-                                no, that&rsquo;s me
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <span>
-                                Your coach will remember your past calls with
-                              </span>
-                              <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                                {draftCompany.trim()}
-                              </span>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setKeyUnconfirmed(false);
-                              setEditingKey(true);
-                            }}
-                            className="text-text-muted hover:text-text-primary"
-                          >
-                            change
-                          </button>
-                        </div>
-                      ) : (
-                        // Nothing derived — usually a meeting with no external
-                        // attendees on the invite. "not set" was noise that
-                        // asked the founder to solve a problem they don't have,
-                        // so the row only offers the action.
-                        <button
-                          type="button"
-                          onClick={() => setEditingKey(true)}
-                          className="px-1 py-1 text-left text-[11px] text-text-faint transition-colors hover:text-text-muted"
-                        >
-                          + Link this to past calls with a company
-                        </button>
                       )}
                       {history && history.calls.length > 0 && (
                         <div className="rounded-lg border border-border-subtle/60 bg-surface-0/60 px-3 py-2">
-                          <div className="text-[11px] uppercase tracking-wider text-text-faint">
-                            Previously with {history.domain}
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-wider text-text-faint">
+                            <span>Previously with {history.domain}</span>
+                            {!editingKey && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingKey(true)}
+                                className="normal-case tracking-normal text-text-muted transition-colors hover:text-text-primary"
+                              >
+                                not these? change
+                              </button>
+                            )}
                           </div>
                           {history.calls.map((c) => (
                             <div key={c.sessionId} className="mt-1.5">
@@ -387,6 +333,15 @@ export function UpcomingCallsList({
                             The live coach carries this history into the call automatically.
                           </div>
                         </div>
+                      )}
+                      {!editingKey && !(history && history.calls.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingKey(true)}
+                          className="self-start text-[11px] text-text-faint transition-colors hover:text-text-muted"
+                        >
+                          + Link to past calls with a company
+                        </button>
                       )}
                       <div className="flex items-center justify-end gap-2">
                         <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
