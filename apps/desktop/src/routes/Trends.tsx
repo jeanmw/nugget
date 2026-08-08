@@ -40,7 +40,6 @@ export default function Trends(): JSX.Element {
     <>
       <PageHeader
         title="Across your calls"
-        subtitle="What keeps happening — not what happened once."
         leading={<Breadcrumb items={[{ label: "Home", to: "/" }, { label: "Across your calls" }]} />}
         actions={
           <Button size="sm" variant="ghost" disabled={loading} onClick={() => void load(true)}>
