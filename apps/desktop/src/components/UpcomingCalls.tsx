@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-shell";
+import { AlertTriangle } from "lucide-react";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import ModePickerModal from "@/components/ModePickerModal";
@@ -229,7 +230,7 @@ export function UpcomingCallsList({
                   <div className="flex-1 truncate text-sm text-text-primary">{ev.title}</div>
                   <Button
                     size="sm"
-                    variant="ghost"
+                    variant={hasContext(ev.id) ? "ghost" : "outline-accent"}
                     title={
                       hasContext(ev.id)
                         ? "Edit the context the coach will use on this call"
@@ -252,12 +253,11 @@ export function UpcomingCallsList({
                             not an error. A red badge on every un-prepped call
                             trains people to ignore the colour that should mean
                             something is broken. */}
-                        <span
+                        <AlertTriangle
+                          size={13}
+                          className="shrink-0 text-signal-warn"
                           aria-hidden="true"
-                          className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-signal-warn/20 text-[10px] font-bold text-signal-warn"
-                        >
-                          !
-                        </span>
+                        />
                         Add call context
                       </span>
                     )}
@@ -300,16 +300,17 @@ export function UpcomingCallsList({
                           placeholder="acme.com"
                           className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                         />
-                      ) : (
+                      ) : draftCompany.trim() ? (
+                        // We have a key. Say what it DOES for the user, not
+                        // what it links — "Links past calls with X" described
+                        // the mechanism and left people unsure what to do.
                         <div className="flex flex-wrap items-center gap-2 px-1 py-1 text-[11px] text-text-faint">
-                          <span>
-                            {keyUnconfirmed ? "Is this who you're meeting?" : "Links past calls with"}
-                          </span>
-                          <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                            {draftCompany.trim() || "not set"}
-                          </span>
                           {keyUnconfirmed ? (
                             <>
+                              <span>Is this who you&rsquo;re meeting?</span>
+                              <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+                                {draftCompany.trim()}
+                              </span>
                               <button
                                 type="button"
                                 onClick={() => setKeyUnconfirmed(false)}
@@ -327,27 +328,40 @@ export function UpcomingCallsList({
                               >
                                 no, that&rsquo;s me
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setKeyUnconfirmed(false);
-                                  setEditingKey(true);
-                                }}
-                                className="text-text-muted hover:text-text-primary"
-                              >
-                                change
-                              </button>
                             </>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => setEditingKey(true)}
-                              className="text-accent hover:opacity-80"
-                            >
-                              change
-                            </button>
+                            <>
+                              <span>
+                                Your coach will remember your past calls with
+                              </span>
+                              <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+                                {draftCompany.trim()}
+                              </span>
+                            </>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setKeyUnconfirmed(false);
+                              setEditingKey(true);
+                            }}
+                            className="text-text-muted hover:text-text-primary"
+                          >
+                            change
+                          </button>
                         </div>
+                      ) : (
+                        // Nothing derived — usually a meeting with no external
+                        // attendees on the invite. "not set" was noise that
+                        // asked the founder to solve a problem they don't have,
+                        // so the row only offers the action.
+                        <button
+                          type="button"
+                          onClick={() => setEditingKey(true)}
+                          className="px-1 py-1 text-left text-[11px] text-text-faint transition-colors hover:text-text-muted"
+                        >
+                          + Link this to past calls with a company
+                        </button>
                       )}
                       {history && history.calls.length > 0 && (
                         <div className="rounded-lg border border-border-subtle/60 bg-surface-0/60 px-3 py-2">
