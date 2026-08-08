@@ -3,6 +3,7 @@ pub mod custom;
 pub mod flex;
 pub mod fundraising;
 pub mod sales;
+pub mod trends;
 
 use anyhow::{Context, Result};
 use futures::StreamExt;

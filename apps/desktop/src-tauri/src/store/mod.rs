@@ -142,6 +142,21 @@ fn default_mode() -> String {
 
 // ── DTOs returned from Store queries ─────────────────────────────────
 
+/// One rule that recurred across a mode's calls, with a little evidence.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecurringRule {
+    /// The coach's rule identifier. Human-readable for some modes
+    /// ("pitching instead of exploring"), an opaque id for others ("VC-06") —
+    /// the phrasing pass falls back to the examples when it's opaque.
+    pub rule: String,
+    /// Total times it fired across all of that mode's calls.
+    pub fires: i64,
+    /// How many DISTINCT calls it hit. The ranking key.
+    pub calls: i64,
+    /// Up to three recent transcript quotes that triggered it.
+    pub examples: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub id: i64,
@@ -1943,6 +1958,70 @@ impl Store {
     /// most recent first, each carrying its latest audit JSON (if one was
     /// generated). Feeds the cross-call context block and the upcoming-call
     /// prep blurb.
+    /// Completed, non-practice call counts per mode. The volume half of the
+    /// trends page, and what decides which modes get a findings block.
+    pub fn completed_calls_by_mode(&self) -> Result<Vec<(String, i64)>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT mode, COUNT(*) FROM sessions
+             WHERE status = 'complete' AND COALESCE(is_practice, 0) = 0
+             GROUP BY mode ORDER BY COUNT(*) DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Every (rule, session) pair for a mode's completed non-practice calls.
+    /// Aggregation happens in Rust because the rule ids need normalising
+    /// first — see `audit::trends::normalise_rule`. Suppressed nudges count:
+    /// suppression governs whether it was shown live, not whether the
+    /// behaviour happened, and the behaviour is the fact.
+    pub fn rule_hits_for_mode(&self, mode: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT n.rule, n.session_id, COALESCE(n.evidence_quote, '')
+             FROM nudges n
+             JOIN sessions s ON s.id = n.session_id
+             WHERE s.mode = ?1
+               AND s.status = 'complete'
+               AND COALESCE(s.is_practice, 0) = 0
+               AND n.rule IS NOT NULL AND TRIM(n.rule) != ''
+             ORDER BY n.created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![mode], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Stored audit JSON for a mode's completed non-practice calls, newest
+    /// first. Shape-agnostic on purpose: every audit variant nests its
+    /// `highlights` under the same key, so the caller extracts rather than
+    /// deserializing into one of five report types.
+    pub fn audits_for_mode(&self, mode: &str, limit: usize) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT s.title, a.audit_json
+             FROM audits a
+             JOIN sessions s ON s.id = a.session_id
+             WHERE s.mode = ?1
+               AND s.status = 'complete'
+               AND COALESCE(s.is_practice, 0) = 0
+             ORDER BY a.created_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![mode, limit as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub fn recent_company_calls(
         &self,
         counterpart_domain: &str,

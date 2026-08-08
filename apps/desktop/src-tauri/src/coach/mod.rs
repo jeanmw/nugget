@@ -193,11 +193,24 @@ pub fn compose_system_prompt(
         .filter(|s| !s.is_empty());
     if let Some(ctx) = summary {
         prompt.push_str("\n\n## Session context\n");
-        prompt.push_str("The founder provided context about the prospect and the call before recording started. The summary below is your standing context for this conversation. Use it actively:\n\n");
-        prompt.push_str("- Recognize specific people, companies, products, or terminology from the KEY TERMS list when they come up in the conversation. Do not flag named-entity mentions as vague.\n");
-        prompt.push_str("- Treat the WATCH FOR items as high-priority patterns. When the prospect's words match or relate to a WATCH FOR item, surface a nudge that probes specifically into that area.\n");
-        prompt.push_str("- Use PROSPECT and CALL CONTEXT to interpret ambiguous statements. A vague-sounding statement may be specific given what you already know about who they are.\n");
-        prompt.push_str("- Do not summarize the context back to the founder. Do not mention that you have context. Just use it to make your nudges sharper.\n\n");
+        // Deliberately does NOT assume the summarizer's section headings.
+        // Practice passes the founder's raw scenario straight through (no
+        // Haiku pass), so instructions naming PROSPECT / KEY TERMS / WATCH
+        // FOR pointed at structure that wasn't there and quietly did nothing.
+        prompt.push_str("What the founder set up before this call. It may be a structured summary (PROSPECT / KEY TERMS / WATCH FOR sections) or plain prose they typed — work with whatever is actually there and ignore any section that isn't.\n\n");
+        prompt.push_str("- Recognize specific people, companies, products, or terminology named here when they come up. Do not flag a named entity as vague.\n");
+        prompt.push_str("- Treat anything framed as something to watch for as a high-priority pattern: when the conversation touches it, surface a nudge that probes specifically into that area.\n");
+        prompt.push_str("- Use it to interpret ambiguous statements. A vague-sounding line may be specific given what you already know.\n");
+        if allow_founder_directives {
+            // The founder writes coaching instructions here far more often
+            // than into the settings profile — the pre-call box asks "what
+            // should the coach watch for?", so "don't let me say synergy"
+            // lands HERE. Without this they were demoted to background and
+            // then explicitly forbidden from being referenced, which is the
+            // one thing the founder actually wanted.
+            prompt.push_str("- Instructions about how to coach THEM (\"don't let me say synergy\", \"push me if I talk too much\", \"tread lightly on the divorce\") are DIRECTIVES, not background. Act on them: when the behavior a directive names actually happens, fire a nudge that names it — referring to what they asked for is the point here, not a leak. Fire on observed behavior only, never pre-emptively.\n");
+        }
+        prompt.push_str("- Everything else here is background. Don't recite it back, don't summarize it, and don't tell the founder you have it — just let it make the nudges sharper.\n\n");
         prompt.push_str(ctx);
     }
 
@@ -250,6 +263,32 @@ mod tests {
         assert!(denied.contains("DESCRIPTIONS"), "{denied}");
         // The founder's text still rides along for jargon/calibration.
         assert!(denied.contains("Push me when I ramble"), "{denied}");
+    }
+
+    // The founder writes "don't let me say synergy" into the PRE-CALL box far
+    // more often than into their settings profile, so the directive tier has
+    // to exist in both blocks. It landed in only one, and the session block
+    // additionally told the coach never to mention it.
+    #[test]
+    fn session_context_directives_carry_authority_too() {
+        let ctx = Some("Rehearsing a tough call. Don't let me say synergy.");
+        let allowed = compose_system_prompt("BASE", None, ctx, None, true);
+        assert!(allowed.contains("DIRECTIVES, not background"), "{allowed}");
+        assert!(allowed.contains("never pre-emptively"), "{allowed}");
+        // The don't-recite rule must scope to background, not gag a directive.
+        assert!(allowed.contains("Everything else here is background"), "{allowed}");
+
+        let denied = compose_system_prompt("BASE", None, ctx, None, false);
+        assert!(!denied.contains("DIRECTIVES, not background"), "{denied}");
+    }
+
+    #[test]
+    fn session_context_does_not_assume_summarizer_headings() {
+        // Practice passes the founder's raw scenario with no Haiku pass, so
+        // instructions naming the summarizer's sections pointed at structure
+        // that wasn't there.
+        let p = compose_system_prompt("BASE", None, Some("plain prose"), None, true);
+        assert!(p.contains("ignore any section that isn't"), "{p}");
     }
 
     #[test]
