@@ -333,15 +333,37 @@ export function UpcomingCallsList({
                           </div>
                         </div>
                       )}
-                      {!editingKey && !(history && history.calls.length > 0) && (
-                        <button
-                          type="button"
-                          onClick={() => setEditingKey(true)}
-                          className="self-start text-[11px] text-text-faint transition-colors hover:text-text-muted"
-                        >
-                          + Link to past calls with a company
-                        </button>
-                      )}
+                      {/* Three states, and the middle one is the point: a key
+                          was derived but has pulled in nothing yet. Saying so
+                          is what makes a WRONG link visible before it can feed
+                          the coach anything — "Linked to jean@gmail.com" reads
+                          wrong instantly in a way that silence never would. */}
+                      {!editingKey &&
+                        !(history && history.calls.length > 0) &&
+                        (draftCompany.trim() ? (
+                          <div className="flex flex-wrap items-center gap-2 self-start text-[11px] text-text-faint">
+                            <span>Linked to</span>
+                            <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+                              {draftCompany.trim()}
+                            </span>
+                            <span>&mdash; no earlier calls yet</span>
+                            <button
+                              type="button"
+                              onClick={() => setEditingKey(true)}
+                              className="text-text-muted transition-colors hover:text-text-primary"
+                            >
+                              change
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setEditingKey(true)}
+                            className="self-start text-[11px] text-text-faint transition-colors hover:text-text-muted"
+                          >
+                            + Link to past calls with a company
+                          </button>
+                        ))}
                       <div className="flex items-center justify-end gap-2">
                         <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
                           Cancel
