@@ -84,6 +84,27 @@ export default function Trends(): JSX.Element {
                 </span>
               </div>
 
+              {m.moments.length > 0 && (
+                <div className="mb-4">
+                  <div className="mb-1.5 text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                    What went well
+                  </div>
+                  {m.moments.map((mo, i) => (
+                    <Card key={i} className="mb-2 border-accent/20 bg-accent/5 px-6 py-3">
+                      <div className="text-xs text-text-primary">{mo.headline}</div>
+                      <div className="mt-1 border-l-2 border-accent/30 pl-2 text-xs italic text-text-muted">
+                        &ldquo;{mo.quote}&rdquo;
+                      </div>
+                      <div className="mt-1 text-[10px] text-text-faint">{mo.callTitle}</div>
+                    </Card>
+                  ))}
+                </div>
+              )}
+              {m.findings.length > 0 && (
+                <div className="mb-1.5 text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                  What keeps coming up
+                </div>
+              )}
               {m.findings.map((f, i) => (
                 <Card key={i} className="mb-2 px-6 py-4">
                   <div className="text-sm leading-relaxed text-text-primary">
@@ -108,22 +129,6 @@ export default function Trends(): JSX.Element {
                 </Card>
               ))}
 
-              {m.moments.length > 0 && (
-                <div className="mt-3">
-                  <div className="mb-1.5 text-[10px] uppercase tracking-[0.14em] text-text-faint">
-                    Your best moments
-                  </div>
-                  {m.moments.map((mo, i) => (
-                    <Card key={i} className="mb-2 border-accent/20 bg-accent/5 px-6 py-3">
-                      <div className="text-xs text-text-primary">{mo.headline}</div>
-                      <div className="mt-1 border-l-2 border-accent/30 pl-2 text-xs italic text-text-muted">
-                        &ldquo;{mo.quote}&rdquo;
-                      </div>
-                      <div className="mt-1 text-[10px] text-text-faint">{mo.callTitle}</div>
-                    </Card>
-                  ))}
-                </div>
-              )}
             </section>
           ))}
 
