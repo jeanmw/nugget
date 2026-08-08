@@ -6923,6 +6923,47 @@ fn parse_rule_headings(prompt: &str) -> std::collections::HashMap<String, String
     out
 }
 
+/// Swap the wire identifiers a `TrendsReport` carries for names a founder
+/// recognises: the mode's own label, and each rule's own name.
+///
+/// Runs on every read rather than once at generation, because the report is
+/// cached against the stored audits — baking names in at generation would
+/// freeze them until a new call invalidated the cache, so a renamed mode (or
+/// this resolution shipping at all) wouldn't appear.
+fn resolve_display_names(app: &tauri::AppHandle, report: &mut audit::trends::TrendsReport) {
+    let mode_label = |mode: &str| -> Option<String> {
+        let id = mode.strip_prefix("custom:")?;
+        match load_custom_mode_sync(app, id) {
+            Some(cm) => Some(format!("{} {}", cm.emoji, cm.label).trim().to_string()),
+            // Deleted since those calls were recorded. The id fragment keeps
+            // two deleted modes from collapsing into one row and silently
+            // merging their counts.
+            None => Some(format!("Deleted mode ({})", &id[id.len().saturating_sub(4)..])),
+        }
+    };
+    for v in &mut report.volumes {
+        if let Some(l) = mode_label(&v.mode) {
+            v.label = l;
+        }
+    }
+    for m in &mut report.modes {
+        if let Some(l) = mode_label(&m.mode) {
+            m.label = l;
+        }
+    }
+    for r in &mut report.receipts {
+        if let Some(l) = mode_label(&r.mode) {
+            r.label = l;
+        }
+        let names = rule_names_for_mode(app, &r.mode);
+        for row in &mut r.rules {
+            if let Some(name) = names.get(&row.rule) {
+                row.rule = name.clone();
+            }
+        }
+    }
+}
+
 /// The cross-call trends page. Generated on view and cached against a
 /// fingerprint of the stored audits, so it refreshes the first time it's
 /// opened after a call finishes and costs nothing on repeat opens — the same
@@ -6947,8 +6988,16 @@ pub async fn get_trends_report(
         if let Ok(Ok(Some(json))) =
             tokio::task::spawn_blocking(move || hit_db.cached_trends(&fp)).await
         {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
-                return Ok(v);
+            if let Ok(mut cached) = serde_json::from_str::<audit::trends::TrendsReport>(&json) {
+                // Resolve on read, not once at generation: a cached report
+                // otherwise keeps whatever names were current when it was
+                // built, so renaming a custom mode — or shipping this
+                // resolution at all — wouldn't show until the next call
+                // happened to invalidate the cache.
+                resolve_display_names(&app, &mut cached);
+                if let Ok(v) = serde_json::to_value(&cached) {
+                    return Ok(v);
+                }
             }
         }
     }
@@ -6964,43 +7013,7 @@ pub async fn get_trends_report(
         .await
         .map_err(|e| format!("trends generation failed: {e}"))?;
 
-    // `audit::trends` has no access to the custom-mode store, so it labels a
-    // custom mode with its raw wire string. Resolve those to the name the
-    // founder gave the mode — "custom:cm_1b10fea8172e49..." is not a call type
-    // anyone recognises on their own trends page.
-    {
-        let resolve = |mode: &str| -> Option<String> {
-            let id = mode.strip_prefix("custom:")?;
-            match load_custom_mode_sync(&app, id) {
-                Some(cm) => Some(format!("{} {}", cm.emoji, cm.label).trim().to_string()),
-                // Deleted since the calls were recorded. A short id fragment
-                // keeps two deleted modes from collapsing into one row.
-                None => Some(format!("Deleted mode ({})", &id[id.len().saturating_sub(4)..])),
-            }
-        };
-        for v in &mut report.volumes {
-            if let Some(l) = resolve(&v.mode) {
-                v.label = l;
-            }
-        }
-        for r in &mut report.receipts {
-            if let Some(l) = resolve(&r.mode) {
-                r.label = l;
-            }
-            // "vc-06" tells the reader nothing; the rule's own name does.
-            let names = rule_names_for_mode(&app, &r.mode);
-            for row in &mut r.rules {
-                if let Some(name) = names.get(&row.rule) {
-                    row.rule = name.clone();
-                }
-            }
-        }
-        for m in &mut report.modes {
-            if let Some(l) = resolve(&m.mode) {
-                m.label = l;
-            }
-        }
-    }
+    resolve_display_names(&app, &mut report);
 
     let json = serde_json::to_string(&report).map_err(|e| format!("serialize: {e}"))?;
     let save_db = Arc::clone(&db);
