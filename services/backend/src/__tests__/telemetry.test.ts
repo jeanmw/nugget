@@ -121,6 +121,53 @@ describe('POST /telemetry/events', () => {
     db.close();
   });
 
+  // One malformed event 400s the whole batch, so a desktop event with no
+  // schema entry here silently costs every event queued alongside it.
+  it('accepts the pre-call-context and Patterns events', async () => {
+    const { db, app } = makeApp();
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        events: [
+          makeEvent({ type: 'context_url_attached', attrs: { outcome: 'no_content' } }),
+          makeEvent({ type: 'plan_call_started', attrs: {} }),
+          makeEvent({
+            type: 'trends_viewed',
+            attrs: {
+              generated: true,
+              duration_ms: 4200,
+              total_calls: 11,
+              findings: 3,
+              moments: 2,
+            },
+          }),
+          makeEvent({
+            type: 'practice_session_started',
+            attrs: {
+              mode_kind: 'discovery',
+              persona_kind: 'archetype',
+              coached: true,
+              default_arm: 'coached',
+              has_scenario: true,
+            },
+          }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(202);
+    const rows = db.prepare('SELECT event_type FROM telemetry_events').all() as {
+      event_type: string;
+    }[];
+    expect(rows.map((r) => r.event_type).sort()).toEqual([
+      'context_url_attached',
+      'plan_call_started',
+      'practice_session_started',
+      'trends_viewed',
+    ]);
+    db.close();
+  });
+
   it('rejects export_failed attrs that are not short slugs', async () => {
     const { db, app } = makeApp();
     const res = await app.request('/telemetry/events', {

@@ -4616,6 +4616,7 @@ pub async fn start_practice_session(
                 } else {
                     tel::ArmKind::Uncoached
                 },
+                has_scenario: scenario_trimmed.is_some(),
             },
         ));
     }
@@ -6964,6 +6965,25 @@ fn resolve_display_names(app: &tauri::AppHandle, report: &mut audit::trends::Tre
     }
 }
 
+/// `duration_ms` is `Some` only on a fresh generation (the round-trip);
+/// `None` means the cache served it, which is also the cost signal — a
+/// generation is up to three model calls, a cache hit is none.
+fn emit_trends_viewed(
+    app: &tauri::AppHandle,
+    report: &audit::trends::TrendsReport,
+    duration_ms: Option<u32>,
+) {
+    if let Some(t) = telemetry_client(app) {
+        t.emit(telemetry::Event::TrendsViewed(tel::TrendsViewedAttrs {
+            generated: duration_ms.is_some(),
+            duration_ms,
+            total_calls: report.total_calls.max(0) as u32,
+            findings: report.modes.iter().map(|m| m.findings.len()).sum::<usize>() as u32,
+            moments: report.modes.iter().map(|m| m.moments.len()).sum::<usize>() as u32,
+        }));
+    }
+}
+
 /// The cross-call trends page. Generated on view and cached against a
 /// fingerprint of the stored audits, so it refreshes the first time it's
 /// opened after a call finishes and costs nothing on repeat opens — the same
@@ -6996,6 +7016,7 @@ pub async fn get_trends_report(
                 // happened to invalidate the cache.
                 resolve_display_names(&app, &mut cached);
                 if let Ok(v) = serde_json::to_value(&cached) {
+                    emit_trends_viewed(&app, &cached, None);
                     return Ok(v);
                 }
             }
@@ -7009,11 +7030,13 @@ pub async fn get_trends_report(
     let model = backend::assignment_for(&snapshot, "audit").model;
 
     let gen_db = Arc::clone(&db);
+    let started = std::time::Instant::now();
     let mut report = audit::trends::generate(&gen_db, &install_id_str, &model)
         .await
         .map_err(|e| format!("trends generation failed: {e}"))?;
 
     resolve_display_names(&app, &mut report);
+    emit_trends_viewed(&app, &report, Some(started.elapsed().as_millis() as u32));
 
     let json = serde_json::to_string(&report).map_err(|e| format!("serialize: {e}"))?;
     let save_db = Arc::clone(&db);
@@ -7976,6 +7999,12 @@ pub async fn start_recording_from_plan(
         .map_err(|e| format!("spawn_blocking panicked: {e}"))?
         .map_err(|e| format!("db error: {e}"))?;
 
+    // `run_live_recording`'s session_started is shared by every start path,
+    // so a plan-started call is otherwise indistinguishable from a fresh one.
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PlanCallStarted {});
+    }
+
     run_live_recording(
         &app,
         session_id.clone(),
@@ -8173,15 +8202,18 @@ pub async fn attach_url_to_session(
         let db_ingest = Arc::clone(&db);
         let url_for_ingest = trimmed.clone();
         tokio::spawn(async move {
-            match ingest_url_with_purpose(&app, &url_for_ingest, "call_context").await {
+            let outcome = match ingest_url_with_purpose(&app, &url_for_ingest, "call_context").await
+            {
                 Ok(ingested) if ingested.insufficient_content => {
                     tracing::info!(
                         url = %url_for_ingest,
                         "attachment ingest: page carried no usable content, leaving summary unset"
                     );
+                    tel::UrlIngestOutcome::NoContent
                 }
                 Ok(ingested) if ingested.summary.trim().is_empty() => {
                     tracing::info!(url = %url_for_ingest, "attachment ingest: empty summary, leaving unset");
+                    tel::UrlIngestOutcome::NoContent
                 }
                 Ok(ingested) => {
                     let summary = ingested.summary;
@@ -8192,10 +8224,15 @@ pub async fn attach_url_to_session(
                     {
                         tracing::warn!(row_id, "attachment ingest: persist failed: {e:?}");
                     }
+                    tel::UrlIngestOutcome::Extracted
                 }
                 Err(e) => {
                     tracing::warn!(url = %url_for_ingest, "attachment ingest failed: {e}");
+                    tel::UrlIngestOutcome::Failed
                 }
+            };
+            if let Some(t) = telemetry_client(&app) {
+                t.emit(telemetry::Event::ContextUrlAttached { outcome });
             }
         });
     }

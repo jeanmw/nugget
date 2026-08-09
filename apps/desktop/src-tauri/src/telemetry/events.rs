@@ -513,6 +513,9 @@ pub struct PracticeSessionStartedAttrs {
     /// Compared against `coached` to measure self-selection (the user is
     /// free to override the default).
     pub default_arm: ArmKind,
+    /// Whether the founder typed a "what are you rehearsing for?" scenario
+    /// on the setup screen. A bool — never the scenario text.
+    pub has_scenario: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -740,6 +743,48 @@ pub enum Event {
         chars: u32,
         has_name: bool,
     },
+    /// A link was attached as call context, reported once the background
+    /// fetch + extraction settled. Outcome enum only — never the URL, its
+    /// host, or any page text.
+    ContextUrlAttached {
+        outcome: UrlIngestOutcome,
+    },
+    /// A call was started from a saved plan (the picker's open-plans list).
+    /// Mirrors `upcoming_call_started`: presence is the whole signal.
+    PlanCallStarted {},
+    /// The cross-call Patterns page was opened. Counts only — never a rule
+    /// name, finding, or quote.
+    TrendsViewed(TrendsViewedAttrs),
+}
+
+/// How fetching + extracting an attached link turned out.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrlIngestOutcome {
+    /// An extraction was stored against the attachment.
+    Extracted,
+    /// The page carried nothing usable (JS shell, cookie wall, empty
+    /// extraction) — the session falls back to the bare URL.
+    NoContent,
+    /// Fetch or extraction errored.
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrendsViewedAttrs {
+    /// `false` when the cached report was served — the cost signal, since a
+    /// generation is up to three model calls and a cache hit is none.
+    pub generated: bool,
+    /// Generation round-trip. `None` on a cache hit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    /// Completed non-practice calls the report drew on.
+    pub total_calls: u32,
+    /// Habit findings across every mode on the page. `0` with a non-zero
+    /// `total_calls` is the "opened it, saw nothing" case.
+    pub findings: u32,
+    /// Best-moment rows across every mode on the page.
+    pub moments: u32,
 }
 
 /// Where pre-call notes were entered.
@@ -806,6 +851,41 @@ mod tests {
         assert_eq!(v["type"], "onboarding_founder_context_saved");
         assert_eq!(v["attrs"]["chars"], 300);
         assert_eq!(v["attrs"]["has_name"], true);
+    }
+
+    #[test]
+    fn context_url_plan_and_trends_events_serialise() {
+        let v = json_of(&Event::ContextUrlAttached {
+            outcome: UrlIngestOutcome::NoContent,
+        });
+        assert_eq!(v["type"], "context_url_attached");
+        assert_eq!(v["attrs"]["outcome"], "no_content");
+
+        let v = json_of(&Event::PlanCallStarted {});
+        assert_eq!(v["type"], "plan_call_started");
+
+        let v = json_of(&Event::TrendsViewed(TrendsViewedAttrs {
+            generated: true,
+            duration_ms: Some(4200),
+            total_calls: 11,
+            findings: 3,
+            moments: 2,
+        }));
+        assert_eq!(v["type"], "trends_viewed");
+        assert_eq!(v["attrs"]["generated"], true);
+        assert_eq!(v["attrs"]["duration_ms"], 4200);
+        assert_eq!(v["attrs"]["total_calls"], 11);
+        assert_eq!(v["attrs"]["findings"], 3);
+        assert_eq!(v["attrs"]["moments"], 2);
+
+        let v = json_of(&Event::TrendsViewed(TrendsViewedAttrs {
+            generated: false,
+            duration_ms: None,
+            total_calls: 11,
+            findings: 3,
+            moments: 2,
+        }));
+        assert!(v["attrs"].get("duration_ms").is_none());
     }
 
     #[test]
@@ -916,12 +996,14 @@ mod tests {
             persona_kind: PersonaKind::Archetype,
             coached: true,
             default_arm: ArmKind::Uncoached,
+            has_scenario: true,
         }));
         assert_eq!(v["type"], "practice_session_started");
         assert_eq!(v["attrs"]["mode_kind"], "fundraising");
         assert_eq!(v["attrs"]["persona_kind"], "archetype");
         assert_eq!(v["attrs"]["coached"], true);
         assert_eq!(v["attrs"]["default_arm"], "uncoached");
+        assert_eq!(v["attrs"]["has_scenario"], true);
 
         let v = json_of(&Event::PracticeSessionEnded(PracticeSessionEndedAttrs {
             duration_sec: 600,

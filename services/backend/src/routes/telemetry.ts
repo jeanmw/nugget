@@ -68,6 +68,10 @@ const eventSchema = z.discriminatedUnion('type', [
       // per-install default arm; compared against `coached` for the
       // self-selection analysis.
       default_arm: z.enum(['coached', 'uncoached']).optional(),
+      // Added later — optional so clients predating per-session scenarios
+      // still validate. Whether the setup screen's "what are you rehearsing
+      // for?" was filled in; a bool, never the scenario text.
+      has_scenario: z.boolean().optional(),
     }),
   }),
   baseEvent.extend({
@@ -405,6 +409,32 @@ const eventSchema = z.discriminatedUnion('type', [
     attrs: z.object({
       chars: z.number().int().nonnegative().max(1_000_000),
       has_name: z.boolean().optional(),
+    }),
+  }),
+  baseEvent.extend({
+    // A link was attached as call context, reported once the background
+    // fetch + extraction settled. Enum only — never the URL or its host.
+    type: z.literal('context_url_attached'),
+    attrs: z.object({
+      outcome: z.enum(['extracted', 'no_content', 'failed']),
+    }),
+  }),
+  baseEvent.extend({
+    // A call was started from a saved plan. Presence is the whole signal.
+    type: z.literal('plan_call_started'),
+    attrs: z.object({}),
+  }),
+  baseEvent.extend({
+    // The cross-call Patterns page was opened. generated: false = served
+    // from cache (no model calls). findings: 0 with total_calls > 0 is the
+    // "opened it, saw nothing" case. Counts only — never a rule or quote.
+    type: z.literal('trends_viewed'),
+    attrs: z.object({
+      generated: z.boolean(),
+      duration_ms: z.number().int().nonnegative().max(3_600_000).optional(),
+      total_calls: z.number().int().nonnegative().max(1_000_000),
+      findings: z.number().int().nonnegative().max(1_000),
+      moments: z.number().int().nonnegative().max(1_000),
     }),
   }),
   baseEvent.extend({
