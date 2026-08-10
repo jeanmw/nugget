@@ -90,7 +90,7 @@ export function UpcomingCallsList({
   const [draftNotes, setDraftNotes] = useState("");
   const [draftCompany, setDraftCompany] = useState("");
   const [savingPrep, setSavingPrep] = useState(false);
-  const [editingKey, setEditingKey] = useState(false);
+  const [draftDisabled, setDraftDisabled] = useState(false);
   const [history, setHistory] = useState<CompanyCallHistory | null>(null);
 
   const limit = variant === "preview" ? PREVIEW : expanded ? events.length : INITIAL;
@@ -123,7 +123,7 @@ export function UpcomingCallsList({
   function openEditor(ev: UpcomingEvent): void {
     const prep = preps[ev.id];
     setEditing(ev);
-    setEditingKey(false);
+    setDraftDisabled(prep?.counterpartDisabled ?? false);
     setDraftNotes(prep?.notes ?? "");
     setDraftCompany(prep?.companyDomain ?? "");
     setHistory(null);
@@ -159,11 +159,10 @@ export function UpcomingCallsList({
     if (!editing || savingPrep) return;
     setSavingPrep(true);
     try {
-      // Only a confident derivation or something the founder typed reaches
-      // this point — weak guesses are never prefilled — so the draft is safe
-      // to save as-is.
-      await saveEventPrep(editing.id, draftNotes, draftCompany);
-      const cleared = !draftNotes.trim() && !draftCompany.trim();
+      // The derived key is not persisted: session start derives the same value
+      // from the same attendee emails. Only an explicit removal is durable.
+      await saveEventPrep(editing.id, draftNotes, "", draftDisabled);
+      const cleared = !draftNotes.trim() && !draftDisabled;
       setPreps((prev) => {
         const next = { ...prev };
         if (cleared) {
@@ -172,7 +171,8 @@ export function UpcomingCallsList({
           next[editing.id] = {
             eventId: editing.id,
             notes: draftNotes.trim() || null,
-            companyDomain: draftCompany.trim() || null,
+            companyDomain: null,
+            counterpartDisabled: draftDisabled,
             updatedAt: new Date().toISOString(),
           };
         }
@@ -280,38 +280,22 @@ export function UpcomingCallsList({
                         placeholder="What should the coach know before this call? Who you're meeting, what you want to learn, what to watch for…"
                         className="w-full resize-none rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                       />
-                      {/* No key selector here by design. The key is derived
-                          from the invite and only becomes meaningful once it
-                          pulls in real calls — asking about it beforehand is
-                          configuring a mechanism with no visible effect, which
-                          is exactly how it read. The history panel below IS the
-                          control: it appears only when there is something to
-                          judge, and that's where correcting it belongs. */}
-                      {editingKey && (
-                        <input
-                          type="text"
-                          value={draftCompany}
-                          onChange={(e) => setDraftCompany(e.target.value)}
-                          maxLength={200}
-                          autoFocus
-                          onBlur={() => setEditingKey(false)}
-                          placeholder="acme.com"
-                          className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
-                        />
-                      )}
-                      {history && history.calls.length > 0 && (
+                      {/* Association is automatic: derived from the invite's
+                          attendee emails, the same derivation session start
+                          uses, so there is nothing to type in here. The only
+                          control the founder has is switching it off for this
+                          one call, below. */}
+                      {!draftDisabled && history && history.calls.length > 0 && (
                         <div className="rounded-lg border border-border-subtle/60 bg-surface-0/60 px-3 py-2">
                           <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-wider text-text-faint">
                             <span>Previously with {history.domain}</span>
-                            {!editingKey && (
-                              <button
-                                type="button"
-                                onClick={() => setEditingKey(true)}
-                                className="normal-case tracking-normal text-text-muted transition-colors hover:text-text-primary"
-                              >
-                                not these? change
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDraftDisabled(true)}
+                              className="normal-case tracking-normal text-text-muted transition-colors hover:text-text-primary"
+                            >
+                              remove
+                            </button>
                           </div>
                           {history.calls.map((c) => (
                             <div key={c.sessionId} className="mt-1.5">
@@ -333,37 +317,36 @@ export function UpcomingCallsList({
                           </div>
                         </div>
                       )}
-                      {/* Three states, and the middle one is the point: a key
-                          was derived but has pulled in nothing yet. Saying so
-                          is what makes a WRONG link visible before it can feed
-                          the coach anything — "Linked to jean@gmail.com" reads
-                          wrong instantly in a way that silence never would. */}
-                      {!editingKey &&
+                      {draftDisabled ? (
+                        <div className="flex flex-wrap items-center gap-2 self-start text-[11px] text-text-faint">
+                          <span>Not linked to past calls</span>
+                          <button
+                            type="button"
+                            onClick={() => setDraftDisabled(false)}
+                            className="text-text-muted transition-colors hover:text-text-primary"
+                          >
+                            undo
+                          </button>
+                        </div>
+                      ) : (
                         !(history && history.calls.length > 0) &&
-                        (draftCompany.trim() ? (
+                        draftCompany.trim() && (
                           <div className="flex flex-wrap items-center gap-2 self-start text-[11px] text-text-faint">
                             <span>Linked to</span>
                             <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
                               {draftCompany.trim()}
                             </span>
-                            <span>&mdash; no earlier calls yet</span>
+                            <span>, no earlier calls yet</span>
                             <button
                               type="button"
-                              onClick={() => setEditingKey(true)}
+                              onClick={() => setDraftDisabled(true)}
                               className="text-text-muted transition-colors hover:text-text-primary"
                             >
-                              change
+                              remove
                             </button>
                           </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setEditingKey(true)}
-                            className="self-start text-[11px] text-text-faint transition-colors hover:text-text-muted"
-                          >
-                            + Link to past calls with a company
-                          </button>
-                        ))}
+                        )
+                      )}
                       <div className="flex items-center justify-end gap-2">
                         <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
                           Cancel

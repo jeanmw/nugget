@@ -347,21 +347,24 @@ export interface EventPrep {
   eventId: string;
   notes: string | null;
   companyDomain: string | null;
+  counterpartDisabled: boolean;
   updatedAt: string;
 }
 
-/// Save (or clear — empty notes + company deletes) pre-call notes for an
-/// upcoming calendar event. Picked up automatically when the session starts
-/// with that event's `calendarEventId`.
+/// Save (or clear) pre-call notes for an upcoming calendar event.
+/// `counterpartDisabled` switches cross-call memory off for this one call;
+/// a row carrying only that flag is kept, not deleted.
 export async function saveEventPrep(
   eventId: string,
   notes: string,
   companyDomain: string,
+  counterpartDisabled: boolean,
 ): Promise<void> {
   await invoke("save_event_prep", {
     eventId,
     notes: notes.trim() || null,
     companyDomain: companyDomain.trim() || null,
+    counterpartDisabled,
   });
 }
 
