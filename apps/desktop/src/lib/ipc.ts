@@ -413,6 +413,15 @@ export async function recordOnboardingFounderContext(
   await invoke("record_onboarding_founder_context", { chars, hasName });
 }
 
+/// Best-effort telemetry: the website-context "Include this in my calls"
+/// toggle changed on a Settings save. Callers should only invoke this when
+/// the value actually differs from what was loaded, not on every save.
+export async function recordFounderWebsiteContextToggled(
+  enabled: boolean,
+): Promise<void> {
+  await invoke("record_founder_website_context_toggled", { enabled });
+}
+
 /// Record that the user finished onboarding (fires an anonymous
 /// `onboarding_completed` telemetry event from the Rust side). Best-effort
 /// — never block the navigation out of onboarding on it.

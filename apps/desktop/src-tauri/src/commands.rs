@@ -7219,6 +7219,21 @@ pub async fn record_onboarding_founder_context(
     Ok(())
 }
 
+/// The website-context "Include this in my calls" toggle changed value on a
+/// Settings save. The frontend only calls this when the saved value differs
+/// from what was loaded, so `enabled` reflects an actual flip, not a resave
+/// of an unchanged toggle.
+#[tauri::command]
+pub async fn record_founder_website_context_toggled(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::FounderWebsiteContextToggled { enabled });
+    }
+    Ok(())
+}
+
 /// Fire a native OS notification for a coach nudge when
 /// `coach.nudge_notifications` is on. Kept gentle: no window raise, no
 /// focus steal — the founder is in a call and the nudge is meant to be

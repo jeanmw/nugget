@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getVersion } from "@tauri-apps/api/app";
@@ -14,6 +14,7 @@ import {
   updateSettings,
   setLaunchAtLogin,
   fetchFounderWebsiteContext,
+  recordFounderWebsiteContextToggled,
 } from "@/lib/ipc";
 
 /** Ceiling for the founder-context blurb. Deliberately far below the
@@ -106,6 +107,11 @@ export default function Settings(): JSX.Element {
   const [installIdCopied, setInstallIdCopied] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  // Last-saved value of includeWebsiteContext, so handleSaveFounder can tell
+  // a genuine flip from a resave of an unchanged toggle. Starts matching the
+  // state default and is corrected once settings load, in case a fresh
+  // install saves before the load effect runs.
+  const includeWebsiteContextBaseline = useRef(true);
 
   useEffect(() => {
     getVersion()
@@ -217,6 +223,7 @@ export default function Settings(): JSX.Element {
         }
         if (founder && typeof founder.include_website_context === "boolean") {
           setIncludeWebsiteContext(founder.include_website_context);
+          includeWebsiteContextBaseline.current = founder.include_website_context;
         }
         // install_id lives under settings.privacy; surface it here so
         // beta testers (and admins onboarding them) can copy it without
@@ -325,6 +332,12 @@ export default function Settings(): JSX.Element {
       });
       setFounderSaveState("saved");
       window.setTimeout(() => setFounderSaveState("idle"), 1800);
+      // Best-effort telemetry, and only for an actual flip: a Save on an
+      // unchanged toggle shouldn't read as the founder having toggled it.
+      if (includeWebsiteContext !== includeWebsiteContextBaseline.current) {
+        includeWebsiteContextBaseline.current = includeWebsiteContext;
+        void recordFounderWebsiteContextToggled(includeWebsiteContext).catch(() => {});
+      }
     } catch (e) {
       console.error("failed to save founder settings", e);
       setFounderSaveState("failed");

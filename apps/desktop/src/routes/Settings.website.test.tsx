@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Settings from "./Settings";
 
@@ -16,6 +16,10 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 const fetchFounderWebsiteContext = vi.fn((_url: string) =>
   Promise.resolve("Nugget records calls and coaches founders live."),
 );
+const recordFounderWebsiteContextToggled = vi.fn((_enabled: boolean) =>
+  Promise.resolve(),
+);
+const updateSettings = vi.fn(() => Promise.resolve());
 
 // Settings.tsx pulls in GoogleCalendarSection and PermissionsSection, which
 // each hit @/lib/ipc on their own, so the mock has to cover the whole page's
@@ -25,10 +29,11 @@ vi.mock("@/lib/ipc", () => ({
     Promise.resolve({
       founder: {
         website: "nugget.rocks",
+        include_website_context: true,
       },
       privacy: { install_id: "install-1" },
     }),
-  updateSettings: () => Promise.resolve(),
+  updateSettings: () => updateSettings(),
   setLaunchAtLogin: () => Promise.resolve(),
   getGoogleCalendarStatus: () =>
     Promise.resolve({ enabled: false, connected: false, email: null }),
@@ -44,6 +49,8 @@ vi.mock("@/lib/ipc", () => ({
   openNotificationSettings: () => Promise.resolve(),
   openScreenRecordingSettings: () => Promise.resolve(),
   fetchFounderWebsiteContext: (url: string) => fetchFounderWebsiteContext(url),
+  recordFounderWebsiteContextToggled: (enabled: boolean) =>
+    recordFounderWebsiteContextToggled(enabled),
 }));
 
 function renderSettings(): void {
@@ -60,6 +67,8 @@ describe("Settings website context", () => {
   afterEach(() => {
     cleanup();
     fetchFounderWebsiteContext.mockClear();
+    recordFounderWebsiteContextToggled.mockClear();
+    updateSettings.mockClear();
   });
 
   it("fetches into an editable box and keeps edits", async () => {
@@ -91,5 +100,26 @@ describe("Settings website context", () => {
       target: { value: "newthing.com" },
     });
     expect(await screen.findByText(/no longer matches/i)).toBeTruthy();
+  });
+
+  it("emits telemetry only when the include-in-calls toggle actually changes on save", async () => {
+    renderSettings();
+    fireEvent.click(await screen.findByLabelText(/Include this in my calls/i));
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() => {
+      expect(recordFounderWebsiteContextToggled).toHaveBeenCalledTimes(1);
+    });
+    expect(recordFounderWebsiteContextToggled).toHaveBeenCalledWith(false);
+
+    // Saving again with the toggle unchanged must not report a second flip.
+    // Waits on updateSettings (rather than a fixed delay) so this doesn't
+    // race the save's own microtask; a before/after count, since the other
+    // founder fields autosave on their own debounce and may also call it.
+    const callsBeforeSecondSave = updateSettings.mock.calls.length;
+    fireEvent.click(screen.getByText("Save"));
+    await waitFor(() => {
+      expect(updateSettings.mock.calls.length).toBeGreaterThan(callsBeforeSecondSave);
+    });
+    expect(recordFounderWebsiteContextToggled).toHaveBeenCalledTimes(1);
   });
 });

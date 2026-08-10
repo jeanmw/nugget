@@ -422,6 +422,7 @@ pub fn run() {
             commands::get_event_preps,
             commands::get_company_call_history,
             commands::record_onboarding_founder_context,
+            commands::record_founder_website_context_toggled,
             commands::mark_onboarding_complete,
             commands::record_report_surface_opened,
             commands::record_update_accepted,
