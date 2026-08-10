@@ -334,6 +334,31 @@ describe('/v1/modes/ingest-url', () => {
 
   const publicIpv4: DnsLookupFn = async () => [{ address: '93.184.216.34', family: 4 }];
 
+  // A plain page + model response pair for tests that only care about the
+  // response shape, not the extraction content, the two-step fetch/summarize
+  // plan every ingest-url success path exercises.
+  function stubPage(): typeof fetch {
+    const html =
+      '<html><head><title>Nugget</title></head><body><p>Nugget coaches founders through customer discovery calls.</p></body></html>';
+    const summary = {
+      title: 'Nugget',
+      summary: 'Nugget is a desktop app that coaches founders through customer discovery calls.',
+      key_concepts: ['discovery calls', 'live coaching'],
+    };
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [
+        () =>
+          new Response(html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        () => anthropicJson({ content: [{ text: JSON.stringify(summary) }] }),
+      ],
+    };
+    return makeFetchImpl(plan);
+  }
+
   it('rejects non-https URLs', async () => {
     const { db, app } = makeApp({ dnsLookup: publicIpv4 });
     const { headers } = seedActivatedInstall(db);
@@ -640,6 +665,36 @@ describe('/v1/modes/ingest-url', () => {
     expect(plan.calls).toHaveLength(2);
     expect(plan.calls[0]?.url).toBe('https://example.com/post');
     expect(plan.calls[1]?.url).toBe('https://api.anthropic.com/v1/messages');
+  });
+
+  it('accepts the founder_context purpose and returns prose', async () => {
+    const { db, app } = makeApp({ dnsLookup: publicIpv4, fetchImpl: stubPage() });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        url: 'https://nugget.rocks',
+        purpose: 'founder_context',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(typeof body.ingested.summary).toBe('string');
+    expect(body.ingested.summary.length).toBeGreaterThan(0);
+  });
+
+  it('rejects an unknown purpose', async () => {
+    const { db, app } = makeApp({ dnsLookup: publicIpv4 });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://nugget.rocks', purpose: 'nope' }),
+    });
+    expect(res.status).toBe(400);
   });
 
   it('graceful degrade for PDFs (no parsing, but 200)', async () => {
