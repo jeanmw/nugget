@@ -529,8 +529,10 @@ export interface StartLiveSessionOptions {
   /** Quick-start pre-call notes; feeds the live context summary the coach
    *  prompts carry. Overrides any notes saved against `calendarEventId`. */
   callContext?: string;
-  /** User-typed company key for cross-call context (domain, URL, email, or
-   *  plain name — normalized backend-side). */
+  /** Dead: the picker's manual company-entry field was removed, so no
+   *  caller sets this anymore. Kept because `start_live_session` still
+   *  takes the wire param, which now only feeds the (permanently false)
+   *  `has_company` telemetry flag. */
   companyDomain?: string;
   /** Attendee emails from the upcoming event, for calendar-derived company
    *  matching (your own domain and freemail providers never match). */
@@ -942,11 +944,13 @@ export async function listPlannedSessions(): Promise<PlannedSessionSummary[]> {
 }
 
 /** Context a start surface contributes on top of what the plan already
- *  holds. Notes are APPENDED to the plan's own (backend-side); the company
- *  key fills only if the plan has none. Same field meanings as
- *  `StartLiveSessionOptions`. */
+ *  holds. Notes are APPENDED to the plan's own (backend-side). Same field
+ *  meanings as `StartLiveSessionOptions`. */
 export interface StartFromPlanOptions {
   callContext?: string;
+  /** Dead: `start_recording_from_plan` ignores this param entirely (see its
+   *  Rust doc comment). Kept here only so this options type still mirrors
+   *  `StartLiveSessionOptions`' shape; no caller sets it. */
   companyDomain?: string;
   attendeeEmails?: string[];
   calendarEventId?: string;

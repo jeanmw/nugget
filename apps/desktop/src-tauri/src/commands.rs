@@ -7066,6 +7066,9 @@ pub async fn get_trends_report(
 /// Save (or clear) pre-call notes against an upcoming calendar event.
 /// Calendar events are ephemeral, so this is the one durable artifact keyed
 /// by an event id; `start_live_session` picks it up via `calendar_event_id`.
+/// `counterpart_disabled` switches cross-call keying off for this one event,
+/// independent of the notes; `resolve_counterpart_key` checks it before
+/// derivation ever runs, so a disabled row keys nothing even with notes set.
 #[tauri::command]
 pub async fn save_event_prep(
     app: tauri::AppHandle,
@@ -7999,7 +8002,9 @@ pub async fn start_recording_from_plan(
     call_context: Option<String>,
     // No longer read: the key now comes from saved event prep or the
     // calendar-derived attendees, resolved in `attach_precall_context`. The
-    // param stays because the picker still sends it until it's removed there.
+    // param stays only because removing it would change the command's wire
+    // signature for no behavioral gain; no frontend caller sets it (the
+    // picker's manual entry field was removed in this same branch).
     _company_domain: Option<String>,
     attendee_emails: Option<Vec<String>>,
     calendar_event_id: Option<String>,
