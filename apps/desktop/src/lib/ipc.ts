@@ -1039,6 +1039,12 @@ export async function ingestUrl(url: string): Promise<IngestedUrl> {
   return invoke<IngestedUrl>("ingest_url", { url });
 }
 
+/// Fetch a short factual brief from the founder's own site. Returns text
+/// for the founder to edit; saving is the normal Settings save.
+export async function fetchFounderWebsiteContext(url: string): Promise<string> {
+  return invoke<string>("fetch_founder_website_context", { url });
+}
+
 /** Mint (or return existing) share token for a custom mode. Idempotent
  *  — calling repeatedly returns the same token until revoked. */
 export async function shareCustomMode(id: string): Promise<CustomModeShareInfo> {

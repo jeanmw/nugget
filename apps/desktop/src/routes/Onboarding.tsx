@@ -451,9 +451,9 @@ export default function Onboarding(): JSX.Element {
               />
               <p className="mt-2 text-xs text-text-faint">
                 Lets Nugget recognise your own domain, so calls with teammates
-                aren&rsquo;t filed as calls with a customer. Only the domain is
-                used &mdash; this page is never fetched, so the box above is
-                what reaches the coach. (Links you attach to a specific call
+                aren&rsquo;t filed as calls with a customer. Settings can pull
+                a short brief off this page for you to edit before it ever
+                reaches the coach. (Links you attach to a specific call
                 <em>are</em> fetched.)
               </p>
             </motion.div>

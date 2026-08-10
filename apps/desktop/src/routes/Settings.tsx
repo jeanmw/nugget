@@ -9,7 +9,12 @@ import PageHeader from "@/components/PageHeader";
 import Breadcrumb from "@/components/Breadcrumb";
 import { PermissionsSection } from "@/components/Permissions";
 import GoogleCalendarSection from "@/components/GoogleCalendarSection";
-import { getSettings, updateSettings, setLaunchAtLogin } from "@/lib/ipc";
+import {
+  getSettings,
+  updateSettings,
+  setLaunchAtLogin,
+  fetchFounderWebsiteContext,
+} from "@/lib/ipc";
 
 /** Ceiling for the founder-context blurb. Deliberately far below the
  *  100,000 a custom-mode description gets: that one is a compile-time
@@ -34,6 +39,27 @@ function parseEmailList(raw: string): string[] {
     .map((e) => e.trim().toLowerCase())
     .filter((e) => e.length > 0)
     .slice(0, 20);
+}
+
+/** Bare host, lowercased, without scheme, www, path, or trailing slash, so
+ *  "https://www.acme.com/about" and "acme.com" compare equal. */
+function normalizeHost(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split("/")[0]!
+    .replace(/\/$/, "");
+}
+
+/** Whole months between an ISO timestamp and now. Drives a passive
+ *  re-fetch hint; a redesigned site still describes the same business, so
+ *  age is a suggestion, not a warning. */
+function monthsSince(iso: string): number {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return 0;
+  return Math.floor((Date.now() - then) / (1000 * 60 * 60 * 24 * 30));
 }
 
 export default function Settings(): JSX.Element {
@@ -66,6 +92,12 @@ export default function Settings(): JSX.Element {
   const [founderContext, setFounderContext] = useState<string>("");
   const [founderName, setFounderName] = useState<string>("");
   const [founderWebsite, setFounderWebsite] = useState<string>("");
+  const [websiteContext, setWebsiteContext] = useState("");
+  const [websiteFetchedAt, setWebsiteFetchedAt] = useState<string | null>(null);
+  const [websiteContextSource, setWebsiteContextSource] = useState<string | null>(null);
+  const [includeWebsiteContext, setIncludeWebsiteContext] = useState(true);
+  const [fetching, setFetching] = useState(false);
+  const [websiteFetchError, setWebsiteFetchError] = useState<string | null>(null);
   // Newline-separated in the textarea, string[] on the wire.
   const [founderOtherEmails, setFounderOtherEmails] = useState<string>("");
   const [founderSaveState, setFounderSaveState] =
@@ -156,6 +188,10 @@ export default function Settings(): JSX.Element {
             founder_name?: string | null;
             website?: string | null;
             other_emails?: string[] | null;
+            website_context?: string | null;
+            website_context_fetched_at?: string | null;
+            website_context_source?: string | null;
+            include_website_context?: boolean;
           };
         }).founder;
         if (founder && typeof founder.what_youre_working_on === "string") {
@@ -169,6 +205,18 @@ export default function Settings(): JSX.Element {
         }
         if (founder && Array.isArray(founder.other_emails)) {
           setFounderOtherEmails(founder.other_emails.join("\n"));
+        }
+        if (founder && typeof founder.website_context === "string") {
+          setWebsiteContext(founder.website_context);
+        }
+        if (founder && typeof founder.website_context_fetched_at === "string") {
+          setWebsiteFetchedAt(founder.website_context_fetched_at);
+        }
+        if (founder && typeof founder.website_context_source === "string") {
+          setWebsiteContextSource(founder.website_context_source);
+        }
+        if (founder && typeof founder.include_website_context === "boolean") {
+          setIncludeWebsiteContext(founder.include_website_context);
         }
         // install_id lives under settings.privacy; surface it here so
         // beta testers (and admins onboarding them) can copy it without
@@ -269,6 +317,10 @@ export default function Settings(): JSX.Element {
           founder_name: founderName.trim() || null,
           website: founderWebsite.trim() || null,
           other_emails: parseEmailList(founderOtherEmails),
+          website_context: websiteContext.trim() || null,
+          website_context_fetched_at: websiteFetchedAt,
+          website_context_source: websiteContextSource,
+          include_website_context: includeWebsiteContext,
         },
       });
       setFounderSaveState("saved");
@@ -278,7 +330,36 @@ export default function Settings(): JSX.Element {
       setFounderSaveState("failed");
       window.setTimeout(() => setFounderSaveState("idle"), 2600);
     }
-  }, [founderContext, founderName, founderWebsite, founderOtherEmails]);
+  }, [
+    founderContext,
+    founderName,
+    founderWebsite,
+    founderOtherEmails,
+    websiteContext,
+    websiteFetchedAt,
+    websiteContextSource,
+    includeWebsiteContext,
+  ]);
+
+  async function handleFetchWebsite(): Promise<void> {
+    setFetching(true);
+    setWebsiteFetchError(null);
+    try {
+      const text = await fetchFounderWebsiteContext(founderWebsite);
+      setWebsiteContext(text);
+      setWebsiteFetchedAt(new Date().toISOString());
+      // Recorded so a later change to the website field is detectable.
+      setWebsiteContextSource(founderWebsite.trim());
+    } catch (e) {
+      // A JS-shell or cookie-walled page is the common failure. Say so
+      // rather than leaving an empty box that looks like a silent success.
+      setWebsiteFetchError(
+        "Could not read that page. Some sites block automated readers, so write the box below in your own words instead.",
+      );
+    } finally {
+      setFetching(false);
+    }
+  }
 
   return (
     <>
@@ -673,22 +754,76 @@ export default function Settings(): JSX.Element {
               <label className="text-xs text-text-faint">
                 Your company or product website
               </label>
-              <input
-                type="text"
-                value={founderWebsite}
-                onChange={(e) => setFounderWebsite(e.target.value)}
-                placeholder="e.g. nugget.rocks"
-                maxLength={FOUNDER_WEBSITE_MAX}
-                className="mt-2 w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
-              />
+              <div className="mt-2 flex gap-2">
+                <input
+                  type="text"
+                  value={founderWebsite}
+                  onChange={(e) => setFounderWebsite(e.target.value)}
+                  placeholder="e.g. nugget.rocks"
+                  maxLength={FOUNDER_WEBSITE_MAX}
+                  className="w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={fetching || !founderWebsite.trim()}
+                  onClick={() => void handleFetchWebsite()}
+                >
+                  {fetching ? "Fetching…" : "Fetch"}
+                </Button>
+              </div>
               <p className="mt-1.5 text-[11px] text-text-faint">
                 Identifies your own domain, so calls with your teammates are
-                never mistaken for calls with a customer. Only the domain is
-                used &mdash; this page is never fetched, so describe what
-                you&rsquo;re building in the box above, in your own words.
-                (Links you attach to an individual call <em>are</em> fetched,
-                and what&rsquo;s on them reaches the coach.)
+                never mistaken for calls with a customer. Fetch pulls a short
+                brief off the page for you to edit below, and nothing reaches
+                the coach until you save it.
               </p>
+              {websiteFetchError && (
+                <div className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {websiteFetchError}
+                </div>
+              )}
+              {/* A changed URL usually means a different business, so the stored text
+                  is wrong rather than merely dated. Nothing else surfaces that: the
+                  fetched-at date still reads as recent, just for a site that is no
+                  longer in the box above. */}
+              {websiteContext.trim() &&
+                websiteContextSource &&
+                normalizeHost(websiteContextSource) !== normalizeHost(founderWebsite) && (
+                  <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                    This was fetched from {websiteContextSource}, which no longer matches
+                    your website above. Re-fetch to update it, or edit the text yourself.
+                  </div>
+                )}
+              <label
+                htmlFor="founder-website-context"
+                className="mt-3 block text-xs text-text-faint"
+              >
+                From your site
+                {websiteFetchedAt && (
+                  <span className="ml-2 text-[10px]">
+                    last fetched {websiteFetchedAt.split("T")[0]}
+                    {monthsSince(websiteFetchedAt) >= 6 && ", worth re-fetching"}
+                  </span>
+                )}
+              </label>
+              <textarea
+                id="founder-website-context"
+                value={websiteContext}
+                onChange={(e) => setWebsiteContext(e.target.value)}
+                rows={5}
+                maxLength={FOUNDER_CONTEXT_MAX}
+                placeholder="Fetch above, then edit freely. This is yours to correct."
+                className="mt-2 w-full resize-y rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
+              />
+              <label className="mt-2 flex items-center gap-2 text-[11px] text-text-faint">
+                <input
+                  type="checkbox"
+                  checked={includeWebsiteContext}
+                  onChange={(e) => setIncludeWebsiteContext(e.target.checked)}
+                />
+                <span>Include this in my calls</span>
+              </label>
             </div>
             <div className="px-6 py-4">
               <label className="text-xs text-text-faint">
