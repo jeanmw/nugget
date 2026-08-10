@@ -1129,6 +1129,14 @@ In `FounderConfig`:
 pub website_context: Option<String>,
 #[serde(default)]
 pub website_context_fetched_at: Option<String>,
+/// The URL the extraction above was actually fetched from. Compared
+/// against `website` to detect that the founder changed their site after
+/// fetching, which leaves text describing a company they no longer run
+/// flowing into every call. Deliberately NOT used to auto-clear or
+/// auto-refetch: both would wipe the founder's hand edits, and those
+/// edits are what keep marketing copy out of the prompt.
+#[serde(default)]
+pub website_context_source: Option<String>,
 /// Whether the extraction rides along on calls. Defaults true and stays
 /// inert until something is actually fetched.
 #[serde(default = "default_true")]
@@ -1472,6 +1480,22 @@ it("no longer claims the page is never fetched", async () => {
   expect(await screen.findByText(/Your company or product website/)).toBeTruthy();
   expect(screen.queryByText(/never fetched/i)).toBeNull();
 });
+
+it("warns when the website changed after the text was fetched", async () => {
+  renderSettings();
+  fireEvent.click(await screen.findByText("Fetch"));
+  await screen.findByLabelText(/From your site/i);
+  // Same site in a different written form must NOT warn.
+  fireEvent.change(screen.getByPlaceholderText("e.g. nugget.rocks"), {
+    target: { value: "https://www.nugget.rocks/" },
+  });
+  expect(screen.queryByText(/no longer matches/i)).toBeNull();
+  // A genuinely different site must.
+  fireEvent.change(screen.getByPlaceholderText("e.g. nugget.rocks"), {
+    target: { value: "newthing.com" },
+  });
+  expect(await screen.findByText(/no longer matches/i)).toBeTruthy();
+});
 ```
 
 Mock `fetchFounderWebsiteContext` to resolve to `"Nugget records calls and coaches founders live."`.
@@ -1519,6 +1543,18 @@ Replace the block at `:672-692`. Keep the existing input, add a Fetch button bes
       {websiteFetchError}
     </div>
   )}
+  {/* A changed URL usually means a different business, so the stored text
+      is wrong rather than merely dated. Nothing else surfaces that: the
+      fetched-at date still reads as recent, just for a site that is no
+      longer in the box above. */}
+  {websiteContext.trim() &&
+    websiteContextSource &&
+    normalizeHost(websiteContextSource) !== normalizeHost(founderWebsite) && (
+      <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+        This was fetched from {websiteContextSource}, which no longer matches
+        your website above. Re-fetch to update it, or edit the text yourself.
+      </div>
+    )}
   <label
     htmlFor="founder-website-context"
     className="mt-3 block text-xs text-text-faint"
@@ -1527,6 +1563,7 @@ Replace the block at `:672-692`. Keep the existing input, add a Fetch button bes
     {websiteFetchedAt && (
       <span className="ml-2 text-[10px]">
         last fetched {websiteFetchedAt.split("T")[0]}
+        {monthsSince(websiteFetchedAt) >= 6 && ", worth re-fetching"}
       </span>
     )}
   </label>
@@ -1553,6 +1590,47 @@ Replace the block at `:672-692`. Keep the existing input, add a Fetch button bes
 The handler:
 
 ```tsx
+State this section needs, alongside the existing `founderWebsite`:
+
+```tsx
+const [websiteContext, setWebsiteContext] = useState("");
+const [websiteFetchedAt, setWebsiteFetchedAt] = useState<string | null>(null);
+const [websiteContextSource, setWebsiteContextSource] = useState<string | null>(null);
+const [includeWebsiteContext, setIncludeWebsiteContext] = useState(true);
+const [fetching, setFetching] = useState(false);
+const [websiteFetchError, setWebsiteFetchError] = useState<string | null>(null);
+```
+
+Seed the first four from loaded settings wherever the page already seeds `founderWebsite`, and include all four in the save handler.
+
+Two module-scope helpers, placed above the component:
+
+```tsx
+/** Bare host, lowercased, without scheme, www, path, or trailing slash, so
+ *  "https://www.acme.com/about" and "acme.com" compare equal. */
+function normalizeHost(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split("/")[0]!
+    .replace(/\/$/, "");
+}
+
+/** Whole months between an ISO timestamp and now. Drives a passive
+ *  re-fetch hint; a redesigned site still describes the same business, so
+ *  age is a suggestion, not a warning. */
+function monthsSince(iso: string): number {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return 0;
+  return Math.floor((Date.now() - then) / (1000 * 60 * 60 * 24 * 30));
+}
+```
+
+The handler, inside the component:
+
+```tsx
 async function handleFetchWebsite(): Promise<void> {
   setFetching(true);
   setWebsiteFetchError(null);
@@ -1560,6 +1638,8 @@ async function handleFetchWebsite(): Promise<void> {
     const text = await fetchFounderWebsiteContext(founderWebsite);
     setWebsiteContext(text);
     setWebsiteFetchedAt(new Date().toISOString());
+    // Recorded so a later change to the website field is detectable.
+    setWebsiteContextSource(founderWebsite.trim());
   } catch (e) {
     // A JS-shell or cookie-walled page is the common failure. Say so
     // rather than leaving an empty box that looks like a silent success.

@@ -166,7 +166,23 @@ mitigation for objection (1) in `DECISIONS.md:1111`.
 |---|---|---|
 | `website_context` | `Option<String>` | the edited extraction |
 | `website_context_fetched_at` | `Option<String>` | RFC3339 |
+| `website_context_source` | `Option<String>` | the URL it was fetched from |
 | `include_website_context` | `bool` | defaults true, inert until a fetch happens |
+
+**Staleness is surfaced, never resolved automatically.** Because the fetch is
+manual and the text is hand-editable, stored context can drift from the site
+it describes in two different ways, and only one of them is serious. A
+redesigned site still describes the same business, so age is a suggestion:
+past six months the fetched-at line adds a passive "worth re-fetching". A
+*changed URL* usually means a different business, so the stored text is wrong
+rather than dated, and nothing else surfaces it, since the fetched-at date
+still reads as recent for a site no longer in the field. Comparing
+`website_context_source` against `website` catches it and shows an explicit
+mismatch warning.
+
+Neither case auto-clears or auto-refetches. Both would wipe the founder's
+edits, and those edits are the mechanism keeping marketing copy out of the
+prompt. The founder is told, and the re-fetch is one click away.
 
 Kept separate from `what_youre_working_on` rather than merged into it. That
 separation is what lets each prompt call site opt in individually, and it keeps
