@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { UpcomingCallsList } from "./UpcomingCalls";
-import type { UpcomingEvent } from "@/lib/ipc";
+import { getCompanyCallHistory, getEventPreps, type UpcomingEvent } from "@/lib/ipc";
 
 const EVENT: UpcomingEvent = {
   id: "ev-1",
@@ -13,24 +13,28 @@ const EVENT: UpcomingEvent = {
   join_url: null,
 };
 
+const mockHistoryWithCalls = {
+  domain: "acme.com",
+  calls: [
+    {
+      sessionId: "s-1",
+      startedAt: "2026-07-12T10:00:00Z",
+      title: "Acme intro",
+      headline: "They gated the pilot on SOC2",
+      nextSteps: [],
+    },
+  ],
+};
+
 vi.mock("@/lib/ipc", () => ({
-  getEventPreps: () => Promise.resolve([]),
+  getEventPreps: vi.fn(() => Promise.resolve([])),
   saveEventPrep: () => Promise.resolve(),
-  getCompanyCallHistory: () =>
-    Promise.resolve({
-      domain: "acme.com",
-      calls: [
-        {
-          sessionId: "s-1",
-          startedAt: "2026-07-12T10:00:00Z",
-          title: "Acme intro",
-          headline: "They gated the pilot on SOC2",
-          nextSteps: [],
-        },
-      ],
-    }),
+  getCompanyCallHistory: vi.fn(() => Promise.resolve(mockHistoryWithCalls)),
   recordUpcomingCallStarted: () => Promise.resolve(),
 }));
+
+const mockGetEventPreps = vi.mocked(getEventPreps);
+const mockGetCompanyCallHistory = vi.mocked(getCompanyCallHistory);
 
 // UpcomingCallsList reads the active-session bar's refresh hook (to update
 // it after starting a call from the picker), which throws outside its
@@ -72,5 +76,40 @@ describe("UpcomingCalls editor", () => {
     expect(screen.getByText(/Not linked to past calls/)).toBeTruthy();
     fireEvent.click(screen.getByText("undo"));
     expect(await screen.findByText(/Previously with acme\.com/)).toBeTruthy();
+  });
+
+  it("keeps the domain chip and its trailing text in one flex item, so the row gap doesn't float a comma ahead of it", async () => {
+    mockGetCompanyCallHistory.mockResolvedValueOnce({ domain: "acme.com", calls: [] });
+    renderEditorOpen();
+    const chip = await screen.findByText("acme.com");
+    const row = chip.closest(".gap-2");
+    expect(row).toBeTruthy();
+    // "Linked to" + [chip, ", no earlier calls yet"] + "remove" — 3 direct
+    // flex children, not 4. A separate sibling span for the trailing text
+    // would put the row's gap-2 spacing between the chip and its comma.
+    expect(row?.children.length).toBe(3);
+    expect(row?.textContent).toBe("Linked toacme.com, no earlier calls yetremove");
+  });
+
+  it("seeds the removed state on reopen from a persisted counterpart_disabled prep row, not the linked state", async () => {
+    mockGetEventPreps.mockResolvedValueOnce([
+      {
+        eventId: EVENT.id,
+        notes: "Bring the pricing deck",
+        companyDomain: null,
+        counterpartDisabled: true,
+        updatedAt: "2026-08-01T00:00:00Z",
+      },
+    ]);
+    render(
+      <MemoryRouter>
+        <UpcomingCallsList events={[EVENT]} variant="full" />
+      </MemoryRouter>,
+    );
+    // The prep row has notes, so the context button already reads "Call
+    // context" rather than "Add call context" before the editor is opened.
+    fireEvent.click(await screen.findByText("Call context"));
+    expect(await screen.findByText(/Not linked to past calls/)).toBeTruthy();
+    expect(screen.queryByText(/Previously with acme\.com/)).toBeNull();
   });
 });
