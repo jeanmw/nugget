@@ -218,7 +218,7 @@ pub struct FounderConfig {
     /// keying can exclude it, which previously depended on a connected
     /// Google Calendar account (see `coach::crosscall::derive_counterpart_domain`).
     /// Also the source URL for `website_context` below, fetched on demand
-    /// rather than automatically — see that field for why the extraction
+    /// rather than automatically, see that field for why the extraction
     /// reaches the coach and this typed field still does not.
     #[serde(default)]
     pub website: Option<String>,

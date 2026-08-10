@@ -12132,7 +12132,10 @@ pub async fn fetch_founder_website_context(
     let result = ingest_url_with_purpose(&app, &normalized, "founder_context").await;
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::FounderWebsiteContextFetched {
-            chars: result.as_ref().map(|i| i.summary.len() as u32).unwrap_or(0),
+            chars: result
+                .as_ref()
+                .map(|i| i.summary.chars().count() as u32)
+                .unwrap_or(0),
             ok: result.is_ok(),
         });
     }

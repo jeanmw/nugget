@@ -356,6 +356,13 @@ mod tests {
         assert!(out.contains("Nugget records calls"));
         assert!(out.to_lowercase().contains("website"));
         assert!(out.to_lowercase().contains("description"));
+        // The permission boundary itself, not just the DESCRIPTION label: a
+        // future edit that quietly drops these phrases from website_heading()
+        // would otherwise leave this test green while erasing the exact
+        // claims the design depends on.
+        assert!(out.contains("nudge authority"), "{out}");
+        assert!(out.contains("directive"), "{out}");
+        assert!(out.contains("other party"), "{out}");
     }
 
     #[test]
