@@ -417,6 +417,7 @@ pub fn run() {
             commands::record_calendar_prompt_dismissed,
             commands::get_upcoming_calendar_events,
             commands::record_upcoming_call_started,
+            commands::record_practice_create_mode_clicked,
             commands::save_event_prep,
             commands::get_event_preps,
             commands::get_company_call_history,

@@ -668,6 +668,12 @@ export async function restorePracticePersona(id: string): Promise<PracticePerson
   return invoke<PracticePersona>("restore_practice_persona", { id });
 }
 
+/// Best-effort telemetry: the user opened the custom-mode builder from the
+/// Practice setup screen.
+export async function recordPracticeCreateModeClicked(): Promise<void> {
+  await invoke("record_practice_create_mode_clicked");
+}
+
 // ── Compact coaching overlay ──────────────────────────────────────────
 // Pure window operations; the caller decides when based on
 // ui.coaching_window_mode. See src-tauri/src/commands.rs.

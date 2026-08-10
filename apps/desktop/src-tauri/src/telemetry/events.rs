@@ -755,6 +755,9 @@ pub enum Event {
     /// The cross-call Patterns page was opened. Counts only — never a rule
     /// name, finding, or quote.
     TrendsViewed(TrendsViewedAttrs),
+    /// The founder opened the custom-mode builder from the Practice setup
+    /// screen. No attrs: the click itself is the whole signal.
+    PracticeCreateModeClicked,
 }
 
 /// How fetching + extracting an attached link turned out.
@@ -886,6 +889,16 @@ mod tests {
             moments: 2,
         }));
         assert!(v["attrs"].get("duration_ms").is_none());
+    }
+
+    #[test]
+    fn practice_create_mode_clicked_serialises_with_no_attrs_key() {
+        // A bare unit variant under adjacently-tagged serde omits `content`
+        // entirely, so the wire shape has no "attrs" key at all, and the
+        // backend Zod entry for this event must mark attrs optional.
+        let v = json_of(&Event::PracticeCreateModeClicked);
+        assert_eq!(v["type"], "practice_create_mode_clicked");
+        assert!(v.get("attrs").is_none());
     }
 
     #[test]

@@ -3767,6 +3767,15 @@ pub async fn record_upcoming_call_started(app: tauri::AppHandle) -> Result<(), S
     Ok(())
 }
 
+/// The user opened the custom-mode builder from the Practice setup screen.
+#[tauri::command]
+pub async fn record_practice_create_mode_clicked(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PracticeCreateModeClicked);
+    }
+    Ok(())
+}
+
 /// Record that the user finished the first-launch onboarding flow.
 /// Invoked from the frontend when the final onboarding step writes
 /// `nugget.onboardingSeen`. Telemetry is Rust-only, so the webview

@@ -438,6 +438,13 @@ const eventSchema = z.discriminatedUnion('type', [
     }),
   }),
   baseEvent.extend({
+    // The founder opened the custom-mode builder from the Practice setup
+    // screen. Presence is the whole signal, and the Rust side emits it as
+    // a bare unit variant, so it carries no "attrs" key at all.
+    type: z.literal('practice_create_mode_clicked'),
+    attrs: z.object({}).optional(),
+  }),
+  baseEvent.extend({
     type: z.literal('session_resumed'),
     // source: resumed from the post-call report screen vs orphan recovery
     // at launch. elapsed_since_end_sec/prior_duration_sec/carried_utterances
@@ -521,7 +528,11 @@ export function createTelemetryRoutes(deps: TelemetryRouteDeps): Hono {
           ev.os_version ?? null,
           ev.client_ts,
           serverTs,
-          JSON.stringify(ev.attrs),
+          // A bare Rust unit-variant event (e.g. practice_create_mode_clicked)
+          // carries no "attrs" key at all, and its Zod entry marks attrs
+          // optional to match, so default it here so attrs_json (NOT NULL)
+          // always gets valid JSON instead of the literal string "undefined".
+          JSON.stringify(ev.attrs ?? {}),
         );
       }
     });

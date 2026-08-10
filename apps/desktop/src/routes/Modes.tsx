@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import Button from "@/components/Button";
 import Card from "@/components/Card";
 import ModeEditor from "@/components/ModeEditor";
@@ -301,6 +302,16 @@ export default function Modes(): JSX.Element {
   function openCreate(): void {
     setEditor({ kind: "create" });
   }
+
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // Consume the param on arrival so a later back-navigation does not
+  // reopen the editor the user just closed.
+  useEffect(() => {
+    if (searchParams.get("new") !== "1") return;
+    openCreate();
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   function openEdit(mode: CustomMode): void {
     setEditor({ kind: "edit", mode });
