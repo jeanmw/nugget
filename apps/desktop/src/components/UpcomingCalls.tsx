@@ -333,10 +333,15 @@ export function UpcomingCallsList({
                         draftCompany.trim() && (
                           <div className="flex flex-wrap items-center gap-2 self-start text-[11px] text-text-faint">
                             <span>Linked to</span>
-                            <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
-                              {draftCompany.trim()}
+                            {/* Chip and trailing text share one flex item so
+                                the row's gap doesn't land between them and
+                                float the comma ahead of the words it punctuates. */}
+                            <span>
+                              <span className="rounded border border-border-subtle bg-surface-0 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+                                {draftCompany.trim()}
+                              </span>
+                              , no earlier calls yet
                             </span>
-                            <span>, no earlier calls yet</span>
                             <button
                               type="button"
                               onClick={() => setDraftDisabled(true)}

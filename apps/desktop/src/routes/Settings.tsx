@@ -350,7 +350,7 @@ export default function Settings(): JSX.Element {
       setWebsiteFetchedAt(new Date().toISOString());
       // Recorded so a later change to the website field is detectable.
       setWebsiteContextSource(founderWebsite.trim());
-    } catch (e) {
+    } catch {
       // A JS-shell or cookie-walled page is the common failure. Say so
       // rather than leaving an empty box that looks like a silent success.
       setWebsiteFetchError(
