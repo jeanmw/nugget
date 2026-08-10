@@ -34,6 +34,13 @@ struct MeetingSoonEvent {
     start_ts: i64,
     join_url: Option<String>,
     lead_seconds: u32,
+    /// Forwarded to `startCallFromPicker`'s `attendeeEmails` so a call
+    /// started from this toast can still derive a counterpart key. The
+    /// toast otherwise carries only an event id, and event prep no longer
+    /// persists a derived domain (Task 5) — the Upcoming list is the only
+    /// other surface that supplies attendee emails at all.
+    #[serde(default)]
+    attendee_emails: Vec<String>,
 }
 
 /// The most recent reminder we surfaced, stashed so a click on its native
@@ -138,14 +145,22 @@ async fn tick(app: &AppHandle, fired: &mut HashSet<String>) -> anyhow::Result<()
     Ok(())
 }
 
-fn fire_reminder(app: &AppHandle, ev: &backend::CalendarEvent, lead_seconds: u32) {
-    let payload = MeetingSoonEvent {
+/// Pure builder, split out from `fire_reminder` so the payload shape (in
+/// particular, that attendee emails survive the copy) is testable without an
+/// `AppHandle`.
+fn build_reminder_payload(ev: &backend::CalendarEvent, lead_seconds: u32) -> MeetingSoonEvent {
+    MeetingSoonEvent {
         event_id: ev.id.clone(),
         title: ev.title.clone(),
         start_ts: ev.start_ts,
         join_url: ev.join_url.clone(),
         lead_seconds,
-    };
+        attendee_emails: ev.attendee_emails.clone(),
+    }
+}
+
+fn fire_reminder(app: &AppHandle, ev: &backend::CalendarEvent, lead_seconds: u32) {
+    let payload = build_reminder_payload(ev, lead_seconds);
     // Remember it so a click on the native banner can start this event.
     if let Ok(mut last) = LAST_CALENDAR.lock() {
         *last = Some(payload.clone());
@@ -182,5 +197,46 @@ fn fire_reminder(app: &AppHandle, ev: &backend::CalendarEvent, lead_seconds: u32
         t.emit(crate::telemetry::Event::CalendarReminderShown(
             crate::telemetry::events::CalendarReminderShownAttrs { lead_seconds },
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression for the reminder toast keying nothing (Task A1 in the
+    /// final fix wave): a call started from this toast only carries an
+    /// event id, so attendee emails have to ride along in the emitted
+    /// payload or `resolve_counterpart_key` on the frontend's forwarded
+    /// call has nothing to derive a counterpart from.
+    #[test]
+    fn reminder_payload_carries_attendee_emails() {
+        let ev = backend::CalendarEvent {
+            id: "ev-1".to_string(),
+            title: "Acme intro".to_string(),
+            start_ts: 1_000,
+            end_ts: 2_000,
+            join_url: None,
+            attendee_emails: vec!["sam@acme.com".to_string(), "jane@acme.com".to_string()],
+        };
+        let payload = build_reminder_payload(&ev, 300);
+        assert_eq!(
+            payload.attendee_emails,
+            vec!["sam@acme.com".to_string(), "jane@acme.com".to_string()]
+        );
+    }
+
+    #[test]
+    fn reminder_payload_carries_no_attendees() {
+        let ev = backend::CalendarEvent {
+            id: "ev-2".to_string(),
+            title: "Internal sync".to_string(),
+            start_ts: 1_000,
+            end_ts: 2_000,
+            join_url: None,
+            attendee_emails: vec![],
+        };
+        let payload = build_reminder_payload(&ev, 300);
+        assert!(payload.attendee_emails.is_empty());
     }
 }
