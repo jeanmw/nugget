@@ -30,7 +30,6 @@ export async function startCallFromPicker(
   if (planId) {
     return startRecordingFromPlan(planId, {
       callContext: context?.notes,
-      companyDomain: context?.company,
       attendeeEmails: surface.attendeeEmails,
       calendarEventId: surface.calendarEventId,
     });
@@ -39,7 +38,6 @@ export async function startCallFromPicker(
     title: surface.title,
     mode,
     callContext: context?.notes,
-    companyDomain: context?.company,
     attendeeEmails: surface.attendeeEmails,
     calendarEventId: surface.calendarEventId,
   });

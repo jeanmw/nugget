@@ -412,7 +412,6 @@ export function UpcomingCallsList({
         meetingTitle={pending?.title}
         starting={starting}
         initialNotes={pending ? preps[pending.id]?.notes : null}
-        initialCompany={pending ? preps[pending.id]?.companyDomain : null}
       />
     </>
   );

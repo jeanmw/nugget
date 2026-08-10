@@ -13,10 +13,9 @@ import {
 } from "@/lib/types";
 
 /** Optional pre-call context typed straight into the picker. `notes` feeds
- *  the live context summary; `company` keys cross-call context. */
+ *  the live context summary. */
 export interface PreCallContextValue {
   notes: string;
-  company: string;
 }
 
 /** What the founder chose. `planId` set means they picked a saved plan
@@ -39,7 +38,6 @@ interface ModePickerModalProps {
   /** Prefill for the collapsed context section (e.g. notes saved against an
    *  upcoming event). Non-empty prefill auto-expands the section. */
   initialNotes?: string | null;
-  initialCompany?: string | null;
   /** Whether picking will START a call. False when the picker is only
    *  swapping the coach on an already-running session (LiveSession's mode
    *  banner) — a plan can't be adopted mid-call, since its context and
@@ -122,7 +120,6 @@ export default function ModePickerModal({
   meetingTitle,
   starting,
   initialNotes,
-  initialCompany,
   offerSavedPlans = true,
 }: ModePickerModalProps): JSX.Element | null {
   const navigate = useNavigate();
@@ -130,7 +127,6 @@ export default function ModePickerModal({
   const [plans, setPlans] = useState<PlannedSessionSummary[]>([]);
   const [contextOpen, setContextOpen] = useState(false);
   const [notes, setNotes] = useState("");
-  const [company, setCompany] = useState("");
   const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Refresh custom modes whenever the picker opens. Phase 0 has no
@@ -154,20 +150,18 @@ export default function ModePickerModal({
       .catch(() => setPlans([]));
   }, [open, offerSavedPlans]);
 
-  // Re-seed the context fields each open: saved event-prep notes prefill and
+  // Re-seed the context field each open: saved event-prep notes prefill and
   // auto-expand so the founder can tweak them right before the call.
   useEffect(() => {
     if (!open) return;
     const n = initialNotes ?? "";
-    const c = initialCompany ?? "";
     setNotes(n);
-    setCompany(c);
-    setContextOpen(Boolean(n.trim() || c.trim()));
-  }, [open, initialNotes, initialCompany]);
+    setContextOpen(Boolean(n.trim()));
+  }, [open, initialNotes]);
 
   function contextValue(): PreCallContextValue | undefined {
-    if (!notes.trim() && !company.trim()) return undefined;
-    return { notes, company };
+    if (!notes.trim()) return undefined;
+    return { notes };
   }
 
   /** What a plan brings to the coach, as a one-line summary. Only counts
@@ -375,14 +369,6 @@ export default function ModePickerModal({
                       maxLength={4000}
                       placeholder="Who you're talking to, what you want to learn, anything the coach should watch for…"
                       className="w-full resize-none rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={company}
-                      onChange={(e) => setCompany(e.target.value)}
-                      maxLength={200}
-                      placeholder="Links past calls with — e.g. acme.com"
-                      className="w-full rounded-lg border border-border-subtle bg-surface-0 px-3 py-2 text-xs text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
                     />
                   </div>
                 ) : (
