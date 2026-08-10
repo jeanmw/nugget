@@ -410,6 +410,11 @@ mod tests {
             .expect("some");
         assert!(out.contains("has NOT seen their product"));
         assert!(out.contains("Never reference their product"));
+        // Pins the third bullet specifically, added to hold the carve-out
+        // against website-sourced content. The two assertions above predate
+        // it and only cover bullet 2, so they would stay green even if this
+        // bullet were deleted or watered down.
+        assert!(out.contains("even when the background above describes the product in detail"));
     }
 
     #[test]
