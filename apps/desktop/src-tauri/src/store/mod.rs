@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS event_prep (
     event_id TEXT PRIMARY KEY,
     notes TEXT,
     company_domain TEXT,
+    counterpart_disabled INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 "#;
@@ -436,6 +437,11 @@ pub struct EventPrepRow {
     pub notes: Option<String>,
     #[serde(rename = "companyDomain")]
     pub company_domain: Option<String>,
+    /// The founder switched cross-call memory off for this event. Distinct
+    /// from a null company_domain, which means "derive it from the
+    /// attendees" and is the default for every event.
+    #[serde(rename = "counterpartDisabled")]
+    pub counterpart_disabled: bool,
     #[serde(rename = "updatedAt")]
     pub updated_at: String,
 }
@@ -663,6 +669,15 @@ impl Store {
         // at practice-session stop for BOTH A/B arms — the primary
         // outcome record.
         add_column_if_missing(&conn, "sessions", "practice_metrics_json", "TEXT")?;
+        // Distinct from a null company_domain (which means "derive it from
+        // the attendees"): this is the founder explicitly switching
+        // cross-call memory off for one event.
+        add_column_if_missing(
+            &conn,
+            "event_prep",
+            "counterpart_disabled",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
         Ok(())
     }
 
@@ -1889,25 +1904,27 @@ impl Store {
         event_id: &str,
         notes: Option<&str>,
         company_domain: Option<&str>,
+        counterpart_disabled: bool,
         updated_at: &str,
     ) -> Result<()> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let notes = notes.map(str::trim).filter(|s| !s.is_empty());
         let domain = company_domain.map(str::trim).filter(|s| !s.is_empty());
-        if notes.is_none() && domain.is_none() {
+        if notes.is_none() && domain.is_none() && !counterpart_disabled {
             conn.execute(
                 "DELETE FROM event_prep WHERE event_id = ?1",
                 rusqlite::params![event_id],
             )?;
         } else {
             conn.execute(
-                "INSERT INTO event_prep (event_id, notes, company_domain, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO event_prep (event_id, notes, company_domain, counterpart_disabled, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(event_id) DO UPDATE SET
                     notes = excluded.notes,
                     company_domain = excluded.company_domain,
+                    counterpart_disabled = excluded.counterpart_disabled,
                     updated_at = excluded.updated_at",
-                rusqlite::params![event_id, notes, domain, updated_at],
+                rusqlite::params![event_id, notes, domain, counterpart_disabled, updated_at],
             )?;
         }
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
@@ -1922,7 +1939,7 @@ impl Store {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let row = conn
             .query_row(
-                "SELECT event_id, notes, company_domain, updated_at
+                "SELECT event_id, notes, company_domain, counterpart_disabled, updated_at
                  FROM event_prep WHERE event_id = ?1",
                 rusqlite::params![event_id],
                 |row| {
@@ -1930,7 +1947,8 @@ impl Store {
                         event_id: row.get(0)?,
                         notes: row.get(1)?,
                         company_domain: row.get(2)?,
-                        updated_at: row.get(3)?,
+                        counterpart_disabled: row.get(3)?,
+                        updated_at: row.get(4)?,
                     })
                 },
             )
@@ -1941,7 +1959,7 @@ impl Store {
     pub fn get_event_preps(&self, event_ids: &[String]) -> Result<Vec<EventPrepRow>> {
         let conn = self.conn.lock().expect("store mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT event_id, notes, company_domain, updated_at
+            "SELECT event_id, notes, company_domain, counterpart_disabled, updated_at
              FROM event_prep WHERE event_id = ?1",
         )?;
         let mut out = Vec::new();
@@ -1952,7 +1970,8 @@ impl Store {
                         event_id: row.get(0)?,
                         notes: row.get(1)?,
                         company_domain: row.get(2)?,
-                        updated_at: row.get(3)?,
+                        counterpart_disabled: row.get(3)?,
+                        updated_at: row.get(4)?,
                     })
                 })
                 .optional()?;
@@ -2272,10 +2291,16 @@ mod tests {
         let store = in_memory_store();
         let now = chrono::Utc::now().to_rfc3339();
         store
-            .upsert_event_prep("ev-1", Some("ask about churn"), Some("acme.com"), &now)
+            .upsert_event_prep("ev-1", Some("ask about churn"), Some("acme.com"), false, &now)
             .expect("upsert");
         store
-            .upsert_event_prep("ev-1", Some("ask about churn AND pricing"), Some("acme.com"), &now)
+            .upsert_event_prep(
+                "ev-1",
+                Some("ask about churn AND pricing"),
+                Some("acme.com"),
+                false,
+                &now,
+            )
             .expect("update");
 
         let rows = store
@@ -2287,9 +2312,45 @@ mod tests {
 
         // Clearing both fields deletes the row.
         store
-            .upsert_event_prep("ev-1", Some("  "), None, &now)
+            .upsert_event_prep("ev-1", Some("  "), None, false, &now)
             .expect("clear");
         assert!(store.get_event_prep("ev-1").expect("get").is_none());
+    }
+
+    #[test]
+    fn event_prep_keeps_a_disabled_only_row() {
+        let store = in_memory_store();
+        let now = chrono::Utc::now().to_rfc3339();
+        store
+            .upsert_event_prep("ev-1", None, None, true, &now)
+            .expect("upsert");
+        let row = store.get_event_prep("ev-1").expect("get").expect("present");
+        assert!(row.counterpart_disabled);
+        assert!(row.notes.is_none());
+    }
+
+    #[test]
+    fn event_prep_still_deletes_a_fully_empty_row() {
+        let store = in_memory_store();
+        let now = chrono::Utc::now().to_rfc3339();
+        store
+            .upsert_event_prep("ev-1", Some("ask about churn"), None, false, &now)
+            .expect("upsert");
+        store
+            .upsert_event_prep("ev-1", Some("  "), None, false, &now)
+            .expect("clear");
+        assert!(store.get_event_prep("ev-1").expect("get").is_none());
+    }
+
+    #[test]
+    fn event_prep_defaults_to_enabled() {
+        let store = in_memory_store();
+        let now = chrono::Utc::now().to_rfc3339();
+        store
+            .upsert_event_prep("ev-1", Some("notes"), None, false, &now)
+            .expect("upsert");
+        let row = store.get_event_prep("ev-1").expect("get").expect("present");
+        assert!(!row.counterpart_disabled);
     }
 
     #[test]

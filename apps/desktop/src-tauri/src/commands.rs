@@ -7078,7 +7078,10 @@ pub async fn save_event_prep(
     let has_company = normalized.is_some();
     let now = chrono::Utc::now().to_rfc3339();
     tokio::task::spawn_blocking(move || {
-        db_ref.upsert_event_prep(&event_id, notes.as_deref(), normalized.as_deref(), &now)
+        // This command doesn't take a disable flag yet, so pass false to
+        // preserve current behavior; the upcoming-call editor rework wires
+        // the real value through.
+        db_ref.upsert_event_prep(&event_id, notes.as_deref(), normalized.as_deref(), false, &now)
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
