@@ -37,7 +37,7 @@ struct MeetingSoonEvent {
     /// Forwarded to `startCallFromPicker`'s `attendeeEmails` so a call
     /// started from this toast can still derive a counterpart key. The
     /// toast otherwise carries only an event id, and event prep no longer
-    /// persists a derived domain (Task 5) — the Upcoming list is the only
+    /// persists a derived domain (Task 5); the Upcoming list is the only
     /// other surface that supplies attendee emails at all.
     #[serde(default)]
     attendee_emails: Vec<String>,

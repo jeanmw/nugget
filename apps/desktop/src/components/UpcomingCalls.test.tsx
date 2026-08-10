@@ -84,7 +84,7 @@ describe("UpcomingCalls editor", () => {
     const chip = await screen.findByText("acme.com");
     const row = chip.closest(".gap-2");
     expect(row).toBeTruthy();
-    // "Linked to" + [chip, ", no earlier calls yet"] + "remove" — 3 direct
+    // "Linked to" + [chip, ", no earlier calls yet"] + "remove": 3 direct
     // flex children, not 4. A separate sibling span for the trailing text
     // would put the row's gap-2 spacing between the chip and its comma.
     expect(row?.children.length).toBe(3);

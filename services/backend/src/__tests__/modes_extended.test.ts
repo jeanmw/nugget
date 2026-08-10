@@ -684,7 +684,7 @@ describe('/v1/modes/ingest-url', () => {
     // The response shape alone can't tell founder_context and call_context
     // apart (both return a string summary from the same mocked completion),
     // so this reads the actual dispatched request to pin which system
-    // prompt was used — otherwise the test stays green even if the wrong
+    // prompt was used, otherwise the test stays green even if the wrong
     // one is sent.
     const sentBody = String(plan.calls[1]?.init?.body ?? '');
     expect(sentBody).toContain("reading a founder's own company or product website");
