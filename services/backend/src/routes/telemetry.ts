@@ -456,6 +456,14 @@ const eventSchema = z.discriminatedUnion('type', [
       carried_utterances: z.number().int().nonnegative().max(100_000),
     }),
   }),
+  baseEvent.extend({
+    // Cross-call memory was switched off for one upcoming call, or switched
+    // back on. Event id and domain are deliberately absent.
+    type: z.literal('counterpart_association_changed'),
+    attrs: z.object({
+      disabled: z.boolean(),
+    }),
+  }),
 ]);
 
 const batchSchema = z.object({

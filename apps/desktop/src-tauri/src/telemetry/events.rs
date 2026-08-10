@@ -758,6 +758,11 @@ pub enum Event {
     /// The founder opened the custom-mode builder from the Practice setup
     /// screen. No attrs: the click itself is the whole signal.
     PracticeCreateModeClicked,
+    /// Cross-call memory was switched off for one upcoming call, or switched
+    /// back on. Event id and domain are deliberately absent.
+    CounterpartAssociationChanged {
+        disabled: bool,
+    },
 }
 
 /// How fetching + extracting an attached link turned out.
@@ -899,6 +904,13 @@ mod tests {
         let v = json_of(&Event::PracticeCreateModeClicked);
         assert_eq!(v["type"], "practice_create_mode_clicked");
         assert!(v.get("attrs").is_none());
+    }
+
+    #[test]
+    fn counterpart_association_changed_serialises() {
+        let v = json_of(&Event::CounterpartAssociationChanged { disabled: true });
+        assert_eq!(v["type"], "counterpart_association_changed");
+        assert_eq!(v["attrs"]["disabled"], true);
     }
 
     #[test]

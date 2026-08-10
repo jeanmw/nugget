@@ -152,6 +152,10 @@ describe('POST /telemetry/events', () => {
               has_scenario: true,
             },
           }),
+          makeEvent({
+            type: 'counterpart_association_changed',
+            attrs: { disabled: true },
+          }),
         ],
       }),
     });
@@ -161,6 +165,7 @@ describe('POST /telemetry/events', () => {
     }[];
     expect(rows.map((r) => r.event_type).sort()).toEqual([
       'context_url_attached',
+      'counterpart_association_changed',
       'plan_call_started',
       'practice_session_started',
       'trends_viewed',
