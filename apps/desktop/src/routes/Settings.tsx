@@ -776,7 +776,9 @@ export default function Settings(): JSX.Element {
                 Identifies your own domain, so calls with your teammates are
                 never mistaken for calls with a customer. Fetch pulls a short
                 brief off the page for you to edit below, and nothing reaches
-                the coach until you save it.
+                the coach until you save it. Links you attach to a specific
+                call work differently: those fetch automatically and reach
+                the coach unedited, with no review step like this one.
               </p>
               {websiteFetchError && (
                 <div className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
@@ -844,10 +846,15 @@ export default function Settings(): JSX.Element {
                 meeting, quietly linking your own calls to each other.
               </p>
             </div>
-            {/* Everything on this page autosaves. The button exists because a
-                settings form without one reads as unsaved work no matter what
-                the fields do — it flushes the pending debounce and, more to
-                the point, confirms. */}
+            {/* Name, working-on, the website URL, and other-emails autosave
+                on a debounce (above); the four fields Fetch fills in (the
+                brief, its fetched-at date, its source, and the include
+                toggle) do not, so a fetched-and-edited brief is never saved
+                half-written mid-edit. The button covers both: for the
+                autosaving fields it flushes the pending debounce and
+                confirms (a form with no Save reads as unsaved work no
+                matter what it does); for the fetched fields it is the only
+                way they save at all. */}
             <div className="flex items-center gap-3 px-6 py-4">
               <Button
                 size="sm"
