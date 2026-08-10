@@ -4016,7 +4016,7 @@ pub async fn start_file_session(
     let coach_model = coach_assignment.model;
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     // Same coach-layer resolution as the live path — a missing custom
     // mode fails before any decode/Deepgram work happens.
@@ -4498,7 +4498,7 @@ pub async fn start_practice_session(
     let coach_model = backend::assignment_for(&snapshot, "live").model;
     let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     // ALL fallible setup happens before any durable state exists —
     // telemetry, the DB row, the session-map entry, and the coach layer
@@ -5661,7 +5661,7 @@ async fn run_live_recording(
     let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -8473,7 +8473,7 @@ pub async fn ask_session(
     // coach does, so turning context off turns it off everywhere.
     let ask_context = {
         let settings = load_settings_sync(&app);
-        let founder = settings.founder.what_youre_working_on.clone();
+        let founder = crate::coach::founder_prompt_context(&settings.founder);
         let use_call_context = settings.coach.use_call_context_for_coaching;
         let db_ctx = Arc::clone(&db);
         let sid = session_id.clone();
@@ -10494,7 +10494,7 @@ pub async fn replay_session_nudges(
 ) -> Result<Vec<store::NudgeRow>, String> {
     let install_id_str = install_id(&app);
     let settings = load_settings_sync(&app);
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     let snapshot = surface_models(&app).await;
     let coach_model = backend::assignment_for(&snapshot, "live").model;
@@ -12110,6 +12110,33 @@ pub async fn ingest_url(
     url: String,
 ) -> Result<crate::coach::custom_mode::IngestedUrl, String> {
     ingest_url_with_purpose(&app, &url, "mode_reference").await
+}
+
+/// Fetch the founder's own site and extract a short factual brief for the
+/// Settings box. Returns the text for the founder to edit; persisting it
+/// is the existing explicit Settings save, not this command.
+#[tauri::command]
+pub async fn fetch_founder_website_context(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("no website set".to_string());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let result = ingest_url_with_purpose(&app, &normalized, "founder_context").await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::FounderWebsiteContextFetched {
+            chars: result.as_ref().map(|i| i.summary.len() as u32).unwrap_or(0),
+            ok: result.is_ok(),
+        });
+    }
+    result.map(|ingested| ingested.summary)
 }
 
 #[tauri::command]

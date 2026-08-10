@@ -480,6 +480,7 @@ pub fn run() {
             commands::update_custom_mode,
             commands::delete_custom_mode,
             commands::ingest_url,
+            commands::fetch_founder_website_context,
             commands::share_custom_mode,
             commands::revoke_custom_mode_share,
             commands::preview_shared_mode,

@@ -763,6 +763,16 @@ pub enum Event {
     CounterpartAssociationChanged {
         disabled: bool,
     },
+    /// The founder pulled a brief off their own site in Settings. Length and
+    /// outcome only, never the text or the host.
+    FounderWebsiteContextFetched {
+        chars: u32,
+        ok: bool,
+    },
+    /// The include-in-calls toggle was flipped.
+    FounderWebsiteContextToggled {
+        enabled: bool,
+    },
 }
 
 /// How fetching + extracting an attached link turned out.
@@ -911,6 +921,18 @@ mod tests {
         let v = json_of(&Event::CounterpartAssociationChanged { disabled: true });
         assert_eq!(v["type"], "counterpart_association_changed");
         assert_eq!(v["attrs"]["disabled"], true);
+    }
+
+    #[test]
+    fn founder_website_context_events_serialise() {
+        let v = json_of(&Event::FounderWebsiteContextFetched { chars: 480, ok: true });
+        assert_eq!(v["type"], "founder_website_context_fetched");
+        assert_eq!(v["attrs"]["chars"], 480);
+        assert_eq!(v["attrs"]["ok"], true);
+
+        let v = json_of(&Event::FounderWebsiteContextToggled { enabled: false });
+        assert_eq!(v["type"], "founder_website_context_toggled");
+        assert_eq!(v["attrs"]["enabled"], false);
     }
 
     #[test]

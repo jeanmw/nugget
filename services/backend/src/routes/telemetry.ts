@@ -464,6 +464,22 @@ const eventSchema = z.discriminatedUnion('type', [
       disabled: z.boolean(),
     }),
   }),
+  baseEvent.extend({
+    // The founder pulled a brief off their own site in Settings. Length and
+    // outcome only, never the text or the host.
+    type: z.literal('founder_website_context_fetched'),
+    attrs: z.object({
+      chars: z.number().int().nonnegative().max(1_000_000),
+      ok: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    // The include-in-calls toggle was flipped.
+    type: z.literal('founder_website_context_toggled'),
+    attrs: z.object({
+      enabled: z.boolean(),
+    }),
+  }),
 ]);
 
 const batchSchema = z.object({

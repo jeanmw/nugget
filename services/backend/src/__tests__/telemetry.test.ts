@@ -156,6 +156,14 @@ describe('POST /telemetry/events', () => {
             type: 'counterpart_association_changed',
             attrs: { disabled: true },
           }),
+          makeEvent({
+            type: 'founder_website_context_fetched',
+            attrs: { chars: 480, ok: true },
+          }),
+          makeEvent({
+            type: 'founder_website_context_toggled',
+            attrs: { enabled: false },
+          }),
         ],
       }),
     });
@@ -166,6 +174,8 @@ describe('POST /telemetry/events', () => {
     expect(rows.map((r) => r.event_type).sort()).toEqual([
       'context_url_attached',
       'counterpart_association_changed',
+      'founder_website_context_fetched',
+      'founder_website_context_toggled',
       'plan_call_started',
       'practice_session_started',
       'trends_viewed',
