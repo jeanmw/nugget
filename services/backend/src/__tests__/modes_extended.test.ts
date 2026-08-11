@@ -642,6 +642,67 @@ describe('/v1/modes/ingest-url', () => {
     expect(plan.calls[1]?.url).toBe('https://api.anthropic.com/v1/messages');
   });
 
+  it('accepts the founder_context purpose, returns prose, and dispatches the founder prompt, not call_context', async () => {
+    const html =
+      '<html><head><title>Nugget</title></head><body><p>Nugget coaches founders through customer discovery calls.</p></body></html>';
+    const summary = {
+      title: 'Nugget',
+      summary: 'Nugget is a desktop app that coaches founders through customer discovery calls.',
+      key_concepts: ['discovery calls', 'live coaching'],
+    };
+    const plan: FetchPlan = {
+      calls: [],
+      responses: [
+        () =>
+          new Response(html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+        () => anthropicJson({ content: [{ text: JSON.stringify(summary) }] }),
+      ],
+    };
+    const { db, app } = makeApp({ dnsLookup: publicIpv4, fetchImpl: makeFetchImpl(plan) });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        url: 'https://nugget.rocks',
+        purpose: 'founder_context',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ingested: { title: string; summary: string; key_concepts: string[] };
+    };
+    expect(body.ingested.title).toBe('Nugget');
+    expect(body.ingested.summary).toContain('coaches founders');
+    expect(body.ingested.key_concepts).toContain('discovery calls');
+    expect(plan.calls).toHaveLength(2);
+    expect(plan.calls[1]?.url).toBe('https://api.anthropic.com/v1/messages');
+    // The response shape alone can't tell founder_context and call_context
+    // apart (both return a string summary from the same mocked completion),
+    // so this reads the actual dispatched request to pin which system
+    // prompt was used, otherwise the test stays green even if the wrong
+    // one is sent.
+    const sentBody = String(plan.calls[1]?.init?.body ?? '');
+    expect(sentBody).toContain("reading a founder's own company or product website");
+    expect(sentBody).not.toContain('extracting reference material from a web page');
+  });
+
+  it('rejects an unknown purpose', async () => {
+    const { db, app } = makeApp({ dnsLookup: publicIpv4 });
+    const { headers } = seedActivatedInstall(db);
+    await seedAnthropicKey(app);
+    const res = await app.request('/v1/modes/ingest-url', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'https://nugget.rocks', purpose: 'nope' }),
+    });
+    expect(res.status).toBe(400);
+  });
+
   it('graceful degrade for PDFs (no parsing, but 200)', async () => {
     const plan: FetchPlan = {
       calls: [],

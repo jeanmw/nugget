@@ -755,6 +755,24 @@ pub enum Event {
     /// The cross-call Patterns page was opened. Counts only — never a rule
     /// name, finding, or quote.
     TrendsViewed(TrendsViewedAttrs),
+    /// The founder opened the custom-mode builder from the Practice setup
+    /// screen. No attrs: the click itself is the whole signal.
+    PracticeCreateModeClicked,
+    /// Cross-call memory was switched off for one upcoming call, or switched
+    /// back on. Event id and domain are deliberately absent.
+    CounterpartAssociationChanged {
+        disabled: bool,
+    },
+    /// The founder pulled a brief off their own site in Settings. Length and
+    /// outcome only, never the text or the host.
+    FounderWebsiteContextFetched {
+        chars: u32,
+        ok: bool,
+    },
+    /// The include-in-calls toggle was flipped.
+    FounderWebsiteContextToggled {
+        enabled: bool,
+    },
 }
 
 /// How fetching + extracting an attached link turned out.
@@ -886,6 +904,35 @@ mod tests {
             moments: 2,
         }));
         assert!(v["attrs"].get("duration_ms").is_none());
+    }
+
+    #[test]
+    fn practice_create_mode_clicked_serialises_with_no_attrs_key() {
+        // A bare unit variant under adjacently-tagged serde omits `content`
+        // entirely, so the wire shape has no "attrs" key at all, and the
+        // backend Zod entry for this event must mark attrs optional.
+        let v = json_of(&Event::PracticeCreateModeClicked);
+        assert_eq!(v["type"], "practice_create_mode_clicked");
+        assert!(v.get("attrs").is_none());
+    }
+
+    #[test]
+    fn counterpart_association_changed_serialises() {
+        let v = json_of(&Event::CounterpartAssociationChanged { disabled: true });
+        assert_eq!(v["type"], "counterpart_association_changed");
+        assert_eq!(v["attrs"]["disabled"], true);
+    }
+
+    #[test]
+    fn founder_website_context_events_serialise() {
+        let v = json_of(&Event::FounderWebsiteContextFetched { chars: 480, ok: true });
+        assert_eq!(v["type"], "founder_website_context_fetched");
+        assert_eq!(v["attrs"]["chars"], 480);
+        assert_eq!(v["attrs"]["ok"], true);
+
+        let v = json_of(&Event::FounderWebsiteContextToggled { enabled: false });
+        assert_eq!(v["type"], "founder_website_context_toggled");
+        assert_eq!(v["attrs"]["enabled"], false);
     }
 
     #[test]

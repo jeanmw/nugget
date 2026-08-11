@@ -12,6 +12,7 @@ import {
   listDeletedPracticePersonas,
   listPracticeArchetypes,
   listPracticePersonas,
+  recordPracticeCreateModeClicked,
   restorePracticePersona,
   savePracticePersona,
   startPracticeSession,
@@ -43,7 +44,6 @@ const BUILTIN_CHIPS: ModeChip[] = [
   { mode: DISCOVERY_MODE, emoji: "🔍", title: "Discovery" },
   { mode: SALES_MODE, emoji: "💼", title: "Sales" },
   { mode: FUNDRAISING_MODE, emoji: "💰", title: "Fundraising" },
-  { mode: GENERAL_MODE, emoji: "🎧", title: "Auto-detect" },
 ];
 
 // Aura-2 voices — must stay in sync with ALLOWED_VOICES in
@@ -173,7 +173,6 @@ export default function Practice(): JSX.Element {
       { value: "discovery", label: "Discovery" },
       { value: "sales", label: "Sales" },
       { value: "fundraising", label: "Fundraising" },
-      { value: "general", label: "Auto-detect" },
       ...customModes.map((cm) => ({ value: `custom:${cm.id}`, label: cm.label })),
     ],
     [customModes],
@@ -418,6 +417,17 @@ export default function Practice(): JSX.Element {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => {
+              void recordPracticeCreateModeClicked();
+              navigate("/modes?new=1");
+            }}
+            className="flex items-center gap-2 rounded-lg border border-dashed border-border-subtle bg-transparent px-3.5 py-2 text-sm text-text-muted transition-colors hover:bg-surface-2 hover:text-text-primary focus:outline-none focus:ring-2 focus:ring-accent/50"
+          >
+            <span aria-hidden="true">+</span>
+            <span>Build your own</span>
+          </button>
         </div>
 
         {/* ── Counterpart persona ────────────────────────────────── */}

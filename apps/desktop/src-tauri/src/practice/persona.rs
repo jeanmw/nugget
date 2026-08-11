@@ -188,21 +188,25 @@ pub fn conversation_frame(mode: &SessionMode, custom: Option<&CustomMode>) -> St
     format!("THE MEETING\n{body}")
 }
 
-/// The founder-profile block for the counterpart brain: what the founder
-/// says they're working on (`settings.founder.what_youre_working_on` — the
-/// same field the coach prompts fold in), wrapped in MODE-DERIVED rules for
-/// what the counterpart's character plausibly knows. Rust-owned like the
-/// frame and role contract, so no persona prose can widen it: a discovery
-/// subject grounded in the founder's domain must still never "know" the
-/// product — real discovery subjects haven't seen it, and a counterpart
-/// that references it hands the founder the pitch conversation they're
-/// supposed to be avoiding. Returns `None` when the profile is unset.
+/// The founder-profile block for the counterpart brain: `founder_context`,
+/// composed by `coach::founder_prompt_context` from what the founder typed
+/// (`settings.founder.what_youre_working_on`) plus, when the founder has
+/// fetched one and left it switched on, a labelled extraction from their own
+/// website, the same composed string the coach prompts fold in. Wrapped
+/// here in MODE-DERIVED rules for what the counterpart's character plausibly
+/// knows. Rust-owned like the frame and role contract, so no persona prose
+/// can widen it: a discovery subject grounded in the founder's domain must
+/// still never "know" the product, website detail included, since real
+/// discovery subjects haven't seen it and a counterpart that references it
+/// hands the founder the pitch conversation they're supposed to be avoiding.
+/// Returns `None` when the profile is unset.
 pub fn founder_background(mode: &SessionMode, founder_context: Option<&str>) -> Option<String> {
     let ctx = founder_context.map(str::trim).filter(|s| !s.is_empty())?;
     let rules = match mode {
         SessionMode::Builtin(BuiltinMode::Discovery) => {
             "- Use it ONLY to ground your character's world: work in the same industry and speak its vocabulary, so the rehearsal feels like a real target customer.\n\
-             - Your character has NOT seen their product and knows nothing about the founder or their company beyond what the founder says out loud in THIS conversation. Never reference their product, company, or plans from this background, and never steer the conversation toward their solution."
+             - Your character has NOT seen their product and knows nothing about the founder or their company beyond what the founder says out loud in THIS conversation. Never reference their product, company, or plans from this background, and never steer the conversation toward their solution.\n\
+             - This holds even when the background above describes the product in detail, including anything taken from their website. Detail there tells you the industry and the words people in it use. It does not mean your character has encountered any of it."
         }
         SessionMode::Builtin(BuiltinMode::Sales) => {
             "- You took this meeting knowing roughly what they sell — the one-line version. Use it to make your questions and objections concrete to their actual product and category.\n\
@@ -393,6 +397,24 @@ mod tests {
         // General/custom get the conservative default.
         let gen = founder_background(&SessionMode::Builtin(BuiltinMode::General), ctx).unwrap();
         assert!(gen.contains("wouldn't plausibly have"));
+    }
+
+    #[test]
+    fn discovery_stays_product_blind_with_website_content_present() {
+        let ctx = Some(
+            "Building a notetaker.\n\n\
+             From the founder's own website (scraped, not written for you). \
+             Nugget records calls and coaches founders live.",
+        );
+        let out = founder_background(&SessionMode::Builtin(BuiltinMode::Discovery), ctx)
+            .expect("some");
+        assert!(out.contains("has NOT seen their product"));
+        assert!(out.contains("Never reference their product"));
+        // Pins the third bullet specifically, added to hold the carve-out
+        // against website-sourced content. The two assertions above predate
+        // it and only cover bullet 2, so they would stay green even if this
+        // bullet were deleted or watered down.
+        assert!(out.contains("even when the background above describes the product in detail"));
     }
 
     #[test]

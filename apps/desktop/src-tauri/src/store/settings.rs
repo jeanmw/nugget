@@ -205,7 +205,7 @@ pub struct LegalConfig {
 /// safe to fold into the static SYSTEM_PROMPT once per session. The
 /// prompt cache will hit on every tick within a session as long as the
 /// founder doesn't edit Settings mid-call.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FounderConfig {
     #[serde(default)]
     pub what_youre_working_on: Option<String>,
@@ -214,12 +214,12 @@ pub struct FounderConfig {
     #[serde(default)]
     pub founder_name: Option<String>,
     /// The founder's own company/product site, as typed (URL or bare domain;
-    /// normalized at use). Deliberately NOT fed to the coach as prose — a
-    /// marketing site is positioning copy, which is exactly the register the
-    /// Mom Test coach exists to flag. Its job is to identify the founder's
-    /// OWN domain so cross-call keying can exclude it, which previously
-    /// depended on a connected Google Calendar account (see
-    /// `coach::crosscall::derive_counterpart_domain`).
+    /// normalized at use). Identifies the founder's OWN domain so cross-call
+    /// keying can exclude it, which previously depended on a connected
+    /// Google Calendar account (see `coach::crosscall::derive_counterpart_domain`).
+    /// Also the source URL for `website_context` below, fetched on demand
+    /// rather than automatically, see that field for why the extraction
+    /// reaches the coach and this typed field still does not.
     #[serde(default)]
     pub website: Option<String>,
     /// Other addresses that are also the founder — a personal account that
@@ -229,6 +229,46 @@ pub struct FounderConfig {
     /// invited as another has their OWN address chosen as the counterpart.
     #[serde(default)]
     pub other_emails: Vec<String>,
+    /// Extraction of the founder's own site, fetched on demand from Settings
+    /// and edited by the founder before it is ever used. Editable by design:
+    /// a marketing site is positioning copy, so a human filter sits between
+    /// the page and the prompt.
+    #[serde(default)]
+    pub website_context: Option<String>,
+    #[serde(default)]
+    pub website_context_fetched_at: Option<String>,
+    /// The URL the extraction above was actually fetched from. Compared
+    /// against `website` to detect that the founder changed their site after
+    /// fetching, which leaves text describing a company they no longer run
+    /// flowing into every call. Deliberately NOT used to auto-clear or
+    /// auto-refetch: both would wipe the founder's hand edits, and those
+    /// edits are what keep marketing copy out of the prompt.
+    #[serde(default)]
+    pub website_context_source: Option<String>,
+    /// Whether the extraction rides along on calls. Defaults true and stays
+    /// inert until something is actually fetched.
+    #[serde(default = "default_true")]
+    pub include_website_context: bool,
+}
+
+impl Default for FounderConfig {
+    // `#[serde(default = "...")]` does not feed the `Default` derive, so a
+    // derived impl would silently disagree with a deserialized value here
+    // (false vs. true). Both construction paths must agree the toggle
+    // starts on, or the toggle reads as broken the first time someone
+    // builds a fresh FounderConfig in Rust instead of loading one from disk.
+    fn default() -> Self {
+        Self {
+            what_youre_working_on: None,
+            founder_name: None,
+            website: None,
+            other_emails: Vec::new(),
+            website_context: None,
+            website_context_fetched_at: None,
+            website_context_source: None,
+            include_website_context: true,
+        }
+    }
 }
 
 impl Default for MeetingDetectionConfig {
@@ -462,6 +502,21 @@ mod tests {
     #[test]
     fn fresh_default_provider_is_speechmatics() {
         assert_eq!(TranscriptionConfig::default().provider, "speechmatics");
+    }
+
+    /// `#[serde(default = "default_true")]` does not feed a `Default` derive,
+    /// so a plain `#[derive(Default)]` FounderConfig would silently disagree
+    /// with one deserialized from a file missing the field. Both
+    /// construction paths must land on true.
+    #[test]
+    fn website_context_toggle_defaults_on_from_both_construction_paths() {
+        assert!(FounderConfig::default().include_website_context);
+        let legacy = r#"{"what_youre_working_on":"Building a notetaker"}"#;
+        let parsed: FounderConfig = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.include_website_context);
+        let explicit_off = r#"{"include_website_context":false}"#;
+        let parsed: FounderConfig = serde_json::from_str(explicit_off).unwrap();
+        assert!(!parsed.include_website_context);
     }
 
     fn load_from_json(dir: &std::path::Path, json: &str) -> Settings {

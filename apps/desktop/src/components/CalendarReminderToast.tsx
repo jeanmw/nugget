@@ -14,6 +14,7 @@ interface MeetingSoonEvent {
   start_ts: number;
   join_url: string | null;
   lead_seconds: number;
+  attendee_emails: string[];
 }
 
 /** Mirror of MeetingDetectedToast's title composition so a session started
@@ -78,6 +79,10 @@ export default function CalendarReminderToast(): JSX.Element {
         title: composeTitle(visible.title),
         // Pulls any notes saved against this event in the Upcoming list.
         calendarEventId: visible.event_id,
+        // Without this, a call started from the toast keys nothing: the
+        // Upcoming list is the only other surface that supplies attendee
+        // emails, and event prep no longer persists a derived domain.
+        attendeeEmails: visible.attendee_emails,
       });
       void refreshActiveSession();
       setPickerOpen(false);

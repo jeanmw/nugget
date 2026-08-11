@@ -438,6 +438,13 @@ const eventSchema = z.discriminatedUnion('type', [
     }),
   }),
   baseEvent.extend({
+    // The founder opened the custom-mode builder from the Practice setup
+    // screen. Presence is the whole signal, and the Rust side emits it as
+    // a bare unit variant, so it carries no "attrs" key at all.
+    type: z.literal('practice_create_mode_clicked'),
+    attrs: z.object({}).optional(),
+  }),
+  baseEvent.extend({
     type: z.literal('session_resumed'),
     // source: resumed from the post-call report screen vs orphan recovery
     // at launch. elapsed_since_end_sec/prior_duration_sec/carried_utterances
@@ -447,6 +454,30 @@ const eventSchema = z.discriminatedUnion('type', [
       elapsed_since_end_sec: z.number().int().nonnegative().max(86_400),
       prior_duration_sec: z.number().int().nonnegative().max(86_400),
       carried_utterances: z.number().int().nonnegative().max(100_000),
+    }),
+  }),
+  baseEvent.extend({
+    // Cross-call memory was switched off for one upcoming call, or switched
+    // back on. Event id and domain are deliberately absent.
+    type: z.literal('counterpart_association_changed'),
+    attrs: z.object({
+      disabled: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    // The founder pulled a brief off their own site in Settings. Length and
+    // outcome only, never the text or the host.
+    type: z.literal('founder_website_context_fetched'),
+    attrs: z.object({
+      chars: z.number().int().nonnegative().max(1_000_000),
+      ok: z.boolean(),
+    }),
+  }),
+  baseEvent.extend({
+    // The include-in-calls toggle was flipped.
+    type: z.literal('founder_website_context_toggled'),
+    attrs: z.object({
+      enabled: z.boolean(),
     }),
   }),
 ]);
@@ -521,7 +552,11 @@ export function createTelemetryRoutes(deps: TelemetryRouteDeps): Hono {
           ev.os_version ?? null,
           ev.client_ts,
           serverTs,
-          JSON.stringify(ev.attrs),
+          // A bare Rust unit-variant event (e.g. practice_create_mode_clicked)
+          // carries no "attrs" key at all, and its Zod entry marks attrs
+          // optional to match, so default it here so attrs_json (NOT NULL)
+          // always gets valid JSON instead of the literal string "undefined".
+          JSON.stringify(ev.attrs ?? {}),
         );
       }
     });

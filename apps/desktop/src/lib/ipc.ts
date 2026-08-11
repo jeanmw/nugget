@@ -347,21 +347,24 @@ export interface EventPrep {
   eventId: string;
   notes: string | null;
   companyDomain: string | null;
+  counterpartDisabled: boolean;
   updatedAt: string;
 }
 
-/// Save (or clear — empty notes + company deletes) pre-call notes for an
-/// upcoming calendar event. Picked up automatically when the session starts
-/// with that event's `calendarEventId`.
+/// Save (or clear) pre-call notes for an upcoming calendar event.
+/// `counterpartDisabled` switches cross-call memory off for this one call;
+/// a row carrying only that flag is kept, not deleted.
 export async function saveEventPrep(
   eventId: string,
   notes: string,
   companyDomain: string,
+  counterpartDisabled: boolean,
 ): Promise<void> {
   await invoke("save_event_prep", {
     eventId,
     notes: notes.trim() || null,
     companyDomain: companyDomain.trim() || null,
+    counterpartDisabled,
   });
 }
 
@@ -408,6 +411,15 @@ export async function recordOnboardingFounderContext(
   hasName: boolean,
 ): Promise<void> {
   await invoke("record_onboarding_founder_context", { chars, hasName });
+}
+
+/// Best-effort telemetry: the website-context "Include this in my calls"
+/// toggle changed on a Settings save. Callers should only invoke this when
+/// the value actually differs from what was loaded, not on every save.
+export async function recordFounderWebsiteContextToggled(
+  enabled: boolean,
+): Promise<void> {
+  await invoke("record_founder_website_context_toggled", { enabled });
 }
 
 /// Record that the user finished onboarding (fires an anonymous
@@ -526,8 +538,10 @@ export interface StartLiveSessionOptions {
   /** Quick-start pre-call notes; feeds the live context summary the coach
    *  prompts carry. Overrides any notes saved against `calendarEventId`. */
   callContext?: string;
-  /** User-typed company key for cross-call context (domain, URL, email, or
-   *  plain name — normalized backend-side). */
+  /** Dead: the picker's manual company-entry field was removed, so no
+   *  caller sets this anymore. Kept because `start_live_session` still
+   *  takes the wire param, which now only feeds the (permanently false)
+   *  `has_company` telemetry flag. */
   companyDomain?: string;
   /** Attendee emails from the upcoming event, for calendar-derived company
    *  matching (your own domain and freemail providers never match). */
@@ -666,6 +680,12 @@ export async function listDeletedPracticePersonas(): Promise<PracticePersona[]> 
 /** Undo a soft-delete; the persona returns to the live list. */
 export async function restorePracticePersona(id: string): Promise<PracticePersona> {
   return invoke<PracticePersona>("restore_practice_persona", { id });
+}
+
+/// Best-effort telemetry: the user opened the custom-mode builder from the
+/// Practice setup screen.
+export async function recordPracticeCreateModeClicked(): Promise<void> {
+  await invoke("record_practice_create_mode_clicked");
 }
 
 // ── Compact coaching overlay ──────────────────────────────────────────
@@ -933,11 +953,13 @@ export async function listPlannedSessions(): Promise<PlannedSessionSummary[]> {
 }
 
 /** Context a start surface contributes on top of what the plan already
- *  holds. Notes are APPENDED to the plan's own (backend-side); the company
- *  key fills only if the plan has none. Same field meanings as
- *  `StartLiveSessionOptions`. */
+ *  holds. Notes are APPENDED to the plan's own (backend-side). Same field
+ *  meanings as `StartLiveSessionOptions`. */
 export interface StartFromPlanOptions {
   callContext?: string;
+  /** Dead: `start_recording_from_plan` ignores this param entirely (see its
+   *  Rust doc comment). Kept here only so this options type still mirrors
+   *  `StartLiveSessionOptions`' shape; no caller sets it. */
   companyDomain?: string;
   attendeeEmails?: string[];
   calendarEventId?: string;
@@ -1028,6 +1050,12 @@ export async function getCustomMode(id: string): Promise<CustomMode | null> {
  *  via `options.urlSummaries`. */
 export async function ingestUrl(url: string): Promise<IngestedUrl> {
   return invoke<IngestedUrl>("ingest_url", { url });
+}
+
+/// Fetch a short factual brief from the founder's own site. Returns text
+/// for the founder to edit; saving is the normal Settings save.
+export async function fetchFounderWebsiteContext(url: string): Promise<string> {
+  return invoke<string>("fetch_founder_website_context", { url });
 }
 
 /** Mint (or return existing) share token for a custom mode. Idempotent

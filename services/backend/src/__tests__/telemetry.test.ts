@@ -152,6 +152,18 @@ describe('POST /telemetry/events', () => {
               has_scenario: true,
             },
           }),
+          makeEvent({
+            type: 'counterpart_association_changed',
+            attrs: { disabled: true },
+          }),
+          makeEvent({
+            type: 'founder_website_context_fetched',
+            attrs: { chars: 480, ok: true },
+          }),
+          makeEvent({
+            type: 'founder_website_context_toggled',
+            attrs: { enabled: false },
+          }),
         ],
       }),
     });
@@ -161,10 +173,33 @@ describe('POST /telemetry/events', () => {
     }[];
     expect(rows.map((r) => r.event_type).sort()).toEqual([
       'context_url_attached',
+      'counterpart_association_changed',
+      'founder_website_context_fetched',
+      'founder_website_context_toggled',
       'plan_call_started',
       'practice_session_started',
       'trends_viewed',
     ]);
+    db.close();
+  });
+
+  it('accepts practice_create_mode_clicked with no attrs key at all, matching its Rust unit-variant wire shape', async () => {
+    const { db, app } = makeApp();
+    const event = makeEvent({ type: 'practice_create_mode_clicked' }) as Record<
+      string,
+      unknown
+    >;
+    delete event.attrs;
+    const res = await app.request('/telemetry/events', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ events: [event] }),
+    });
+    expect(res.status).toBe(202);
+    const rows = db.prepare('SELECT event_type FROM telemetry_events').all() as {
+      event_type: string;
+    }[];
+    expect(rows.map((r) => r.event_type)).toEqual(['practice_create_mode_clicked']);
     db.close();
   });
 

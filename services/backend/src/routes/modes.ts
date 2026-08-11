@@ -142,7 +142,9 @@ const ingestSchema = z.object({
   /// Which extraction to run. Defaults to the historical behavior so an
   /// older desktop that sends only `url` keeps getting mode-reference
   /// summaries — the shape its mode compiler expects.
-  purpose: z.enum(['mode_reference', 'call_context']).default('mode_reference'),
+  purpose: z
+    .enum(['mode_reference', 'call_context', 'founder_context'])
+    .default('mode_reference'),
 });
 
 function stringField(obj: Record<string, unknown>, key: string): string | null {
@@ -595,6 +597,37 @@ Rules:
 - Do not resolve contradictions between parts of the page, and do not editorialize.
 - If a section has nothing, return an empty array. Never pad.`;
 
+/// Extraction for the founder's OWN site, pulled from Settings and folded
+/// into the founder-context prompt block on every call.
+///
+/// Prose, not the entity structure call_context returns, because the
+/// founder edits this text by hand before it is ever used. Editable output
+/// is the whole safety mechanism: a marketing site is positioning copy,
+/// which is the exact register the coach exists to flag, so a human filter
+/// sits between the page and the prompt.
+///
+/// The exclusions are the point. Claims, testimonials, and pricing are
+/// what a landing page is mostly made of and are the least useful thing a
+/// coach could be told about the person it is coaching.
+const FOUNDER_CONTEXT_PROMPT = `You are reading a founder's own company or product website to write a short factual brief about what they do. This brief is given to a real-time conversation coach so it can recognize the founder's domain and vocabulary during their calls.
+
+Write about WHAT THEY BUILD and WHO IT IS FOR, in plain language, as an observer would describe it.
+
+Include:
+- What the product or company actually does, concretely.
+- Who it appears to be for.
+- House vocabulary: product names, feature names, and terms of art used on the page that would otherwise sound like jargon in conversation.
+
+Exclude entirely:
+- Marketing claims, superlatives, and positioning language ("the fastest", "the only", "trusted by").
+- Testimonials, customer logos, press quotes, and social proof.
+- Pricing, plans, and offers.
+- Anything about how good the product is. Describe what it is, never how well it works.
+
+Output JSON only:
+{ "title": "<company or product name>", "summary": "<120-200 words, plain factual prose>", "key_concepts": ["term 1", "term 2", ...up to 8 house-vocabulary terms] }
+Return raw JSON, no fences.`;
+
 /// Render the call-context extraction into the flat `summary` the wire type
 /// already carries. Labelled sections, because the session summarizer reads
 /// this as one more prose block alongside the founder's notes — and the
@@ -934,6 +967,11 @@ export function createModesRoutes(
     }
 
     const purpose = parsed.data.purpose;
+    const promptForPurpose = {
+      call_context: CALL_CONTEXT_PROMPT,
+      founder_context: FOUNDER_CONTEXT_PROMPT,
+      mode_reference: MODE_REFERENCE_PROMPT,
+    } as const;
     const sumBody = {
       model: 'claude-haiku-4-5',
       // The call_context extraction returns more fields than the prose
@@ -942,7 +980,7 @@ export function createModesRoutes(
       system: [
         {
           type: 'text',
-          text: purpose === 'call_context' ? CALL_CONTEXT_PROMPT : MODE_REFERENCE_PROMPT,
+          text: promptForPurpose[purpose],
           cache_control: { type: 'ephemeral' },
         },
       ],

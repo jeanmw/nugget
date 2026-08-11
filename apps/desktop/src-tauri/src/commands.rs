@@ -3767,6 +3767,15 @@ pub async fn record_upcoming_call_started(app: tauri::AppHandle) -> Result<(), S
     Ok(())
 }
 
+/// The user opened the custom-mode builder from the Practice setup screen.
+#[tauri::command]
+pub async fn record_practice_create_mode_clicked(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::PracticeCreateModeClicked);
+    }
+    Ok(())
+}
+
 /// Record that the user finished the first-launch onboarding flow.
 /// Invoked from the frontend when the final onboarding step writes
 /// `nugget.onboardingSeen`. Telemetry is Rust-only, so the webview
@@ -4007,7 +4016,7 @@ pub async fn start_file_session(
     let coach_model = coach_assignment.model;
     let guidance_model = guidance_assignment.model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     // Same coach-layer resolution as the live path — a missing custom
     // mode fails before any decode/Deepgram work happens.
@@ -4489,7 +4498,7 @@ pub async fn start_practice_session(
     let coach_model = backend::assignment_for(&snapshot, "live").model;
     let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     // ALL fallible setup happens before any durable state exists —
     // telemetry, the DB row, the session-map entry, and the coach layer
@@ -5652,7 +5661,7 @@ async fn run_live_recording(
     let guidance_model = backend::assignment_for(&snapshot, "guidance").model;
     let coach_notifications_enabled = settings.coach.coach_notifications;
     let use_call_context = settings.coach.use_call_context_for_coaching;
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     // Generate live context summary before starting coaching loops.
     // Runs only when the session has prospect/call context attached.
@@ -6664,9 +6673,24 @@ async fn run_live_recording(
 /// any of it is resolved against saved event prep.
 struct PrecallInputs {
     call_context: Option<String>,
-    company_domain: Option<String>,
     attendee_emails: Option<Vec<String>>,
     calendar_event_id: Option<String>,
+}
+
+/// Resolve the counterpart key for a session from the saved prep row and
+/// whatever the attendees derived to. A disabled prep short-circuits both,
+/// which is the whole point of the flag: no key means no cross-call memory
+/// for this call.
+fn resolve_counterpart_key(
+    prep: Option<&store::EventPrepRow>,
+    derived: Option<String>,
+) -> Option<String> {
+    if prep.is_some_and(|p| p.counterpart_disabled) {
+        return None;
+    }
+    prep.and_then(|p| p.company_domain.as_deref())
+        .and_then(crate::coach::crosscall::normalize_company_key)
+        .or(derived)
 }
 
 /// Resolve and merge the notes + company key a start path carries onto an
@@ -6675,12 +6699,12 @@ struct PrecallInputs {
 /// context), so a call started from a calendar event picks up that event's
 /// saved prep either way.
 ///
-/// Precedence for the company key is explicit-typed → saved prep →
-/// calendar-derived, and it only lands when the row has none. Notes don't
-/// have a precedence at all: `merge_precall_context` APPENDS them to
-/// whatever the row already carries, because the founder writing prep on the
-/// Plan page and writing notes against the meeting are two additions to one
-/// context bag, not two candidates for one slot.
+/// Precedence for the company key is saved prep → calendar-derived, and it
+/// only lands when the row has none. Notes don't have a precedence at all:
+/// `merge_precall_context` APPENDS them to whatever the row already
+/// carries, because the founder writing prep on the Plan page and writing
+/// notes against the meeting are two additions to one context bag, not two
+/// candidates for one slot.
 async fn attach_precall_context(
     app: &tauri::AppHandle,
     db: &Arc<Store>,
@@ -6695,7 +6719,6 @@ async fn attach_precall_context(
     let sid = session_id.to_string();
     let PrecallInputs {
         call_context,
-        company_domain,
         attendee_emails,
         calendar_event_id,
     } = inputs;
@@ -6724,9 +6747,6 @@ async fn attach_precall_context(
             d.key
         })
     });
-    let manual = company_domain
-        .as_deref()
-        .and_then(crate::coach::crosscall::normalize_company_key);
     let sid_for_log = session_id.to_string();
     let _ = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let prep = calendar_event_id
@@ -6744,13 +6764,7 @@ async fn attach_precall_context(
             (Some(typed), _) => Some(typed),
             (None, saved) => saved,
         };
-        let domain = manual
-            .or_else(|| {
-                prep.as_ref()
-                    .and_then(|p| p.company_domain.as_deref())
-                    .and_then(crate::coach::crosscall::normalize_company_key)
-            })
-            .or(derived);
+        let domain = resolve_counterpart_key(prep.as_ref(), derived);
         if notes.is_some() || domain.is_some() {
             db_ref.merge_precall_context(&sid, notes.as_deref(), domain.as_deref())?;
         }
@@ -6768,12 +6782,15 @@ async fn attach_precall_context(
 /// back to the dated default ("Apr 20, 2026 · 2:32 PM").
 ///
 /// Pre-call context: `call_context` is quick-start notes typed in the mode
-/// picker; `company_domain` is a user-typed company key; `attendee_emails`
-/// come from the upcoming-calls list (calendar-derived); `calendar_event_id`
-/// pulls any notes saved earlier against that event. Explicit args win over
-/// the saved event prep. All of it lands on the session row BEFORE
-/// `run_live_recording` reads it, so the notes feed the live context summary
-/// and the domain keys cross-call context.
+/// picker; `attendee_emails` come from the upcoming-calls list
+/// (calendar-derived); `calendar_event_id` pulls any notes saved earlier
+/// against that event. `company_domain` no longer keys the call, it only
+/// feeds the has_company telemetry flag below; the counterpart key comes
+/// from saved event prep, falling back to the calendar-derived attendees,
+/// unless the prep's `counterpart_disabled` flag is set, in which case the
+/// call keys nothing (see `resolve_counterpart_key`). All of it lands on
+/// the session row BEFORE `run_live_recording` reads it, so the notes feed
+/// the live context summary and the domain keys cross-call context.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn start_live_session(
@@ -6836,7 +6853,6 @@ pub async fn start_live_session(
         &session_id,
         PrecallInputs {
             call_context: notes_typed.clone(),
-            company_domain: company_domain.clone(),
             attendee_emails: attendee_emails.clone(),
             calendar_event_id,
         },
@@ -7050,12 +7066,16 @@ pub async fn get_trends_report(
 /// Save (or clear) pre-call notes against an upcoming calendar event.
 /// Calendar events are ephemeral, so this is the one durable artifact keyed
 /// by an event id; `start_live_session` picks it up via `calendar_event_id`.
+/// `counterpart_disabled` switches cross-call keying off for this one event,
+/// independent of the notes; `resolve_counterpart_key` checks it before
+/// derivation ever runs, so a disabled row keys nothing even with notes set.
 #[tauri::command]
 pub async fn save_event_prep(
     app: tauri::AppHandle,
     event_id: String,
     notes: Option<String>,
     company_domain: Option<String>,
+    counterpart_disabled: bool,
 ) -> Result<(), String> {
     let db = app.state::<Arc<Store>>();
     let db_ref = Arc::clone(&db);
@@ -7068,8 +7088,23 @@ pub async fn save_event_prep(
         .unwrap_or(0) as u32;
     let has_company = normalized.is_some();
     let now = chrono::Utc::now().to_rfc3339();
-    tokio::task::spawn_blocking(move || {
-        db_ref.upsert_event_prep(&event_id, notes.as_deref(), normalized.as_deref(), &now)
+    let event_id_for_read = event_id.clone();
+    // Read the prior row inside the same spawn_blocking, before the upsert
+    // overwrites it, so the flip is detected off the same row the upsert
+    // writes to rather than a racing separate read.
+    let flipped = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<bool>> {
+        let was_disabled = db_ref
+            .get_event_prep(&event_id_for_read)?
+            .map(|p| p.counterpart_disabled)
+            .unwrap_or(false);
+        db_ref.upsert_event_prep(
+            &event_id,
+            notes.as_deref(),
+            normalized.as_deref(),
+            counterpart_disabled,
+            &now,
+        )?;
+        Ok((was_disabled != counterpart_disabled).then_some(counterpart_disabled))
     })
     .await
     .map_err(|e| format!("spawn_blocking panicked: {e}"))?
@@ -7082,6 +7117,9 @@ pub async fn save_event_prep(
                 has_company,
             },
         ));
+        if let Some(disabled) = flipped {
+            t.emit(telemetry::Event::CounterpartAssociationChanged { disabled });
+        }
     }
     Ok(())
 }
@@ -7177,6 +7215,21 @@ pub async fn record_onboarding_founder_context(
 ) -> Result<(), String> {
     if let Some(t) = telemetry_client(&app) {
         t.emit(telemetry::Event::OnboardingFounderContextSaved { chars, has_name });
+    }
+    Ok(())
+}
+
+/// The website-context "Include this in my calls" toggle changed value on a
+/// Settings save. The frontend only calls this when the saved value differs
+/// from what was loaded, so `enabled` reflects an actual flip, not a resave
+/// of an unchanged toggle.
+#[tauri::command]
+pub async fn record_founder_website_context_toggled(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::FounderWebsiteContextToggled { enabled });
     }
     Ok(())
 }
@@ -7950,17 +8003,24 @@ pub async fn close_orphan_session(app: tauri::AppHandle, session_id: String) -> 
 /// The optional context args mirror `start_live_session`'s. They exist
 /// because a plan can now be started from the mode picker on any surface —
 /// a calendar event, the meeting-detected toast, Home — and whatever that
-/// surface knows (the event's saved notes, its attendees, a typed company)
-/// should join the Plan page's own context rather than be dropped. They're
-/// also the only way a plan-started call gets a `counterpart_domain`, since
-/// the Plan page has no company field: without one, cross-call memory never
-/// keys and prior calls with the same company go unseen.
+/// surface knows (the event's saved notes, its attendees) should join the
+/// Plan page's own context rather than be dropped. `company_domain` is no
+/// longer read (see the param below); the counterpart key comes from saved
+/// event prep, falling back to the derived attendees. This is the only way
+/// a plan-started call gets a `counterpart_domain`, since the Plan page has
+/// no company field: without one, cross-call memory never keys and prior
+/// calls with the same company go unseen.
 #[tauri::command]
 pub async fn start_recording_from_plan(
     app: tauri::AppHandle,
     session_id: String,
     call_context: Option<String>,
-    company_domain: Option<String>,
+    // No longer read: the key now comes from saved event prep or the
+    // calendar-derived attendees, resolved in `attach_precall_context`. The
+    // param stays only because removing it would change the command's wire
+    // signature for no behavioral gain; no frontend caller sets it (the
+    // picker's manual entry field was removed in this same branch).
+    _company_domain: Option<String>,
     attendee_emails: Option<Vec<String>>,
     calendar_event_id: Option<String>,
 ) -> Result<String, String> {
@@ -7985,7 +8045,6 @@ pub async fn start_recording_from_plan(
         &session_id,
         PrecallInputs {
             call_context,
-            company_domain,
             attendee_emails,
             calendar_event_id,
         },
@@ -8434,7 +8493,7 @@ pub async fn ask_session(
     // coach does, so turning context off turns it off everywhere.
     let ask_context = {
         let settings = load_settings_sync(&app);
-        let founder = settings.founder.what_youre_working_on.clone();
+        let founder = crate::coach::founder_prompt_context(&settings.founder);
         let use_call_context = settings.coach.use_call_context_for_coaching;
         let db_ctx = Arc::clone(&db);
         let sid = session_id.clone();
@@ -10455,7 +10514,7 @@ pub async fn replay_session_nudges(
 ) -> Result<Vec<store::NudgeRow>, String> {
     let install_id_str = install_id(&app);
     let settings = load_settings_sync(&app);
-    let founder_context = settings.founder.what_youre_working_on.clone();
+    let founder_context = crate::coach::founder_prompt_context(&settings.founder);
 
     let snapshot = surface_models(&app).await;
     let coach_model = backend::assignment_for(&snapshot, "live").model;
@@ -12073,6 +12132,36 @@ pub async fn ingest_url(
     ingest_url_with_purpose(&app, &url, "mode_reference").await
 }
 
+/// Fetch the founder's own site and extract a short factual brief for the
+/// Settings box. Returns the text for the founder to edit; persisting it
+/// is the existing explicit Settings save, not this command.
+#[tauri::command]
+pub async fn fetch_founder_website_context(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("no website set".to_string());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let result = ingest_url_with_purpose(&app, &normalized, "founder_context").await;
+    if let Some(t) = telemetry_client(&app) {
+        t.emit(telemetry::Event::FounderWebsiteContextFetched {
+            chars: result
+                .as_ref()
+                .map(|i| i.summary.chars().count() as u32)
+                .unwrap_or(0),
+            ok: result.is_ok(),
+        });
+    }
+    result.map(|ingested| ingested.summary)
+}
+
 #[tauri::command]
 pub async fn share_custom_mode(
     app: tauri::AppHandle,
@@ -13684,5 +13773,52 @@ mod export_tests {
                 "render lost content after injection: wanted {expect_md}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod counterpart_key_tests {
+    use super::*;
+
+    fn prep(domain: Option<&str>, disabled: bool) -> store::EventPrepRow {
+        store::EventPrepRow {
+            event_id: "ev-1".to_string(),
+            notes: None,
+            company_domain: domain.map(str::to_string),
+            counterpart_disabled: disabled,
+            updated_at: "2026-08-10T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn disabled_prep_beats_a_derived_key() {
+        let p = prep(None, true);
+        assert_eq!(
+            resolve_counterpart_key(Some(&p), Some("acme.com".to_string())),
+            None
+        );
+    }
+
+    #[test]
+    fn disabled_prep_beats_its_own_saved_domain() {
+        let p = prep(Some("acme.com"), true);
+        assert_eq!(resolve_counterpart_key(Some(&p), None), None);
+    }
+
+    #[test]
+    fn legacy_saved_domain_still_wins_over_derived() {
+        let p = prep(Some("acme.com"), false);
+        assert_eq!(
+            resolve_counterpart_key(Some(&p), Some("other.com".to_string())),
+            Some("acme.com".to_string())
+        );
+    }
+
+    #[test]
+    fn derived_key_is_used_when_no_prep_exists() {
+        assert_eq!(
+            resolve_counterpart_key(None, Some("acme.com".to_string())),
+            Some("acme.com".to_string())
+        );
     }
 }

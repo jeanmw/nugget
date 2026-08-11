@@ -213,6 +213,7 @@ async fn drive_llm(
     // decoding (the audit stream accumulator hit exactly this).
     let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
+    let mut truncated = false;
     let mut sentence = String::new();
     let mut first_token = false;
     let mut usage = ModelUsage::default();
@@ -257,6 +258,9 @@ async fn drive_llm(
                 "message_delta" => {
                     if let Some(out) = v["usage"]["output_tokens"].as_u64() {
                         usage.completion_tokens = out as u32;
+                    }
+                    if v["delta"]["stop_reason"].as_str() == Some("max_tokens") {
+                        truncated = true;
                     }
                 }
                 "content_block_delta" => {
@@ -308,8 +312,18 @@ async fn drive_llm(
     // markdown emphasis (kept out of the counterpart's own memory too).
     // Empty means the counterpart chose silence — nothing goes to TTS and
     // the engine records the canonical placeholder.
-    let visible = strip_spoken_markup(strip_bracketed_lead(&full));
-    if !visible.is_empty() {
+    // A max_tokens cutoff leaves a fragment in `sentence`. Speaking it is
+    // what made the voice stop mid-word (dogfood 2026-08-10), and keeping
+    // it in `visible` puts a dangling clause into the counterpart's own
+    // history, teaching the next turn that trailing off is normal.
+    let mut visible = strip_spoken_markup(strip_bracketed_lead(&full));
+    if truncated {
+        tracing::warn!(
+            output_tokens = usage.completion_tokens,
+            "counterpart reply hit max_tokens; trimming to the last complete sentence"
+        );
+        visible = trim_to_last_complete_sentence(&visible).to_string();
+    } else if !visible.is_empty() {
         let tail = sentence.trim().to_string();
         if !tail.is_empty() {
             emit_sentence(tail);
@@ -359,6 +373,18 @@ fn sentence_boundary(s: &str) -> Option<usize> {
     None
 }
 
+/// Back off to the last complete sentence. Used when generation stopped
+/// at `max_tokens`: the tail is where the model was interrupted, not
+/// something the character chose to say, so speaking it cuts the voice
+/// out mid-word. A reply with no terminator at all is returned whole,
+/// since muting a real turn is worse than an unpunctuated one.
+fn trim_to_last_complete_sentence(s: &str) -> &str {
+    match s.rfind(['.', '!', '?']) {
+        Some(i) => s[..=i].trim_end(),
+        None => s.trim_end(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +395,40 @@ mod tests {
         let s = "That churn number is doing a lot of work in your story. What is it?";
         let split = sentence_boundary(s).expect("boundary");
         assert_eq!(&s[..split], "That churn number is doing a lot of work in your story.");
+    }
+
+    /// Dogfood 2026-08-10: a long reply hit the 150-token cap and the
+    /// trailing fragment was spoken, so the voice cut out mid-word and
+    /// never resumed. Ending on the last complete sentence is a natural
+    /// place to hand the turn back.
+    #[test]
+    fn a_truncated_reply_ends_at_its_last_complete_sentence() {
+        let cut = "I've got two cofounders. Alex ran ops with me. \
+                   The three of us have been working full-time on";
+        assert_eq!(
+            trim_to_last_complete_sentence(cut),
+            "I've got two cofounders. Alex ran ops with me."
+        );
+    }
+
+    #[test]
+    fn a_complete_reply_is_left_alone() {
+        for s in [
+            "All good. Talk soon!",
+            "Why do you ask?",
+            "We shipped it.",
+        ] {
+            assert_eq!(trim_to_last_complete_sentence(s), s);
+        }
+    }
+
+    /// Trimming to nothing would mute a real reply, which is worse than
+    /// speaking an unpunctuated one. Same reasoning as the unterminated
+    /// bracketed lead above.
+    #[test]
+    fn a_reply_with_no_terminator_survives_intact() {
+        let s = "one long unterminated thought that never lands";
+        assert_eq!(trim_to_last_complete_sentence(s), s);
     }
 
     /// Test-1 failure (2026-07-14): the model wrote the history

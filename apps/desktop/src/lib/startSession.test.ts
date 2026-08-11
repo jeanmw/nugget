@@ -18,7 +18,7 @@ describe("startCallFromPicker", () => {
 
   it("mints a fresh session when no plan was picked", async () => {
     const sid = await startCallFromPicker(
-      { mode: SALES_MODE, context: { notes: "they churn", company: "acme.com" } },
+      { mode: SALES_MODE, context: { notes: "they churn" } },
       { title: "Acme sync · Aug 7", calendarEventId: "ev-1" },
     );
 
@@ -28,7 +28,6 @@ describe("startCallFromPicker", () => {
       title: "Acme sync · Aug 7",
       mode: SALES_MODE,
       callContext: "they churn",
-      companyDomain: "acme.com",
       attendeeEmails: undefined,
       calendarEventId: "ev-1",
     });
@@ -47,23 +46,21 @@ describe("startCallFromPicker", () => {
     expect(mockStartLive).not.toHaveBeenCalled();
     expect(mockStartFromPlan).toHaveBeenCalledWith("plan-7", {
       callContext: undefined,
-      companyDomain: undefined,
       attendeeEmails: ["riley@acme.com"],
       calendarEventId: "ev-2",
     });
   });
 
   // The surface's context has to ride along, or a plan started from a
-  // calendar event silently loses that event's saved notes + company key.
+  // calendar event silently loses that event's saved notes.
   it("forwards the surface's context onto a picked plan", async () => {
     await startCallFromPicker(
-      { mode: DISCOVERY_MODE, planId: "plan-7", context: { notes: "just raised", company: "acme.com" } },
+      { mode: DISCOVERY_MODE, planId: "plan-7", context: { notes: "just raised" } },
       { attendeeEmails: ["riley@acme.com"], calendarEventId: "ev-2" },
     );
 
     expect(mockStartFromPlan).toHaveBeenCalledWith("plan-7", {
       callContext: "just raised",
-      companyDomain: "acme.com",
       attendeeEmails: ["riley@acme.com"],
       calendarEventId: "ev-2",
     });
@@ -76,5 +73,24 @@ describe("startCallFromPicker", () => {
 
     const [, options] = mockStartFromPlan.mock.calls[0]!;
     expect(options).not.toHaveProperty("title");
+  });
+
+  // The picker no longer collects a manual domain override; keying is left
+  // entirely to derivation (prep row, then attendee emails) on the Rust side.
+  it("passes no company domain, leaving keying to derivation", async () => {
+    const sid = await startCallFromPicker(
+      { mode: DISCOVERY_MODE, context: { notes: "ask about churn" } },
+      { title: "Acme intro", attendeeEmails: ["sam@acme.com"] },
+    );
+
+    expect(sid).toBe("fresh-sid");
+    expect(mockStartLive).toHaveBeenCalledWith({
+      title: "Acme intro",
+      mode: DISCOVERY_MODE,
+      callContext: "ask about churn",
+      companyDomain: undefined,
+      attendeeEmails: ["sam@acme.com"],
+      calendarEventId: undefined,
+    });
   });
 });
