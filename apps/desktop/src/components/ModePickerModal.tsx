@@ -35,9 +35,6 @@ interface ModePickerModalProps {
   currentMode?: SessionMode | null;
   meetingTitle?: string | null;
   starting?: boolean;
-  /** Prefill for the collapsed context section (e.g. notes saved against an
-   *  upcoming event). Non-empty prefill auto-expands the section. */
-  initialNotes?: string | null;
   /** Whether picking will START a call. False when the picker is only
    *  swapping the coach on an already-running session (LiveSession's mode
    *  banner) — a plan can't be adopted mid-call, since its context and
@@ -119,7 +116,6 @@ export default function ModePickerModal({
   currentMode,
   meetingTitle,
   starting,
-  initialNotes,
   offerSavedPlans = true,
 }: ModePickerModalProps): JSX.Element | null {
   const navigate = useNavigate();
@@ -150,14 +146,19 @@ export default function ModePickerModal({
       .catch(() => setPlans([]));
   }, [open, offerSavedPlans]);
 
-  // Re-seed the context field each open: saved event-prep notes prefill and
-  // auto-expand so the founder can tweak them right before the call.
+  // Reset the context field each open. Context already saved against the
+  // call is deliberately NOT shown or prefilled here: it read as a second
+  // copy of something the founder had already written, on the one screen
+  // where they are trying to start a call. The Rust side resolves saved
+  // event prep from `calendar_event_id` on its own, so nothing is lost by
+  // leaving it out — and not prefilling also removes the double-write the
+  // merge step previously had to defend against. Whatever is typed here is
+  // strictly ADDITIONAL context for this call.
   useEffect(() => {
     if (!open) return;
-    const n = initialNotes ?? "";
-    setNotes(n);
-    setContextOpen(Boolean(n.trim()));
-  }, [open, initialNotes]);
+    setNotes("");
+    setContextOpen(false);
+  }, [open]);
 
   function contextValue(): PreCallContextValue | undefined {
     if (!notes.trim()) return undefined;
