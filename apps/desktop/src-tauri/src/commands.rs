@@ -2767,8 +2767,11 @@ fn load_general_state(
 /// - user override ("Generate {X} report instead") → that curated audit
 /// - custom-mode session → the user's own rubric audit, classification
 ///   attached note-only (never rerouted — their explicit choice wins)
-/// - otherwise ONE classification pass routes: curated methodology audit /
-///   typed flex / structural flex / honest not-a-call flex
+/// - Discovery / Sales / Fundraising session → that methodology's audit,
+///   classification attached note-only, on the same reasoning: the mode
+///   picked before the call IS the founder's assertion of the call type
+/// - Auto-detect (`general`) → ONE classification pass routes it: curated
+///   methodology audit / typed flex / structural flex / not-a-call flex
 /// - classification failure → fallback to live-session-mode routing so a
 ///   report is NEVER lost (general-wire falls back to a structural flex)
 /// Participants for a practice report come from the persona snapshot on
@@ -2793,6 +2796,27 @@ fn practice_participants(practice_json: Option<&str>) -> Option<audit::Participa
         counterpart_name: None,
         counterpart_role: Some(role),
     })
+}
+
+/// The curated audit a session's own mode ASSERTS, when it asserts one.
+/// Discovery / Sales / Fundraising each name a methodology, and picking one
+/// in the mode picker is the founder answering "what kind of call is this"
+/// before it happens. General ("Auto-detect") deliberately names none — it
+/// is the one mode whose entire purpose is letting the classifier decide —
+/// and Custom carries its own rubric down a separate path. Kept next to the
+/// enum like `seat_labels` so a new built-in mode makes this decision here
+/// rather than at a buried routing site.
+fn asserted_curated_kind(
+    mode: &crate::coach::SessionMode,
+) -> Option<audit::classify::CuratedKind> {
+    use crate::coach::{BuiltinMode, SessionMode};
+    use audit::classify::CuratedKind;
+    match mode {
+        SessionMode::Builtin(BuiltinMode::Discovery) => Some(CuratedKind::Discovery),
+        SessionMode::Builtin(BuiltinMode::Sales) => Some(CuratedKind::Sales),
+        SessionMode::Builtin(BuiltinMode::Fundraising) => Some(CuratedKind::Fundraising),
+        _ => None,
+    }
 }
 
 async fn generate_audit_routed(
@@ -2851,7 +2875,6 @@ async fn generate_audit_routed(
     // (honoring an explicit "Generate {X} instead" override), with
     // participants synthesized from the persona snapshot.
     if session_data.session.is_practice {
-        use audit::classify::CuratedKind;
         ctx.participants = practice_participants(session_data.practice_json.as_deref());
         let meta = AuditGenMeta {
             mode_overridden: if mode_override.is_some() {
@@ -2891,18 +2914,7 @@ async fn generate_audit_routed(
                 );
             }
         }
-        let curated = mode_override.or(match &parsed {
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Discovery) => {
-                Some(CuratedKind::Discovery)
-            }
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Sales) => {
-                Some(CuratedKind::Sales)
-            }
-            crate::coach::SessionMode::Builtin(crate::coach::BuiltinMode::Fundraising) => {
-                Some(CuratedKind::Fundraising)
-            }
-            _ => None,
-        });
+        let curated = mode_override.or_else(|| asserted_curated_kind(&parsed));
         if let Some(kind) = curated {
             tracing::info!(
                 session_id,
@@ -3056,7 +3068,73 @@ async fn generate_audit_routed(
         );
     }
 
-    // The one classification pass, then route.
+    // A session that ASSERTED its call type keeps it. Choosing Discovery /
+    // Sales / Fundraising in the picker is the founder answering "what kind
+    // of call is this", and a report that overrides that answer reads as the
+    // app ignoring them. So the report renders in the chosen methodology and
+    // classification runs NOTE-ONLY — the same contract custom modes have
+    // had since Pass 2, and for the same reason: an explicit choice is not
+    // the classifier's to revisit. The verdict is still injected, so the
+    // mismatch notice and the "Generate {X} report instead" override both
+    // still work when the classifier disagrees.
+    //
+    // Auto-detect (`general`) is deliberately NOT in this set — it is the
+    // one mode that asserts nothing, so it alone routes on the verdict below.
+    if let Some(kind) = asserted_curated_kind(&parsed_mode) {
+        let note_classification = run_classification(
+            app_handle,
+            install_id_str,
+            client,
+            snapshot,
+            session_id,
+            session_data,
+        )
+        .await;
+        ctx.participants = note_classification
+            .as_ref()
+            .map(audit::Participants::from_classification);
+        tracing::info!(
+            session_id,
+            kind = kind.wire(),
+            "audit.routing: asserted live mode — classification note-only"
+        );
+        let (json, usage) = run_curated_generator(
+            kind,
+            &audit_provider,
+            install_id_str,
+            client,
+            &audit_model,
+            session_id,
+            session_data,
+            &ctx,
+        )
+        .await?;
+        let (json, meta) = match note_classification {
+            Some(c) => {
+                // Still worth counting how often the classifier would have
+                // disagreed — that divergence is the signal for whether the
+                // asserted-mode default is the right one.
+                let agreed = match cls::route_report(&c) {
+                    ReportRoute::Curated(k) => k.wire() == kind.wire(),
+                    ReportRoute::Flex(_) => false,
+                };
+                (
+                    inject_classification(&json, &c),
+                    AuditGenMeta {
+                        classified_type: Some(tel_classified_type(c.call_type)),
+                        confidence: Some(tel_confidence(c.confidence)),
+                        matched_live_mode: Some(agreed),
+                        ..Default::default()
+                    },
+                )
+            }
+            None => (json, AuditGenMeta::default()),
+        };
+        return Ok((json, usage, meta));
+    }
+
+    // The one classification pass, then route. Reached by Auto-detect
+    // sessions, and by a custom-mode session whose mode has gone missing.
     match run_classification(
         app_handle,
         install_id_str,
@@ -12779,6 +12857,34 @@ mod practice_session_tests {
             p.counterpart_role.as_deref(),
             Some("Partner at a seed-stage venture fund")
         );
+    }
+}
+
+#[cfg(test)]
+mod report_routing_tests {
+    use super::*;
+    use crate::audit::classify::CuratedKind;
+    use crate::coach::SessionMode;
+
+    #[test]
+    fn curated_builtins_assert_their_own_report() {
+        for (wire, expected) in [
+            ("discovery", CuratedKind::Discovery),
+            ("sales", CuratedKind::Sales),
+            ("fundraising", CuratedKind::Fundraising),
+        ] {
+            let got = asserted_curated_kind(&SessionMode::from_wire(wire))
+                .unwrap_or_else(|| panic!("{wire} must assert a curated report"));
+            assert_eq!(got.wire(), expected.wire(), "wrong audit for {wire}");
+        }
+    }
+
+    #[test]
+    fn auto_detect_and_custom_assert_nothing() {
+        // General IS auto-detect: the one mode whose purpose is letting the
+        // classifier route. Custom carries its own rubric down another path.
+        assert!(asserted_curated_kind(&SessionMode::from_wire("general")).is_none());
+        assert!(asserted_curated_kind(&SessionMode::from_wire("custom:cm_abc")).is_none());
     }
 }
 

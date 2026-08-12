@@ -31,6 +31,9 @@ vi.mock("@/lib/ipc", () => ({
   saveEventPrep: () => Promise.resolve(),
   getCompanyCallHistory: vi.fn(() => Promise.resolve(mockHistoryWithCalls)),
   recordUpcomingCallStarted: () => Promise.resolve(),
+  // Pulled by ModePickerModal when the start picker opens.
+  listCustomModes: () => Promise.resolve([]),
+  listPlannedSessions: () => Promise.resolve([]),
 }));
 
 const mockGetEventPreps = vi.mocked(getEventPreps);
@@ -53,6 +56,45 @@ function renderEditorOpen(): void {
   // context button, which reads "Add call context" until a prep row exists.
   fireEvent.click(screen.getByText("Add call context"));
 }
+
+describe("UpcomingCalls start picker", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("does not echo saved call context back into the mode picker", async () => {
+    // The saved prep still reaches the session — Rust resolves it from
+    // `calendar_event_id` — but showing it on the start screen read as a
+    // duplicate of something the founder had already written.
+    const saved = "Talking to the CEO of Clearly about testing Nugget.";
+    mockGetEventPreps.mockResolvedValueOnce([
+      {
+        eventId: EVENT.id,
+        notes: saved,
+        companyDomain: null,
+        counterpartDisabled: false,
+        updatedAt: "2026-08-11T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <UpcomingCallsList events={[EVENT]} variant="full" />
+      </MemoryRouter>,
+    );
+    // Wait for the prep to land, so a passing assertion can't just mean
+    // "the notes hadn't loaded yet".
+    await screen.findByText("Call context");
+
+    fireEvent.click(screen.getByText("Start now"));
+
+    expect(await screen.findByText("Start a session")).toBeTruthy();
+    expect(screen.queryByText(saved)).toBeNull();
+    expect(screen.queryByDisplayValue(saved)).toBeNull();
+    // The affordance for adding NEW context stays, collapsed.
+    expect(screen.getByText("Add context for this call")).toBeTruthy();
+  });
+});
 
 describe("UpcomingCalls editor", () => {
   // RTL's auto-cleanup registers via a global `afterEach`, which this repo's

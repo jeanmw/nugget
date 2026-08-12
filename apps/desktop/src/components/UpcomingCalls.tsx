@@ -399,7 +399,6 @@ export function UpcomingCallsList({
         onCancel={() => setPending(null)}
         meetingTitle={pending?.title}
         starting={starting}
-        initialNotes={pending ? preps[pending.id]?.notes : null}
       />
     </>
   );
