@@ -1,5 +1,7 @@
 # Distribution plan
 
+> **Historical.** This describes how the private beta was shipped. The project no longer publishes official builds, and the `nugget.rocks` addresses below may be offline or belong to someone else. Do not send data to them. To install Nugget, follow the [README](../README.md#install).
+
 How we ship Nugget to users on macOS and Windows. This doc covers code signing, notarization, auto-update, release infrastructure, build revocation, and the rollout sequence. Read this before the first external release.
 
 ## The TL;DR
@@ -175,7 +177,9 @@ pnpm legal:generate      # reads legal.ts → writes site/privacy.html + site/te
 
 **After any edit to `legal.ts`, run this and commit the regenerated pages.** CI enforces it: the `Node` job in `.github/workflows/ci.yml` re-runs the generator and fails the PR if the committed pages drifted (`git diff --exit-code`), so the site can never disagree with the in-app legal text. Because the pages are committed static files, Cloudflare Pages still deploys them with no build step. Cloudflare serves them at both `/privacy` and `/privacy.html` (clean URLs); use `/privacy` for the Google OAuth consent-screen privacy-policy URL. The footer of `index.html` links to both.
 
-### Request-access form
+### Request-access form (retired)
+
+The site no longer has this form. Its buttons link to the GitHub repository instead. The backend route below was removed too.
 
 The "Stake your claim" CTA opens a modal that POSTs to **`https://api.nugget.rocks/v1/beta-request`** (the Hono backend on Fly). The backend validates with Zod, applies a per-IP rate limit (5 requests/hour), and uses Resend to send an email **from `howdy@nugget.rocks`** to a hardcoded recipient list (`services/backend/src/lib/mailer.ts` → `BETA_REQUEST_RECIPIENTS`), with `Reply-To` set to the submitter so a reply lands in their inbox directly.
 
@@ -245,7 +249,7 @@ Wired via Cloudflare Email Routing on the `nugget.rocks` zone. Mail is delivered
 ```js
 export default {
   async email(message, env, ctx) {
-    const targets = ["founder.personal@gmail.com", "cofounder.personal@gmail.com"];
+    const targets = ["you@example.com", "teammate@example.com"];
     for (const addr of targets) {
       try { await message.forward(addr); }
       catch (e) { console.log(`forward to ${addr} failed: ${e.message}`); }

@@ -1,5 +1,7 @@
 # Backend
 
+To host this yourself, replace `your-backend.example` below with your own address. The project does not run a public backend.
+
 The Hono service in `services/backend/` handles six things today:
 
 1. **Magic-link auth + workspace invites + shared-artifact storage** (originally for the cloud-share path; gated by login, currently unused by the desktop client — `share/mod.rs` stubs are still `unimplemented!()`).
@@ -7,7 +9,7 @@ The Hono service in `services/backend/` handles six things today:
 3. **Admin-managed provider API key store** at `PUT/DELETE /admin/keys/:provider`, encrypted at rest with the existing master key. Read in-process by the model proxy (see #4); there is intentionally no HTTP route that returns a key's plaintext.
 4. **Managed model proxy + per-surface model assignments.** The desktop fetches `/v1/models/config` at session start to learn which (provider, model) pair to use for each surface (`live`, `guidance`, `audit`, `ask`), and routes every LLM call through `/v1/proxy/<provider>`. The proxy reveals the upstream key from `provider_keys` and forwards the request body verbatim. Admins edit assignments via `/admin/models-ui` (HTML form) or `PUT /admin/models/:surface` (JSON).
 5. **Custom-mode storage, compilation, and sharing** under `/v1/modes/*` (install-auth-scoped) plus the unauthenticated `GET /v1/modes/preview/:share_token`. CRUD for user-authored coaching modes, the natural-language→rulebook **compiler** (`POST /v1/modes/compile`, Claude Opus 4.8), SSRF-hardened URL **ingestion** (`POST /v1/modes/ingest-url`, Haiku summarizer), and one-way subscribe-share (`/share`, `/subscribe/:token`, `/detach`). Compile + ingest reuse the same `ProviderKeyService` + proxy plumbing as #4 — no new key infra. Full detail in [CUSTOM_MODES.md](./CUSTOM_MODES.md); migration is `migrations/0008_custom_modes.sql`.
-6. **Public downloads page** at `GET /downloads` (unauthenticated HTML). Renders version-pinned R2 install links (`releases.nugget.rocks/v<version>/…`) for the macOS universal `.dmg` and Windows x64 `-setup.exe` (NSIS), derived from the current `min_version` — which the release checklist bumps to each new tag, so the page tracks the latest blessed build. `routes/downloads.ts`.
+6. **Public downloads page** at `GET /downloads` (unauthenticated HTML). Renders version-pinned install links (GitHub Releases) for the macOS universal `.dmg` and Windows x64 `-setup.exe` (NSIS), derived from the current `min_version` — which the release checklist bumps to each new tag, so the page tracks the latest blessed build. `routes/downloads.ts`.
 
 All admin routes are bearer-gated by `ADMIN_TOKEN`. Telemetry ingest and the proxy have no bearer auth — both are scoped by `install_id` (UUID) and rate-limited per install. The `/v1/modes/*` routes (except the public preview) sit behind the per-install auth middleware in `lib/install_auth.ts`.
 
@@ -21,7 +23,7 @@ pnpm backend:dev
 
 Runs `tsx watch src/server.ts` on port 8787. SQLite lives at `services/backend/data/discovery.db`. Migrations run on every boot.
 
-The desktop app's telemetry client falls back to **the live Fly URL** (`https://api.nugget.rocks`) when `NUGGET_TELEMETRY_URL` isn't set at compile time, so dogfooding sessions land in the same telemetry stream as distributable builds without any per-shell config.
+The desktop app talks to `http://localhost:8787` unless `NUGGET_TELEMETRY_URL` is set when it compiles.
 
 To exercise a local `pnpm backend:dev` instead of the deployed backend:
 
@@ -45,14 +47,14 @@ Validated by `services/backend/src/config.ts` (Zod). The server fails to boot if
 | `ARTIFACT_ENCRYPTION_KEY` | yes | AES-256 master key (base64, 32 bytes). Encrypts `shared_artifacts` ciphertext **and** `provider_keys` ciphertext. Rotating this invalidates both — acceptable for v1; revisit when stakes are higher. |
 | `ADMIN_TOKEN` | yes | Bearer for `/admin/*`. ≥ 24 chars. |
 | `DATABASE_URL` | no, defaults to `./data/discovery.db` | SQLite file path. On Fly we override to `/data/discovery.db` (mounted volume). |
-| `RESEND_API_KEY` | yes in production | Outbound email. Required for the marketing-site request-access form (`POST /v1/beta-request`) and for magic-link delivery. Local dev leaves it unset and falls back to `ConsoleMailer` (logs payloads instead of sending). The production Fly app has this set and the `nugget.rocks` domain is verified in Resend. Beta-invite *activation codes* are still emailed manually from `/admin/invites-ui` — that flow could be automated against this same mailer when desired. |
+| `RESEND_API_KEY` | yes in production | Outbound email. Required for magic-link delivery. Local dev leaves it unset and falls back to `ConsoleMailer` (logs payloads instead of sending). The production Fly app has this set and the `nugget.rocks` domain is verified in Resend. Beta-invite *activation codes* are still emailed manually from `/admin/invites-ui` — that flow could be automated against this same mailer when desired. |
 | `NUGGET_PROXY_SECRET` | no | HMAC envelope shared secret. When set, every `/v1/proxy/*` call must carry a matching `X-Nugget-Sig` + `X-Nugget-Ts`. Same value is baked into release-build desktops at compile time. Leave unset for dogfood. ≥ 32 chars. |
-| `DEEPGRAM_GRANT_KEY` | no | Dedicated Deepgram key used solely to mint short-lived grant tokens at `/v1/deepgram/token` (Deepgram token-based auth). Must be **Member-or-higher** — the grant endpoint rejects Default/usage-only keys. Kept separate from the `provider_keys` `deepgram` key (set via `/admin/keys/deepgram`) that the legacy `/deepgram/key` endpoint serves, so this higher-privilege key never reaches a desktop. When unset, `/v1/deepgram/token` returns `503`; the legacy key path is unaffected. |
+| `DEEPGRAM_GRANT_KEY` | for transcription | Dedicated Deepgram key used solely to mint short-lived grant tokens at `/v1/deepgram/token` (Deepgram token-based auth). Must be **Member-or-higher** — the grant endpoint rejects Default/usage-only keys. Kept separate from the `provider_keys` `deepgram` key (set via `/admin/keys/deepgram`) that the legacy `/deepgram/key` endpoint serves, so this higher-privilege key never reaches a desktop. When unset, `/v1/deepgram/token` returns `503`; the legacy key path is unaffected. |
 | `SPEECHMATICS_API_KEY` | no | Speechmatics org API key used solely to mint short-lived RT JWTs at `/v1/speechmatics/token` (diarization migration — `docs/superpowers/specs/2026-07-14-diarization-speechmatics-design.md`). Never returned to clients. When unset, the endpoint returns `503` and desktops stay on / fall back to Deepgram. Self-service accounts mint EU-region tokens only. |
 | `APP_BASE_URL`, `WEB_BASE_URL` | no, dev defaults provided | CORS allowlist + magic-link URL composition. |
 | `GOOGLE_OAUTH_CLIENT_ID` | no (**all-or-none**) | Google OAuth **Web** client id for the Calendar integration. Must be set together with the secret **and** token key, or the server refuses to boot (no half-configured state). Unset → `/v1/integrations/google/*` are not mounted and the feature is off. |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | no (**all-or-none**) | Matching OAuth client secret. |
-| `GOOGLE_OAUTH_REDIRECT_URL` | no, defaults to prod callback | Authorized redirect URI registered on the OAuth client. Defaults to `https://api.nugget.rocks/v1/integrations/google/callback`; override for local (`http://localhost:8787/...`). |
+| `GOOGLE_OAUTH_REDIRECT_URL` | no, defaults to the local callback | Authorized redirect URI registered on the OAuth client. Defaults to `http://localhost:8787/v1/integrations/google/callback`; override when deployed. |
 | `GOOGLE_TOKEN_ENCRYPTION_KEY` | no (**all-or-none**) | Dedicated base64 32-byte key encrypting stored Google refresh tokens, **separate** from `ARTIFACT_ENCRYPTION_KEY` (key separation — an artifact-key compromise must not also expose calendar access). |
 | `MAGIC_LINK_TTL_MINUTES`, `INVITE_TOKEN_TTL_HOURS`, `FROM_EMAIL`, `NODE_ENV`, `PORT` | no | Sensible defaults. |
 
@@ -83,23 +85,23 @@ fly secrets set \
   ARTIFACT_ENCRYPTION_KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" \
   ADMIN_TOKEN="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")" \
   RESEND_API_KEY="re_xxxxxxxxxxxxxxx" \
-  APP_BASE_URL="https://api.nugget.rocks" \
-  WEB_BASE_URL="https://api.nugget.rocks"
+  APP_BASE_URL="https://your-backend.example" \
+  WEB_BASE_URL="https://your-backend.example"
 
 fly deploy
 ```
 
 Save the generated `ADMIN_TOKEN` — you'll need it to read metrics or rotate keys.
 
-**Wiring Resend.** Before setting `RESEND_API_KEY`, verify the sending domain in Resend (dashboard → Domains → Add `nugget.rocks`). It returns 3 DNS records (SPF + DKIM + DMARC) to add on the Cloudflare zone — keep them **DNS-only** (gray cloud), since proxied records break mail auth. Then create an API key scoped to the verified domain (dashboard → API Keys → `Sending access`) and paste it into the secret above. Without this the backend boots fine but logs `RESEND_API_KEY not set — falling back to ConsoleMailer (dev only)` and the marketing-site request-access form returns 200 without ever sending mail.
+**Wiring Resend.** Before setting `RESEND_API_KEY`, verify the sending domain in Resend (dashboard → Domains → Add your domain). It returns 3 DNS records (SPF + DKIM + DMARC) to add on the Cloudflare zone — keep them **DNS-only** (gray cloud), since proxied records break mail auth. Then create an API key scoped to the verified domain (dashboard → API Keys → `Sending access`) and paste it into the secret above. Without this the backend boots fine but logs `RESEND_API_KEY not set — falling back to ConsoleMailer (dev only)` and the marketing-site request-access form returns 200 without ever sending mail.
 
 ## Google Calendar OAuth setup
 
 Powers the opt-in pre-meeting reminders (`/v1/integrations/google/*`). Token stored backend-side, encrypted with a dedicated key; calendar reads are proxied, never stored. See `docs/DECISIONS.md` (2026-07-02) for the design rationale. One-time console setup (on the `jean@nugget.rocks` Workspace):
 
 1. Google Cloud Console → create/choose a project → **enable the Google Calendar API**.
-2. **OAuth consent screen** → User type **External** (not Internal — testers are external Google accounts). App name + support email; app homepage `https://nugget.rocks`; **privacy policy URL** (required for the sensitive scope); authorized domain `nugget.rocks` (verify ownership); add scope `.../auth/calendar.events.readonly`. **Publish → Production** and accept the unverified state (any user can then connect with a one-time warning, ~100-user cap, no 7-day token expiry). Submit for verification in parallel to drop the warning + cap.
-3. **Credentials → Create OAuth client ID → Web application.** Authorized redirect URI = `https://api.nugget.rocks/v1/integrations/google/callback` (must equal `GOOGLE_OAUTH_REDIRECT_URL`). Copy the client id + secret.
+2. **OAuth consent screen** → User type **External** (not Internal — testers are external Google accounts). App name + support email; app homepage `https://your-site.example`; **privacy policy URL** (required for the sensitive scope); authorized domain `nugget.rocks` (verify ownership); add scope `.../auth/calendar.events.readonly`. **Publish → Production** and accept the unverified state (any user can then connect with a one-time warning, ~100-user cap, no 7-day token expiry). Submit for verification in parallel to drop the warning + cap.
+3. **Credentials → Create OAuth client ID → Web application.** Authorized redirect URI = `https://your-backend.example/v1/integrations/google/callback` (must equal `GOOGLE_OAUTH_REDIRECT_URL`). Copy the client id + secret.
 4. Generate the dedicated token key and set all three secrets:
    ```bash
    openssl rand -base64 32   # → GOOGLE_TOKEN_ENCRYPTION_KEY
@@ -111,9 +113,9 @@ Powers the opt-in pre-meeting reminders (`/v1/integrations/google/*`). Token sto
 Smoke test:
 
 ```bash
-curl https://api.nugget.rocks/health
+curl https://your-backend.example/health
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://api.nugget.rocks/admin/metrics.json
+  https://your-backend.example/admin/metrics.json
 ```
 
 Subsequent deploys are just `fly deploy` from `services/backend/`. Migrations apply automatically on boot via `runMigrations(db)` in `server.ts`.
@@ -130,8 +132,8 @@ All examples below assume `ADMIN_TOKEN` is exported in your shell.
 
 **Browser (recommended for non-technical viewers):**
 
-1. Visit `https://api.nugget.rocks/admin/login`.
-2. Paste the `ADMIN_TOKEN` once. A signed `HttpOnly` cookie is set with a 7-day TTL — bookmark `https://api.nugget.rocks/admin/metrics` and just click it from then on.
+1. Visit `https://your-backend.example/admin/login`.
+2. Paste the `ADMIN_TOKEN` once. A signed `HttpOnly` cookie is set with a 7-day TTL — bookmark `https://your-backend.example/admin/metrics` and just click it from then on.
 3. The dashboard renders DAU/WAU/MAU, sessions/day, audio-layout breakdown by OS (the validation signal for the Windows `eCommunications` loopback fix), audit success + p50/p95 timing by model, top provider error codes, and the last 200 raw events. A "Sign out" link in the header clears the cookie.
 
 To grant a viewer access (e.g. a non-technical cofounder), share the `ADMIN_TOKEN` over a secure channel (1Password, Signal). They paste it into the login form once. **Note:** today's token grants full admin (read metrics + rotate provider keys + delete keys). If they shouldn't have key-rotation power, rotate the token if their access goes bad: `fly secrets set ADMIN_TOKEN=...`.
@@ -140,7 +142,7 @@ To grant a viewer access (e.g. a non-technical cofounder), share the `ADMIN_TOKE
 
 ```bash
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://api.nugget.rocks/admin/metrics.json
+  https://your-backend.example/admin/metrics.json
 ```
 
 The dashboard also has a **Custom modes** page (`/admin/custom-modes`, `.json`) — authored modes + imported subscriptions with owner email, rule count, and share links — and a **Retention** page (below).
@@ -169,7 +171,7 @@ The dashboard also has a **Custom modes** page (`/admin/custom-modes`, `.json`) 
 ### Set or rotate a provider key
 
 ```bash
-curl -X PUT https://api.nugget.rocks/admin/keys/anthropic \
+curl -X PUT https://your-backend.example/admin/keys/anthropic \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value":"sk-ant-..."}'
@@ -181,14 +183,14 @@ Allowed providers: `anthropic`, `openai`, `deepgram`, `deepseek`, `google`. The 
 
 ```bash
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://api.nugget.rocks/admin/keys
+  https://your-backend.example/admin/keys
 ```
 
 ### Forget a key
 
 ```bash
 curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://api.nugget.rocks/admin/keys/anthropic
+  https://your-backend.example/admin/keys/anthropic
 ```
 
 ### Configure which model is used for each surface
@@ -200,10 +202,10 @@ curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
 ```bash
 # read current assignments + the allowed surface/provider lists
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://api.nugget.rocks/admin/models
+  https://your-backend.example/admin/models
 
 # point the live coach at Haiku 4.6 instead
-curl -X PUT https://api.nugget.rocks/admin/models/live \
+curl -X PUT https://your-backend.example/admin/models/live \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"provider":"anthropic","model":"claude-haiku-4-6"}'
@@ -227,14 +229,14 @@ Each beta tester gets a one-time activation code bound to an email. They paste t
 
 ```bash
 # create an invite
-curl -X POST https://api.nugget.rocks/admin/invites \
+curl -X POST https://your-backend.example/admin/invites \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"email":"tester@example.com","note":"early YC F25 tester"}'
 
 # list invites + redemption status
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://api.nugget.rocks/admin/invites
+  https://your-backend.example/admin/invites
 ```
 
 **Revoking a tester's access** is one click on the existing `/admin/installs-ui` row — flip status to `revoked` and the next proxy call from their desktop returns 401 (token revoked) → activation gate reappears.

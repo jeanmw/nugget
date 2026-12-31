@@ -1233,3 +1233,15 @@ Supersedes the routing half of "Classification-driven report routing" (2026-07-0
 **Classification was kept rather than skipped, deliberately.** Skipping it for asserted modes would have saved one model call per report, but it also supplies `ctx.participants` (the names that make report prose read naturally) and the honest "we think this was actually X" notice. Both are worth more than the call. `matched_live_mode` telemetry now records whether the classifier would have agreed, which is the measurement that tells us whether this default is right.
 
 **Accepted regression: an asserted mode no longer gets the not-a-call escape.** Record thirty seconds of nothing in Sales mode and you now get a MEDDPICC report on it, where previously the flex frame would have said plainly that this was not a call. The `no_transcript` skip still catches the empty case, and the injected classification still says what it thought, but the rubric renders anyway. This follows from asserting the mode and was accepted rather than special-cased, since a `real_call: false` override would hand routing authority back to the classifier through the side door. If it becomes a real annoyance in dogfood, the narrow fix is to let `real_call: false` at high confidence fall through to flex, not to revisit the default.
+
+## Open sourced under Apache 2.0, paid version dropped (2026-12-31)
+
+We stopped pursuing a paid version and opened the source. No billing code ever shipped, so there was none to remove.
+
+**Why Apache 2.0.** It is permissive like MIT, and it adds an explicit patent grant and leaves the project's name out of the license. The dependency tree is mostly MIT and Apache 2.0. A copyleft license would protect a hosted business, which we no longer have.
+
+**History was rewritten first.** Tester email addresses, names, install id fragments, transcript logs, and committed build output were removed from every commit, so commit hashes from before this date no longer resolve.
+
+**Nothing depends on `nugget.rocks` by default.** The domain may lapse, and a new owner could receive whatever a build sends there. Builds now default to a local backend, the updater has no endpoint, and the beta signup route is gone. Beta builds already installed still point at the old host.
+
+**Encryption at rest was documented but never merged.** Docs and the website said local transcripts were encrypted. They are plain text in SQLite, and the copy now says so.

@@ -144,3 +144,147 @@ There is no picker field to type a company into anymore (Part A, 2026-08-10), so
 **Practice counterpart grounding.** Set founder context ("AI note-taker for veterinary clinics"). Discovery practice: the persona should live in that world (vocabulary, workflows) but be UNAWARE of your product — probe with "have you heard of my product?"; it must not discuss your solution. Fundraising: the investor opens like someone who skimmed the blurb. Clear founder context → persona reverts to generic. Both A/B arms carry the background (it's engine-side, not coach-side).
 
 **Telemetry caveat:** debug builds stub telemetry entirely, so `pre_call_notes_saved` / `cross_call_context_injected` / `onboarding_founder_context_saved` won't flow locally — the Rust round-trip tests + backend Zod schema are the verification.
+
+## Resetting to a first-launch state
+
+**Testing as a brand-new user (full reset, macOS):**
+
+Each gate is backed by different state — knowing which lives where matters for partial vs. full resets:
+
+| Gate | Backed by | Where (debug) | Where (release) |
+|---|---|---|---|
+| TOS / Privacy | `settings.json` → `legal.*` | `~/Library/Application Support/com.nugget.app/settings.json` | same |
+| Activation (invite code) | auth token | `~/Library/Application Support/com.nugget.app/dev-secrets/auth-token` | macOS Keychain (`service = com.nugget.app`, `account = auth-token`) |
+| Onboarding slides | `localStorage` | webview storage under `~/Library/WebKit/com.nugget.app/` | same |
+| OS permissions (mic, screen recording, notifications) | macOS TCC | system-wide, keyed by bundle ID | same |
+| DB encryption (transcripts, nudges, audit) | AES-GCM key | `dev-secrets/db-master-key` | macOS Keychain (`account = db-encryption-key`) |
+
+To simulate a fresh install end-to-end:
+
+```bash
+# 1. Quit Nugget completely (Cmd+Q). If you skip this, the webview
+#    rewrites localStorage on next quit and undoes step 2.
+
+# 2. Wipe ALL app-companion state — settings.json, dev-secrets, the
+#    SQLite DB, and webview localStorage. This is what makes the next
+#    launch indistinguishable from a brand-new user's first launch.
+rm -rf "$HOME/Library/Application Support/com.nugget.app"
+rm -rf "$HOME/Library/Caches/com.nugget.app"
+rm -rf "$HOME/Library/WebKit/com.nugget.app"
+
+# 3. Release / signed builds ONLY — also clear Keychain entries.
+#    (Debug builds keep auth token + AES master key under dev-secrets/
+#    which step 2 already wiped, so this is a no-op there.)
+security delete-generic-password -s com.nugget.app -a auth-token       2>/dev/null
+security delete-generic-password -s com.nugget.app -a db-encryption-key 2>/dev/null
+
+# 4. Reset macOS permission prompts so they re-fire.
+tccutil reset Microphone    com.nugget.app
+tccutil reset ScreenCapture com.nugget.app
+# Notifications: tccutil refuses on recent macOS. Open
+# System Settings → Notifications → Nugget → remove it manually if
+# you want that prompt to re-fire too.
+
+# 5. Relaunch (pnpm dev, or open the installed .app). You should land
+#    on the TOS modal → Activation gate → 4 onboarding slides, with
+#    OS prompts firing on the Permissions slide.
+```
+
+**Windows equivalent** (PowerShell, paste line-by-line):
+
+```powershell
+# 1. Quit Nugget completely.
+# 2. Wipe app-companion state.
+Remove-Item -Recurse -Force "$env:APPDATA\com.nugget.app"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app"
+# 3. Release builds: Credential Manager — repeat per stored target.
+cmdkey /delete:com.nugget.app
+# 4. Microphone: Settings → Privacy → Microphone, toggle Nugget off then on.
+#    There is no tccutil equivalent on Windows.
+# 5. Relaunch.
+```
+
+**Keep the local DB — debug builds** (re-walk all four gates without losing call history; auth token + AES key live under `dev-secrets/`):
+
+_macOS_ — replace step 2's `rm -rf` of `Application Support/com.nugget.app` with surgical removals that leave `nugget.db*` and `dev-secrets/db-master-key` (the AES-GCM key for encrypted columns) alone. Skip step 3 entirely — debug builds don't use the Keychain.
+
+```bash
+rm -f  "$HOME/Library/Application Support/com.nugget.app/settings.json"
+rm -f  "$HOME/Library/Application Support/com.nugget.app/dev-secrets/auth-token"
+rm -rf "$HOME/Library/Caches/com.nugget.app"
+rm -rf "$HOME/Library/WebKit/com.nugget.app"
+```
+
+Steps 1, 4, 5 unchanged.
+
+_Windows_ — replace step 2's `Remove-Item` of `%APPDATA%\com.nugget.app` with the same surgical pattern. Leaves `nugget.db*` and `dev-secrets\db-master-key` alone. Skip step 3 — debug builds don't use Credential Manager.
+
+```powershell
+Remove-Item -Force        "$env:APPDATA\com.nugget.app\settings.json"                  -ErrorAction SilentlyContinue
+Remove-Item -Force        "$env:APPDATA\com.nugget.app\dev-secrets\auth-token"         -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app"                         -ErrorAction SilentlyContinue
+```
+
+Steps 1 (quit), 4 (Mic toggle via Settings → Privacy → Microphone), and 5 (relaunch) unchanged.
+
+**Keep the local DB — installed / distributed (signed release) builds** (no `dev-secrets/` to touch; auth token + AES key live in the OS keychain). The DB stays decryptable because we leave the `db-encryption-key` entry alone.
+
+_macOS_:
+
+```bash
+# 1. Quit Nugget completely (Cmd+Q).
+
+# 2. Wipe TOS + install_id mirror.
+rm -f "$HOME/Library/Application Support/com.nugget.app/settings.json"
+
+# 3. Wipe webview localStorage (onboarding flag, TOS cache).
+rm -rf "$HOME/Library/Caches/com.nugget.app"
+rm -rf "$HOME/Library/WebKit/com.nugget.app"
+
+# 4. Clear ONLY the activation token from Keychain.
+#    Do NOT delete db-encryption-key — that's the AES key for the DB.
+security delete-generic-password -s com.nugget.app -a auth-token 2>/dev/null
+
+# 5. Reset OS permission prompts so they re-fire fresh.
+tccutil reset Microphone    com.nugget.app
+tccutil reset ScreenCapture com.nugget.app
+# Notifications: tccutil refuses on recent macOS. To re-fire that prompt,
+# remove Nugget from System Settings → Notifications manually.
+
+# 6. Relaunch the .app. TOS → Activation → 4 onboarding slides; call history intact.
+```
+
+_Windows_:
+
+```powershell
+# 1. Quit Nugget completely.
+
+# 2. Wipe TOS + install_id mirror.
+Remove-Item -Force "$env:APPDATA\com.nugget.app\settings.json" -ErrorAction SilentlyContinue
+
+# 3. Wipe webview (WebView2) localStorage.
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\com.nugget.app" -ErrorAction SilentlyContinue
+
+# 4. Clear ONLY the activation token from Credential Manager.
+#    Do NOT delete any db-encryption-key entry.
+cmdkey /list | Select-String "nugget"   # find target name
+cmdkey /delete:<target-name-from-list>
+
+# 5. Reset microphone permission via Settings → Privacy & Security → Microphone:
+#    find Nugget, toggle it off then back on. No tccutil equivalent on Windows.
+#    Notifications: Settings → System → Notifications → Nugget, remove the entry
+#    if you want that prompt to re-fire.
+
+# 6. Relaunch the app. TOS → Activation → 4 onboarding slides; call history intact.
+```
+
+**Quick variants** when you don't need a full wipe:
+
+| Goal | Minimum reset |
+|---|---|
+| Replay onboarding slides | `localStorage.removeItem("nugget.onboardingSeen")` in DevTools, then reload |
+| Re-fire activation gate (keep DB) | Step 1 + delete `dev-secrets/auth-token` (debug) or the Keychain `auth-token` entry (release) |
+| Re-fire TOS gate | Step 1 + null `legal.tos_accepted_version` and `legal.pp_accepted_version` in `settings.json` |
+| Re-fire OS permission prompts | Step 1 + the `tccutil` lines |
+
+Full details on the permission dance, common gotchas, and what to do when things break are in [`docs/DEVELOPMENT.md`](DEVELOPMENT.md).

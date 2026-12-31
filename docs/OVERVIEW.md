@@ -20,7 +20,8 @@ rulebook the live coach + guidance + audit run against. Custom modes can
 be shared via link (one-way subscribe, live-syncing updates from author
 to subscribers). See `docs/CUSTOM_MODES.md` for the full architecture.
 
-Mac + Windows. Local-first data. Pre-PMF, actively dogfooding.
+Mac + Windows. Local-first data. Open source under Apache 2.0; there is
+no paid version.
 
 ## Founders
 
@@ -32,8 +33,7 @@ Mac + Windows. Local-first data. Pre-PMF, actively dogfooding.
 
 - **Frontend:** React 18 + TypeScript (strict) + Tailwind + Framer Motion
 - **Desktop backend:** Tauri 2 (Rust)
-- **Storage:** SQLite via rusqlite, local-only, field-level AES-GCM
-  encryption (master key in OS keychain / Credential Manager)
+- **Storage:** SQLite via rusqlite, local-only. Not encrypted at rest
 - **Transcription:** Deepgram Nova-3 streaming WebSocket, multichannel stereo
 - **AI models:**
   - Claude Haiku 4.5 — live coach loop, context summarization, email
@@ -46,8 +46,8 @@ Mac + Windows. Local-first data. Pre-PMF, actively dogfooding.
   - Windows: WASAPI eCommunications mic (driver-level AEC) + WASAPI loopback
 - **Backend service:** Hono (TypeScript) on Fly.io — LLM proxy, telemetry,
   activation, admin, custom mode storage + compiler + sharing.
-  Live at `https://api.nugget.rocks`
-- **Marketing site:** Static, Cloudflare Pages at `https://nugget.rocks`
+  Self-hosted
+- **Marketing site:** Static, in `site/`
 
 ## Repo layout
 
@@ -373,8 +373,8 @@ releases. The runtime expansion prompt lives in Rust
 
 - **No secrets in React.** All LLM provider keys on the backend,
   accessed via `/v1/proxy/<provider>` with HMAC envelope signing.
-- **Local DB encryption:** AES-GCM on sensitive columns, master key
-  in OS keychain / Credential Manager.
+- **Local DB:** not encrypted at rest. The AES-GCM helpers in
+  `store/crypto.rs` exist but are not wired to any column.
 - **Per-install activation:** auth token in OS keychain, issued by
   `/v1/activate`, sent on every proxy call. Revoking server-side kills
   access without a rebuild.
@@ -389,7 +389,7 @@ releases. The runtime expansion prompt lives in Rust
 
 ### Backend service
 
-Hono on Fly.io (`api.nugget.rocks`). Key capabilities:
+Hono, self-hosted. Key capabilities:
 
 - **LLM proxy** — `/v1/proxy/<provider>` with HMAC verification,
   per-install rate limiting (120 token bucket, +2/sec)
