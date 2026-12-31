@@ -13,6 +13,8 @@ target/
 **/target/
 **/Cargo.lock.bak
 
+target2/
+
 # Tauri
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
@@ -62,3 +64,5 @@ packages/prompts/eval-runs/
 
 # Diarization spike outputs (transcripts of real calls — never commit)
 spike-out/
+s1-events.csv
+s5-bakeoff/
