@@ -28,7 +28,7 @@ type Phase =
   | "deferred" // restart requested while a call was recording
   | "fallback"; // in-place path unavailable — offer manual download
 
-const UPDATE_INSTRUCTIONS_URL = "https://github.com/jeanmw/discovery#install";
+const UPDATE_INSTRUCTIONS_URL = "https://github.com/jeanmw/nugget#install";
 
 /**
  * Surfaces app updates. Two signals overlay here:

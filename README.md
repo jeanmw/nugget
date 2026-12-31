@@ -94,8 +94,8 @@ rustc -V       # should print rustc 1.80.0 or later
 ### 2. Get the code
 
 ```bash
-git clone https://github.com/jeanmw/discovery.git
-cd discovery
+git clone https://github.com/jeanmw/nugget.git
+cd nugget
 pnpm install
 pnpm setup:local
 ```

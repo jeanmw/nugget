@@ -101,7 +101,7 @@ function renderPage({ docTitle, version, bodyText, otherHref, otherLabel }) {
   <h1>${escapeHtml(docTitle)}</h1>
   <p class="updated">${escapeHtml(updated)}</p>
   <div class="doc">${escapeHtml(body)}</div>
-  <p class="foot">See also the <a href="${otherHref}">${otherLabel}</a>. Questions: <a href="https://github.com/jeanmw/discovery/issues">open an issue on GitHub</a>.</p>
+  <p class="foot">See also the <a href="${otherHref}">${otherLabel}</a>. Questions: <a href="https://github.com/jeanmw/nugget/issues">open an issue on GitHub</a>.</p>
 </main>
 </body>
 </html>

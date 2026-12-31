@@ -220,7 +220,7 @@ What you actually do, end-to-end, when a request lands. Time per tester: ~90 sec
 
 Built and signed by `.github/workflows/release.yml` on every `v*` tag. Each tag produces:
 
-1. A **GitHub Release** at `https://github.com/jeanmw/discovery/releases/tag/v<version>` — same artifacts attached as downloadable assets.
+1. A **GitHub Release** at `https://github.com/jeanmw/nugget/releases/tag/v<version>` — same artifacts attached as downloadable assets.
 2. The same artifacts uploaded to **Cloudflare R2** (bucket served via `releases.nugget.rocks`) at predictable, version-pinned URLs (see "Auto-update infrastructure" below for how the desktop derives them at update time).
 
 **Critical:** the repo is private. GitHub Releases pages and `releases/latest` 404 for anyone who isn't a repo collaborator — i.e., for every tester. The only tester-facing distribution surface is **R2** at `releases.nugget.rocks`, which is a public Cloudflare bucket served via custom domain.

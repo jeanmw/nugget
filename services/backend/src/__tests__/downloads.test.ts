@@ -50,10 +50,10 @@ describe('GET /admin/downloads', () => {
 
     const html = await res.text();
     expect(html).toContain(
-      'https://github.com/jeanmw/discovery/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg',
+      'https://github.com/jeanmw/nugget/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg',
     );
     expect(html).toContain(
-      'https://github.com/jeanmw/discovery/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64-setup.exe',
+      'https://github.com/jeanmw/nugget/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64-setup.exe',
     );
     expect(html).toContain('0.1.0-beta.28');
   });
@@ -66,10 +66,10 @@ describe('GET /admin/downloads', () => {
     const html = await res.text();
 
     expect(html).toContain(
-      'data-copy="https://github.com/jeanmw/discovery/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg"',
+      'data-copy="https://github.com/jeanmw/nugget/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_universal.dmg"',
     );
     expect(html).toContain(
-      'data-copy="https://github.com/jeanmw/discovery/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64-setup.exe"',
+      'data-copy="https://github.com/jeanmw/nugget/releases/download/v0.1.0-beta.28/Nugget_0.1.0-beta.28_x64-setup.exe"',
     );
     expect(html).toContain('navigator.clipboard.writeText');
   });

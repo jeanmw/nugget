@@ -47,8 +47,8 @@ The Mom Test prompts live inline in the Rust modules that own each surface (`coa
 ## Clone and install
 
 ```bash
-git clone https://github.com/jeanmw/discovery.git
-cd discovery
+git clone https://github.com/jeanmw/nugget.git
+cd nugget
 pnpm install
 ```
 

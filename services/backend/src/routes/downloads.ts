@@ -34,7 +34,7 @@ function renderDownloadsPage(version: string, updatedAt: number): string {
   // artifacts are confirmed live in R2 (docs/DISTRIBUTION.md), so this
   // is the newest build we're telling testers to run. R2 paths are
   // version-pinned under a `v`-prefixed directory.
-  const base = `https://github.com/jeanmw/discovery/releases/download/v${version}`;
+  const base = `https://github.com/jeanmw/nugget/releases/download/v${version}`;
   const macUrl = `${base}/Nugget_${version}_universal.dmg`;
   const winUrl = `${base}/Nugget_${version}_x64-setup.exe`;
   const v = escapeHtml(version);
