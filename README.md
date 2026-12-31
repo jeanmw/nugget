@@ -6,7 +6,7 @@ Nugget is a Mac and Windows desktop app that listens to your calls without joini
 
 ## Status
 
-Nugget was a private beta product and is now open source. There is no paid version. The code is provided as is, and you run it with your own API keys.
+[Jean Weatherwax](https://github.com/jeanmw) and [Aylon Steinhart](https://github.com/asteingit) built Nugget between April and August 2026. It was a private beta product and is now open source. There is no paid version. The code is provided as is, and you run it with your own API keys.
 
 Nugget is an independent project. It is not affiliated with or endorsed by the author or publisher of *The Mom Test*.
 
@@ -171,7 +171,7 @@ The decision log, roadmap, and design specs were written while Nugget was a priv
 
 ## Credits
 
-Nugget was created by [Jean Weatherwax](https://github.com/jeanmw) and [Aylon Steinhart](https://github.com/asteingit). It was built between April and August 2026 and open sourced on December 31, 2026.
+Nugget was created by [Jean Weatherwax](https://github.com/jeanmw) and [Aylon Steinhart](https://github.com/asteingit). It was open sourced on December 31, 2026.
 
 It was written with [Claude Code](https://claude.com/claude-code), using Claude Opus 4.6, 4.7, 4.8, 5, and 5.6, Claude Sonnet 4.6, and Claude Fable 5. Most commits name the model that helped write them.
 
