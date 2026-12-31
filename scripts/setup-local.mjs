@@ -116,20 +116,20 @@ function printNextSteps({ adminToken, anythingCreated }) {
   log('     a. http://localhost:8787/admin/login   → paste the ADMIN_TOKEN above');
   log('     b. http://localhost:8787/admin/keys-ui → add provider keys:');
   log(C.dim('        - anthropic  (your sk-ant-... from console.anthropic.com)'));
-  log(C.dim('        - deepgram   (only needed if testing live transcription)'));
-  log('     c. http://localhost:8787/admin/models-ui   → assign a model to each surface');
-  log(C.dim('        (e.g. anthropic + claude-sonnet-4-6 across live / guidance / ask / audit)'));
-  log('     d. http://localhost:8787/admin/invites-ui  → generate an activation code, copy it');
+  log(C.dim('        For transcription, set DEEPGRAM_GRANT_KEY in services/backend/.env (Member role or higher) and restart'));
+  log('     c. http://localhost:8787/admin/models-ui   → optional, defaults are preset');
+  log(C.dim('        (change which model each surface uses)'));
+  log('     d. http://localhost:8787/admin/invites-ui  → enter your email, create a code, copy it');
   log('');
   log('3. Start the desktop in a second terminal:');
   log(C.cyan('     pnpm dev:local'));
   log(C.dim('   (auto-loads apps/desktop/.env.local → points at the local backend)'));
   log('');
-  log('4. Inside the app: accept TOS → paste the invite code on the Activation gate → done.');
+  log('4. Inside the app: accept TOS → enter that same email and code → done.');
   log('');
 
   if (anythingCreated) {
-    log(C.dim('More detail: docs/DEVELOPMENT.md → Running the app → Mode B'));
+    log(C.dim('More detail: docs/DEVELOPMENT.md → Running the app'));
   } else {
     log(C.dim('Looks like you\'re already set up. Just `pnpm backend:dev` + `pnpm dev:local`.'));
   }

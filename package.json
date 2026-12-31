@@ -2,6 +2,7 @@
   "name": "nugget",
   "version": "0.0.1",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Stealth AI coaching for founder discovery calls, grounded in The Mom Test",
   "packageManager": "pnpm@9.12.0",
   "engines": {
@@ -11,6 +12,7 @@
     "setup:local": "node scripts/setup-local.mjs",
     "dev": "pnpm --filter @nugget/desktop dev",
     "dev:local": "node scripts/dev-local.mjs",
+    "build:local": "node scripts/build-local.mjs",
     "backend:dev": "pnpm --filter @nugget/backend dev",
   "legal:generate": "node scripts/generate-legal-pages.mjs",
     "build": "pnpm -r build",
