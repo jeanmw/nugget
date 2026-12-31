@@ -75,7 +75,7 @@
     .nav-links { display: flex; align-items: center; gap: 1.75rem; list-style: none; }
     .nav-links a { color: var(--body); text-decoration: none; font-size: 0.92rem; font-weight: 500; transition: color 0.2s; }
     .nav-links a:hover { color: var(--ink); }
-    .nav-links .btn { padding: 0.6rem 1.15rem; }
+    .nav-links .btn { padding: 0.6rem 1.15rem; color: var(--ink); }
 
     /* Hero */
     .hero { position: relative; padding: 9rem 0 5rem; overflow: hidden; }
@@ -192,29 +192,6 @@
     .reveal.visible { opacity: 1; transform: none; }
     a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-press); outline-offset: 2px; border-radius: 6px; }
 
-    /* Modal (light) */
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(27, 22, 15, 0.42); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 1.5rem; opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
-    .modal-backdrop.open { opacity: 1; pointer-events: auto; }
-    .modal { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 2.25rem 2rem 1.75rem; width: 100%; max-width: 460px; max-height: calc(100vh - 3rem); overflow-y: auto; box-shadow: var(--shadow-lg); transform: translateY(12px) scale(0.98); transition: transform 0.25s ease; position: relative; }
-    .modal-backdrop.open .modal { transform: none; }
-    .modal-close { position: absolute; top: 0.85rem; right: 0.85rem; background: none; border: none; color: var(--muted); cursor: pointer; width: 34px; height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center; transition: color 0.2s, background 0.2s; }
-    .modal-close:hover { color: var(--ink); background: var(--bg-warm); }
-    .modal-close svg { width: 17px; height: 17px; }
-    .modal-eyebrow { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.16em; color: var(--accent-press); margin-bottom: 0.6rem; }
-    .modal h3 { font-family: var(--font-display); font-weight: 600; font-size: 1.65rem; line-height: 1.15; margin-bottom: 0.5rem; }
-    .modal-sub { color: var(--body); font-size: 0.95rem; line-height: 1.6; margin-bottom: 1.5rem; }
-    .modal-form { display: flex; flex-direction: column; gap: 1rem; }
-    .field label { display: block; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.4rem; }
-    .field input { width: 100%; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 10px; padding: 0.72rem 0.85rem; color: var(--ink); font-family: var(--font-body); font-size: 0.98rem; transition: border-color 0.2s, background 0.2s; }
-    .field input:focus { outline: none; border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
-    .modal-actions { display: flex; gap: 0.75rem; align-items: center; justify-content: flex-end; margin-top: 0.5rem; }
-    .modal-status { font-size: 0.86rem; line-height: 1.5; min-height: 1.2em; margin-top: 0.25rem; }
-    .modal-status.error { color: var(--clay); }
-    .modal-success { text-align: center; padding: 1rem 0 0.25rem; }
-    .modal-success .checkmark { width: 56px; height: 56px; border-radius: 50%; background: var(--accent-soft); display: flex; align-items: center; justify-content: center; margin: 0 auto 1rem; color: var(--accent-press); }
-    .modal-success .checkmark svg { width: 28px; height: 28px; }
-    .modal-success h3 { margin-bottom: 0.5rem; }
-    .modal-success p { color: var(--body); font-size: 0.92rem; line-height: 1.6; }
 
     [hidden] { display: none !important; }
 
@@ -257,7 +234,7 @@
     <ul class="nav-links">
       <li><a href="#how" class="nav-txt">How it works</a></li>
       <li><a href="#coaches" class="nav-txt">Coaches</a></li>
-      <li><button type="button" class="btn btn-primary" data-open-request-modal>Request beta access</button></li>
+      <li><a href="https://github.com/jeanmw/discovery" class="btn btn-primary">Get it on GitHub</a></li>
     </ul>
   </nav>
 
@@ -270,11 +247,11 @@
         <h1>The AI notetaker that actually makes you <span class="ink-accent">better on your calls</span>.</h1>
         <p class="hero-sub">Fundraising, sales, discovery, hiring — you were never trained for the calls that decide your startup. Nugget lets you practice before, coaches you live, and grades you after.</p>
         <div class="hero-actions">
-          <button type="button" class="btn btn-primary" data-open-request-modal>Request beta access</button>
+          <a href="https://github.com/jeanmw/discovery" class="btn btn-primary">Get it on GitHub</a>
         </div>
         <div class="hero-trust">
           <span>Mac &amp; Windows</span><span class="dot"></span>
-          <span>Private beta</span><span class="dot"></span>
+          <span>Free and open source</span><span class="dot"></span>
           <span>No bot joins your call</span>
         </div>
       </div>
@@ -391,7 +368,7 @@
         <div class="trust-card">
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
           <h3>Your calls stay yours</h3>
-          <p>Your session data is stored encrypted on your device, and the coaching stays off your screen-share. No bot ever joins the meeting.</p>
+          <p>Your transcripts and reports are stored on your device, and the coaching stays off your screen-share. No bot ever joins the meeting.</p>
         </div>
       </div>
     </div>
@@ -424,8 +401,8 @@
     <div class="wrap reveal">
       <div class="cta-card">
         <h2>Walk in like you've done this a hundred times.</h2>
-        <p>Nugget is in private beta for Mac and Windows.</p>
-        <button type="button" class="btn btn-primary" data-open-request-modal>Request beta access</button>
+        <p>Nugget is free and open source for Mac and Windows. Run it with your own API keys.</p>
+        <a href="https://github.com/jeanmw/discovery" class="btn btn-primary">Get it on GitHub</a>
       </div>
     </div>
   </section>
@@ -443,60 +420,14 @@
       </div>
     </div>
     <div class="wrap foot-bottom">
-      <p>&copy; 2026 Nugget. All rights reserved.</p>
+      <p>&copy; 2026 Nugget. Open source under Apache 2.0.</p>
       <ul class="foot-links">
+        <li><a href="https://github.com/jeanmw/discovery">GitHub</a></li>
         <li><a href="/privacy">Privacy</a></li>
         <li><a href="/terms">Terms</a></li>
       </ul>
     </div>
   </footer>
-
-  <!-- Request access modal -->
-  <div class="modal-backdrop" id="request-modal" role="dialog" aria-modal="true" aria-labelledby="request-modal-title" hidden>
-    <div class="modal" role="document">
-      <button type="button" class="modal-close" data-close-request-modal aria-label="Close">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-
-      <div data-modal-view="form">
-        <p class="modal-eyebrow">Request access</p>
-        <h3 id="request-modal-title">Request beta access</h3>
-        <p class="modal-sub">Tell us a little about yourself and we'll send you an activation code.</p>
-        <form class="modal-form" id="request-form" novalidate>
-          <div class="field">
-            <label for="rf-email">Email</label>
-            <input id="rf-email" name="email" type="email" required autocomplete="email" inputmode="email" maxlength="254">
-          </div>
-          <div class="field">
-            <label for="rf-name">Name</label>
-            <input id="rf-name" name="name" type="text" required autocomplete="name" maxlength="120">
-          </div>
-          <div class="field">
-            <label for="rf-heard-from">How did you hear about Nugget?</label>
-            <input id="rf-heard-from" name="heardFrom" type="text" required maxlength="500" placeholder="Through which organization or person?">
-          </div>
-          <p class="modal-status" id="rf-status" aria-live="polite"></p>
-          <div class="modal-actions">
-            <button type="button" class="btn btn-ghost" data-close-request-modal>Cancel</button>
-            <button type="submit" class="btn btn-primary" id="rf-submit">Send request</button>
-          </div>
-        </form>
-      </div>
-
-      <div data-modal-view="success" hidden>
-        <div class="modal-success">
-          <div class="checkmark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-          </div>
-          <h3>Request received</h3>
-          <p>Thanks! We'll be in touch soon with an activation code. Check your inbox (and spam folder) over the next day or so.</p>
-          <div class="modal-actions" style="justify-content: center; margin-top: 1.5rem;">
-            <button type="button" class="btn btn-ghost" data-close-request-modal>Close</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <!-- Scripts -->
   <script>
@@ -558,106 +489,6 @@
       function next() { goTo((current + 1) % slides.length); }
       function resetTimer() { clearInterval(timer); timer = setInterval(next, 5000); }
       resetTimer();
-    })();
-
-    // Request access modal
-    (function () {
-      var API_URL = 'https://api.nugget.rocks/v1/beta-request';
-      var backdrop = document.getElementById('request-modal');
-      var form = document.getElementById('request-form');
-      var statusEl = document.getElementById('rf-status');
-      var submitBtn = document.getElementById('rf-submit');
-      var formView = backdrop.querySelector('[data-modal-view="form"]');
-      var successView = backdrop.querySelector('[data-modal-view="success"]');
-      var lastFocus = null;
-
-      function open(trigger) {
-        lastFocus = trigger || document.activeElement;
-        backdrop.hidden = false;
-        requestAnimationFrame(function () { backdrop.classList.add('open'); });
-        document.body.style.overflow = 'hidden';
-        resetForm();
-        setTimeout(function () { document.getElementById('rf-email').focus(); }, 60);
-      }
-      function close() {
-        backdrop.classList.remove('open');
-        document.body.style.overflow = '';
-        setTimeout(function () {
-          backdrop.hidden = true;
-          resetForm();
-          if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
-        }, 240);
-      }
-      function resetForm() {
-        statusEl.textContent = '';
-        statusEl.className = 'modal-status';
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Send request';
-        formView.hidden = false;
-        successView.hidden = true;
-      }
-      function showSuccess() { formView.hidden = true; successView.hidden = false; }
-
-      document.querySelectorAll('[data-open-request-modal]').forEach(function (btn) {
-        btn.addEventListener('click', function (e) { e.preventDefault(); open(btn); });
-      });
-      document.querySelectorAll('[data-close-request-modal]').forEach(function (btn) {
-        btn.addEventListener('click', close);
-      });
-      backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
-      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !backdrop.hidden) close(); });
-
-      form.addEventListener('submit', async function (e) {
-        e.preventDefault();
-        var fd = new FormData(form);
-        var email = String(fd.get('email') || '').trim();
-        var name = String(fd.get('name') || '').trim();
-        var heardFrom = String(fd.get('heardFrom') || '').trim();
-
-        if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-          statusEl.textContent = 'Please enter a valid email.';
-          statusEl.className = 'modal-status error';
-          return;
-        }
-        if (!name) {
-          statusEl.textContent = 'Please enter your name.';
-          statusEl.className = 'modal-status error';
-          return;
-        }
-        if (!heardFrom) {
-          statusEl.textContent = 'Please tell us how you heard about Nugget.';
-          statusEl.className = 'modal-status error';
-          return;
-        }
-
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'Sending…';
-        statusEl.textContent = '';
-        statusEl.className = 'modal-status';
-
-        try {
-          var res = await fetch(API_URL, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ email: email, name: name, heardFrom: heardFrom }),
-          });
-          if (res.ok) { showSuccess(); return; }
-          if (res.status === 429) {
-            statusEl.textContent = "You've sent a few requests already — give it an hour, or email howdy@nugget.rocks.";
-          } else if (res.status === 400) {
-            statusEl.textContent = 'That submission looks off — double-check your email and name.';
-          } else {
-            statusEl.textContent = 'Something went wrong on our end. Try again, or email howdy@nugget.rocks.';
-          }
-          statusEl.className = 'modal-status error';
-        } catch (err) {
-          statusEl.textContent = "Couldn't reach the server. Check your connection or email howdy@nugget.rocks.";
-          statusEl.className = 'modal-status error';
-        } finally {
-          submitBtn.disabled = false;
-          submitBtn.textContent = 'Send request';
-        }
-      });
     })();
   </script>
 
