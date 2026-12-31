@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { loadConfig } from './config.js';
+import { isLocalMode, loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { openDb } from './db/index.js';
 import { runMigrations } from './db/migrate.js';
@@ -24,7 +24,8 @@ async function main(): Promise<void> {
   const mailer = createMailer(config, log);
   const app = createApp({ db, mailer, config, log, version: VERSION });
 
-  const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => {
+  const hostname = isLocalMode(config) ? '127.0.0.1' : config.BIND_HOST || undefined;
+  const server = serve({ fetch: app.fetch, port: config.PORT, hostname }, (info) => {
     log.info(
       { port: info.port, env: config.NODE_ENV, version: VERSION },
       'nugget backend listening',

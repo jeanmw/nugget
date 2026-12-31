@@ -99,34 +99,23 @@ function ensureDesktopEnvLocal() {
 function printNextSteps({ adminToken, anythingCreated }) {
   header('Next steps');
 
-  if (adminToken) {
-    log('Your local ADMIN_TOKEN (paste this into the admin login once):');
-    log('  ' + C.bold(C.green(adminToken)));
-    log(C.dim('  (saved in services/backend/.env — also visible there)'));
-  } else {
-    log(C.yellow('Could not read ADMIN_TOKEN from existing services/backend/.env.'));
-    log(C.yellow('Open that file directly if you need it.'));
-  }
-
+  log('1. Add your two API keys at the top of services/backend/.env:');
+  log('     ANTHROPIC_API_KEY   from https://console.anthropic.com/');
+  log('     DEEPGRAM_GRANT_KEY  from https://console.deepgram.com/ (Member role or higher)');
   log('');
-  log('1. Start the backend in one terminal:');
+  log('2. Start the backend in one terminal:');
   log(C.cyan('     pnpm backend:dev'));
   log('');
-  log('2. Open the admin UI in a browser and finish setup (once):');
-  log('     a. http://localhost:8787/admin/login   → paste the ADMIN_TOKEN above');
-  log('     b. http://localhost:8787/admin/keys-ui → add provider keys:');
-  log(C.dim('        - anthropic  (your sk-ant-... from console.anthropic.com)'));
-  log(C.dim('        For transcription, set DEEPGRAM_GRANT_KEY in services/backend/.env (Member role or higher) and restart'));
-  log('     c. http://localhost:8787/admin/models-ui   → optional, defaults are preset');
-  log(C.dim('        (change which model each surface uses)'));
-  log('     d. http://localhost:8787/admin/invites-ui  → enter your email, create a code, copy it');
-  log('');
-  log('3. Start the desktop in a second terminal:');
+  log('3. In a second terminal, build an app to install:');
+  log(C.cyan('     pnpm build:local'));
+  log('   or run it with live reload:');
   log(C.cyan('     pnpm dev:local'));
-  log(C.dim('   (auto-loads apps/desktop/.env.local → points at the local backend)'));
   log('');
-  log('4. Inside the app: accept TOS → enter that same email and code → done.');
-  log('');
+  if (adminToken) {
+    log(C.dim('Optional admin UI: http://localhost:8787/admin/login'));
+    log(C.dim(`  token: ${adminToken} (saved in services/backend/.env)`));
+    log('');
+  }
 
   if (anythingCreated) {
     log(C.dim('More detail: docs/DEVELOPMENT.md → Running the app'));

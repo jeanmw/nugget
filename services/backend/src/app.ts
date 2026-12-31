@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import type { Config } from './config.js';
+import { isLocalMode } from './config.js';
 import type { Logger } from './logger.js';
 import type { DB } from './db/index.js';
 import type { Mailer } from './lib/mailer.js';
@@ -69,7 +70,14 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
   const artifactService = createArtifactService({ db, masterKey });
   const providerKeyService = createProviderKeyService({ db, masterKey });
   const surfaceModelService = createSurfaceModelService(db);
-  const installService = createInstallService(db);
+  const localMode = isLocalMode(config);
+  const baseInstallService = createInstallService(db);
+  const installService = localMode
+    ? { ...baseInstallService, isAllowed: (): boolean => true }
+    : baseInstallService;
+  if (config.ANTHROPIC_API_KEY) {
+    providerKeyService.set('anthropic', config.ANTHROPIC_API_KEY);
+  }
   const minVersionService = createMinVersionService(db);
   const activationService = createActivationService(db);
   const backendErrorService = createBackendErrorService(db);
@@ -96,6 +104,19 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
       : null;
 
   const app = new Hono<{ Variables: AuthVariables }>();
+
+  // Local mode has no per-user auth, so a web page must not be able to reach
+  // it by pointing its own domain at 127.0.0.1 (DNS rebinding).
+  if (localMode) {
+    app.use('*', async (c, next) => {
+      const host = (c.req.header('host') ?? '').replace(/:\d+$/, '');
+      if (host !== 'localhost' && host !== '127.0.0.1') {
+        return c.json({ error: 'invalid_host' }, 403);
+      }
+      await next();
+      return;
+    });
+  }
 
   // Only the desktop app's origin is allowed; anything else gets a CORS
   // rejection (the strict bearer middleware on authed routes is the real

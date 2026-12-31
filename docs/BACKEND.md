@@ -49,6 +49,8 @@ Validated by `services/backend/src/config.ts` (Zod). The server fails to boot if
 | `DATABASE_URL` | no, defaults to `./data/discovery.db` | SQLite file path. On Fly we override to `/data/discovery.db` (mounted volume). |
 | `RESEND_API_KEY` | yes in production | Outbound email. Required for magic-link delivery. Local dev leaves it unset and falls back to `ConsoleMailer` (logs payloads instead of sending). The production Fly app has this set and the `nugget.rocks` domain is verified in Resend. Beta-invite *activation codes* are still emailed manually from `/admin/invites-ui` — that flow could be automated against this same mailer when desired. |
 | `NUGGET_PROXY_SECRET` | no | HMAC envelope shared secret. When set, every `/v1/proxy/*` call must carry a matching `X-Nugget-Sig` + `X-Nugget-Ts`. Same value is baked into release-build desktops at compile time. Leave unset for dogfood. ≥ 32 chars. |
+| `ANTHROPIC_API_KEY` | no | Stored as the `anthropic` provider key at every boot, overriding one set through the admin UI. |
+| `BIND_HOST` | no | Network interface to listen on. Unset with `NODE_ENV=development` means local mode: loopback only, no activation. Any value turns activation on. Production ignores local mode. |
 | `DEEPGRAM_GRANT_KEY` | for transcription | Dedicated Deepgram key used solely to mint short-lived grant tokens at `/v1/deepgram/token` (Deepgram token-based auth). Must be **Member-or-higher** — the grant endpoint rejects Default/usage-only keys. Kept separate from the `provider_keys` `deepgram` key (set via `/admin/keys/deepgram`) that the legacy `/deepgram/key` endpoint serves, so this higher-privilege key never reaches a desktop. When unset, `/v1/deepgram/token` returns `503`; the legacy key path is unaffected. |
 | `SPEECHMATICS_API_KEY` | no | Speechmatics org API key used solely to mint short-lived RT JWTs at `/v1/speechmatics/token` (diarization migration — `docs/superpowers/specs/2026-07-14-diarization-speechmatics-design.md`). Never returned to clients. When unset, the endpoint returns `503` and desktops stay on / fall back to Deepgram. Self-service accounts mint EU-region tokens only. |
 | `APP_BASE_URL`, `WEB_BASE_URL` | no, dev defaults provided | CORS allowlist + magic-link URL composition. |
@@ -219,7 +221,9 @@ Surfaces:
 
 Allowed providers: `anthropic`, `openai`, `deepseek`, `google`. The corresponding key must be set under `/admin/keys/<provider>` first; otherwise the proxy returns `503 provider_key_missing`.
 
-### Issue a beta invite
+### Issue an invite
+
+Only needed when the backend is shared with other people. Local mode skips activation.
 
 Each beta tester gets a one-time activation code bound to an email. They paste the code on first launch; the desktop calls `/v1/activate` and stores the resulting auth token in the OS keychain. Sharing the binary doesn't share access — the recipient has no code, and the redeemed token doesn't follow a copied app data folder.
 

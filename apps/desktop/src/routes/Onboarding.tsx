@@ -499,10 +499,9 @@ export default function Onboarding(): JSX.Element {
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
                   To transcribe and coach you in the moment, audio and
-                  transcript snippets are sent securely to our transcription
-                  and AI providers. Our relay isn&rsquo;t designed to log or
-                  retain that content, and we don&rsquo;t use it to train AI
-                  models.
+                  transcript snippets are sent securely to the transcription
+                  and AI providers under the API keys set on the Nugget backend
+                  you use. Their terms apply to that data.
                 </p>
               </div>
               <div className="rounded-lg border border-border-subtle bg-surface-1 p-5">
@@ -510,11 +509,9 @@ export default function Onboarding(): JSX.Element {
                   Shared only when you choose
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
-                  Nothing leaves your device unless you choose to share it. We
-                  collect anonymous usage stats &mdash; never transcript,
-                  nudge, or report content &mdash; and may create de-identified
-                  data from your usage to improve Nugget. You can opt out of
-                  either.
+                  Your saved calls and reports stay on this device unless you
+                  share or export them. Copies you build yourself send no usage
+                  stats.
                 </p>
               </div>
             </div>

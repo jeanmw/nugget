@@ -986,7 +986,7 @@ export default function Settings(): JSX.Element {
                       {installId}
                     </div>
                     <div className="mt-2 text-xs text-text-faint">
-                      Send this ID to your Nugget admin to be granted beta access.
+                      Only needed if you connect to a shared Nugget server.
                     </div>
                   </div>
                   <Button

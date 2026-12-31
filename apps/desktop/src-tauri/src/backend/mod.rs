@@ -57,6 +57,19 @@ pub fn base_url() -> Option<String> {
     }
 }
 
+/// Whether this build talks to a backend on the same machine. Such a backend
+/// needs no activation (see `isLocalMode` in services/backend/src/config.ts).
+pub fn is_local() -> bool {
+    base_url().is_some_and(|u| is_loopback_url(&u))
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| matches!(h, "localhost" | "127.0.0.1")))
+        .unwrap_or(false)
+}
+
 /// Build the full proxy URL for a provider, e.g.
 /// `http://localhost:8787/v1/proxy/anthropic`.
 pub fn proxy_url(provider: &str) -> Result<String> {
@@ -119,6 +132,10 @@ pub fn authed_request(
 /// the bearer token when one exists. Pre-activation dogfood builds (no
 /// token) keep the caller-supplied id and send no bearer.
 fn resolve_identity(fallback_install_id: &str) -> (String, Option<String>) {
+    // A keychain token left over from another backend would be rejected here.
+    if is_local() {
+        return (fallback_install_id.to_string(), None);
+    }
     match crate::store::auth_token::read() {
         Ok(Some(stored)) => (stored.install_id, Some(stored.token)),
         _ => (fallback_install_id.to_string(), None),
@@ -686,7 +703,16 @@ pub async fn fetch_speechmatics_token(install_id: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::semver_less;
+    use super::{is_loopback_url, semver_less};
+
+    #[test]
+    fn only_this_machine_counts_as_local() {
+        assert!(is_loopback_url("http://localhost:8787"));
+        assert!(is_loopback_url("http://127.0.0.1:8787"));
+        assert!(!is_loopback_url("https://nugget.example.com"));
+        assert!(!is_loopback_url("https://localhost.example.com"));
+        assert!(!is_loopback_url("http://192.168.1.5:8787"));
+    }
 
     #[test]
     fn semver_less_handles_numeric_ordering() {

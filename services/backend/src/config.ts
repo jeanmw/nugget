@@ -5,6 +5,11 @@ loadDotenv();
 
 const ConfigSchema = z.object({
   PORT: z.coerce.number().int().positive().default(8787),
+  // Network interface to listen on. Unset in development means loopback
+  // only, which is what makes local mode (see isLocalMode) safe.
+  BIND_HOST: z.string().optional(),
+  // Convenience for local use: stored as the anthropic provider key at boot.
+  ANTHROPIC_API_KEY: z.string().optional(),
   DATABASE_URL: z.string().min(1).default('./data/discovery.db'),
   SESSION_SECRET: z
     .string()
@@ -54,6 +59,12 @@ const ConfigSchema = z.object({
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+
+/// One person running the backend for themselves on their own machine. No
+/// activation is needed, because only that machine can reach the server.
+export function isLocalMode(cfg: Config): boolean {
+  return cfg.NODE_ENV === 'development' && !cfg.BIND_HOST;
+}
 
 export function loadConfig(): Config {
   const parsed = ConfigSchema.safeParse(process.env);

@@ -89,7 +89,7 @@ openssl rand -base64 32   # paste as ARTIFACT_ENCRYPTION_KEY
 
 ### 2. Provider API keys
 
-The desktop app never asks for API keys. Your Anthropic key goes into the local backend's admin UI, and your Deepgram key goes into `services/backend/.env`, as described below.
+The desktop app never asks for API keys. Your Anthropic and Deepgram keys go into `services/backend/.env`, as described below.
 
 ---
 
@@ -127,36 +127,17 @@ pnpm dev:local
 
 You should see `nugget backend listening port: 8787` in terminal 1. The SQLite db lives at `services/backend/data/discovery.db` — created on first boot.
 
-#### Seed the local backend's admin state (one time per fresh DB)
+#### Add your API keys (one time)
 
-A fresh local DB has no provider keys and no allowlisted installs. The desktop will get 403s on `/v1/proxy/*` until you finish the steps below. Use the `ADMIN_TOKEN` `pnpm setup:local` printed.
+Set `ANTHROPIC_API_KEY` and `DEEPGRAM_GRANT_KEY` at the top of `services/backend/.env`, then restart the backend. The Deepgram key needs the Member role or higher.
 
-1. http://localhost:8787/admin/login → paste `ADMIN_TOKEN`. A cookie is set for 7 days.
-2. http://localhost:8787/admin/keys-ui → add provider keys:
-   - provider = `anthropic`, value = your `sk-ant-...` key from [console.anthropic.com](https://console.anthropic.com/)
-   - For live transcription, set `DEEPGRAM_GRANT_KEY` in `services/backend/.env` to a Deepgram key with the Member role or higher, then restart the backend. The app does not use a `deepgram` key added on this page.
-3. http://localhost:8787/admin/models-ui → optional. Every surface starts with a default Anthropic model.
-4. http://localhost:8787/admin/invites-ui → enter your email and generate an activation code. Copy it. The app must be activated with the same email.
+The backend stores the Anthropic key encrypted in its database at every boot, so the value in `.env` wins over one entered in the admin UI. The admin UI is optional: sign in at http://localhost:8787/admin/login with the `ADMIN_TOKEN` from `.env` to change models or add other providers.
 
-#### Activate in the app
+#### Local mode and activation
 
-Walk through TOS → Activation (paste the local code from step 4) → onboarding → start a call. Calls now route through `localhost:8787` and use your own Anthropic key. End-to-end, no prod dependency.
+With `NODE_ENV=development` and no `BIND_HOST`, the backend runs in local mode. It listens on `127.0.0.1` only, and it does not require activation. An app built for a `localhost` backend skips the activation screen.
 
-**If you already activated against a different backend in this checkout**, your debug auth token is stale for the local backend (a different backend issued it). You'll see `403` on `/v1/proxy/*` and `/v1/deepgram/key` in the local backend terminal. Wipe it and re-activate locally:
-
-```bash
-# macOS
-rm -f "$HOME/Library/Application Support/com.nugget.app/dev-secrets/auth-token"
-
-# Windows (PowerShell)
-Remove-Item -Force "$env:APPDATA\com.nugget.app\dev-secrets\auth-token"
-```
-
-Then restart `pnpm dev` — the activation gate fires again. Paste a code from `http://localhost:8787/admin/invites-ui`. You should see `POST /v1/activate` land in the backend terminal, then the subsequent `/v1/proxy/*` and `/v1/deepgram/key` calls return `200`.
-
-> ⚠️ The auth-token lives in your OS's app-data folder, **not** in `apps/desktop/src-tauri/dev-secrets/`. That latter path doesn't exist in dev — wiping it is a no-op.
-
-(Release builds store the token in the OS keychain instead; see [Resetting to a first-launch state](TESTING.md#resetting-to-a-first-launch-state) for the keychain wipe commands.)
+To test the activation flow, run the backend with `BIND_HOST=0.0.0.0` and build the app with `NUGGET_TELEMETRY_URL` set to this computer's network address. Then create a code at `/admin/invites-ui`.
 
 ### Pointing at a different backend
 
@@ -169,7 +150,7 @@ The desktop surfaces backend errors as generic-looking strings (often "anthropic
 | Symptom | What it really means | Fix |
 |---|---|---|
 | `anthropic API error 401 Unauthorized: {"error":"invalid_signature"}` in the Rust terminal | Your backend sets `NUGGET_PROXY_SECRET` but the app was built without it. Not an Anthropic problem. | Unset it on the backend, or put the same value in `apps/desktop/.env.local` and rebuild. |
-| Backend logs `403` on `/v1/proxy/*` and/or `/v1/deepgram/key` | Your desktop's `auth-token` was issued by a *different* backend, so the local backend's install allowlist doesn't recognize it. | `rm -f apps/desktop/src-tauri/dev-secrets/auth-token` and re-activate with a code from `http://localhost:8787/admin/invites-ui`. |
+| Backend logs `403` on `/v1/proxy/*` | The backend is not in local mode and this install has not been activated on it. | Unset `BIND_HOST` for personal use, or activate with a code from `/admin/invites-ui`. |
 | Backend boot fails with `Error: listen EADDRINUSE: address already in use :::8787` | A previous `pnpm backend:dev` (or another `pnpm dev` in `/services/backend` — they're the same script) is still running. The app and backend do **not** share a port — 1420 is Tauri, 8787 is backend. | `pkill -f "tsx watch src/server.ts"`, then re-run. |
 | `lsof -i :8787` returns nothing but the port is still in use | macOS quirk for IPv6-only sockets owned by another user / context. | `sudo lsof -nP -iTCP:8787 -sTCP:LISTEN`, or use `ps aux \| grep -E "tsx watch\|server\.ts" \| grep -v grep` to find the PID. |
 | Desktop appears to ignore `NUGGET_TELEMETRY_URL` after you change it | Compile-time env var; cargo's incremental cache didn't invalidate. | `rm -rf apps/desktop/src-tauri/target` and re-run `pnpm dev`. Confirm by watching which URL the first request lands on in the backend terminal. |

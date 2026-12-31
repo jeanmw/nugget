@@ -117,8 +117,8 @@ export default function ActivationGate({
             Stake your claim
           </h2>
           <p className="mt-2 text-center text-[13px] leading-normal text-text-faint">
-            Nugget is in private beta. Enter the email + activation code from
-            your invite to unlock the app.
+            This copy of Nugget connects to a shared server. Enter the email and
+            activation code its admin gave you.
           </p>
         </div>
 

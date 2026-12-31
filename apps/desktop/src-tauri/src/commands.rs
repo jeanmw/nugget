@@ -3637,6 +3637,9 @@ pub struct ActivationStatus {
 /// stability".
 #[tauri::command]
 pub async fn get_activation_status() -> Result<ActivationStatus, String> {
+    if crate::backend::is_local() {
+        return Ok(ActivationStatus { activated: true });
+    }
     let read = tokio::task::spawn_blocking(crate::store::auth_token::read);
     match tokio::time::timeout(std::time::Duration::from_secs(4), read).await {
         Ok(Ok(Ok(stored))) => Ok(ActivationStatus {

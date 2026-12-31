@@ -30,7 +30,7 @@ Nugget is an independent project. It is not affiliated with or endorsed by the a
 ## How it is built
 
 - **Desktop** (`apps/desktop`): Tauri 2, with a Rust backend and a React + TypeScript frontend. Uses ScreenCaptureKit on macOS and WASAPI on Windows.
-- **Backend** (`services/backend`): Hono + SQLite. Holds provider API keys, proxies model calls, issues activation codes, and compiles custom modes.
+- **Backend** (`services/backend`): Hono + SQLite. Holds provider API keys, proxies model calls, and compiles custom modes.
 - **Site** (`site`): the static website.
 
 The desktop app always needs a backend. For local use, that is a second terminal on your own machine.
@@ -100,32 +100,29 @@ pnpm install
 pnpm setup:local
 ```
 
-`setup:local` creates your local settings and prints an admin token. Keep it handy for step 4.
+### 3. Add your API keys
 
-Then turn on transcription. In the [Deepgram console](https://console.deepgram.com/), create an API key with the **Member** role or higher. A default key will not work. Open `services/backend/.env` and set:
+`setup:local` created `services/backend/.env`. Open it and fill in the two lines at the top:
 
 ```bash
+ANTHROPIC_API_KEY=your-anthropic-key
 DEEPGRAM_GRANT_KEY=your-deepgram-key
 ```
 
-### 3. Start the backend
+- **Anthropic** powers the coaching and reports. Create a key in the [Anthropic console](https://console.anthropic.com/).
+- **Deepgram** does the transcription. In the [Deepgram console](https://console.deepgram.com/), create a key with the **Member** role or higher. A default key will not work.
+
+You pay both directly for what you use. There is no Nugget account or activation code.
+
+Speechmatics is optional and helps tell several remote speakers apart. To use it, also set `SPEECHMATICS_API_KEY`. Without it, the app uses Deepgram.
+
+### 4. Start the backend
 
 ```bash
 pnpm backend:dev
 ```
 
-Leave this running. Nugget needs it whenever you use the app.
-
-### 4. Add your keys, once
-
-Open http://localhost:8787/admin/login and paste the admin token. Then:
-
-1. At http://localhost:8787/admin/keys-ui, add your [Anthropic](https://console.anthropic.com/) key.
-2. At http://localhost:8787/admin/invites-ui, enter your email, create an activation code, and copy it.
-
-You pay Anthropic and Deepgram directly for what you use. Each part of the app has a default model, which you can change at http://localhost:8787/admin/models-ui.
-
-Speechmatics is optional and helps tell several remote speakers apart. To use it, set `SPEECHMATICS_API_KEY` in `services/backend/.env` and restart the backend. Without it, the app uses Deepgram.
+Leave this running. Nugget needs it whenever you use the app. It accepts connections only from your own computer.
 
 ### 5. Build and install the app
 
@@ -144,7 +141,7 @@ If you still have the old beta installed, remove it first. Both use the same app
 
 ### 6. First launch
 
-1. Accept the terms, then enter the same email and activation code from step 4. Only your own backend checks them.
+1. Accept the terms and go through the short introduction.
 2. Allow microphone access. On macOS, also allow Screen Recording, which is how Nugget hears the other side of the call. Quit and reopen the app afterwards.
 3. Start a session before or during a call.
 

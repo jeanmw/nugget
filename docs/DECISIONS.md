@@ -1245,3 +1245,11 @@ We stopped pursuing a paid version and opened the source. No billing code ever s
 **Nothing depends on `nugget.rocks` by default.** The domain may lapse, and a new owner could receive whatever a build sends there. Builds now default to a local backend, the updater has no endpoint, and the beta signup route is gone. Beta builds already installed still point at the old host.
 
 **Encryption at rest was documented but never merged.** Docs and the website said local transcripts were encrypted. They are plain text in SQLite, and the copy now says so.
+
+## 2026-12-31: Local mode needs no activation
+
+Someone running Nugget for themselves had to sign in to an admin page, store a key, issue themselves an invite, and redeem it. That flow protected a shared server's API credits and does nothing for a backend only one computer can reach.
+
+With `NODE_ENV=development` and no `BIND_HOST`, the backend now binds loopback, admits any install, and checks the `Host` header so a web page cannot reach it through DNS rebinding. Setting `BIND_HOST` or running in production restores activation. `ANTHROPIC_API_KEY` can be set in `.env`, next to the Deepgram key.
+
+"Local" means the app, backend, and saved data. Transcription and coaching still call Deepgram and Anthropic. Replacing them with on-device models is not done.
