@@ -95,13 +95,13 @@ function renderPage({ docTitle, version, bodyText, otherHref, otherLabel }) {
 <body>
 <header>
   <a class="brand" href="/"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.5 7.5C8 4.2 12.5 3 16 5c3.2 1.8 4.6 5.2 3.4 8.4-1.3 3.6-4.2 6.4-8 6.5-3.3.1-6-1.8-6.7-4.8-.6-2.6.2-5.2 1.8-7.6z"/></svg>nugget</a>
-  <a class="back" href="/">&#8592; nugget.rocks</a>
+  <a class="back" href="/">&#8592; Nugget</a>
 </header>
 <main>
   <h1>${escapeHtml(docTitle)}</h1>
   <p class="updated">${escapeHtml(updated)}</p>
   <div class="doc">${escapeHtml(body)}</div>
-  <p class="foot">See also the <a href="${otherHref}">${otherLabel}</a>. Questions: <a href="mailto:howdy@nugget.rocks">howdy@nugget.rocks</a>.</p>
+  <p class="foot">See also the <a href="${otherHref}">${otherLabel}</a>. Questions: <a href="https://github.com/jeanmw/discovery/issues">open an issue on GitHub</a>.</p>
 </main>
 </body>
 </html>
