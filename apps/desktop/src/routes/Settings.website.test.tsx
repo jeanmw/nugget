@@ -91,12 +91,12 @@ describe("Settings website context", () => {
     fireEvent.click(await screen.findByText("Fetch"));
     await screen.findByLabelText(/From your site/i);
     // Same site in a different written form must NOT warn.
-    fireEvent.change(screen.getByPlaceholderText("e.g. nugget.rocks"), {
+    fireEvent.change(screen.getByPlaceholderText("e.g. yourcompany.com"), {
       target: { value: "https://www.nugget.rocks/" },
     });
     expect(screen.queryByText(/no longer matches/i)).toBeNull();
     // A genuinely different site must.
-    fireEvent.change(screen.getByPlaceholderText("e.g. nugget.rocks"), {
+    fireEvent.change(screen.getByPlaceholderText("e.g. yourcompany.com"), {
       target: { value: "newthing.com" },
     });
     expect(await screen.findByText(/no longer matches/i)).toBeTruthy();

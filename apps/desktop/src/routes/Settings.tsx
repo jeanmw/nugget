@@ -772,7 +772,7 @@ export default function Settings(): JSX.Element {
                   type="text"
                   value={founderWebsite}
                   onChange={(e) => setFounderWebsite(e.target.value)}
-                  placeholder="e.g. nugget.rocks"
+                  placeholder="e.g. yourcompany.com"
                   maxLength={FOUNDER_WEBSITE_MAX}
                   className="w-full rounded-md border border-border-subtle bg-surface-0 px-3 py-2 text-sm text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none"
                 />

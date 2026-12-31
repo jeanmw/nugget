@@ -148,7 +148,7 @@ pub fn run() {
         // The webview's UpdateBanner drives check() → background
         // download() → install() + relaunch(), gated so a relaunch
         // never interrupts a live recording. The manifest is a STATIC
-        // latest.json on R2 (https://releases.nugget.rocks/latest.json)
+        // latest.json when plugins.updater.endpoints is set (empty by default)
         // that CI composes itself from the .sig files — NOT the dynamic
         // {{target}}/{{arch}} endpoint that R2 couldn't serve and not
         // tauri-action's flaky auto-emitted manifest (the two reasons

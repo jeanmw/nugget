@@ -95,7 +95,7 @@ OPTIONS:
 ENVIRONMENT:
   ANTHROPIC_API_KEY            Required for real (non --dry-run) runs
   NUGGET_EVAL_BACKEND_URL      Backend base for compile / --fetch-modes
-                               (default: https://api.nugget.rocks)
+                               (default: http://localhost:8787)
 "#;
 
 #[derive(Clone, Copy, PartialEq)]

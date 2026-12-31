@@ -1576,12 +1576,12 @@ export function createAdminRoutes(deps: AdminRouteDeps): Hono {
   // bodies or descriptions.
   app.get('/custom-modes', (c) => {
     const rows = customModeAdminRows(db);
-    const host = c.req.header('host') ?? 'api.nugget.rocks';
+    const host = c.req.header('host') ?? 'localhost:8787';
     return c.html(renderCustomModesPage(rows, host));
   });
 
   app.get('/custom-modes.json', (c) => {
-    const host = c.req.header('host') ?? 'api.nugget.rocks';
+    const host = c.req.header('host') ?? 'localhost:8787';
     const rows = customModeAdminRows(db).map((r) => ({
       ...r,
       share_url:

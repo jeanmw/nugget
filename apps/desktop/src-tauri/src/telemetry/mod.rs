@@ -19,14 +19,10 @@ pub mod events;
 pub use events::{Event, ReportSurfaceOpenedAttrs};
 
 /// Compile-time backend URL. Distributable builds set this via
-/// `NUGGET_TELEMETRY_URL` at build time; local dev falls back to
-/// the deployed Fly backend so dogfooding sessions land in the same
-/// telemetry stream as released builds. To exercise a local
-/// `pnpm backend:dev` instead, export
-/// `NUGGET_TELEMETRY_URL=http://localhost:8787` before
-/// `pnpm dev`. An empty string disables the client entirely.
+/// `NUGGET_TELEMETRY_URL` at build time; everything
+/// else falls back to a local `pnpm backend:dev`. An empty string disables the client entirely.
 const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
-const DEV_FALLBACK_URL: &str = "https://api.nugget.rocks";
+const DEV_FALLBACK_URL: &str = "http://localhost:8787";
 
 const CHANNEL_CAPACITY: usize = 256;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(30);

@@ -446,7 +446,7 @@ export default function Onboarding(): JSX.Element {
                 value={founderWebsite}
                 onChange={(e) => setFounderWebsite(e.target.value)}
                 maxLength={FOUNDER_WEBSITE_MAX}
-                placeholder="nugget.rocks"
+                placeholder="yourcompany.com"
                 className="mt-2 w-full rounded-lg border border-border-subtle bg-surface-1 px-4 py-2.5 text-sm text-text-primary placeholder:text-text-faint focus:border-accent/60 focus:outline-none"
               />
               <p className="mt-2 text-xs text-text-faint">

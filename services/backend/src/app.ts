@@ -26,7 +26,6 @@ import { createTelemetryRoutes } from './routes/telemetry.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createProxyRoutes } from './routes/proxy.js';
 import { createActivateRoutes } from './routes/activate.js';
-import { createBetaRequestRoutes } from './routes/beta_request.js';
 import { createModesRoutes, createModesPreviewRoute } from './routes/modes.js';
 import { createPersonasRoutes } from './routes/personas.js';
 import { createGoogleTokenService } from './services/google_token.service.js';
@@ -98,14 +97,11 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
 
   const app = new Hono<{ Variables: AuthVariables }>();
 
-  // The desktop app fetches with its own origin; the marketing site at
-  // nugget.rocks calls /v1/beta-request from a browser. Both are allowed;
-  // anything else gets a CORS rejection (the strict bearer middleware on
-  // authed routes is the real authorization gate).
+  // Only the desktop app's origin is allowed; anything else gets a CORS
+  // rejection (the strict bearer middleware on authed routes is the real
+  // authorization gate).
   const allowedOrigins = new Set<string>([
     config.APP_BASE_URL,
-    'https://nugget.rocks',
-    'https://www.nugget.rocks',
   ]);
   app.use(
     '*',
@@ -181,7 +177,6 @@ export function createApp(deps: AppDeps): Hono<{ Variables: AuthVariables }> {
     }),
   );
   app.route('/v1', createActivateRoutes({ activation: activationService, log }));
-  app.route('/v1', createBetaRequestRoutes({ mailer, log }));
 
   // Share-token preview is intentionally UNAUTHENTICATED — the URL is
   // the capability. Mount before the install-auth group so the bearer

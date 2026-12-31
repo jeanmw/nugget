@@ -28,18 +28,7 @@ type Phase =
   | "deferred" // restart requested while a call was recording
   | "fallback"; // in-place path unavailable — offer manual download
 
-/** Construct the public-R2 download URL for the browser-redirect fallback.
- *  Mirrors the per-version path CI uploads to (`/v<version>/`). Windows is
- *  the NSIS setup .exe now (per-user, silent), not the old MSI. */
-function downloadUrlForVersion(version: string): string {
-  const isMac =
-    typeof navigator !== "undefined" &&
-    /Mac|iPhone|iPad/i.test(navigator.platform);
-  const filename = isMac
-    ? `Nugget_${version}_universal.dmg`
-    : `Nugget_${version}_x64-setup.exe`;
-  return `https://releases.nugget.rocks/v${version}/${filename}`;
-}
+const UPDATE_INSTRUCTIONS_URL = "https://github.com/jeanmw/discovery#install";
 
 /**
  * Surfaces app updates. Two signals overlay here:
@@ -133,23 +122,14 @@ export default function UpdateBanner(): JSX.Element | null {
   }, [required]);
 
   const handleBrowserDownload = useCallback(async (): Promise<void> => {
-    // Prefer the latest version the manifest advertised; fall back to the
-    // backend floor only when the manifest was unreachable (updateRef unset).
-    // The reverse order sent a below-floor user to the *minimum* build even
-    // when a newer one was known, which re-prompts them on next launch.
-    const version = updateRef.current?.version ?? status?.min_required ?? null;
-    if (!version) {
-      setError("No version to download yet — try again in a moment.");
-      return;
-    }
     setError(null);
     void invoke("record_update_accepted").catch(() => {});
     try {
-      await open(downloadUrlForVersion(version));
+      await open(UPDATE_INSTRUCTIONS_URL);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [status]);
+  }, []);
 
   // Required builds can't dismiss; optional "ready"/"fallback" can.
   const showReady = phase === "ready" && (required || !dismissed);

@@ -37,7 +37,7 @@ impl Creds {
 pub fn base_url() -> String {
     match std::env::var("NUGGET_EVAL_BACKEND_URL") {
         Ok(s) if !s.trim().is_empty() => s.trim().trim_end_matches('/').to_string(),
-        _ => "https://api.nugget.rocks".to_string(),
+        _ => "http://localhost:8787".to_string(),
     }
 }
 

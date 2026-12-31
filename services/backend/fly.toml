@@ -13,8 +13,8 @@ primary_region = "iad"
   # which leaks into prod share links. WEB_BASE_URL composes magic-link /
   # workspace-invite URLs (`${WEB_BASE_URL}/auth/verify`), served by this
   # backend, so it points at the api host.
-  APP_BASE_URL = "https://nugget.rocks"
-  WEB_BASE_URL = "https://api.nugget.rocks"
+  APP_BASE_URL = "https://discovery-backend.fly.dev"
+  WEB_BASE_URL = "https://discovery-backend.fly.dev"
 
 [[mounts]]
   source = "discovery_data"

@@ -27,7 +27,7 @@
     {
       "identifier": "shell:allow-open",
       "allow": [
-        { "url": "https://releases.nugget.rocks/**" },
+        { "url": "https://github.com/jeanmw/discovery/**" },
         { "url": "https://accounts.google.com/**" },
         { "url": "https://meet.google.com/**" },
         { "url": "https://*.zoom.us/**" },

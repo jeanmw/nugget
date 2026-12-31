@@ -34,13 +34,13 @@ const ConfigSchema = z.object({
   // CLIENT_SECRET + TOKEN_ENCRYPTION_KEY must ALL be set for the
   // /v1/integrations/google/* routes to activate; unset → routes return
   // 501 not_configured and the feature is simply off (local dev boots
-  // without them). REDIRECT_URL defaults to prod; override for local.
+  // without them). REDIRECT_URL defaults to local; override when deployed.
   GOOGLE_OAUTH_CLIENT_ID: z.string().optional(),
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().optional(),
   GOOGLE_OAUTH_REDIRECT_URL: z
     .string()
     .url()
-    .default('https://api.nugget.rocks/v1/integrations/google/callback'),
+    .default('http://localhost:8787/v1/integrations/google/callback'),
   // Dedicated base64 32-byte key encrypting stored Google refresh tokens,
   // kept SEPARATE from ARTIFACT_ENCRYPTION_KEY (key separation — an
   // artifact-key compromise must not also expose calendar access).

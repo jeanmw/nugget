@@ -1,6 +1,9 @@
 # Release pipeline.
 #
-# Triggers on `v*` tags. Builds a signed + notarized universal macOS
+# RETIRED: manual only. It needs signing accounts and a download host that
+# the project no longer maintains. Self-builders use `pnpm build:local`.
+#
+# Builds a signed + notarized universal macOS
 # DMG and a signed Windows NSIS installer in parallel (plus the
 # minisign-signed updater bundles — `.app.tar.gz` / `-setup.exe` + `.sig`
 # — emitted because bundle.createUpdaterArtifacts is on), then publishes
@@ -52,9 +55,6 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version:

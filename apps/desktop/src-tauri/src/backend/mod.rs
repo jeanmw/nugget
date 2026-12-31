@@ -18,8 +18,8 @@
 //! `NUGGET_TELEMETRY_URL` is reused as the backend URL since both
 //! channels live on the same Fly app — keeping a single env var avoids
 //! divergence in distributable builds. An empty string disables both;
-//! unset falls back to the deployed Fly backend so dogfooding lands in
-//! the same stream as released builds.
+//! unset falls back to a local backend, so a build never sends call
+//! content to a host its builder did not choose.
 
 use anyhow::{Context, Result};
 use hmac::{Hmac, Mac};
@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const COMPILE_TIME_URL: Option<&str> = option_env!("NUGGET_TELEMETRY_URL");
-const DEV_FALLBACK_URL: &str = "https://api.nugget.rocks";
+const DEV_FALLBACK_URL: &str = "http://localhost:8787";
 
 /// Shared HMAC secret for the /v1/proxy/* envelope. Baked into release
 /// builds at compile time; absent in dev. When absent, requests go out
@@ -58,7 +58,7 @@ pub fn base_url() -> Option<String> {
 }
 
 /// Build the full proxy URL for a provider, e.g.
-/// `https://api.nugget.rocks/v1/proxy/anthropic`.
+/// `http://localhost:8787/v1/proxy/anthropic`.
 pub fn proxy_url(provider: &str) -> Result<String> {
     let base = base_url().context("backend URL disabled at build time")?;
     Ok(format!("{}/v1/proxy/{}", base, provider))
@@ -189,8 +189,8 @@ pub fn clear_auth_on_unauthorized(status: reqwest::StatusCode) -> bool {
         return false;
     }
     // Dev builds compiled without NUGGET_PROXY_SECRET send proxy requests
-    // unsigned. A backend that does enforce a secret (i.e. production at
-    // api.nugget.rocks) will reject them with 401 invalid_signature even
+    // unsigned. A backend that does enforce a secret (a public
+    // deployment) will reject them with 401 invalid_signature even
     // when the bearer token is perfectly valid. Don't mistake that for a
     // bearer revocation — wiping the auth-token in this case just locks
     // the user out for no reason. Release builds always have the secret
