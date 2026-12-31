@@ -112,7 +112,7 @@ function renderPage({ docTitle, version, bodyText, otherHref, otherLabel }) {
 writeFileSync(
   join(root, "site/terms.html"),
   renderPage({
-    docTitle: "Terms of Service",
+    docTitle: "Terms of Use",
     version: tosVersion,
     bodyText: tos,
     otherHref: "/privacy",
@@ -126,7 +126,7 @@ writeFileSync(
     version: ppVersion,
     bodyText: pp,
     otherHref: "/terms",
-    otherLabel: "Terms of Service",
+    otherLabel: "Terms of Use",
   }),
 );
 

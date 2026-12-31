@@ -78,7 +78,7 @@ export default function TosAcceptanceGate({
                   : "text-text-faint hover:text-text-muted"
               }`}
             >
-              Terms of Service
+              Terms of Use
             </button>
             <button
               type="button"
@@ -111,7 +111,7 @@ export default function TosAcceptanceGate({
               className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 rounded-sm border-border-strong bg-surface-0 text-accent accent-accent focus:ring-accent focus:ring-offset-0"
             />
             <span className="text-[13px] leading-normal text-text-muted">
-              I have read and agree to the Terms of Service and Privacy Policy.
+              I have read and agree to the Terms of Use and Privacy Policy.
             </span>
           </label>
           <div className="mt-3 flex items-center justify-end gap-3">

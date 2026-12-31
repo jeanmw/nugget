@@ -1022,7 +1022,7 @@ export default function Settings(): JSX.Element {
               className="flex items-center justify-between px-6 py-4 transition-colors hover:bg-surface-2 rounded-xl"
             >
               <div className="text-sm text-text-primary">
-                Terms of Service &amp; Privacy Policy
+                Terms of Use &amp; Privacy Policy
               </div>
               <span className="text-text-faint">&rarr;</span>
             </Link>

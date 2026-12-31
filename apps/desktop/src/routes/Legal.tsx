@@ -14,7 +14,7 @@ export default function Legal(): JSX.Element {
     <>
       <PageHeader
         title="Help"
-        subtitle="Terms of Service and Privacy Policy"
+        subtitle="Terms of Use and Privacy Policy"
         leading={<Breadcrumb items={[{ label: "Home", to: "/" }, { label: "Help" }]} />}
       />
       <div className="bg-surface-0 px-10 py-8">
@@ -29,7 +29,7 @@ export default function Legal(): JSX.Element {
                   : "text-text-faint hover:text-text-muted"
               }`}
             >
-              Terms of Service
+              Terms of Use
             </button>
             <button
               type="button"
