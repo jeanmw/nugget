@@ -169,6 +169,12 @@ pnpm dev:local
 
 The decision log, roadmap, and design specs were written while Nugget was a private product. They are kept as history, so some describe plans that never shipped.
 
+## Credits
+
+Nugget was created by [Jean Weatherwax](https://github.com/jeanmw) and [Aylon Steinhart](https://github.com/asteingit). It was built between April and August 2026 and open sourced on December 31, 2026.
+
+It was written with [Claude Code](https://claude.com/claude-code), using Claude Opus 4.6, 4.7, 4.8, 5, and 5.6, Claude Sonnet 4.6, and Claude Fable 5. Most commits name the model that helped write them.
+
 ## License
 
 [Apache License 2.0](LICENSE). The bundled Playfair Display font is under the [SIL Open Font License](apps/desktop/src/fonts/OFL.txt).
