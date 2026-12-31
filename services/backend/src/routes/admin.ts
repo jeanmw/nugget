@@ -1974,8 +1974,6 @@ const ENGAGEMENT_WHO_MAX = 1000;
 // everyone).
 const INTERNAL_EMAILS: readonly string[] = [
   'founder@example.com',
-  'founder.personal@gmail.com',
-  'cofounder.personal@gmail.com',
 ];
 
 function weekStartMs(ms: number): number {

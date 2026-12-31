@@ -14,10 +14,7 @@ export interface BetaRequestSubmission {
 // rather than env-driven so changing the destination requires a
 // reviewed deploy. To add a teammate: edit this array and ship.
 export const BETA_REQUEST_RECIPIENTS = [
-  'jean@nugget.rocks',
-  'aylon@nugget.rocks',
-  'founder.personal@gmail.com',
-  'cofounder.personal@gmail.com',
+  'howdy@nugget.rocks',
 ] as const;
 
 // Sent as the From address on beta-request emails. The address
